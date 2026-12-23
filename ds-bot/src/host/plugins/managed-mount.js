@@ -57,10 +57,12 @@ function secretBinding(grant) {
 
 function managedSession(rt, agent, botId, kind) {
   const id = agent.session.id
-  const owner = rt.groupOwners?.get(id) ?? rt.taskOwners?.get(id)
-  const room = owner?.roomId ? rt.roomOf(owner.roomId) : undefined
+  const groupOwner = rt.groupOwners?.get(id)
+  const taskOwner = rt.taskOwners?.get(id)
+  const roomId = typeof groupOwner === 'string' ? groupOwner : (groupOwner?.roomId ?? taskOwner?.roomId)
+  const room = roomId ? rt.roomOf(roomId) : undefined
   const bot = rt.botOf(botId)
-  const recipient = owner?.botId ?? rt.selfOf(id)
+  const recipient = (typeof groupOwner === 'object' ? groupOwner?.botId : undefined) ?? taskOwner?.botId ?? rt.selfOf(id)
   const permission = room?.permission ?? bot?.permission
   const presets = rt.ctx.get?.('permissionPresets')
   const preset = permission && permission !== 'review' ? presets?.resolve?.(permission) : undefined
@@ -68,7 +70,7 @@ function managedSession(rt, agent, botId, kind) {
   const readOnly = permission === 'read-only' || preset?.sandbox === 'read-only' || sandbox?.mode === 'read-only'
   const isolated = !!scopeOf(agent.ctx) && scopeOf(agent.ctx) !== scopeOf(rt.ctx)
   const live = isolated && !!bot && rt.isBotSession(id) && rt.selfOf(id) === botId &&
-    recipient === botId && (!owner?.roomId || !!room) && !rt.pastOwners?.has(id) &&
+    recipient === botId && (!roomId || !!room) && !rt.pastOwners?.has(id) &&
     rt.readOnly() === undefined && !rt.inScheduledCheck?.()
   const privateBot = bot?.private === true
   return {

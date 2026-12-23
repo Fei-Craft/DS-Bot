@@ -478,3 +478,92 @@ test('writable host startup recovers offline without a plugin page and never rec
   assert.ok((await stat(retained)).isDirectory())
   assert.deepEqual(await store.list(), failed.records)
 })
+
+test('install-managed stays visible under concurrent stale refresh, cleans failed grant dir, and supports HTTP secret binding', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-install-sync-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  rt.state.bots.reader = { id: 'reader' }
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  const url = 'https://example.org/rpc'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+    mcpServers: { demo: { type: 'streamable-http', url } } }))
+
+  // Start a stale refresh that resolves after install-managed commits.
+  const stale = Promise.withResolvers()
+  const originalList = rt.plugins.managed.store.list
+  rt.plugins.managed.store.list = () => stale.promise
+  const inflightRefresh = rt.plugins.managed.refresh()
+  rt.plugins.managed.store.list = originalList
+
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const installed = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  assert.equal(installed.managed.length, 1)
+  stale.resolve([])
+  await inflightRefresh
+  assert.equal(rt.plugins.managed.records().length, 1)
+
+  const record = installed.managed[0]
+  const component = record.components[0].key
+  const dir = rt.plugins.managed.dataDirectory(record, 'reader')
+
+  // Failed grant-managed must clean up newly created empty data directory.
+  await assert.rejects(rt.pluginEndpoint('grant-managed', {
+    sourceId: record.sourceId, expectedGeneration: record.generation, component, botId: 'reader', target: 'https://wrong.example/rpc',
+  }))
+  await assert.rejects(stat(dir), { code: 'ENOENT' })
+
+  // End-to-end HTTP secret binding via pluginEndpoint('grant-managed').
+  const binding = { kind: 'secret', id: 'token', field: 'Authorization', purpose: 'lookup' }
+  const summary = await rt.pluginEndpoint('describe-managed', {
+    sourceId: record.sourceId, expectedGeneration: record.generation, component, botId: 'reader', binding,
+  })
+  assert.equal(summary.target, url)
+  const granted = await rt.pluginEndpoint('grant-managed', {
+    sourceId: record.sourceId, expectedGeneration: record.generation, component, botId: 'reader', binding, target: url,
+  })
+  assert.equal(granted.managed[0].generation, record.generation + 1)
+  assert.ok((await stat(dir)).isDirectory())
+})
+
+test('preview-change-managed rejects symlink-redirected sourcePath', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-review-canon-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  const parent = join(home, 'dir-a')
+  const alt = join(home, 'dir-b')
+  const source = join(parent, 'kit')
+  const altSource = join(alt, 'kit')
+  await mkdir(join(source, 'skills', 'notes'), { recursive: true })
+  await mkdir(join(altSource, 'skills', 'notes'), { recursive: true })
+  const schema = 'https://agent-plugins.org/schemas/1.0.0/'
+  for (const dir of [source, altSource]) {
+    await writeFile(join(dir, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit', version: '1' }))
+    await writeFile(join(dir, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nBody')
+  }
+  const { preview } = await rt.pluginEndpoint('preview', { path: source })
+  const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path: source, fingerprint: preview.fingerprint })
+
+  // Replace parent directory with a symlink/junction pointing to alt.
+  await rm(parent, { recursive: true, force: true })
+  await symlink(alt, parent, process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(
+    rt.pluginEndpoint('preview-change-managed', {
+      sourceId: record.sourceId, expectedGeneration: record.generation, change: 'update-managed',
+    }),
+    /source path changed|links|directory/i,
+  )
+})

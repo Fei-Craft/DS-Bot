@@ -29,6 +29,24 @@ export function createManagedGrants(rt, managedStore, kills) {
   const listeners = new Set()
   const pending = new Map()
   const granting = new Map()
+  const dataDirHolders = new Map()
+  const dirHoldKey = (sourceId, botId) => JSON.stringify([sourceId, botId])
+  const holdDataDir = (sourceId, botId) => {
+    const key = dirHoldKey(sourceId, botId)
+    dataDirHolders.set(key, (dataDirHolders.get(key) ?? 0) + 1)
+  }
+  async function releaseHeldDataDir(record, botId, remove) {
+    const key = dirHoldKey(record.sourceId, botId)
+    const remaining = (dataDirHolders.get(key) ?? 1) - 1
+    if (remaining > 0) dataDirHolders.set(key, remaining)
+    else dataDirHolders.delete(key)
+    if (!remove || remaining > 0) return
+    const inflight = granting.get(record.sourceId)
+    if (inflight) await inflight.promise.catch(() => {})
+    if ((dataDirHolders.get(key) ?? 0) > 0 || granting.has(record.sourceId)) return
+    const live = records.find(r => r.sourceId === record.sourceId) ?? record
+    await releaseDirectory(live, botId).catch(() => {})
+  }
   const reviews = new Map()
   const changing = new Set()
   let records = []
@@ -153,21 +171,27 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (item.conflict || terminated(record) || !rt.botOf(botId)) refuse()
     if (binding !== undefined && (binding?.kind !== 'secret' || item.type !== 'mcp')) refuse()
     let result
+    let created = false
     if (item.type === 'mcp') {
       rt.assertTeamWriteLease(lease, 'managed plugin data')
-      const { dir, created } = await checkedDataDirectory(record, botId, true)
+      holdDataDir(record.sourceId, botId)
+      let transfer = false
       try {
-        result = await describeManagedMcp(store, item.key, dir, binding)
+        const checked = await checkedDataDirectory(record, botId, true)
+        created = checked.created
+        result = await describeManagedMcp(store, item.key, checked.dir, binding)
+        if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
+        if (!preview) transfer = true
       } finally {
-        if (created && (preview || !result)) await releaseDirectory(record, botId)
+        if (!transfer) await releaseHeldDataDir(record, botId, created)
       }
-    } else {
-      result = await store.resolveComponent(item.key)
-      if (!result || item.type !== 'skill') refuse()
-      result = { ...result, target: item.key, purpose: 'skill.read' }
+      return { target: result.target, purpose: result.purpose, created: created && !preview, holdingDataDir: !preview }
     }
+    result = await store.resolveComponent(item.key)
+    if (!result || item.type !== 'skill') refuse()
+    result = { ...result, target: item.key, purpose: 'skill.read' }
     if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
-    return { target: result.target, purpose: result.purpose }
+    return { target: result.target, purpose: result.purpose, created: false, holdingDataDir: false }
   }
 
   function denialInput(record, denial) {
@@ -359,29 +383,49 @@ export function createManagedGrants(rt, managedStore, kills) {
       return commit(denialInput(current, denial), lease, denial)
     }
     const allowed = operationsFor(item, operations)
-    const summary = await describe(record, item, botId, binding, lease, action === 'describe-managed')
+    const { target: describedTarget, purpose, created, holdingDataDir } = await describe(record, item, botId, binding, lease, action === 'describe-managed')
+    const summary = { target: describedTarget, purpose }
     if (action === 'describe-managed') return summary
-    if (target !== summary.target || pending.has(sourceId) || !rt.botOf(botId)) refuse()
-    const grants = record.grants.filter(g => !matches(g, component, botId)).map(g => ({ ...g, generation }))
-    for (const operation of allowed) {
-      const request = { component, revision: record.fingerprint, generation, subject: { kind: 'bot', id: botId }, operation, ...summary }
-      const current = { ...request, enabled: true, terminated: terminated(record) }
-      const session = { intent: 'grant', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
-        recipient: botId, hardAllowed: true, readOnly: rt.readOnly() !== undefined }
-      if (decidePluginAuthorization({ request, current, grant: null, session }).decision !== 'manual') refuse()
-      grants.push(request)
-    }
-    if (granting.has(sourceId) || !records.some(r => r.sourceId === sourceId && r.generation === expectedGeneration)) refuse()
-    const writing = Promise.withResolvers()
-    granting.set(sourceId, writing)
+    let committed = false
     try {
-      return await commit({ sourceId, expectedGeneration, grants }, lease)
-    } finally {
-      if (granting.get(sourceId) === writing) {
-        granting.delete(sourceId)
-        writing.resolve(record)
+      if (target !== summary.target || pending.has(sourceId) || !rt.botOf(botId)) refuse()
+      const grants = record.grants.filter(g => !matches(g, component, botId)).map(g => ({ ...g, generation }))
+      for (const operation of allowed) {
+        const request = { component, revision: record.fingerprint, generation, subject: { kind: 'bot', id: botId }, operation, ...summary }
+        const current = { ...request, enabled: true, terminated: terminated(record) }
+        const session = { intent: 'grant', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
+          recipient: botId, hardAllowed: true, readOnly: rt.readOnly() !== undefined }
+        if (decidePluginAuthorization({ request, current, grant: null, session }).decision !== 'manual') refuse()
+        grants.push(request)
       }
+      if (granting.has(sourceId) || !records.some(r => r.sourceId === sourceId && r.generation === expectedGeneration)) refuse()
+      const writing = Promise.withResolvers()
+      granting.set(sourceId, writing)
+      try {
+        const result = await commit({ sourceId, expectedGeneration, grants }, lease)
+        committed = true
+        return result
+      } finally {
+        if (granting.get(sourceId) === writing) {
+          granting.delete(sourceId)
+          writing.resolve(record)
+        }
+      }
+    } finally {
+      if (holdingDataDir) await releaseHeldDataDir(record, botId, created && !committed)
     }
+  }
+
+  async function install(input, lease, signal) {
+    if (!hasRead) await refresh()
+    const record = await managedStore(lease).install(input, signal)
+    epoch++
+    const index = records.findIndex(r => r.sourceId === record.sourceId)
+    records = [...records]
+    records[index < 0 ? records.length : index] = record
+    hasRead = true
+    await notify(record.sourceId).catch(() => {})
+    return { managed: view() }
   }
 
   function dispose() {
@@ -395,5 +439,5 @@ export function createManagedGrants(rt, managedStore, kills) {
     ready: () => hasRead && (resumed || !store.resume || rt.readOnly() !== undefined) ? undefined : refresh().catch(() => {}),
     pending: sourceId => pending.has(sourceId) || changing.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
-  return { managed, endpoint, view, notify, dispose }
+  return { managed, endpoint, install, view, notify, dispose }
 }

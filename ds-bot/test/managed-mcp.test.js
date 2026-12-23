@@ -41,7 +41,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
   const store = createManagedInstallStore({ root, assertWritable() {} })
   const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
   const subject = { kind: 'bot', id: 'reader' }
-  const binding = { kind: server.type === 'stdio' ? 'secret' : 'connector', id: 'selected', purpose: 'lookup',
+  const binding = { kind: 'secret', id: 'selected', purpose: 'lookup',
     field: bindingField ?? (server.type === 'stdio' ? 'MY_TOKEN' : 'Authorization') }
   const summary = await describeManagedMcp(store, record.components[0].key, dataDirectory, binding)
   const request = { ...summary, subject, generation: record.generation + 1, operation: 'connect' }

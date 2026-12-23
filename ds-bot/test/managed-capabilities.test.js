@@ -388,3 +388,13 @@ test('live policy rejects private sharing, termination and missing Agent scope b
   await rt.usePack('group', notes)
   assert.equal(await group.lookup(), undefined)
 })
+
+test('string group ownership enforces room read-only MCP and private skill restrictions', async t => {
+  const { rt, bots, group, demo, notes } = await setup(t)
+  rt.groupOwners.set('group', 'room')
+  await rt.usePack('group', demo)
+  assert.equal(group.tools.size, 0)
+  bots.alice.private = true
+  await rt.usePack('group', notes)
+  assert.equal(await group.lookup(), undefined)
+})

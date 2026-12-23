@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { join, relative, resolve } from 'node:path'
+import { canonicalParentPath, isManagedPath } from './managed-path.js'
 import { previewPluginDirectory } from './preview-directory.js'
 
 // Compare literal fields locally. Arguments, headers and environment values may contain secrets.
@@ -43,7 +44,10 @@ export async function reviewManagedChange(rt, record, change, terminated, signal
   let after = null
   if (!restore) {
     try {
-      const path = join(rt.home, 'managed-plugins', record.snapshot)
+      const root = await canonicalParentPath(resolve(rt.home, 'managed-plugins'))
+      if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
+      const path = join(root, record.snapshot)
+      if (!await isManagedPath(path, true)) throw new Error('Unsafe managed plugin snapshot')
       before = await previewPluginDirectory(path, signal, (id, server) => previous.set(id, server))
       if (before.fingerprint !== record.fingerprint) throw new Error('Managed plugin snapshot changed')
     } catch (error) {
@@ -55,6 +59,9 @@ export async function reviewManagedChange(rt, record, change, terminated, signal
   }
   if (change !== 'uninstall-managed') {
     after = await previewPluginDirectory(record.sourcePath, signal, (id, server) => candidate.set(id, server))
+    if (relative(record.sourcePath, after.sourceCandidate)) {
+      throw new Error('Managed plugin source path changed')
+    }
     if (after.name !== record.packageId || !after.components.length ||
       terminated({ ...record, version: after.version, fingerprint: after.fingerprint })) {
       throw new Error('Invalid or terminated managed plugin candidate')
