@@ -278,3 +278,22 @@ test('snapshot verification rejects executable-bit changes and permits explicit 
   assert.equal(repaired.components[0].key, first.components[0].key)
   assert.deepEqual(await store.recover(), [repaired])
 })
+
+test('post-rename directory sync failure preserves published snapshot and skips cleanup until durable', async t => {
+  const { root, candidate, store, open } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const input = { ...await candidate('a', ['next'], '2'), ...current(first) }
+  const failing = open({ syncIndexDirectory: async () => { throw new Error('directory flush failed') } })
+  const published = await failing.install(input)
+  assert.equal(published.durabilityPending, true)
+  assert.equal(published.generation, first.generation + 1)
+  const [visible] = await open().list()
+  assert.equal(visible.snapshot, published.snapshot)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', first.snapshot, visible.snapshot].sort())
+  const granted = await failing.setGrants({ ...current(visible), grants: [grant(visible)] })
+  assert.equal(granted.durabilityPending, true)
+  assert.equal(granted.generation, visible.generation + 1)
+  await assert.rejects(failing.recover(), /directory flush failed/)
+  assert.deepEqual(await store.recover(), [(await open().list())[0]])
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', visible.snapshot].sort())
+})

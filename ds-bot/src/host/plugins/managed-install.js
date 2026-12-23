@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
-import { replaceFile, syncDir } from '../files.js'
+import { replaceFile, syncDirRequired } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
@@ -114,7 +114,7 @@ function checkGeneration(record, expected) {
   if (!record || record.generation !== expected) throw new Error('Stale plugin generation')
 }
 
-export function createManagedInstallStore({ root, assertWritable, occupied = async () => [] }) {
+export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], syncIndexDirectory = syncDirRequired }) {
   if (!isAbsolute(root)) throw new Error('Expected absolute managed plugin directory')
   const configuredRoot = resolve(root)
   const resolveRoot = async () => join(await canonicalParent(dirname(configuredRoot)), basename(configuredRoot))
@@ -149,8 +149,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     try {
       assertWritable()
       await writeFile(temp, JSON.stringify({ format: 1, records }), { flag: 'wx', mode: 0o600, flush: true, signal })
-      await replaceFile(temp, index, assertWritable, { signal })
-      await syncDir(root)
+      await replaceFile(temp, index, assertWritable, { sync: true, signal })
     } catch (error) {
       await rm(temp, { force: true })
       throw error
@@ -168,6 +167,22 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       } catch {
       }
     }
+  }
+
+  async function syncPublished(root, record) {
+    // The index is visible after rename. Keep both snapshots until the directory entry is durable.
+    try {
+      await syncIndexDirectory(root)
+    } catch {
+      return { ...record, durabilityPending: true }
+    }
+    return record
+  }
+
+  async function finishInstall(root, records, record) {
+    const published = await syncPublished(root, record)
+    if (!published.durabilityPending) await cleanSnapshots(root, records)
+    return published
   }
 
   async function install(root, { path, fingerprint, sourceId, confirmMigration, expectedGeneration }, signal) {
@@ -188,8 +203,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     if (prior && samePath && prior.fingerprint === fingerprint) {
       try {
         await verify(root, prior, signal)
-        await cleanSnapshots(root, records)
-        return prior
+        return finishInstall(root, records, prior)
       } catch (error) {
         signal?.throwIfAborted()
         if (!sourceId || expectedGeneration === undefined) throw error
@@ -224,8 +238,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       await rm(dir, { recursive: true, force: true })
       throw error
     }
-    await cleanSnapshots(root, records)
-    return record
+    return finishInstall(root, records, record)
   }
 
   async function setGrants(root, { sourceId, expectedGeneration, grants }, signal) {
@@ -239,7 +252,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     record.grants = grants
     record.generation++
     await commit(root, records, signal)
-    return record
+    return syncPublished(root, record)
   }
 
   async function verify(root, record, signal) {
@@ -271,6 +284,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       signal?.throwIfAborted()
       await verify(root, record, signal)
     }
+    if (records.length) await syncIndexDirectory(root)
     await cleanSnapshots(root, records)
     return records
   }
