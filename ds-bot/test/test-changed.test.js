@@ -315,6 +315,29 @@ describe('test-changed dependency graph and selection', () => {
     }
   })
 
+  it('treats bin/* and root *.mjs/*.cjs as relevant sources and stays conservative for JSX/TS dynamic imports', () => {
+    const root = makePluginFixture({
+      'test/alpha.test.js': "import '../src/alpha.js'\n",
+      'src/alpha.js': 'export const a = 1\n',
+      'bin/tool-cli.mjs': 'export const run = () => 1\n',
+      'root-helper.mjs': 'export const h = 1\n',
+      'src/view.jsx': "export const View = () => <p>don't break</p>\nconst url = /https?:\\/\\//\nexport const load = (m) => import(m)\n",
+      'src/tags.jsx': 'export const Tags = () => (<div>a</div>, import(m), <div>b</div>)\n',
+    })
+    try {
+      assert.equal(selectAffectedTests([{ path: 'ds-bot/bin/tool-cli.mjs' }], { pluginRoot: root }).mode, 'full')
+      assert.equal(selectAffectedTests([{ path: 'ds-bot/root-helper.mjs' }], { pluginRoot: root }).mode, 'full')
+      const jsx = selectAffectedTests([{ path: 'ds-bot/src/view.jsx' }], { pluginRoot: root })
+      assert.equal(jsx.mode, 'full')
+      assert.match(jsx.reason, /non-literal dynamic import/u)
+      const tags = selectAffectedTests([{ path: 'ds-bot/src/tags.jsx' }], { pluginRoot: root })
+      assert.equal(tags.mode, 'full')
+      assert.match(tags.reason, /non-literal dynamic import/u)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('falls back to all top-level tests for infrastructure changes, deletions and source with zero hits, and stays quiet for unrelated files', () => {
     const root = fixture()
     try {
