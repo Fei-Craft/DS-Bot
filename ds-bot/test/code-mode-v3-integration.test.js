@@ -446,7 +446,7 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
         })
         try {
           await new Promise((resolve, reject) => {
-            const timer = setTimeout(resolve, 160)
+            const timer = setTimeout(resolve, 800)
             exec.signal?.addEventListener('abort', () => {
               clearTimeout(timer)
               reject(new Error('aborted'))
@@ -546,10 +546,20 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
 
   // 4b. @options timeout_ms pauses while waiting on user approval (local approval wait hook).
   const approvalRes = await runCall('run_code', {
-    code: '// @options: {"timeout_ms": 120}\nconst r = await tools.read({ path: "approval_hold" });\nreturn "approved:" + r;',
+    code: '// @options: {"timeout_ms": 600}\nconst r = await tools.read({ path: "approval_hold" });\nreturn "approved:" + r;',
   }, 'call-approval-pause')
   assert.equal(approvalRes.isError, false, 'paused wall-clock timer must not expire during approval wait')
   assert.match(approvalRes.content.map(b => b.text).join('\n'), /approved:released/)
+
+  // 4c. Starting the sandbox does not count: here it takes longer than the script may run.
+  const realRun = executor.workerPool.run
+  executor.workerPool.run = ({ signal }) => {
+    const started = new Promise(resolve => setTimeout(resolve, 250))
+    return { started, result: started.then(() => (signal.aborted ? { status: 'cancelled' } : { status: 'completed', returnValue: 'ran' })) }
+  }
+  const slowStart = await runCall('run_code', { code: '// @options: {"timeout_ms": 100}\nreturn "ran";' }, 'call-slow-start')
+  executor.workerPool.run = realRun
+  assert.equal(slowStart.isError, false, slowStart.content.map(b => b.text).join('\n'))
 
   // 5. Sequential delete -> re-create of the same store key succeeds without false CAS conflict!
   const d1 = await runCall('run_code', { code: 'store("draft", "v1"); return load("draft");' }, 'call-del-1')
@@ -618,6 +628,44 @@ test('store() batch commit handles delete-then-grow and shrink-then-grow under t
   assert.equal(tightStore.get('k2'), 'e'.repeat(10))
   assert.equal(tightStore.get('k3'), 'f'.repeat(110))
   assert.ok(executor)
+
+  // Over the byte limit, then over the key limit, on the way to a result that fits.
+  const res3 = await runCall('run_code', {
+    code: [
+      'store("k2", "g".repeat(110));',
+      'store("k3", "h".repeat(10));',
+      'for (const key of ["t1", "t2", "t3", "t4"]) store(key, 1);',
+      'for (const key of ["t1", "t2", "t3", "t4"]) store(key, undefined);',
+      'return "ok3";',
+    ].join('\n'),
+  }, 'call-batch-over-on-the-way')
+  assert.equal(res3.isError, false, res3.content.map(b => b.text).join('\n'))
+  assert.doesNotMatch(res3.content.map(b => b.text).join('\n'), /store commit failed/)
+  assert.deepEqual(tightStore.keys().map(item => item.key), ['k2', 'k3'])
+  assert.equal(tightStore.get('k2'), 'g'.repeat(110))
+
+  // What the script leaves behind is over a limit: nothing is saved, and the result says so.
+  for (const [code, limit] of [
+    ['store("k3", "i".repeat(100));', /store commit failed \(rolled back\): .*maxTotalBytes \(214 > 180\)/],
+    ['store("k2", "j".repeat(100)); store("k3", "j".repeat(100));', /store commit failed \(rolled back\): .*maxTotalBytes \(204 > 180\)/],
+    ['for (const key of ["t1", "t2", "t3", "t4", "t5"]) store(key, 1);', /store commit failed \(rolled back\): .*maxKeys \(5 > 4\)/],
+  ]) {
+    const over = await runCall('run_code', { code: `${code} return "over";` })
+    assert.equal(over.isError, false)
+    assert.match(over.content.map(b => b.text).join('\n'), limit)
+    assert.deepEqual(tightStore.keys().map(item => item.key), ['k2', 'k3'])
+    assert.equal(tightStore.get('k3'), 'h'.repeat(10))
+  }
+})
+
+test('layered never lists browser_exec, which it refuses', async () => {
+  const { renderAddedTools, renderScriptSdk } = await import('../src/host/code-mode/sdk-gen.js')
+  const tool = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
+  const tools = ['read', 'browser_exec', 'browser_open'].map(tool)
+  for (const text of [renderScriptSdk(tools, { mode: 'layered' }), renderAddedTools(tools)]) {
+    assert.match(text, /browser_open/)
+    assert.doesNotMatch(text, /browser_exec/)
+  }
 })
 
 test('layered multi-tool root is treated as non-enumerable in tools.js, tool_search is gated to layered, and describeTool handles mcp & exact tool collisions', async (t) => {

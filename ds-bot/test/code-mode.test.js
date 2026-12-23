@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,8 +48,28 @@ nodeTest('the code-mode entry loads or reports its minimum host and missing pack
     assert.notEqual(error.code, 'ERR_MODULE_NOT_FOUND')
     return true
   })
-  const plugin = await import('../plugin.js')
-  await assert.rejects(plugin.apply({}, { codeMode: { enabled: true } }), /code-mode requires DSH >= 0\.2\.2-rc\.1/)
+})
+
+nodeTest('the Bot team starts without Code Mode on a host that lacks its packages, and says why', () => {
+  const script = `
+    import { registerHooks } from 'node:module'
+    registerHooks({
+      resolve(name, context, next) {
+        if (name === '@deepseek-ai/dsh-tool-executor-native') throw Object.assign(new Error('not installed'), { code: 'ERR_MODULE_NOT_FOUND' })
+        return next(name, context)
+      },
+      load(url, context, next) {
+        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
+        return { format: 'module', shortCircuit: true, source: 'export const apply = () => { console.log("team started"); return { warn: (text, error) => console.log(text, error.message) } }' }
+      },
+    })
+    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
+    await apply({ plugin() { console.log('code mode installed') } }, { codeMode: { enabled: true, mode: 'layered' } })
+  `
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^team started\nds-bot: Code Mode is off, it could not load: .*missing packages: @deepseek-ai\/dsh-tool-executor-native/)
+  assert.doesNotMatch(stdout, /code mode installed/)
 })
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))

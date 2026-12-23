@@ -649,7 +649,6 @@ ${DESCRIBE_TOOL_SOURCE}
 
   const storeMap = new Map()
   const initialStoreKeys = new Set()
-  let storeTotalBytes = 0
   const storeOpsByKey = new Map()
   // The writes are read once the script is over and its limits no longer apply. These are the
   // built-ins from before the script ran: it can replace the ones on Map.prototype.
@@ -669,7 +668,6 @@ ${DESCRIBE_TOOL_SOURCE}
       // The value itself stays outside this heap until load() asks for it.
       storeMap.set(k, { json: null, bytes, desc })
       initialStoreKeys.add(k)
-      storeTotalBytes += bytes
     }
   }
 
@@ -691,11 +689,7 @@ ${DESCRIBE_TOOL_SOURCE}
   function store(key, value, desc) {
     validateStoreKey(key)
     if (value === undefined) {
-      const prev = storeMap.get(key)
-      if (prev) {
-        storeTotalBytes -= prev.bytes
-        storeMap.delete(key)
-      }
+      storeMap.delete(key)
       if (initialStoreKeys.has(key)) {
         mapSet(storeOpsByKey, key, { op: 'delete', key, json: undefined, desc: undefined })
       } else {
@@ -718,21 +712,12 @@ ${DESCRIBE_TOOL_SOURCE}
     if (bytes > maxEntryBytes) {
       throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (' + bytes + ' > ' + maxEntryBytes + ')')
     }
-    const prev = storeMap.get(key)
-    const nextTotal = storeTotalBytes - (prev ? prev.bytes : 0) + bytes
-    const nextKeyCount = prev ? storeMap.size : storeMap.size + 1
-    if (nextKeyCount > maxKeys) {
-      throw new RangeError('Store exceeds maxKeys (' + nextKeyCount + ' > ' + maxKeys + ')')
-    }
-    if (nextTotal > maxTotalBytes) {
-      throw new RangeError('Store exceeds maxTotalBytes (' + nextTotal + ' > ' + maxTotalBytes + ')')
-    }
+    // The limits on the whole store hold for what the script leaves behind, not for each step.
     const safeDesc = typeof desc === 'string' ? desc.slice(0, 160) : ''
     storeMap.set(key, { json, bytes, desc: safeDesc })
-    storeTotalBytes = nextTotal
     // Keep only the already-serialized JSON string in storeOpsByKey so guest heap
     // is never doubled by a duplicate parsed object graph and binary-slot IPC lifts it zero-copy.
-    mapSet(storeOpsByKey, key, { op: 'set', key, json, desc: safeDesc })
+    mapSet(storeOpsByKey, key, { op: 'set', key, json, desc: safeDesc, bytes })
   }
 
   function storeKeys() {
@@ -789,13 +774,23 @@ ${DESCRIBE_TOOL_SOURCE}
     getStoreOps() {
       const fields = { __proto__: null }
       let length = 0
+      let keys = 0
+      let bytes = 0
       mapForEach(storeOpsByKey, (entry) => {
+        if (entry.op === 'set') {
+          keys += 1
+          bytes += entry.bytes
+        }
         fields[length++] = entry.op
         fields[length++] = entry.key
         fields[length++] = entry.json
         fields[length++] = entry.desc
       })
       fields.length = length
+      // The host checks the limits against what is stored by then. Writes that are over a limit
+      // on their own can never fit, so they are not sent there.
+      if (keys > maxKeys) fields.error = 'Store exceeds maxKeys (' + keys + ' > ' + maxKeys + ')'
+      if (bytes > maxTotalBytes) fields.error = 'Store exceeds maxTotalBytes (' + bytes + ' > ' + maxTotalBytes + ')'
       return fields
     },
   }
@@ -1759,9 +1754,6 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       const fieldsH = opsRes.value
       try {
-        const lengthH = ctx.getProp(fieldsH, 'length')
-        const length = ctx.getNumber(lengthH)
-        lengthH.dispose()
         const field = (index) => {
           const valueH = ctx.getProp(fieldsH, index)
           try {
@@ -1770,6 +1762,11 @@ function runEvaluation(quickjs, frame, onDone) {
             valueH.dispose()
           }
         }
+        const refused = field('error')
+        if (refused !== undefined) return { ops: [], error: refused }
+        const lengthH = ctx.getProp(fieldsH, 'length')
+        const length = ctx.getNumber(lengthH)
+        lengthH.dispose()
         const ops = []
         for (let i = 0; i < length; i += 4) {
           const op = field(i)

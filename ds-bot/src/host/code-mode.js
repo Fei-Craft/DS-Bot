@@ -934,7 +934,6 @@ export class CodeModeExecutor {
                   }
                   runSignal.addEventListener('abort', onRunAbort, { once: true })
                 }
-                armWallTimer()
               }
             }
             const unbindRunSignal = self.#bindSignalHooks(effectiveRunSignal, scopeEntries)
@@ -997,6 +996,8 @@ export class CodeModeExecutor {
               })
 
               await run.started
+              // The time limit is the script's, so starting its sandbox does not count.
+              armWallTimer()
               const outcome = await run.result
               if (logWork.size > 0) await Promise.allSettled(logWork)
 
@@ -1008,7 +1009,7 @@ export class CodeModeExecutor {
                   ledger.recordLateErrors(self.redactSecrets(outcome.lateErrors.join('; ')))
                 }
                 if (outcome.storeOpsError) {
-                  ledger.recordStoreWarning(`Failed to collect store() mutations from sandbox: ${outcome.storeOpsError}`)
+                  ledger.recordStoreWarning(outcome.storeOpsError)
                 } else {
                   const storeCommitErr = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
                   if (storeCommitErr) {

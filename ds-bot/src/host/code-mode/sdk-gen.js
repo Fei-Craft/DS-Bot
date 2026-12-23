@@ -782,6 +782,7 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
     const hotDataTools = []
     const longTailTools = []
     for (const tool of list) {
+      if (!isProgramTool(tool, 'layered')) continue
       const tier = classifyToolTier(tool)
       if (tier === 'hot-data') hotDataTools.push(tool)
       else if (tier === 'long-tail') longTailTools.push(tool)
@@ -835,7 +836,7 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
 
 // The locked prompt keeps its first tool list, so tools that arrive later are listed apart.
 export function renderAddedTools(tools) {
-  const indexText = renderCompactNamespaceIndex((Array.isArray(tools) ? tools : []).filter(tool => classifyToolTier(tool) === 'long-tail'))
+  const indexText = renderCompactNamespaceIndex((Array.isArray(tools) ? tools : []).filter(tool => isProgramTool(tool, 'layered') && classifyToolTier(tool) === 'long-tail'))
   return indexText ? `More tools are now available inside \`run_code\`. Get their parameters with \`tool_search\`:\n${indexText}` : ''
 }
 
