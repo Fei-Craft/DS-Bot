@@ -11431,6 +11431,83 @@ export function install(rt) {
     }
   }
 
+  // Read-only: what stopping the room would cancel right now, for the gate's impact
+  // list. `keepBotId` set mirrors stopOtherRoomWork (that member, usually the caller
+  // inside the room, survives; external invite slots and pending ledger dispatches
+  // are not touched there). Unset mirrors stopRoomWork: every member, the round,
+  // invite slots and pending ledger dispatches. Reads only the sources those paths
+  // read; nothing is cancelled, marked, or flushed.
+  const roomStopPreview = (roomId, { keepBotId } = {}) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined) return undefined
+    const round = runningRound(room.id)
+    const members = []
+    for (const botId of room.members) {
+      if (keepBotId !== undefined && botId === keepBotId) continue
+      const scope = snapshotMemberStopScope(room, botId, round)
+      if (!scope.active) continue
+      members.push({
+        botId,
+        subRunning: scope.subRunning,
+        taskRunning: scope.taskRunning,
+        workIds: [...scope.workIds].sort(),
+        jobIds: [...scope.jobIds].sort(),
+        approvalIds: [...scope.approvalIds].sort(),
+        secretRequestIds: [...scope.secretRequestIds].sort(),
+      })
+    }
+    const works = listActiveRoomWorks(room.id)
+      .map(work => ({ workId: work.workId, botId: work.botId, workRef: work.workRef ?? work.workId }))
+      .sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+    const postKey = post => {
+      if (typeof post?.exchangeId === 'string' && post.exchangeId !== '') return `exchange:${post.exchangeId}`
+      if (typeof post?.reportId === 'string' && post.reportId !== '') return `report:${post.reportId}`
+      if (typeof post?.messageId === 'string' && post.messageId !== '') return `message:${post.messageId}`
+      if (typeof post?.rpcId === 'string' && post.rpcId !== '') return `rpc:${post.rpcId}`
+      if (Number.isInteger(post?.ledgerDispatchSeq)) return `seq:${post.ledgerDispatchSeq}`
+      return undefined
+    }
+    const queuedPosts = []
+    const seen = new Set()
+    const addPosts = list => {
+      for (const post of list ?? []) {
+        if (!isBotPendingPost(post)) continue
+        const key = postKey(post)
+        if (key === undefined || seen.has(key)) continue
+        seen.add(key)
+        queuedPosts.push({ key, botId: post.botId })
+      }
+    }
+    addPosts(laterPosts.get(room.id))
+    addPosts(rt.roomInbox?.get(room.id))
+    for (const byRoom of inflightDequeuedPosts.values()) addPosts(byRoom.get(room.id))
+    const invites = keepBotId === undefined
+      ? [...externalInviteExchanges.entries()].filter(([, invite]) => invite.roomId === room.id).map(([exchangeId]) => exchangeId)
+      : []
+    const dispatchSeqs = []
+    if (keepBotId === undefined) {
+      try {
+        const book = bookOf(room.id)
+        const records = rt.ledger?.records?.(book) ?? []
+        const derived = getPendingLedgerState(records)
+        for (const seq of derived.openPendingBySeq.keys()) {
+          if (derived.dispatchedAll?.has(seq) === true) continue
+          dispatchSeqs.push(seq)
+        }
+      } catch { /* unreadable ledger: the preview says nothing rather than guessing */ }
+    }
+    return {
+      roomId: room.id,
+      round: round !== undefined || finalizing.has(room.id),
+      members,
+      works,
+      queuedPosts: queuedPosts.sort((a, b) => a.key.localeCompare(b.key)),
+      invites: invites.sort(),
+      dispatchSeqs: dispatchSeqs.sort((a, b) => a - b),
+    }
+  }
+  rt.roomStopPreview = roomStopPreview
+
   async function stopMemberWork(roomId, botId, { wake = true, scope } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)

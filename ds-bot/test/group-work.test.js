@@ -11059,6 +11059,44 @@ test('pause is not gated, only stop is', async (t) => {
   assert.equal(rt.roomOf('r1').goal.status, 'paused', 'the goal is paused')
 })
 
+// The gate must show everything stop really cancels — a queued room work is not a
+// live turn, so the room views alone report an empty room while stop still drops it.
+test('queued room work is listed before a stop, and new queued work voids the receipt', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const opened = rt.openRoomCall(rt.roomOf('r1'), 'a', [rt.botOf('b')])
+  const workId = opened.children[0].work.workId
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.match(String(shown), /queued room work/, 'queued room work is listed')
+  assert.match(String(shown), new RegExp(workId), 'the work is named')
+  assert.doesNotMatch(String(shown), /nothing is running/, 'the room is not called empty')
+  const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt was issued')
+  // A second queued work appears between the list and the confirmation.
+  rt.openRoomCall(rt.roomOf('r1'), 'a', [rt.botOf('c')])
+  const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.match(String(refused), /The group changed since you read the list/, 'the receipt no longer matches the state')
+  assert.equal(rt.roomOf('r1').goal.status, 'active', 'the stop did not run')
+})
+
+// A queued group post waiting to be delivered is cancelled by stop too.
+test('a queued group post is listed in the stop impact', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const realInbox = rt.roomInbox
+  rt.roomInbox.set('r1', [{ botId: 'b', exchangeId: 'ex-queued-test', reportId: 'rp-queued-test' }])
+  t.after(() => { if (realInbox !== rt.roomInbox) rt.roomInbox = realInbox; else rt.roomInbox.delete('r1') })
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.match(String(shown), /queued group post/, 'the queued post is listed')
+  assert.doesNotMatch(String(shown), /nothing is running/)
+})
+
 // Impossible or unauthorized calls are refused with the tool's own wording before any
 // receipt is issued: the gate never shows a list (or a confirmation) for a call that
 // cannot run.

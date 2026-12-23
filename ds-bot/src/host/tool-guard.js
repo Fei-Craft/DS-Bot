@@ -115,6 +115,7 @@ export const impactScope = (rt, tool, args, exec) => {
 const impactOf = (rt, tool, args, exec) => {
   const lines = []
   const facts = []
+  const addFact = value => { if (value !== undefined && value !== null && value !== '') facts.push(value) }
   if (tool === 'group_goal') {
     // The room is resolved the way `group_goal` itself resolves it: the caller's own
     // group first, then whatever `args.group` names. A name that resolves to nothing
@@ -122,10 +123,10 @@ const impactOf = (rt, tool, args, exec) => {
     const sessionId = exec?.agent?.id
     const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
     const { room } = resolveCallRoom(rt, sessionId, self, args)
-    const busy = room === undefined ? [] : (rt.workingInRoom?.(room) ?? [])
     // A caller inside the room survives its own stop (`stopOtherRoomWork`), so it is not
     // something the list may claim will be lost.
     const insideRoom = room !== undefined && self !== undefined && rt.roomOf?.(rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId)?.id === room.id
+    const busy = room === undefined ? [] : (rt.workingInRoom?.(room) ?? [])
     const shown = new Set()
     for (const item of busy) {
       if (insideRoom && item.bot?.id === self) continue
@@ -146,6 +147,59 @@ const impactOf = (rt, tool, args, exec) => {
       const name = rt.botOf?.(work.botId)?.name ?? work.botId
       lines.push(`stops ${name}'s in-flight work${work.note === undefined ? '' : ` (${work.note})`}`)
     }
+    if (room !== undefined) {
+      // The goal this stop would end: a receipt read while it was at one revision must
+      // not execute against another.
+      addFact(room.goal === undefined ? 'goal:none' : `goal:${room.goal.id}:${room.goal.revision}:${room.goal.status}`)
+      // What stop really cancels, read from the same sources the stop paths read. A
+      // queued room work, a pending post, a background job or an approval is not a
+      // live turn, so the two views above do not see them.
+      const preview = rt.roomStopPreview?.(room.id, insideRoom ? { keepBotId: self } : {})
+      if (preview !== undefined) {
+        const workRef = new Map(preview.works.map(work => [work.workId, work.workRef]))
+        for (const work of preview.works) addFact(`work:${work.workId}`)
+        for (const member of preview.members) {
+          const name = rt.botOf?.(member.botId)?.name ?? member.botId
+          const alreadyShown = shown.has(member.botId)
+          if (!alreadyShown) {
+            shown.add(member.botId)
+            addFact(`bot:${member.botId}`)
+          }
+          for (const workId of member.workIds) addFact(`work:${workId}`)
+          // A member already named above (live turn, subagent or view) is already
+          // reported; only work that no view shows gets its own queued line.
+          if (!alreadyShown && member.workIds.length > 0) {
+            const refs = member.workIds.map(id => workRef.get(id) ?? id)
+            const shownRefs = refs.length > 3 ? `${refs.slice(0, 3).join(', ')} and ${refs.length - 3} more` : refs.join(', ')
+            lines.push(`stops ${name}'s queued room work ${shownRefs}`)
+          }
+          for (const jobId of member.jobIds) {
+            addFact(`job:${jobId}`)
+            lines.push(`drops ${name}'s background job ${jobId}`)
+          }
+          for (const approvalId of member.approvalIds) {
+            addFact(`approval:${approvalId}`)
+            lines.push(`drops ${name}'s pending approval ${approvalId}`)
+          }
+          for (const secretId of member.secretRequestIds) {
+            addFact(`secret:${secretId}`)
+            lines.push(`withdraws ${name}'s pending secret request ${secretId}`)
+          }
+        }
+        for (const post of preview.queuedPosts) addFact(`post:${post.key}`)
+        if (preview.queuedPosts.length > 0) {
+          lines.push(`cancels ${preview.queuedPosts.length} queued group post${preview.queuedPosts.length === 1 ? '' : 's'} waiting to be delivered`)
+        }
+        for (const invite of preview.invites) addFact(`invite:${invite}`)
+        if (preview.invites.length > 0) {
+          lines.push(`ends ${preview.invites.length} external invite${preview.invites.length === 1 ? '' : 's'} in the group`)
+        }
+        for (const seq of preview.dispatchSeqs) addFact(`dispatch:${seq}`)
+        if (preview.dispatchSeqs.length > 0) {
+          lines.push(`cancels ${preview.dispatchSeqs.length} pending group message dispatch${preview.dispatchSeqs.length === 1 ? '' : 'es'}`)
+        }
+      }
+    }
     const round = room !== undefined && rt.roomActive?.(room.id) === true
     if (round) {
       lines.push('cancels the group\'s running round')
@@ -156,11 +210,44 @@ const impactOf = (rt, tool, args, exec) => {
       facts.push('none')
     }
   } else if (tool === 'stop_bot') {
-    lines.push(`stops ${args?.bot ?? 'the Bot'} and drops work in flight`)
+    const pre = rt.guardPrecheck?.('stop_bot', args, exec)
+    const target = pre?.target
+    if (target !== undefined) {
+      addFact(`bot:${target.id}`)
+      const parts = []
+      if (pre.running?.length > 0) parts.push(`${pre.running.length} running session${pre.running.length === 1 ? '' : 's'}`)
+      if (pre.activeTasks?.length > 0) parts.push(`${pre.activeTasks.length} background task${pre.activeTasks.length === 1 ? '' : 's'}`)
+      if (pre.openWorks?.length > 0) parts.push(`${pre.openWorks.length} open work${pre.openWorks.length === 1 ? '' : 's'}`)
+      lines.push(`stops ${target.name}${parts.length > 0 ? ` and drops ${parts.join(', ')}` : ''}`)
+      for (const sessionId of pre.running ?? []) addFact(`session:${sessionId}`)
+      for (const task of pre.activeTasks ?? []) addFact(`task:${task.id}`)
+      for (const work of pre.openWorks ?? []) addFact(`work:${work.workId}`)
+    } else {
+      lines.push(`stops ${args?.bot ?? 'the Bot'} and drops work in flight`)
+    }
   } else if (tool === 'delete_group') {
-    lines.push(`deletes the group chat ${args?.group ?? ''}`.trim())
+    const pre = rt.guardPrecheck?.('delete_group', args, exec)
+    const room = pre?.room
+    if (room !== undefined) {
+      lines.push(`deletes the group chat "${room.name}"`)
+      addFact(`room:${room.id}`)
+      for (const id of [...(room.members ?? [])].sort()) addFact(`member:${id}`)
+      const works = rt.roomStopPreview?.(room.id)?.works ?? []
+      for (const work of works) addFact(`work:${work.workId}`)
+      if (works.length > 0) lines.push(`ends ${works.length} active room work${works.length === 1 ? '' : 's'}`)
+    } else {
+      lines.push(`deletes the group chat ${args?.group ?? ''}`.trim())
+    }
   } else if (tool === 'cancel_work') {
-    lines.push('cancels the work and everything waiting on it')
+    const pre = rt.guardPrecheck?.('cancel_work', args, exec)
+    const matches = pre?.matches ?? []
+    if (matches.length > 0) {
+      const refs = matches.map(item => item.work?.ref ? `#${item.work.ref}` : String(item.id)).sort()
+      lines.push(`cancels work ${refs.join(', ')} and everything waiting on it`)
+      for (const item of matches) addFact(`work:${item.id ?? item.work?.workId}`)
+    } else {
+      lines.push('cancels the work and everything waiting on it')
+    }
   }
   if (tool !== 'group_goal') facts.push(...lines)
   return { lines: [...new Set(lines)].sort(), facts: [...new Set(facts)].sort() }
