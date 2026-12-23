@@ -273,13 +273,19 @@ function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt 
   const comparable = !acpBeforePrompt && sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
     && previous.acpPrompt?.cancelled !== true
   if (!comparable) live.acpUsage = undefined
+  if (live.pendingInferredCompaction !== undefined && !acpBeforePrompt) {
+    // Keep the pending completion slot across prompt boundaries until session/model/window
+    // changes or usage grows past the post-compaction floor.
+    if (!sameAcpUsageBaseline(live.pendingInferredCompaction, baseline)
+      || (used > 0 && used > live.pendingInferredCompaction.used)) {
+      live.pendingInferredCompaction = undefined
+    }
+  }
   if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
   const drop = comparable ? previous.used - used : 0
   const inferred = drop >= 100_000 && drop >= previous.used / 2
-  // An explicit completion can arrive after the post-compaction usage notice.
-  const awaitingCompletion = inferred || (comparable && previous.awaitingCompletion
-    && previous.acpPrompt === acpPrompt && used <= previous.used)
-  live.acpUsage = { ...baseline, used, acpPrompt, awaitingCompletion }
+  if (inferred) live.pendingInferredCompaction = { ...baseline, used }
+  live.acpUsage = { ...baseline, used, acpPrompt }
   return inferred
 }
 
@@ -1348,21 +1354,23 @@ export class LocalAgentAdapter extends LlmAdapter {
       return
     }
     if (event?.type !== 'compaction') return
-    const sample = live.acpUsage
     live.acpUsage = undefined
     if (event.status === 'started') {
+      live.pendingInferredCompaction = undefined
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
       return
     }
     const during = live.compacting
     live.compacting = undefined
+    const pendingInferred = live.pendingInferredCompaction
+    live.pendingInferredCompaction = undefined
     if (event.status !== 'completed') {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    if (during === undefined && sample?.awaitingCompletion && sample.acpPrompt === event.acpPrompt
-      && sameAcpUsageBaseline(sample, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
+    if (during === undefined && pendingInferred !== undefined
+      && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
   }
@@ -1621,7 +1629,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.context?.stale === true) live.context = live.compacting.before
         live.compacting = undefined
         live.acpUsage = undefined
-      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn && !live.acpUsage?.awaitingCompletion) {
+        live.pendingInferredCompaction = undefined
+      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn) {
         live.acpUsage = undefined
       }
     }

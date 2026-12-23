@@ -900,7 +900,7 @@ export class AcpEngine {
     const update = params?.update ?? {}
     const nativeCompaction = method === '_cognition.ai/compaction'
     if (nativeCompaction || (method === 'session/update' && update.sessionUpdate === 'compaction_update')) {
-      const status = compactionStatus(nativeCompaction ? params.status : update.status)
+      const status = compactionStatus(nativeCompaction ? params?.status : update.status)
       if (session.promptTurn?.cancelled) {
         if (status !== 'completed') return
       } else if (session.running) {

@@ -186,7 +186,7 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
 })
 
-test('an explicit completion in a later ACP prompt is not a duplicate of a silent compaction', async t => {
+test('a delayed ACP completion arriving during the next prompt deduplicates against an inferred compaction, while later growth or started counts anew', async t => {
   const records = {}
   const adapter = makeAdapter({ records })
   t.after(() => adapter.dispose())
@@ -199,15 +199,47 @@ test('an explicit completion in a later ACP prompt is not a duplicate of a silen
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 1)
+
+  // Next prompt dispatches without growing usage above the post-compaction floor;
+  // the delayed completion for the already-inferred compaction is consumed once.
   history.push(user('m2', 'again'))
   assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
-  assert.ok(records.s1.promptHash)
+  const hashAfterPrompt2 = records.s1.promptHash
+  assert.ok(hashAfterPrompt2)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+  assert.equal(records.s1.promptHash, hashAfterPrompt2)
+
+  // A subsequent completion after the slot is consumed counts as a new compaction.
   live.engine.onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 2)
   assert.equal(records.s1.promptHash, undefined)
+
+  // After another inferred compaction, an explicit started+completed proves a separate compaction.
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 3)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'started' },
+  })
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 4)
+
+  // Malformed native compaction notice with undefined params while opening must not throw.
+  live.engine.sessions.set('opening', { acpSessionId: undefined, push() {} })
+  assert.doesNotThrow(() => live.engine.onNotice('_cognition.ai/compaction', undefined))
+  live.engine.sessions.delete('opening')
 })
 
 test('replayed ACP usage on session/load updates context without counting old compactions', async t => {
