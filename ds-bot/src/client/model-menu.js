@@ -362,8 +362,8 @@ export function useAgentModels(actions) {
             })
           }
         }
-        if (refresh) {
-          refreshingRef.current.delete(route)
+        if (refresh || options.clearWorkspace === true) {
+          if (refresh) refreshingRef.current.delete(route)
           // Models moved on while the request was out: drop effort data gathered during
           // the probe and let a mounted menu ask again with the new generation.
           if (options.workDir === undefined) invalidateRouteEfforts(route)
@@ -406,6 +406,8 @@ export function useAgentModels(actions) {
 
 export { engineSwitchPatch }
 
+const UNSEEDED_WORKSPACE_SCOPE = Symbol('unseeded-workspace-scope')
+
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
 function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
@@ -442,12 +444,40 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     .join(',')
   const workspaceKeysRef = useRef({})
   const workspaceScopeRef = useRef(workDir)
+  const modelsKeyRef = useRef(modelsKey)
+  modelsKeyRef.current = modelsKey
+  const [seededScope, setSeededScope] = useState(UNSEEDED_WORKSPACE_SCOPE)
+  const workspaceSeeded = seededScope === workDir
   useEffect(() => {
     if (workspaceScopeRef.current !== workDir) {
       workspaceScopeRef.current = workDir
       workspaceKeysRef.current = {}
     }
-    if (!isOpen || modelsKey === undefined || typeof actions?.workspaceModelKeys !== 'function') return undefined
+    if (!isOpen || workspaceSeeded || typeof actions?.workspaceModelKeys !== 'function') return undefined
+    // If routes are already loaded for this workspace (e.g. reopened before the
+    // initial seed settled), let the watch effect reconcile against baseline 0
+    // rather than absorbing newer host revisions as already shown.
+    if (loadedWorkspaceKey !== '') {
+      setSeededScope(workDir)
+      return undefined
+    }
+    const openedWithKey = modelsKeyRef.current
+    let live = true
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live || keys === undefined || keys === null) return
+      // Seed revisions that already existed when the menu opened so fresh mounts
+      // do not trigger a redundant invalidation read or hijack a manual refresh.
+      if (modelsKeyRef.current === openedWithKey) {
+        for (const [route, revision] of Object.entries(keys)) {
+          if (typeof revision === 'number') workspaceKeysRef.current[route] = revision
+        }
+      }
+      setSeededScope(workDir)
+    }).catch(() => {})
+    return () => { live = false }
+  }, [isOpen, workDir, workspaceSeeded])
+  useEffect(() => {
+    if (!isOpen || !workspaceSeeded || modelsKey === undefined || !loadedWorkspaceKey || typeof actions?.workspaceModelKeys !== 'function') return undefined
     let live = true
     Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
       if (!live || keys === undefined || keys === null) return
@@ -455,15 +485,8 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
         const entry = workspaceModels[route]
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue
         const revision = keys[route] ?? 0
-        if (revision === 0) continue
-        const known = workspaceKeysRef.current[route]
+        const known = workspaceKeysRef.current[route] ?? 0
         if (known === revision) continue
-        // This mirror answers straight from the host, while the roster key waits for
-        // the next poll, so a revision seen here may already be newer than the list on
-        // screen. A route that shows a list therefore takes every revision as a
-        // change, the first one included — the host never bumps a first listing, so a
-        // first revision can only come from an invalidation — and a failed read drops
-        // those choices instead of keeping another identity's models.
         let dispatched = false
         void readModels(route, { clearWorkspace: true, onDispatch: () => { dispatched = true } })
         // Recorded only once the read goes out: one swallowed behind another request
@@ -472,7 +495,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       }
     }).catch(() => {})
     return () => { live = false }
-  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey])
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded])
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
   const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.

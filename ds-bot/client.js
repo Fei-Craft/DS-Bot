@@ -71020,8 +71020,8 @@ function useAgentModels(actions) {
             });
           }
         }
-        if (refresh) {
-          refreshingRef.current.delete(route);
+        if (refresh || options.clearWorkspace === true) {
+          if (refresh) refreshingRef.current.delete(route);
           if (options.workDir === void 0) invalidateRouteEfforts(route);
           setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
         }
@@ -71059,6 +71059,7 @@ function useAgentModels(actions) {
   const clearErrors = () => setReadErrors((previous) => Object.keys(previous).length === 0 ? previous : {});
   return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels];
 }
+var UNSEEDED_WORKSPACE_SCOPE = /* @__PURE__ */ Symbol("unseeded-workspace-scope");
 function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
   const scopedRoute = (route) => workDir !== void 0 && (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
@@ -71087,12 +71088,38 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const loadedWorkspaceKey = Object.keys(workspaceModels).filter((route) => scopedRoute(route) && workspaceModels[route]?.workDir === workDir).sort().join(",");
   const workspaceKeysRef = (0, import_react45.useRef)({});
   const workspaceScopeRef = (0, import_react45.useRef)(workDir);
+  const modelsKeyRef = (0, import_react45.useRef)(modelsKey);
+  modelsKeyRef.current = modelsKey;
+  const [seededScope, setSeededScope] = (0, import_react45.useState)(UNSEEDED_WORKSPACE_SCOPE);
+  const workspaceSeeded = seededScope === workDir;
   (0, import_react45.useEffect)(() => {
     if (workspaceScopeRef.current !== workDir) {
       workspaceScopeRef.current = workDir;
       workspaceKeysRef.current = {};
     }
-    if (!isOpen || modelsKey === void 0 || typeof actions?.workspaceModelKeys !== "function") return void 0;
+    if (!isOpen || workspaceSeeded || typeof actions?.workspaceModelKeys !== "function") return void 0;
+    if (loadedWorkspaceKey !== "") {
+      setSeededScope(workDir);
+      return void 0;
+    }
+    const openedWithKey = modelsKeyRef.current;
+    let live2 = true;
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live2 || keys === void 0 || keys === null) return;
+      if (modelsKeyRef.current === openedWithKey) {
+        for (const [route, revision] of Object.entries(keys)) {
+          if (typeof revision === "number") workspaceKeysRef.current[route] = revision;
+        }
+      }
+      setSeededScope(workDir);
+    }).catch(() => {
+    });
+    return () => {
+      live2 = false;
+    };
+  }, [isOpen, workDir, workspaceSeeded]);
+  (0, import_react45.useEffect)(() => {
+    if (!isOpen || !workspaceSeeded || modelsKey === void 0 || !loadedWorkspaceKey || typeof actions?.workspaceModelKeys !== "function") return void 0;
     let live2 = true;
     Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
       if (!live2 || keys === void 0 || keys === null) return;
@@ -71100,8 +71127,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
         const entry = workspaceModels[route];
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue;
         const revision = keys[route] ?? 0;
-        if (revision === 0) continue;
-        const known = workspaceKeysRef.current[route];
+        const known = workspaceKeysRef.current[route] ?? 0;
         if (known === revision) continue;
         let dispatched = false;
         void readModels(route, { clearWorkspace: true, onDispatch: () => {
@@ -71114,7 +71140,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     return () => {
       live2 = false;
     };
-  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey]);
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded]);
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
   const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;

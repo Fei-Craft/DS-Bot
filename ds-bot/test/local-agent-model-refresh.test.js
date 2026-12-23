@@ -732,6 +732,40 @@ test('an expiry during an in-flight probe detaches it so the next read probes th
   assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'new'])
 })
 
+test('a superseded cold workspace probe does not evict a newer active probe slot', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/workspace'
+  const firstHold = deferred()
+  const secondHold = deferred()
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [route]: async (_options, attempt) => {
+      if (attempt === 1) {
+        await firstHold.promise
+        return [{ id: 'old', name: 'Old' }]
+      }
+      await secondHold.promise
+      return [{ id: 'new', name: 'New' }]
+    } },
+  })
+  const listing = () => adapter.workspaceModelProbes.get(route)?.get(`${cwd}\u0000`)
+  const first = adapter.selectableModelsInWorkspace(route, cwd, { refresh: false })
+  await until(() => calls.length === 1, 'the cold workspace probe')
+  // Soft expiry detaches the old-epoch probe while choices is still undefined.
+  adapter.expireModelCache(route)
+  const second = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  await until(() => calls.length === 2, 'the replacement probe at the new epoch')
+  // Settling the superseded cold probe must leave the replacement probe's slot intact.
+  firstHold.resolve()
+  assert.deepEqual((await first).map(entry => entry.id), ['default'])
+  assert.notEqual(listing()?.pending, undefined, 'the replacement probe keeps its slot')
+  const joined = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  assert.equal(calls.length, 2, 'a concurrent caller coalesces onto the replacement probe')
+  secondHold.resolve()
+  assert.deepEqual((await second).map(entry => entry.id), ['default', 'new'])
+  assert.deepEqual((await joined).map(entry => entry.id), ['default', 'new'])
+  assert.equal(calls.length, 2)
+})
+
 test('a version check that expires the route keeps its own probe joinable', async (t) => {
   const route = 'local-opencode'
   const cwd = '/workspace'

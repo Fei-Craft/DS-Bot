@@ -772,7 +772,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete cached.pending
         delete cached.epoch
       }
-      if (cached.choices === undefined && probes.get(listingKey) === cached) probes.delete(listingKey)
+      if (cached.pending === undefined && cached.choices === undefined && probes.get(listingKey) === cached) probes.delete(listingKey)
     }
   }
 

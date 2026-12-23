@@ -790,6 +790,7 @@ test('a workspace key that lands before the first list still refreshes that list
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'
   const firstList = deferred()
+  let revision = 0
   let reads = 0
   const actions = {
     agentModels: (route) => {
@@ -798,7 +799,7 @@ test('a workspace key that lands before the first list still refreshes that list
       return reads === 1 ? firstList.promise : Promise.resolve([{ id: 'default' }, { id: 'new' }])
     },
     efforts: async () => ({ efforts: [] }),
-    workspaceModelKeys: async () => ({ [opencode]: 1 }),
+    workspaceModelKeys: async () => (revision === 0 ? {} : { [opencode]: revision }),
   }
   const roster = {
     models: [
@@ -819,6 +820,7 @@ test('a workspace key that lands before the first list still refreshes that list
   await settle()
   // The background notification arrives while that first list is still out: the
   // route has nothing loaded yet, so the notification alone starts nothing.
+  revision = 1
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
   await settle()
   assert.equal(reads, 1)
@@ -833,42 +835,60 @@ test('a workspace key that lands before the first list still refreshes that list
   view.unmount()
 })
 
-test('a first workspace revision is confirmed once and held while it does not move', async () => {
-  const codex = 'local-codex-cli'
+test('a pre-existing workspace revision seeded on open does not trigger a redundant read or hijack manual refresh', async () => {
   const opencode = 'local-opencode'
-  let reads = 0
+  const keyCalls = []
+  const manual = deferred()
+  let passiveReads = 0
   const actions = {
-    agentModels: async (route) => {
+    agentModels: async (route, options) => {
       if (route !== opencode) return [{ id: 'default' }]
-      reads += 1
+      if (options?.refresh === true) return manual.promise
+      passiveReads += 1
       return [{ id: 'default' }, { id: 'only' }]
     },
     efforts: async () => ({ efforts: [] }),
-    workspaceModelKeys: async () => ({ [opencode]: 1 }),
+    workspaceModelKeys: () => {
+      const next = deferred()
+      keyCalls.push(next)
+      return next.promise
+    },
   }
   const roster = {
     models: [
-      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
-      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+      { ref: `${opencode}/only`, provider: opencode, providerName: 'OpenCode', id: 'only', name: 'Only' },
     ],
     modelsKey: 'm1',
   }
   const element = ModelMenu({
-    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    bot: { id: 'writer', name: 'Writer', model: `${opencode}/only`, workDir: '/repo' },
     roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
   })
   const view = mount(element.type, element.props)
   const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
   nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
   await settle()
-  await local().props.onExpand(opencode)
+  assert.equal(passiveReads, 1, 'initial open loads the workspace list once')
+  // User starts a manual refresh before the open-time workspaceModelKeys call settles.
+  void local().props.onRefresh(opencode)
   await settle()
-  assert.equal(reads, 2, 'the first sighting confirms the list it holds')
-  // An unrelated key change: this route's revision did not move, so nothing is read.
+  // Host already had revision 2 before this menu mounted: seeding must not hijack the manual refresh.
+  keyCalls[0].resolve({ [opencode]: 2 })
+  await settle()
+  if (keyCalls.length > 1) {
+    keyCalls.at(-1).resolve({ [opencode]: 2 })
+    await settle()
+  }
+  assert.equal(passiveReads, 1, 'a pre-existing revision causes no redundant read')
+  manual.reject(new Error('CLI unavailable'))
+  await settle()
+  assert.equal(local().props.readErrors[opencode], 'CLI unavailable', 'failing manual refresh surfaces its error')
+  // An unrelated roster key change with the same revision still reads nothing.
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
   await settle()
-  assert.equal(reads, 2, 'the same revision is not requested twice')
-  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/only`))
+  keyCalls.at(-1).resolve({ [opencode]: 2 })
+  await settle()
+  assert.equal(passiveReads, 1, 'the same revision is not requested twice')
   view.unmount()
 })
 
@@ -1012,6 +1032,9 @@ test('a workspace revision that advances before the roster key still refreshes t
   const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
   nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
   await settle()
+  // Open-time seed observes baseline revision 0.
+  keyCalls.at(-1).resolve({})
+  await settle()
   await local().props.onExpand(opencode)
   await settle()
   assert.equal(reads, 1)
@@ -1021,7 +1044,7 @@ test('a workspace revision that advances before the roster key still refreshes t
   models = [{ id: 'default' }, { id: 'new' }]
   keyCalls.at(-1).resolve({ [opencode]: revision })
   await settle()
-  assert.equal(reads, 2, 'a first sighting reads once even when the roster key lags')
+  assert.equal(reads, 2, 'a revision bump reads once even when the roster key lags')
   assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`), 'the open menu takes the refreshed choices')
   // The roster catches up afterwards and asks nothing more for that revision.
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
@@ -1030,6 +1053,52 @@ test('a workspace revision that advances before the roster key still refreshes t
   await settle()
   assert.equal(reads, 2, 'the same revision is not read twice')
   assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`))
+  view.unmount()
+})
+
+test('a manual refresh superseded by its own live workspace revision still refetches efforts', async () => {
+  effortCache.clear()
+  const opencode = 'local-opencode'
+  const current = `${opencode}/current`
+  const manual = deferred()
+  let revision = 1
+  let list = [{ id: 'default' }, { id: 'current' }]
+  let effortCalls = 0
+  const actions = {
+    agentModels: async (route, options) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      if (options?.refresh === true) return manual.promise
+      return list
+    },
+    efforts: async () => {
+      effortCalls += 1
+      return { efforts: [{ id: 'high', name: 'High' }] }
+    },
+    workspaceModelKeys: async () => ({ [opencode]: revision }),
+  }
+  const roster = {
+    models: [{ ref: current, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: current, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, withEfforts: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const effortsBefore = effortCalls
+  void local().props.onRefresh(opencode)
+  await settle()
+  // Host publishes live with the bumped workspace revision before the manual refresh HTTP reply arrives.
+  revision = 2
+  list = [{ id: 'default' }, { id: 'current' }, { id: 'new' }]
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.ok(effortCalls > effortsBefore, 'superseding workspace sync still bumps revisions for useEfforts')
+  manual.resolve(list)
+  await settle()
   view.unmount()
 })
 
