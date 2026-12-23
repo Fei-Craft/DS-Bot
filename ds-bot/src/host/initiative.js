@@ -157,6 +157,7 @@ export function install(rt) {
   // it says so itself, or the request it belongs to does.
   function tellsOfOwnWork(work, message) {
     if (message.payload?.source?.own === true) return true
+    if (rt.coordDb === undefined || rt.coordDb.isClosed?.() === true) return false
     const callsFor = childWorkId => (childWorkId === undefined ? [] : rt.coordDb.listCalls({ childWorkId, limit: null }))
     return [
       ...(work.kind === 'foreground' ? [] : callsFor(work.workId)),
@@ -180,6 +181,8 @@ export function install(rt) {
       // somebody asked once all of them are in.
       queueMicrotask(() => {
         opening.open = false
+        // Over before it got going.
+        if (openings.get(id) !== opening) return
         setAlone(bot, id, opening.own && !opening.user)
       })
     }
@@ -210,6 +213,8 @@ export function install(rt) {
     lastAt.set(botId, now)
     const pace = bot.pace ??= {}
     pace.userAt = now
+    const opening = openings.get(rt.chatOf(botId))
+    if (opening !== undefined) opening.user = true
     delete pace.alone
     if (pace.turn === undefined) return
     pace.turn.joined = true
@@ -448,7 +453,8 @@ export function install(rt) {
       if (raw === '') refuse('Say what you will do when you are back.')
       const about = rt.redactSecrets?.(raw) ?? raw
       const now = Date.now()
-      const away = now - (pace.userAt ?? now)
+      // Of a Bot the user has never written to, it counts from the first return on.
+      const away = now - (pace.userAt ??= now)
       const wait = Math.max(wanted * MINUTE, shortestWait(away, settings))
       const at = now + wait
       if (!Number.isFinite(new Date(at).getTime())) refuse('That is too far away.')
@@ -463,7 +469,7 @@ export function install(rt) {
       }
       await rt.save()
       const longer = wait > wanted * MINUTE
-        ? ` That is later than you asked: the user last wrote ${span(away)} ago, and returns are spaced out the longer they are away.`
+        ? ` That is later than you asked: the user has not written here for ${span(away)}, and returns are spaced out the longer they are away.`
         : ''
       return `You will be back at ${clock(at)}, in ${span(wait)}: ${about}.${longer}${replaced} End your turn now if nothing else is left to do.`
     },

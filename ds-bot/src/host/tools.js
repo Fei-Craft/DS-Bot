@@ -201,7 +201,7 @@ const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memor
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 // What changes the team for good and asks nobody first. Not for work the user has not asked for.
-const TEAM_SETUP_TOOLS = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'save_capability', 'delete_capability']
+const TEAM_SETUP_TOOLS = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section', 'save_capability', 'delete_capability']
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'

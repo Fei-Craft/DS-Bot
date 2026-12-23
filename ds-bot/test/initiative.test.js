@@ -578,7 +578,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
     for (const name of ['watch', 'unwatch']) assert.match(guard(name, { kind: 'github' }), /come_back/, `${name} would wake it as if the user had asked`)
     assert.match(guard('subagent'), /do not start subagents/, 'nothing it could leave running unmarked')
-    const TEAM = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'save_capability', 'delete_capability']
+    const TEAM = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section', 'save_capability', 'delete_capability']
     for (const name of TEAM) {
       assert.match(guard(name), /the team stays as they set it up/, name)
       assert.ok(host.rt.teamTools.some(tool => tool.name === name), `${name} is a tool`)
@@ -684,7 +684,7 @@ test('a turn tried again stays the same turn: held, silent, then over', async (t
   host.worked()
   await host.until(() => host.started('own-time').length === 1, 'own time')
   const { message } = host.started('own-time')[0]
-  host.open('b', message)
+  const first = host.open('b', message)
   host.say('b', '<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>')
   host.end('b')
   await host.until(() => host.started('own-time').length === 2, 'the second try')
@@ -696,7 +696,7 @@ test('a turn tried again stays the same turn: held, silent, then over', async (t
   assert.equal(host.permission(), 'review')
   host.say('b', '[PASS]')
   host.end('b')
-  assert.deepEqual(host.rt.state.exchangeTurns.b, [turn])
+  assert.deepEqual(host.rt.state.exchangeTurns.b, [first, turn])
   assert.equal(host.bot().pace.turn, undefined)
 })
 
@@ -791,8 +791,8 @@ test('the end of a command the user stopped leaves the Bot as the user set it', 
   host.say('b', 'Building.', 'bash'); host.end('b')
   host.rt.suppressToolJobs('b')
   host.open('b', ends)
-  await delay(5)
   assert.equal(host.permission(), 'review')
+  // Over before anything else gets a turn, which must not bring it back either.
   host.end('b', { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } })
   await delay(5)
   assert.equal(host.rt.ownWork('b'), false)
@@ -899,7 +899,7 @@ test('returns are spaced out the longer the user is away, and the Bot is told', 
   const host = await start(t)
   host.open('b', host.userWrites('b'))
   host.bot().pace.userAt = Date.now() - 10 * 60 * MINUTE
-  assert.match(await host.comeBack({ in_minutes: 5, for: 'Look again' }), /in 60 min: Look again\. That is later than you asked: the user last wrote 10 h ago/)
+  assert.match(await host.comeBack({ in_minutes: 5, for: 'Look again' }), /in 60 min: Look again\. That is later than you asked: the user has not written here for 10 h/)
   assert.doesNotMatch(await host.comeBack({ in_minutes: 90, for: 'Look again' }), /later than you asked/)
 })
 
@@ -1010,6 +1010,54 @@ test('what the Bot found nothing worth doing in leaves no line in the history', 
   host.say('b', '[PASS]')
   host.end('b')
   assert.deepEqual(host.rt.displayItems('b', events), [])
+})
+
+test('a turn of its own that changed a file is there for the user to see, however it ends', async (t) => {
+  const changes = (host, turn) => host.emit('b', 'workspace/changes', { turn })
+  for (const [name, change, hidden] of [
+    ['only looked', () => {}, true],
+    ['announced before the end', (host, turn, end) => { changes(host, turn); end() }, false],
+    ['announced after the end', (host, turn, end) => { end(); changes(host, turn) }, false],
+    ['by a CLI', (host) => { host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Edit notes.md' }) }, false],
+    ['a CLI that only read', (host) => { host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Read notes.md' }) }, true],
+    ['a CLI that failed to', (host) => { host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Edit notes.md', failed: true }) }, true],
+  ]) {
+    const host = await start(t)
+    host.worked()
+    const { message } = await host.until(() => host.started('own-time')[0], 'own time')
+    const turn = host.open('b', message)
+    let over = false
+    const end = () => { if (!over) { over = true; host.say('b', '[PASS]', 'bash'); host.end('b') } }
+    change(host, turn, end)
+    end()
+    assert.equal(host.rt.state.exchangeTurns.b?.includes(turn) === true, hidden, name)
+  }
+})
+
+test('a turn of its own that is tried again leaves nothing when there was nothing, and what it changed otherwise', async (t) => {
+  for (const changed of [undefined, 'at once', 'late']) {
+    const host = await start(t)
+    host.worked()
+    const { message } = await host.until(() => host.started('own-time')[0], 'own time')
+    const first = host.open('b', message)
+    if (changed === 'at once') host.emit('b', 'workspace/changes', { turn: first })
+    host.say('b', '<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>')
+    host.end('b')
+    if (changed === 'late') host.emit('b', 'workspace/changes', { turn: first })
+    const again = (await host.until(() => host.started('own-time')[1], 'the second try')).message
+    const second = host.open('b', again)
+    host.say('b', '[PASS]'); host.end('b')
+    assert.deepEqual(host.rt.state.exchangeTurns.b, changed === undefined ? [first, second] : [second], changed)
+  }
+})
+
+test('a Bot the user never wrote to also looks less often the longer it is left alone', async (t) => {
+  const host = await start(t)
+  host.open('b', { content: textBlock('Time to look'), source: { kind: 'schedule' } })
+  assert.match(await host.comeBack({ in_minutes: 1, for: 'See the build' }), /in 1 min:/)
+  assert.ok(host.bot().pace.userAt > 0)
+  host.bot().pace.userAt -= 10 * 60 * MINUTE
+  assert.match(await host.comeBack({ in_minutes: 1, for: 'See the build' }), /in 60 min:/)
 })
 
 test('a turn that could not start is given back, not lost', async (t) => {

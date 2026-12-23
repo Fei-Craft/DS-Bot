@@ -84841,10 +84841,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react67.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null;
       if (source.role === "resume" || source.resumed === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
-      if (SELF_START_ROLES.has(source.role)) return hiddenTurns?.includes(turn) ? null : (0, import_react67.createElement)("div", { className: "bt-event" }, selfStartLabel(source.role, source.note));
+      if (SELF_START_ROLES.has(source.role)) return (0, import_react67.createElement)("div", { className: "bt-event" }, selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunOf(
         order.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),

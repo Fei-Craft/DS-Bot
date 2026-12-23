@@ -1727,6 +1727,7 @@ export function install(rt) {
   }
   // A line naming one of DS Bot's own team tools counts nothing here: its real
   // tool call is what DSH already tracks (shared with the adapter's own skip).
+  const LOCAL_EDIT_TOOL = /^(?:edit|write|multiedit|notebookedit|delete|move)\b/i
   const LOCAL_READ_TOOL = /^(?:read|view|cat|search|grep|glob|ls|find|list|fetch|browse|web_?search|web_?fetch|notebookread)\b/i
   const localActivityOf = (raw) => {
     const line = String(raw ?? '').replace(/^\s*▸\s*/, '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
@@ -1815,6 +1816,7 @@ export function install(rt) {
     showCall(id, entry)
     if (event.type === 'activity') {
       if (event.failed !== true) {
+        if (LOCAL_EDIT_TOOL.test(text)) entry.changedFiles = true
         entry.toolCount = (entry.toolCount ?? 0) + 1
         entry.workToolCount = (entry.workToolCount ?? 0) + 1
         const activeWork = rt.workOf?.(entry.info)
@@ -2922,6 +2924,14 @@ export function install(rt) {
     if (rt.groupOwners.has(id) && ROOM_PROGRESS_EVENTS.has(event.type)) rt.touchRoomTurn?.(id)
     if (event.type === 'turn/end') lastRoomStreamTouch.delete(id)
     switch (event.type) {
+      // DSH compares the files of a turn as it ends, so this can come in just after.
+      case 'workspace/changes': {
+        const changed = event.data?.turn
+        if (changed === entry.turn) entry.changedFiles = true
+        else if (entry.tried === changed) entry.tried = undefined
+        else if (entry.quiet?.includes(changed)) unmarkExchangeTurn(id, changed)
+        break
+      }
       case 'job/registered': {
         const { owner, jobId, toolCall } = event.data ?? {}
         if (owner === id) rt.initiativeBegan?.(id, jobId)
@@ -3133,6 +3143,7 @@ export function install(rt) {
         entry.localSideEffectTools = 0
         entry.workToolCount = 0
         entry.uiToolCount = 0
+        entry.changedFiles = false
         entry.localDoing = undefined
         entry.usage = undefined
         entry.suppressedSubagent = false
@@ -3617,6 +3628,7 @@ export function install(rt) {
         const localSideEffectTools = entry.localSideEffectTools ?? 0
         const workToolCount = entry.workToolCount ?? 0
         const uiToolCount = entry.uiToolCount ?? 0
+        const changedFiles = entry.changedFiles === true
         const suppressedSubagent = entry.suppressedSubagent === true
         const suppressedToolJobs = entry.suppressedToolJobs === true
         const hadUserMessage = entry.hadUserMessage === true
@@ -3953,14 +3965,22 @@ export function install(rt) {
         const silentReply = replyText()
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
           && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'own-time', 'come-back'].includes(info.role)
+        const selfStarted = info?.kind === SOURCE_KIND && (info.role === 'own-time' || info.role === 'come-back')
+        const tried = entry.tried
+        // Its first try goes with it: nothing ran there.
+        entry.tried = retry && selfStarted && !changedFiles ? turn : undefined
         if (!retry && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)
           && botTriggeredRole && !userInput
           && failure === undefined && (reason?.kind === 'completed' || reason?.kind === 'yielded')
           && uiToolCount === 0
+          // Nobody asked for it, so the user has to see that it changed something.
+          && !(selfStarted && changedFiles)
           && state.questions?.[id] === undefined
           && state.views?.[id] === undefined
           && isSilentTurnText(silentReply)) {
-          markExchangeTurn(id, turn)
+          const quiet = selfStarted && info.retried === true && tried !== undefined ? [tried, turn] : [turn]
+          for (const each of quiet) markExchangeTurn(id, each)
+          entry.quiet = selfStarted ? quiet : undefined
         }
 
         // Notify SQLite coordination adapter (`dsh-adapter.js`) once per non-retried turn end.

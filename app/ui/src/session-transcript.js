@@ -1064,7 +1064,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       }
       const row = classifyUserMessage(item, { turn, roster, sessionId, classic })
       // Work the Bot took up by itself and found nothing in leaves no line either.
-      if (row !== null && SELF_START_ROLES.has(row.eventKind) && hidden(turn, item)) continue
+      if (row !== null && SELF_START_ROLES.has(item.data?.source?.role) && hidden(turn, item)) continue
       if (row !== null) {
         if (row.kind === 'user') {
           if (row.domKey !== undefined) {

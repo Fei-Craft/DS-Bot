@@ -4651,10 +4651,11 @@ test('a turn the Bot started itself opens with one line, and leaves none when it
       ...turnOf(1, 1, { role: 'own-time' }, 'The links are checked.'),
       ...turnOf(2, 5, { role: 'come-back', note: 'See if the build passed' }, 'It passed.'),
       ...turnOf(3, 9, { role: 'own-time' }, '[PASS]'),
+      ...turnOf(4, 13, { role: 'own-time', retried: true }, '[PASS]'),
     ],
     writing: null,
   }
-  const roster = { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {}, exchangeTurns: { s1: [3] } }
+  const roster = { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {}, exchangeTurns: { s1: [3, 4] } }
   const rows = buildSessionRows(log, { roster, sessionId: 's1' }).filter(row => row.kind === 'event')
   assert.deepEqual([...rows].map(row => [row.turn, row.eventKind, row.text]), [[1, 'own-time', undefined], [2, 'come-back', 'See if the build passed']])
   // The line is there while the Bot still works, before the turn turns out silent.
