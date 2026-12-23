@@ -461,31 +461,61 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
     const row = segment.row
     return row.kind === 'assistant' && !isVisible(row) ? [] : [row]
   })
-  return { settled: rows, trailing }
+  return {
+    settled: rows,
+    trailing,
+    capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
+      const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), { preserveProcessStep: true })
+      const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
+      const key = attrs?.btVrow ?? attrs?.btClassicRow
+      if (!key) return null
+      let index = rows.findIndex(row => row.key === key)
+      if (index < 0) {
+        // Prepending part of a turn may join a process group to an earlier group.
+        const before = previousRows.find(row => row.key === key)
+        const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
+        index = rows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
+        if (index < 0) return null
+      }
+      const rowViewportTop = anchor.rowViewportTop ?? anchor.viewportTop
+      const anchorKey = rows[index].key
+      return {
+        index,
+        rowViewportTop,
+        restore(node, nextFlow, applyScrollDrift) {
+          const row = Array.from(nextFlow?.children ?? []).find(el => el.dataset.btVrow === anchorKey)
+          if (!row) return false
+          const keepInner = row.contains(anchor.el)
+          const target = keepInner ? anchor.el : row
+          const rect = target.getBoundingClientRect()
+          if (rect.height <= 0) return false
+          const viewportTop = keepInner ? anchor.viewportTop : rowViewportTop
+          const drift = rect.top - node.getBoundingClientRect().top - viewportTop
+          if (Math.abs(drift) > 0.5) applyScrollDrift(node, drift)
+          return true
+        },
+      }
+    },
+  }
 }
 
 function renderClassicGrouped({ rows, overrides, ...props }, renderRows) {
-  return rows.flatMap((row, index) => {
+  return rows.flatMap(row => {
     if (row.kind === 'turn-process') {
       const inner = renderRows({ ...props, rows: row.rows, inProcess: true, wrapVirtualRow: null })
       if (inner.length === 0) return []
       return [h(TurnProcessBar, { key: row.key, group: row, overrides, wrapVirtualRow: props.wrapVirtualRow }, inner)]
     }
-    const initialPrevWasUser = index > 0 ? rows[index - 1].kind === 'user' : props.initialPrevWasUser
-    return renderRows({ ...props, rows: [row], initialPrevWasUser })
+    return renderRows({ ...props, rows: [row] })
   })
 }
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   visibleCommitted,
   live,
+  trailing = [],
   baseRowProps,
   rowProps,
-  sliceSpeakers,
-  slicePrevTime,
-  slicePrevWasUser,
-  committedSpeakers,
-  committedLastWasUser,
   overrides,
   virtualActive,
   bottomSpacer,
@@ -496,20 +526,15 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
     thinkingAt: undefined,
     rows: visibleCommitted,
     overrides,
-    initialSpeakers: sliceSpeakers,
-    initialPrevTime: slicePrevTime,
-    initialPrevWasUser: slicePrevWasUser,
     wrapVirtualRow: virtualActive ? 'committed' : 'classic',
     skipLeadingPartStartKey: null,
-  }, renderRows), [baseRowProps, visibleCommitted, overrides, sliceSpeakers, slicePrevTime, slicePrevWasUser, virtualActive, renderRows])
-  const liveElements = live.length === 0
+  }, renderRows), [baseRowProps, visibleCommitted, overrides, virtualActive, renderRows])
+  const liveElements = live.length === 0 && trailing.length === 0
     ? []
     : renderClassicGrouped({
       ...rowProps,
-      rows: groupClassicTurnRows(live).map(segment => segment.row ?? segment),
+      rows: groupClassicTurnRows([...trailing, ...live]).map(segment => segment.row ?? segment),
       overrides,
-      initialSpeakers: committedSpeakers,
-      initialPrevWasUser: committedLastWasUser,
       wrapVirtualRow: virtualActive ? 'live' : null,
     }, renderRows)
   return h(Fragment, null, ...committedElements, ...bottomSpacer, ...liveElements)

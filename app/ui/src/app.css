@@ -80,6 +80,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-scroll::-webkit-scrollbar-thumb{border:0;border-radius:5px;background:var(--bt-line-2)}
 .dsb-column{max-width:min(780px,100%);min-width:0;margin:0 auto}
 .dsb-flow,.dsb-vrow{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dsb-vspacer{flex-shrink:0;overflow-anchor:none}
 .dsb-changes-group{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
 .dsb-changes-group[data-attached]{margin-top:-2px}
 .dsb-changes-group>.bt-changes-row{margin-top:0}

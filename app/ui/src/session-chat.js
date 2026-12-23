@@ -1688,7 +1688,7 @@ function renderTranscriptRows(props) {
     // Track whether a flat-layout turn still needs its opening Bot avatar+name line.
     let showSpeaker = false
     if (row.kind === 'assistant') {
-      const visible = row.texts.length > 0 || (row.images?.length ?? 0) > 0 || (showThinking && (row.activity.length > 0 || row.reasoning !== ''))
+      const visible = hasAssistantContent(row, showThinking)
       if (!visible) return []
       const turnKey = row.turn ?? row.key
       if (!seenTurnSpeaker.has(turnKey)) {
@@ -1808,7 +1808,7 @@ export function advanceReplyWatermark(state, sessionId, ready, rows, options = {
     : { sessionId, maxSeq: null, reloadEpoch }
   let highestRowSeq = 0
   for (const row of rows) {
-    if (row.kind === 'assistant' && (row.texts.length > 0 || (row.images?.length ?? 0) > 0) && Number.isFinite(row.seq) && row.seq > highestRowSeq) {
+    if (row.kind === 'assistant' && hasAssistantContent(row, false) && Number.isFinite(row.seq) && row.seq > highestRowSeq) {
       highestRowSeq = row.seq
     }
   }
@@ -1821,7 +1821,7 @@ export function advanceReplyWatermark(state, sessionId, ready, rows, options = {
   let maxSeq = (rewound || reloaded) ? Math.max(0, floorSeq) : Math.max(current.maxSeq, floorSeq)
   let added = 0
   for (const row of rows) {
-    if (row.kind === 'assistant' && (row.texts.length > 0 || (row.images?.length ?? 0) > 0) && Number.isFinite(row.seq) && row.seq > maxSeq) {
+    if (row.kind === 'assistant' && hasAssistantContent(row, false) && Number.isFinite(row.seq) && row.seq > maxSeq) {
       added += 1
       maxSeq = row.seq
     }
@@ -1831,6 +1831,11 @@ export function advanceReplyWatermark(state, sessionId, ready, rows, options = {
     return { next: current, added }
   }
   return { next: { sessionId, maxSeq, reloadEpoch }, added }
+}
+
+function hasAssistantContent(row, showThinking) {
+  return row.texts.length > 0 || (row.images?.length ?? 0) > 0
+    || (showThinking && (row.activity.length > 0 || row.reasoning !== ''))
 }
 
 function scanRowMeta(rows, end, classic, showThinking) {
@@ -1847,7 +1852,7 @@ function scanRowMeta(rows, end, classic, showThinking) {
       silent = true
     }
     if (row.kind === 'assistant') {
-      if (row.texts.length === 0 && (row.images?.length ?? 0) === 0 && !(showThinking && (row.activity.length > 0 || row.reasoning !== ''))) continue
+      if (!hasAssistantContent(row, showThinking)) continue
       speakers.add(row.turn ?? row.key)
     }
     const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
@@ -1865,6 +1870,23 @@ const VIRTUAL_OVERSCAN_PX = 1600
 const VIRTUAL_MIN_ROWS = 20
 const VIRTUAL_ROW_GAP_PX = 6
 const CLASSIC_ROW_GAP_PX = 12
+const TRANSCRIPT_FLOW = '[data-bt-flow]'
+
+function viewportSnapshot(sessionId, visit, scrollTop = 0, height = 0, flowTop = 0, scrollTopSynced = false) {
+  return { sessionId, visit, scrollTop, height, flowTop, scrollTopSynced }
+}
+
+function hydrateRowHeights(metrics, width) {
+  const cached = readCachedRowHeights(metrics.sessionId, width, metrics.modeKey)
+  if (cached) metrics.map = cached
+  metrics.width = width
+  metrics.needsHydrate = false
+  return Boolean(cached)
+}
+
+function anchorIsMounted(anchor) {
+  return anchor?.el?.isConnected || anchor?.rowEl?.isConnected
+}
 
 const IMAGE_FILE_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i
 const MD_IMAGE_RE = /!\[[^\]]*\]\(/g
@@ -1942,6 +1964,25 @@ function findOffsetIndex(offsets, target, upper = false) {
     else hi = mid
   }
   return lo
+}
+
+function sliceEndForVisibleRows(offsets, start) {
+  let visible = 0
+  for (let i = start; i < offsets.length - 1; i += 1) {
+    if (offsets[i + 1] > offsets[i] && ++visible === VIRTUAL_MIN_ROWS) return i + 1
+  }
+  return offsets.length - 1
+}
+
+function virtualSpacer(side, size, gap) {
+  const height = Math.round(size) - gap
+  return height > 0 ? [h('div', {
+    key: `__v${side}`,
+    className: 'dsb-vspacer',
+    'data-bt-vspacer': side,
+    'aria-hidden': true,
+    style: { height },
+  })] : []
 }
 
 // Upper bound: first index whose offset strictly exceeds `target`, so a run of
@@ -2117,38 +2158,11 @@ export function computeAnchorDrift(anchor, scroller) {
   return docDrift
 }
 
-function findClassicAnchorIndex(rows, previousRows, key) {
-  const exact = rows.findIndex(row => row.key === key)
-  if (exact >= 0) return exact
-  const before = previousRows.find(row => row.key === key)
-  const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
-  return rows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
-}
-
-function restoreClassicAnchor(scroller, flow, anchor, applyScrollDrift) {
-  if (!anchor || !flow) return false
-  const row = Array.from(flow.children).find(el => el.dataset.btVrow === anchor.key)
-  if (!row) return false
-  const keepInner = row.contains(anchor.el)
-  const target = keepInner ? anchor.el : row
-  const rect = target.getBoundingClientRect()
-  if (rect.height <= 0) return false
-  const viewportTop = keepInner ? anchor.viewportTop : (anchor.rowViewportTop ?? anchor.viewportTop)
-  const drift = rect.top - scroller.getBoundingClientRect().top - viewportTop
-  if (Math.abs(drift) > 0.5) applyScrollDrift(scroller, drift)
-  return true
-}
-
 function isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, rooms }) {
   if (!row || row.kind === 'part-start' || row.kind === 'turn-tail') return false
   if (!classic && (row.kind === 'compaction' || row.kind === 'context')) return false
   if (!classic && row.kind === 'tool' && !hasBotToolInTree(row.block, true, { roster, sessionId, rooms })) return false
-  if (row.kind === 'assistant') {
-    return row.texts.length > 0
-      || (row.images?.length ?? 0) > 0
-      || (showThinking && (row.activity.length > 0 || row.reasoning !== ''))
-  }
-  return true
+  return row.kind !== 'assistant' || hasAssistantContent(row, showThinking)
 }
 
 export function SessionTranscript({
@@ -2261,7 +2275,7 @@ export function SessionTranscript({
   }
   const sessionVisit = sessionVisitRef.current
   const [heightTick, setHeightTick] = useState(0)
-  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, visit: -1, scrollTop: 0, height: 0, flowTop: 0, scrollTopSynced: false })
+  const [viewportMetrics, setViewportMetrics] = useState(() => viewportSnapshot(null, -1))
   const syncViewportMetrics = (nextTop, nextHeight, nextFlowTop, nextSynced, force, topTol, sizeTol) => {
     setViewportMetrics(prev => (
       prev.visit === sessionVisitRef.current
@@ -2271,12 +2285,12 @@ export function SessionTranscript({
         && Math.abs(prev.height - nextHeight) < sizeTol
         && Math.abs(prev.flowTop - nextFlowTop) < sizeTol
         ? prev
-        : { sessionId, visit: sessionVisitRef.current, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop, scrollTopSynced: nextSynced }
+        : viewportSnapshot(sessionId, sessionVisitRef.current, nextTop, nextHeight, nextFlowTop, nextSynced)
     ))
   }
   const activeMetrics = viewportMetrics.visit === sessionVisit
     ? viewportMetrics
-    : { sessionId, visit: sessionVisit, scrollTop: 0, height: 0, flowTop: 0, scrollTopSynced: false }
+    : viewportSnapshot(sessionId, sessionVisit)
   const canVirtualize = (!classic || classicGroupingReady)
     && !forceFullMount
     && totalCommitted > VIRTUAL_THRESHOLD
@@ -2293,22 +2307,14 @@ export function SessionTranscript({
   initialScrollTopRef.current = initialScrollTop
   const initVirtualWindow = useCallback((node) => {
     const height = node?.clientHeight || 0
-    const flow = node?.querySelector?.('[data-bt-flow]')
+    const flow = node?.querySelector?.(TRANSCRIPT_FLOW)
     const width = (flow?.clientWidth || node?.clientWidth) || 0
     if (!height || !width) return false
-    const cached = readCachedRowHeights(sessionId, width, rowModeKey)
-    if (cached) {
-      measuredHeightsRef.current = { sessionId, width, modeKey: rowModeKey, map: cached, needsHydrate: false }
-    } else if (width > 0) {
-      measuredHeightsRef.current.width = width
-      measuredHeightsRef.current.modeKey = rowModeKey
-      measuredHeightsRef.current.needsHydrate = false
-    }
-    const flowTop = flow ? computeVirtualOriginTop(node, flow, rowGapPx) : 0
-    const scrollTop = Number.isFinite(initialScrollTopRef.current)
-      ? initialScrollTopRef.current
-      : (node.scrollTop || 0)
-    setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop, height, flowTop, scrollTopSynced: Number.isFinite(initialScrollTopRef.current) })
+    hydrateRowHeights(measuredHeightsRef.current, width)
+    const flowTop = computeVirtualOriginTop(node, flow, rowGapPx)
+    const restoring = Number.isFinite(initialScrollTopRef.current)
+    const scrollTop = restoring ? initialScrollTopRef.current : (node.scrollTop || 0)
+    setViewportMetrics(viewportSnapshot(sessionId, sessionVisitRef.current, scrollTop, height, flowTop, restoring))
     return true
   }, [sessionId, rowModeKey, rowGapPx])
   useLayoutEffect(() => {
@@ -2360,7 +2366,7 @@ export function SessionTranscript({
   useEffect(() => {
     const scroller = scrollerRef?.current
     if (!scroller?.querySelector || (!canVirtualize && !classic)) return undefined
-    const flow = scroller.querySelector('[data-bt-flow]')
+    const flow = scroller.querySelector(TRANSCRIPT_FLOW)
     if (!canVirtualize) {
       // Have viewport metrics ready when an earlier Classic page first crosses the threshold.
       syncViewportMetrics(scroller.scrollTop || 0, scroller.clientHeight || 0, computeVirtualOriginTop(scroller, flow, rowGapPx), !following, false, 1, 1)
@@ -2375,11 +2381,10 @@ export function SessionTranscript({
       }
     }
     if (isHidden()) hiddenWhileMountedRef.current = true
-    const anchorAlive = (a) => Boolean(a && (a.el?.isConnected || a.rowEl?.isConnected))
     const reconcileAnchorDrift = () => {
       if (isHidden() || hiddenWhileMountedRef.current) return false
       const atEnd = Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
-      if (!isFollowingTail(scroller) && anchorAlive(anchorRef.current)) {
+      if (!isFollowingTail(scroller) && anchorIsMounted(anchorRef.current)) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
         if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
           applyScrollDrift(scroller, drift)
@@ -2419,23 +2424,13 @@ export function SessionTranscript({
       rafId = 0
       const nextHeight = scroller.clientHeight || 0
       const nextWidth = (flow?.clientWidth || scroller.clientWidth) || 0
-      if (nextWidth > 0 && measuredHeightsRef.current.needsHydrate) {
-        if (measuredHeightsRef.current.map.size === 0) {
-          const cachedHeights = readCachedRowHeights(sessionId, nextWidth, rowModeKey)
-          if (cachedHeights) {
-            measuredHeightsRef.current = { sessionId, width: nextWidth, modeKey: rowModeKey, map: cachedHeights, needsHydrate: false }
-            heightsDirtyRef.current = true
-          } else {
-            measuredHeightsRef.current.width = nextWidth
-            measuredHeightsRef.current.modeKey = rowModeKey
-            measuredHeightsRef.current.needsHydrate = false
-          }
-        } else {
-          measuredHeightsRef.current.needsHydrate = false
-        }
+      const measured = measuredHeightsRef.current
+      if (nextWidth > 0 && measured.needsHydrate) {
+        if (measured.map.size > 0) measured.needsHydrate = false
+        else if (hydrateRowHeights(measured, nextWidth)) heightsDirtyRef.current = true
       }
       const nextTop = scroller.scrollTop || 0
-      const nextFlowTop = flow ? computeVirtualOriginTop(scroller, flow, rowGapPx) : 0
+      const nextFlowTop = computeVirtualOriginTop(scroller, flow, rowGapPx)
       const followingNow = isFollowingTail(scroller)
       const nextSynced = !followingNow
       const bumpHeights = heightsDirtyRef.current
@@ -2486,7 +2481,7 @@ export function SessionTranscript({
       // a pre-rAF ResizeObserver expansion on a newly revealed row anchors to that row instead of
       // compensating it offscreen.
       const anchor = anchorRef.current
-      if (anchorAlive(anchor)) {
+      if (anchorIsMounted(anchor)) {
         const curScrollHeight = scroller.scrollHeight || 0
         const curTop = scroller.scrollTop || 0
         const curEnd = Math.max(0, curScrollHeight - (scroller.clientHeight || 0))
@@ -2621,7 +2616,7 @@ export function SessionTranscript({
       // read live scrollTop and virtual origin together so `relScroll` and `offsets` share one frame.
       const needsLiveMetrics = wasFollowingRef.current || heightsDirtyRef.current || !activeMetrics.scrollTopSynced
       const scroller = scrollerRef?.current
-      const liveFlow = needsLiveMetrics && scroller ? scroller.querySelector?.('[data-bt-flow]') : null
+      const liveFlow = needsLiveMetrics ? scroller?.querySelector?.(TRANSCRIPT_FLOW) : null
       const effectiveTop = needsLiveMetrics
         ? (scroller?.scrollTop ?? Math.max(0, acc - vh))
         : activeMetrics.scrollTop
@@ -2634,49 +2629,28 @@ export function SessionTranscript({
         : 0
       const prependShift = enteringVirtual ? 0 : (storedDelta + livePrependDelta)
       let relScroll = Math.max(0, effectiveTop - effectiveFlowTop) + prependShift
-      let anchorIndex = -1
       const previousClassic = previousClassicRef.current
-      if (classic && !forceEarlierParts && previousClassic?.sessionId === sessionId
+      if (classicSplit && !forceEarlierParts && previousClassic?.sessionId === sessionId
         && (enteringVirtual || classicHeadSeq < previousClassic.headSeq)) {
-        const anchor = captureViewportAnchor(scroller, liveFlow ?? scroller?.querySelector?.('[data-bt-flow]'), { preserveProcessStep: true })
-        const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
-        const key = attrs?.btVrow ?? attrs?.btClassicRow
-        if (key) anchorIndex = findClassicAnchorIndex(rows, previousClassic.rows, key)
-        if (anchorIndex >= 0) {
-          classicAnchor = { ...anchor, key: rows[anchorIndex].key }
-          relScroll = offsets[anchorIndex] - (anchor.rowViewportTop ?? anchor.viewportTop)
+        classicAnchor = classicSplit.capturePageAnchor(scroller, liveFlow, previousClassic.rows, captureViewportAnchor)
+        if (classicAnchor) {
+          relScroll = offsets[classicAnchor.index] - classicAnchor.rowViewportTop
           livePrependDelta = 0
         }
       }
+      const anchorIndex = classicAnchor?.index ?? -1
       const top = Math.min(maxTop, Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX))
       const bottom = relScroll + vh + VIRTUAL_OVERSCAN_PX
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, top) - 1))
       // An expanded process can be taller than the overscan, even when its estimate is short.
       if (anchorIndex >= 0) start = Math.min(start, anchorIndex)
-      let minEnd = start
-      let sliceVisible = 0
-      for (let i = start; i < n; i += 1) {
-        minEnd = i + 1
-        if (offsets[i + 1] > offsets[i]) {
-          sliceVisible += 1
-          if (sliceVisible >= VIRTUAL_MIN_ROWS) break
-        }
-      }
+      const minEnd = sliceEndForVisibleRows(offsets, start)
       end = Math.min(n, Math.max(minEnd, anchorIndex + 1, findOffsetEndIndex(offsets, bottom) + 1))
       if (forceEarlierParts) {
         const partStartIdx = rows.findIndex(row => row.kind === 'part-start')
         if (partStartIdx >= 0 && (start > partStartIdx || end <= partStartIdx)) {
           start = partStartIdx
-          let partEnd = start
-          let partVisible = 0
-          for (let i = start; i < n; i += 1) {
-            partEnd = i + 1
-            if (offsets[i + 1] > offsets[i]) {
-              partVisible += 1
-              if (partVisible >= VIRTUAL_MIN_ROWS) break
-            }
-          }
-          end = Math.min(n, partEnd)
+          end = sliceEndForVisibleRows(offsets, start)
         }
       }
     }
@@ -2691,7 +2665,7 @@ export function SessionTranscript({
       classicAnchor,
       offsets,
     }
-  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, classicHeadSeq, showThinking, roster, rowGapPx, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
+  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, classicHeadSeq, classicSplit, showThinking, roster, rowGapPx, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
   // Resolve a persisted scroll anchor to a scrollTop inside the current virtual row
   // list. The anchor row may be in `displayCommitted` while far outside the mounted
   // window, so callers cannot rely on finding it in the DOM until we position there.
@@ -2714,7 +2688,7 @@ export function SessionTranscript({
     // by `findAnchorElement`, so signal collapsed instead of paging or stalling on `positionAttempts`.
     if (!(virtualLayout.offsets[index + 1] > virtualLayout.offsets[index])) return { found: false, collapsed: true }
     const scroller = scrollerRef?.current
-    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    const flow = scroller?.querySelector?.(TRANSCRIPT_FLOW)
     if (!scroller || !flow) return null
     const rowSpan = Math.max(0, virtualLayout.offsets[index + 1] - virtualLayout.offsets[index])
     const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
@@ -2742,7 +2716,7 @@ export function SessionTranscript({
       return
     }
     const scroller = scrollerRef?.current
-    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    const flow = scroller?.querySelector?.(TRANSCRIPT_FLOW)
     if (!flow) {
       pendingShrinkKeysRef.current.clear()
       return
@@ -2810,10 +2784,10 @@ export function SessionTranscript({
     // auto-fill and scroll restore always read the committed frame's visibility and defer state.
     flushDeferState()
     const scroller = scrollerRef?.current
-    const flow = virtualActive ? scroller?.querySelector?.('[data-bt-flow]') : null
+    const flow = virtualActive ? scroller?.querySelector?.(TRANSCRIPT_FLOW) : null
     const hidden = Boolean(scroller && (scroller.clientHeight === 0 || scroller.clientWidth === 0))
     const classicAnchored = restoreClassic && !hidden
-      && restoreClassicAnchor(scroller, flow, virtualLayout?.classicAnchor, applyScrollDrift)
+      && virtualLayout?.classicAnchor?.restore(scroller, flow, applyScrollDrift)
     // Run `onTailHydrated` first so cached scroll restore or `dmChat.loadEarlier` (`keep.current`)
     // runs before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
     const keepRestored = !preparing && !classicDeferring && onTailHydrated?.(virtualActive) === true
@@ -2842,9 +2816,8 @@ export function SessionTranscript({
       const scrollTopBefore = scroller ? scroller.scrollTop : 0
       const atEnd = !topChanged && scroller
         && Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
-      const hasAnchor = anchorRef.current && (anchorRef.current.el?.isConnected || anchorRef.current.rowEl?.isConnected)
       let anchored = keepRestored || classicAnchored
-      if (!hidden && !anchored && !followingNow && scroller && hasAnchor) {
+      if (!hidden && !anchored && !followingNow && scroller && anchorIsMounted(anchorRef.current)) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
         if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
           applyScrollDrift(scroller, drift)
@@ -2859,10 +2832,10 @@ export function SessionTranscript({
         } else {
           const curTop = scroller.scrollTop || 0
           const curH = scroller.clientHeight || 0
-          const curFlowTop = flow ? computeVirtualOriginTop(scroller, flow, rowGapPx) : 0
+          const curFlowTop = computeVirtualOriginTop(scroller, flow, rowGapPx)
           // Always re-render once after prevHeadRef updates so livePrependDelta clears back to 0
           // even when anchor restore keeps scrollTop within 1px of viewportMetrics.scrollTop.
-          setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop: curTop, height: curH, flowTop: curFlowTop, scrollTopSynced: !followingNow })
+          setViewportMetrics(viewportSnapshot(sessionId, sessionVisitRef.current, curTop, curH, curFlowTop, !followingNow))
         }
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx, firstKey: virtualLayout.firstKey }
@@ -2896,12 +2869,10 @@ export function SessionTranscript({
       anchorRef.current = null
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, classicDeferring, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, virtualLayout?.classicAnchor, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
-  useLayoutEffect(() => {
     if (classic && (virtualActive || !canVirtualize)) {
       previousClassicRef.current = { sessionId, headSeq: classicHeadSeq, rows: displayCommitted }
     }
-  }, [classic, classicHeadSeq, sessionId, displayCommitted, virtualActive, canVirtualize])
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classic, classicDeferring, canVirtualize, virtualActive, following, followRef, scrollerRef, sessionId, classicHeadSeq, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, virtualLayout?.classicAnchor, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState, rowGapPx])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -2946,9 +2917,8 @@ export function SessionTranscript({
     if (start === 0 && end === displayCommitted.length) {
       return { visibleCommitted: displayCommitted, sliceSpeakers: EMPTY_SPEAKERS, slicePrevTime: undefined, slicePrevWasUser: false }
     }
-    const { speakers, prevTime, prevWasUser } = classic
-      ? { speakers: EMPTY_SPEAKERS, prevWasUser: displayCommitted[start - 1]?.kind === 'user' }
-      : scanRowMeta(displayCommitted, start, classic, showThinking)
+    if (classic) return { visibleCommitted: displayCommitted.slice(start, end) }
+    const { speakers, prevTime, prevWasUser } = scanRowMeta(displayCommitted, start, false, showThinking)
     return {
       visibleCommitted: displayCommitted.slice(start, end),
       sliceSpeakers: speakers,
@@ -3178,7 +3148,7 @@ export function SessionTranscript({
     const map = new Map()
     for (const row of rowParts.committed) {
       if (row.kind !== 'assistant' || !Number.isInteger(row.turn) || row.streaming) continue
-      if (row.texts.length === 0 && (row.images?.length ?? 0) === 0) continue
+      if (!hasAssistantContent(row, false)) continue
       if (typeof row.messageId === 'string' && row.messageId !== '') {
         map.set(row.turn, row.key)
       }
@@ -3285,53 +3255,23 @@ export function SessionTranscript({
     initialPrevWasUser: committedLastWasUser,
     wrapVirtualRow: virtualActive ? 'live' : null,
   })
-  const topSpacerPx = virtualActive && virtualLayout.start > 0
-    ? Math.max(0, Math.round(virtualLayout.topPx) - rowGapPx)
-    : 0
-  const topSpacer = topSpacerPx > 0
-    ? [h('div', {
-      key: '__vtop',
-      className: 'dsb-vspacer',
-      'data-bt-vspacer': 'top',
-      'aria-hidden': true,
-      style: { height: `${topSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
-    })]
-    : []
-  const bottomSpacerPx = virtualActive && virtualLayout.end < totalCommitted
-    ? Math.max(0, Math.round(virtualLayout.bottomPx) - rowGapPx)
-    : 0
-  const bottomSpacer = bottomSpacerPx > 0
-    ? [h('div', {
-      key: '__vbot',
-      className: 'dsb-vspacer',
-      'data-bt-vspacer': 'bottom',
-      'aria-hidden': true,
-      style: { height: `${bottomSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
-    })]
-    : []
-  const classicLive = classicSplit ? [...classicSplit.trailing, ...rowParts.live] : rowParts.live
+  const topSpacer = virtualSpacer('top', virtualLayout?.topPx ?? 0, rowGapPx)
+  const bottomSpacer = virtualSpacer('bottom', virtualLayout?.bottomPx ?? 0, rowGapPx)
   const historyElements = classic
     ? [h(ClassicGroupedRows, {
       key: '__classic_rows',
       // Keep the loaded transcript readable if the grouping chunk is still loading or fails.
       fallback: () => renderTranscriptRows({
         ...rowProps,
-        rows: [...visibleCommitted, ...classicLive],
-        initialSpeakers: sliceSpeakers,
-        initialPrevTime: slicePrevTime,
-        initialPrevWasUser: slicePrevWasUser,
+        rows: [...visibleCommitted, ...rowParts.live],
         wrapVirtualRow: 'classic',
       }),
       onGroupingReady: setClassicGroupingSettled,
       visibleCommitted,
-      live: classicLive,
+      live: rowParts.live,
+      trailing: classicSplit?.trailing,
       baseRowProps,
       rowProps,
-      sliceSpeakers,
-      slicePrevTime,
-      slicePrevWasUser,
-      committedSpeakers,
-      committedLastWasUser: displayCommitted.at(-1)?.kind === 'user',
       overrides: classicProcessOverrides,
       virtualActive,
       bottomSpacer,
