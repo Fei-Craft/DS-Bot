@@ -109,6 +109,21 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     }
   })
 
+  it('knows the saved store keys until the script changes the store itself', async () => {
+    const bindings = [{ path: ['read'], toolName: 'read', dotPath: 'read' }]
+    const toolSchemas = new Map([['read', { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] }]])
+    const dry = (code, storeKeysMeta) => dryRunScript({ workerPool: pool, code, bindings, toolSchemas, ...(storeKeysMeta ? { storeKeysMeta } : {}) })
+    const saved = [{ key: 'a', bytes: 1, desc: '' }]
+    const wrongWhenEmpty = 'if (storeKeys().length === 0) await tools.read({ file_path: 1 })'
+    assert.equal((await dry(wrongWhenEmpty, [])).ok, false, 'an empty store is known to be empty')
+    assert.equal((await dry(wrongWhenEmpty, saved)).ok, true)
+    // By the time the real run lists it the key exists, so the call must not be refused.
+    const listsItsOwn = 'store("b", 1); await tools.read({ file_path: storeKeys().find(item => item.key === "b")?.key })'
+    assert.equal((await dry(listsItsOwn, [])).ok, true)
+    assert.equal((await dry(listsItsOwn, saved)).ok, true)
+    assert.equal((await dry('await tools.read({ file_path: storeKeys()[0]?.key })')).ok, true, 'without the list nothing is claimed')
+  })
+
   it('answers tool_search() inside a script, in the real run and the dry run alike', async () => {
     const catalog = [
       { name: 'mcp__github__get_issue', path: 'mcp.github.get_issue', namespace: 'mcp.github', description: 'Get an issue' },
