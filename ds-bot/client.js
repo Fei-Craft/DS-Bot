@@ -91260,6 +91260,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       Section2,
       {
         key: "dest",
+        settingId: "backup-destination",
         title: t("Backup destination"),
         action: (0, import_react78.createElement)(Choice, {
           label: t("Backup destination"),
@@ -91461,7 +91462,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     // Section 2: Automatic schedule
     (0, import_react78.createElement)(
       Section2,
-      { key: "schedule", title: t("Automatic schedule") },
+      { key: "schedule", settingId: "backup-schedule", title: t("Automatic schedule") },
       (0, import_react78.createElement)(
         Row4,
         {
@@ -91530,7 +91531,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     // Section 3: Recent backups
     (0, import_react78.createElement)(
       Section2,
-      { key: "recent", title: t("Recent backups") },
+      { key: "recent", settingId: "backup-restore", title: t("Recent backups") },
       history.length === 0 ? (0, import_react78.createElement)("div", { className: "bt-set-row" }, (0, import_react78.createElement)("span", { className: "bt-set-hint" }, t("No backups yet."))) : history.map((item) => (0, import_react78.createElement)(
         "div",
         { key: item.filename, className: "bt-bk-history-row" },
@@ -91557,7 +91558,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     // Section 4: Conversation export
     (0, import_react78.createElement)(
       Section2,
-      { key: "export", title: t("Conversation export") },
+      { key: "export", settingId: "backup-export", title: t("Conversation export") },
       (0, import_react78.createElement)(
         Row4,
         { label: t("Bot or group") },
@@ -91601,9 +91602,13 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         variant: "modal",
         size: "md",
         portal: true,
+        busy: busy === "restore",
+        closeOnBackdrop: busy !== "restore",
         title: t("Restore archive"),
         label: t("Restore archive"),
-        onClose: () => setRestoreOpen(false)
+        onClose: () => {
+          if (busy !== "restore") setRestoreOpen(false);
+        }
       },
       (0, import_react78.createElement)(
         "div",
@@ -91614,6 +91619,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           type: "file",
           accept: ".zip,application/zip",
           className: "bt-bk-file-input",
+          disabled: busy === "restore",
           "aria-label": t("Select backup archive"),
           onChange: (e) => {
             setRestoreError("");
@@ -91624,6 +91630,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           label: t("Restore mode"),
           value: restoreMode,
           options: RESTORE_MODE_OPTIONS,
+          disabled: busy === "restore",
           pick: (nextMode) => {
             setRestoreError("");
             setRestoreMode(nextMode);
@@ -91640,6 +91647,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           (0, import_react78.createElement)(Switch, {
             label: t("Archive includes encrypted secrets"),
             on: restoreHasEncryptedSecrets,
+            disabled: busy === "restore",
             onChange: setRestoreHasEncryptedSecrets
           })
         ) : null,
@@ -91647,6 +91655,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           className: "bt-input",
           type: "password",
           value: restorePassphrase,
+          disabled: busy === "restore",
           placeholder: t("Archive passphrase (only if secrets were encrypted)"),
           "aria-label": t("Archive passphrase"),
           onChange: (e) => setRestorePassphrase(e.target.value)
@@ -91654,7 +91663,14 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         (0, import_react78.createElement)(
           "div",
           { className: "bt-bk-modal-actions" },
-          (0, import_react78.createElement)("button", { type: "button", className: "bt-soft", onClick: () => setRestoreOpen(false) }, t("Cancel")),
+          (0, import_react78.createElement)("button", {
+            type: "button",
+            className: "bt-soft",
+            disabled: busy === "restore",
+            onClick: () => {
+              if (busy !== "restore") setRestoreOpen(false);
+            }
+          }, t("Cancel")),
           (0, import_react78.createElement)("button", {
             type: "button",
             className: "bt-bk-primary",
@@ -112237,10 +112253,10 @@ var SEARCH_ENTRIES = [
   { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
   { id: "backup", label: "Backup & export", group: "Backup & export", page: "backup", icon: "backup", isPage: true, keywords: "backup restore export archive webdav s3 local schedule docx markdown json 备份 恢复 还原 导出 自动备份 计划备份 对话导出 归档" },
-  { id: "backup-destination", label: "Backup destination", group: "Backup & export", section: "Backup destination", page: "backup", icon: "backup", keywords: "backup destination local folder webdav nutstore s3 bucket endpoint 备份目的地 本地文件夹 坚果云 对象存储" },
-  { id: "backup-schedule", label: "Automatic schedule", group: "Backup & export", section: "Automatic schedule", page: "backup", icon: "backup", keywords: "auto backup schedule interval retention daily weekly 自动备份 定时备份 计划备份 保留份数" },
-  { id: "backup-restore", label: "Restore archive", group: "Backup & export", section: "Recent backups", page: "backup", icon: "backup", keywords: "restore archive merge replace zip passphrase 恢复归档 恢复备份 合并 替换" },
-  { id: "backup-export", label: "Conversation export", group: "Backup & export", section: "Conversation export", page: "backup", icon: "backup", keywords: "export conversation chat markdown json word docx zip 导出对话 聊天记录导出" },
+  { id: "backup-destination", label: "Backup destination", group: "Backup & export", section: "Backup destination", page: "backup", icon: "backup", settingId: "backup-destination", keywords: "backup destination local folder webdav nutstore s3 bucket endpoint 备份目的地 本地文件夹 坚果云 对象存储" },
+  { id: "backup-schedule", label: "Automatic schedule", group: "Backup & export", section: "Automatic schedule", page: "backup", icon: "backup", settingId: "backup-schedule", keywords: "auto backup schedule interval retention daily weekly 自动备份 定时备份 计划备份 保留份数" },
+  { id: "backup-restore", label: "Restore archive", group: "Backup & export", section: "Recent backups", page: "backup", icon: "backup", settingId: "backup-restore", keywords: "restore archive merge replace zip passphrase 恢复归档 恢复备份 合并 替换" },
+  { id: "backup-export", label: "Conversation export", group: "Backup & export", section: "Conversation export", page: "backup", icon: "backup", settingId: "backup-export", keywords: "export conversation chat markdown json word docx zip 导出对话 聊天记录导出" },
   // About, Privacy, Feedback
   { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
   { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },

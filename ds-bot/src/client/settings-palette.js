@@ -132,10 +132,10 @@ export const SEARCH_ENTRIES = [
   { id: 'plugins', label: 'Plugins', group: 'Extensions', page: 'plugins', icon: 'plugins', isPage: true, keywords: 'plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行' },
   { id: 'usage', label: 'Usage', group: 'Usage', page: 'usage', icon: 'usage', isPage: true, keywords: 'tokens cost stats chart spend 用量 统计 消耗 费用' },
   { id: 'backup', label: 'Backup & export', group: 'Backup & export', page: 'backup', icon: 'backup', isPage: true, keywords: 'backup restore export archive webdav s3 local schedule docx markdown json 备份 恢复 还原 导出 自动备份 计划备份 对话导出 归档' },
-  { id: 'backup-destination', label: 'Backup destination', group: 'Backup & export', section: 'Backup destination', page: 'backup', icon: 'backup', keywords: 'backup destination local folder webdav nutstore s3 bucket endpoint 备份目的地 本地文件夹 坚果云 对象存储' },
-  { id: 'backup-schedule', label: 'Automatic schedule', group: 'Backup & export', section: 'Automatic schedule', page: 'backup', icon: 'backup', keywords: 'auto backup schedule interval retention daily weekly 自动备份 定时备份 计划备份 保留份数' },
-  { id: 'backup-restore', label: 'Restore archive', group: 'Backup & export', section: 'Recent backups', page: 'backup', icon: 'backup', keywords: 'restore archive merge replace zip passphrase 恢复归档 恢复备份 合并 替换' },
-  { id: 'backup-export', label: 'Conversation export', group: 'Backup & export', section: 'Conversation export', page: 'backup', icon: 'backup', keywords: 'export conversation chat markdown json word docx zip 导出对话 聊天记录导出' },
+  { id: 'backup-destination', label: 'Backup destination', group: 'Backup & export', section: 'Backup destination', page: 'backup', icon: 'backup', settingId: 'backup-destination', keywords: 'backup destination local folder webdav nutstore s3 bucket endpoint 备份目的地 本地文件夹 坚果云 对象存储' },
+  { id: 'backup-schedule', label: 'Automatic schedule', group: 'Backup & export', section: 'Automatic schedule', page: 'backup', icon: 'backup', settingId: 'backup-schedule', keywords: 'auto backup schedule interval retention daily weekly 自动备份 定时备份 计划备份 保留份数' },
+  { id: 'backup-restore', label: 'Restore archive', group: 'Backup & export', section: 'Recent backups', page: 'backup', icon: 'backup', settingId: 'backup-restore', keywords: 'restore archive merge replace zip passphrase 恢复归档 恢复备份 合并 替换' },
+  { id: 'backup-export', label: 'Conversation export', group: 'Backup & export', section: 'Conversation export', page: 'backup', icon: 'backup', settingId: 'backup-export', keywords: 'export conversation chat markdown json word docx zip 导出对话 聊天记录导出' },
 
   // About, Privacy, Feedback
   { id: 'about', label: 'About DS Bot', group: 'About DS Bot', page: 'about', icon: 'about', isPage: true, keywords: 'version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导' },

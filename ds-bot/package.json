@@ -154,7 +154,8 @@
               ".env",
               "events/rate-hits.json",
               "memory/reviewed.json",
-              "browser-profiles/*/cookies.json"
+              "browser-profiles/*/cookies.json",
+              "backups"
             ]
           }
         ]
@@ -202,7 +203,8 @@
               ".env",
               "events/rate-hits.json",
               "memory/reviewed.json",
-              "browser-profiles/*/cookies.json"
+              "browser-profiles/*/cookies.json",
+              "backups"
             ]
           }
         ]

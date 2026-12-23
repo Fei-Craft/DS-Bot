@@ -188,8 +188,13 @@ export function createBackupScheduler({
     // Never write remote passwords or S3 keys into backup-config.json.
     const safe = normalizeConfig(config, home)
     const temp = `${configPath}.${process.pid}.${Date.now()}.tmp`
-    await writeFileFlushed(temp, `${JSON.stringify(safe, null, 2)}\n`, 'utf8')
-    await replaceFile(temp, configPath)
+    try {
+      await writeFileFlushed(temp, `${JSON.stringify(safe, null, 2)}\n`, 'utf8')
+      await replaceFile(temp, configPath)
+    } catch (err) {
+      await rm(temp, { force: true }).catch(() => {})
+      throw err
+    }
   }
 
   function clearTimer() {

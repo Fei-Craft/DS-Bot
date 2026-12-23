@@ -47,13 +47,31 @@ function pathsOverlap(a, b) {
   return within(ra, rb) || within(rb, ra)
 }
 
+const SENSITIVE_UNENCRYPTED_BOT_ENTRIES = Object.freeze(new Set([
+  '.env',
+  'api-tokens.json',
+  'mcp.json',
+  'phone.json',
+  'connectors',
+  'secret-refs',
+  'secret-files',
+]))
+
+const SENSITIVE_UNENCRYPTED_SUBPATHS = Object.freeze([
+  'browser-profiles/*/cookies.json',
+])
+
 /**
  * Derive portable backup entries from STORAGE_MANIFEST.
  * Includes entries where `moveWithData === true && rebuildable === false`, excluding
- * `kind === 'prefix'` guards and `secrets.json` by default.
+ * `kind === 'prefix'` guards, `secrets.json` (unless opted in with encryption),
+ * and plaintext credential/token/cookie stores that are never encrypted in the archive.
  */
 export function selectPortableManifestEntries({ includeSessions = true, includeSecrets = false } = {}) {
-  const excludedSubpaths = new Set()
+  const excludedSubpaths = new Set([
+    ...SENSITIVE_UNENCRYPTED_BOT_ENTRIES,
+    ...SENSITIVE_UNENCRYPTED_SUBPATHS,
+  ])
   for (const item of STORAGE_MANIFEST) {
     if (item.rebuildable === true || item.moveWithData === false) {
       if (item.scope === 'bot-home') {
@@ -74,6 +92,7 @@ export function selectPortableManifestEntries({ includeSessions = true, includeS
     // Nested sub-entries (like memory/journal.jsonl or browser-profiles/*/cookies.json)
     // are covered by their parent directory entry unless explicitly excluded.
     if (item.name.includes('/')) continue
+    if (item.scope === 'bot-home' && SENSITIVE_UNENCRYPTED_BOT_ENTRIES.has(item.name)) continue
     if (item.scope === 'bot-home' && item.name === 'secrets.json' && !includeSecrets) continue
     if (item.scope === 'dsh-home' && item.name === 'sessions' && !includeSessions) continue
     portable.push(item)
@@ -637,7 +656,12 @@ async function cleanupOrphanedRestoreStages(parentDir, baseName, { now = Date.no
       const raw = await readFile(markPath, 'utf8')
       const meta = raw.trim() ? JSON.parse(raw) : null
       if (meta && typeof meta === 'object') {
-        const startedAt = Number.isFinite(Number(meta.startedAt)) ? Number(meta.startedAt) : st.mtimeMs
+        const rawStartedAt = meta.startedAt
+        const parsedStartedAt = (
+          typeof rawStartedAt === 'number'
+          || (typeof rawStartedAt === 'string' && rawStartedAt.trim() !== '')
+        ) ? Number(rawStartedAt) : Number.NaN
+        const startedAt = Number.isFinite(parsedStartedAt) ? parsedStartedAt : st.mtimeMs
         if (meta.host === localHost && Number.isInteger(meta.pid) && meta.pid > 0) {
           if (pidAlive(meta.pid)) keepActive = true
         } else if (now - startedAt < graceMs) {
@@ -858,7 +882,7 @@ async function restoreBackupArchiveUnlocked({
       }
       if (safePath.startsWith('bot-home/')) {
         const rel = safePath.slice('bot-home/'.length)
-        if (rel === 'state.lock' || rel === 'secrets.lock') {
+        if (rel === 'state.lock' || rel === 'secrets.lock' || rel === 'backups' || rel.startsWith('backups/')) {
           for await (const chunk of chunks) { void chunk }
           return
         }
@@ -924,8 +948,14 @@ async function restoreBackupArchiveUnlocked({
     if (existsSync(existingStatePath)) {
       try {
         existingState = JSON.parse(await readFile(existingStatePath, 'utf8'))
-      } catch {
+      } catch (err) {
+        if (mode === 'merge') {
+          throw new Error(`Cannot merge restore because existing state.json could not be read or parsed: ${err?.message ?? err}`)
+        }
         existingState = null
+      }
+      if (mode === 'merge' && (existingState === null || typeof existingState !== 'object' || Array.isArray(existingState))) {
+        throw new Error('Cannot merge restore because existing state.json is not a valid JSON object')
       }
     }
 
@@ -1060,7 +1090,8 @@ async function restoreBackupArchiveUnlocked({
 
 async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
   // Never copy live lock files (state.lock, secrets.lock); offline replace runs without live locks.
-  const preserveNames = new Set(['secrets.json', '.env'])
+  const preserveNames = new Set(['secrets.json', '.env', 'backups'])
+  const sqliteSidecarParents = new Map()
   for (const item of STORAGE_MANIFEST) {
     if (item.scope !== 'bot-home' || item.kind === 'prefix') continue
     if (item.name.includes('/')) continue
@@ -1074,20 +1105,29 @@ async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
     ) {
       preserveNames.add(item.name)
       if (item.sqliteSidecars) {
-        for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-          preserveNames.add(`${item.name}${suffix}`)
-        }
+        sqliteSidecarParents.set(item.name, SQLITE_SIDECAR_SUFFIXES.map(suffix => `${item.name}${suffix}`))
       }
     }
   }
   preserveNames.delete('state.json')
 
-  // Strictly propagate any copy failure BEFORE swapping directories so local secrets/.env are never lost.
+  // Strictly propagate any copy failure BEFORE swapping directories so local secrets/.env/backups are never lost.
   for (const name of preserveNames) {
     const src = join(existingHome, name)
     const dst = join(stageBotDir, name)
     if (!existsSync(src) || existsSync(dst)) continue
     await cp(src, dst, { recursive: true, preserveTimestamps: true })
+    // Copy SQLite sidecars (-wal, -shm, -journal) only when the main database itself
+    // was preserved from existingHome — never attach stale WAL/SHM to a restored DB.
+    const sidecars = sqliteSidecarParents.get(name)
+    if (sidecars) {
+      for (const sidecar of sidecars) {
+        const sidecarSrc = join(existingHome, sidecar)
+        const sidecarDst = join(stageBotDir, sidecar)
+        if (!existsSync(sidecarSrc) || existsSync(sidecarDst)) continue
+        await cp(sidecarSrc, sidecarDst, { recursive: true, preserveTimestamps: true })
+      }
+    }
   }
 
   const existingProfiles = join(existingHome, 'browser-profiles')

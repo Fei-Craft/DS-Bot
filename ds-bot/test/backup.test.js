@@ -533,7 +533,7 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
   assert.ok(botChild && Array.isArray(botChild.exclude), 'dsh.dataDirs bot child must declare exclude list')
   const excluded = new Set(botChild.exclude)
   // Sensitive / lock / rebuildable entries must be excluded
-  for (const mustExclude of ['state.lock', 'secrets.json', 'logs', 'usage.sqlite*', 'chat-index.sqlite*', '.env']) {
+  for (const mustExclude of ['state.lock', 'secrets.json', 'logs', 'usage.sqlite*', 'chat-index.sqlite*', '.env', 'backups']) {
     assert.ok(excluded.has(mustExclude), `dsh.dataDirs exclude missing "${mustExclude}"`)
   }
   // Core non-secret portable entries must NOT be excluded
@@ -1239,6 +1239,136 @@ test('readZipFile cleans up streams when DEFLATE data is corrupt or consumer abo
     await assert.rejects(() => readZipFile(corruptPath, null))
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('unencrypted backup excludes .env, api-tokens, mcp, phone, connectors, browser cookies, and backups/', async () => {
+  const home = makeTempHome()
+  try {
+    writeFileSync(join(home, '.env'), 'DEEPSEEK_API_KEY=sk-live-env\n')
+    writeFileSync(join(home, 'api-tokens.json'), JSON.stringify({ tokens: [{ hash: 'abc' }] }))
+    writeFileSync(join(home, 'mcp.json'), JSON.stringify({ servers: { s1: { token: 'mcp-tok' } } }))
+    writeFileSync(join(home, 'phone.json'), JSON.stringify({ token: 'relay-tok' }))
+    mkdirSync(join(home, 'connectors', 'x', 'grok'), { recursive: true })
+    writeFileSync(join(home, 'connectors', 'x', 'grok', 'auth.json'), '{"key":"connector-secret"}')
+    mkdirSync(join(home, 'browser-profiles', 'default'), { recursive: true })
+    writeFileSync(join(home, 'browser-profiles', 'default', 'cookies.json'), '[{"name":"sid","value":"cookie-secret"}]')
+    writeFileSync(join(home, 'browser-profiles', 'default', 'prefs.json'), '{"locale":"en"}')
+    mkdirSync(join(home, 'backups'), { recursive: true })
+    writeFileSync(join(home, 'backups', 'ds-bot-2026-01-01-000000.zip'), 'old-archive')
+
+    const archive = await createBackupArchive({ home, skipDeferralCheck: true })
+    const entries = readZipBuffer(archive.buffer)
+    for (const forbidden of [
+      'bot-home/.env',
+      'bot-home/api-tokens.json',
+      'bot-home/mcp.json',
+      'bot-home/phone.json',
+      'bot-home/connectors/x/grok/auth.json',
+      'bot-home/browser-profiles/default/cookies.json',
+      'bot-home/backups/ds-bot-2026-01-01-000000.zip',
+    ]) {
+      assert.equal(entries.has(forbidden), false, `unencrypted backup must exclude ${forbidden}`)
+    }
+    assert.equal(entries.has('bot-home/browser-profiles/default/prefs.json'), true, 'non-cookie browser profile files stay portable')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('replace restore preserves <bot-home>/backups/ and does not attach stale SQLite WAL/SHM to restored coordination.sqlite', async () => {
+  const sourceHome = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-replace-wal-backups-'))
+  const srcDb = new DatabaseSync(join(sourceHome, 'coordination.sqlite'))
+  const oldDb = new DatabaseSync(join(targetHome, 'coordination.sqlite'))
+  try {
+    srcDb.exec('PRAGMA journal_mode = WAL;')
+    srcDb.exec('CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT NOT NULL);')
+    srcDb.exec("INSERT INTO items (id, val) VALUES ('restored', 'from-archive');")
+
+    oldDb.exec('PRAGMA journal_mode = WAL;')
+    oldDb.exec('CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT NOT NULL);')
+    oldDb.exec("INSERT INTO items (id, val) VALUES ('stale', 'from-old-wal');")
+    // Ensure stale -wal/-shm sidecars exist in targetHome before replace restore.
+    writeFileSync(join(targetHome, 'coordination.sqlite-wal'), Buffer.from('stale-wal-bytes'))
+    writeFileSync(join(targetHome, 'coordination.sqlite-shm'), Buffer.from('stale-shm-bytes'))
+
+    const backupsDir = join(targetHome, 'backups')
+    mkdirSync(backupsDir, { recursive: true })
+    const archivePath = join(backupsDir, 'ds-bot-2026-01-01-000000.zip')
+    await createBackupArchive({ home: sourceHome, skipDeferralCheck: true, outputPath: archivePath })
+    writeFileSync(join(backupsDir, 'ds-bot-older.zip'), 'older-backup')
+
+    oldDb.close()
+
+    const res = await restoreBackupArchive({
+      home: targetHome,
+      archivePath,
+      mode: 'replace',
+    })
+    assert.equal(res.ok, true)
+    assert.equal(existsSync(archivePath), true, 'replace restore must preserve <bot-home>/backups/ including source archive')
+    assert.equal(readFileSync(join(backupsDir, 'ds-bot-older.zip'), 'utf8'), 'older-backup')
+    assert.equal(existsSync(join(targetHome, 'coordination.sqlite-wal')), false, 'stale -wal must not be copied onto restored coordination.sqlite')
+    assert.equal(existsSync(join(targetHome, 'coordination.sqlite-shm')), false, 'stale -shm must not be copied onto restored coordination.sqlite')
+
+    const verifyDb = new DatabaseSync(join(targetHome, 'coordination.sqlite'))
+    try {
+      const rows = verifyDb.prepare('SELECT id, val FROM items ORDER BY id').all().map(r => ({ ...r }))
+      assert.deepEqual(rows, [{ id: 'restored', val: 'from-archive' }])
+    } finally {
+      verifyDb.close()
+    }
+  } finally {
+    try { srcDb.close() } catch { /* already closed */ }
+    try { oldDb.close() } catch { /* already closed */ }
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('merge restore fails cleanly without overwriting when existing state.json is corrupt', async () => {
+  const sourceHome = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-merge-corrupt-'))
+  try {
+    const corruptRaw = '{ not valid json'
+    writeFileSync(join(targetHome, 'state.json'), corruptRaw)
+    const archive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, archiveBuffer: archive.buffer, mode: 'merge' }),
+      /existing state\.json could not be read or parsed/i,
+    )
+    assert.equal(readFileSync(join(targetHome, 'state.json'), 'utf8'), corruptRaw, 'corrupt state.json must not be overwritten in merge mode')
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('orphan restore stage cleanup falls back to mtime when meta.startedAt is null or empty string', async () => {
+  const sourceHome = makeTempHome()
+  const dstParent = mkdtempSync(join(tmpdir(), 'ds-bot-stage-meta-'))
+  const dstHome = join(dstParent, 'bot')
+  try {
+    mkdirSync(dstHome, { recursive: true })
+    const homeBase = basename(dstHome)
+    const nullStage = join(dstParent, `.${homeBase}.restore-${Date.now()}-11111-null01`)
+    const emptyStage = join(dstParent, `.${homeBase}.restore-${Date.now()}-22222-empty01`)
+    mkdirSync(nullStage, { recursive: true })
+    mkdirSync(emptyStage, { recursive: true })
+    // Foreign host with null / empty startedAt — fresh mtime must keep both within grace period.
+    writeFileSync(join(nullStage, '.ds-bot-restoring'), JSON.stringify({ pid: 11111, host: 'other-host', startedAt: null }))
+    writeFileSync(join(emptyStage, '.ds-bot-restoring'), JSON.stringify({ pid: 22222, host: 'other-host', startedAt: '' }))
+
+    const archive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    const res = await restoreBackupArchive({ home: dstHome, archiveBuffer: archive.buffer, mode: 'merge' })
+    assert.equal(res.ok, true)
+    assert.equal(existsSync(nullStage), true, 'fresh stage with startedAt: null must fall back to mtime and survive grace window')
+    assert.equal(existsSync(emptyStage), true, 'fresh stage with startedAt: "" must fall back to mtime and survive grace window')
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(dstParent, { recursive: true, force: true })
   }
 })
 

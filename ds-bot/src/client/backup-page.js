@@ -437,6 +437,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
     // Section 1: Backup destination
     h(Section, {
       key: 'dest',
+      settingId: 'backup-destination',
       title: t('Backup destination'),
       action: h(Choice, {
         label: t('Backup destination'),
@@ -595,7 +596,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
         })) : null),
 
     // Section 2: Automatic schedule
-    h(Section, { key: 'schedule', title: t('Automatic schedule') },
+    h(Section, { key: 'schedule', settingId: 'backup-schedule', title: t('Automatic schedule') },
       h(Row, {
         label: t('Auto backup'),
         hint: autoEnabled && includeSecrets
@@ -648,7 +649,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
         h('span', { className: 'bt-set-hint' }, lastBackup.warning)) : null),
 
     // Section 3: Recent backups
-    h(Section, { key: 'recent', title: t('Recent backups') },
+    h(Section, { key: 'recent', settingId: 'backup-restore', title: t('Recent backups') },
       history.length === 0
         ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No backups yet.')))
         : history.map(item => h('div', { key: item.filename, className: 'bt-bk-history-row' },
@@ -666,7 +667,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             }, t('Restore')))))),
 
     // Section 4: Conversation export
-    h(Section, { key: 'export', title: t('Conversation export') },
+    h(Section, { key: 'export', settingId: 'backup-export', title: t('Conversation export') },
       h(Row, { label: t('Bot or group') },
         h(SelectMenu, {
           label: t('Bot or group'),
@@ -696,9 +697,11 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
       variant: 'modal',
       size: 'md',
       portal: true,
+      busy: busy === 'restore',
+      closeOnBackdrop: busy !== 'restore',
       title: t('Restore archive'),
       label: t('Restore archive'),
-      onClose: () => setRestoreOpen(false),
+      onClose: () => { if (busy !== 'restore') setRestoreOpen(false) },
     },
       h('div', { className: 'bt-bk-modal-body' },
         h(StatusAlert, { error: restoreError }),
@@ -709,6 +712,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             type: 'file',
             accept: '.zip,application/zip',
             className: 'bt-bk-file-input',
+            disabled: busy === 'restore',
             'aria-label': t('Select backup archive'),
             onChange: (e) => {
               setRestoreError('')
@@ -719,6 +723,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
           label: t('Restore mode'),
           value: restoreMode,
           options: RESTORE_MODE_OPTIONS,
+          disabled: busy === 'restore',
           pick: (nextMode) => {
             setRestoreError('')
             setRestoreMode(nextMode)
@@ -732,18 +737,25 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
           h(Switch, {
             label: t('Archive includes encrypted secrets'),
             on: restoreHasEncryptedSecrets,
+            disabled: busy === 'restore',
             onChange: setRestoreHasEncryptedSecrets,
           })) : null,
         (restoreHistoryItem ? restoreHistoryItem.includesSecrets === true : restoreHasEncryptedSecrets) ? h('input', {
           className: 'bt-input',
           type: 'password',
           value: restorePassphrase,
+          disabled: busy === 'restore',
           placeholder: t('Archive passphrase (only if secrets were encrypted)'),
           'aria-label': t('Archive passphrase'),
           onChange: e => setRestorePassphrase(e.target.value),
         }) : null,
         h('div', { className: 'bt-bk-modal-actions' },
-          h('button', { type: 'button', className: 'bt-soft', onClick: () => setRestoreOpen(false) }, t('Cancel')),
+          h('button', {
+            type: 'button',
+            className: 'bt-soft',
+            disabled: busy === 'restore',
+            onClick: () => { if (busy !== 'restore') setRestoreOpen(false) },
+          }, t('Cancel')),
           h('button', {
             type: 'button',
             className: 'bt-bk-primary',
