@@ -377,10 +377,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       scopes.delete(id)
       try {
         held.executor?.disposeSync?.()
-        void held.scope.dispose()
       } catch (error) {
-        rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+        rt.warn?.('ds-bot: detaching replaced code-mode executor for %s failed: %s', id, error)
       }
+      // A script that outlives the switch calls tools and hears of approvals through this scope.
+      void Promise.resolve(held.executor?.settled).then(() => held.scope.dispose()).catch(error => {
+        rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+      })
     }
     const key = scopeOf(agent.ctx)
     if (key === undefined) throw new Error('DS Bot code-mode requires an Agent registration scope')

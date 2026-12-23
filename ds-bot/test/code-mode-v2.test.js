@@ -935,3 +935,121 @@ test('installBotCodeMode canYieldOnSteer returns false while rt.live.pending hol
   rt.live.get('sess-h').pending = undefined
   assert.equal(executor.canYieldOnSteer('sess-h', agent), true, 'clearing pending hidden peer turn re-enables steer yield')
 })
+
+test('switching Code Mode mid-script keeps the approval pause of the script that is still running', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-switch-approval-'))
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx, { cwd: dir })
+
+  const bot = { id: 'bot-w', name: 'Switch', codeMode: 'layered', capabilities: [], packs: [] }
+  const agent = {
+    id: 'sess-w',
+    inbox: { nextStep: [], nextTurn: [] },
+    session: { id: 'sess-w', header: { cwd: dir }, append: () => ({ seq: 0 }) },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-cm-switch-approval',
+    inject: codeMode.inject,
+    apply(child) {
+      rt = {
+        ctx: child,
+        home: dir,
+        state: { bots: { 'bot-w': bot }, capabilities: { items: {} } },
+        chatOwners: new Map([['sess-w', 'bot-w']]),
+        groupOwners: new Set(),
+        taskOwners: new Set(),
+        live: new Map(),
+        chatOf: id => (id === 'bot-w' ? 'sess-w' : undefined),
+        isBotSession: id => id === 'sess-w',
+        selfOf: id => (id === 'sess-w' ? 'bot-w' : id),
+        botOf: id => (id === 'bot-w' ? bot : undefined),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000 }), defaultEnabled: false })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+  const listeners = () => ctx.events._hooks['ds-bot/local-approval-wait']?.length ?? 0
+
+  let reached
+  let release
+  const hold = async exec => {
+    reached.resolve()
+    await new Promise((resolve, reject) => {
+      release = resolve
+      exec.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  }
+  const localWait = (exec, action) => ctx.emit('ds-bot/local-approval-wait', { id: 'w-switch', action, callId: exec.callId, signal: exec.signal })
+  const approvalMs = 1_800
+  const gated = (name, execute) => ctx.tools.register(defineTool({
+    name: `mcp__test__${name}`,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async (_args, exec) => { await execute(exec); return name },
+  }))
+  // The user is asked first, and the mode changes while the question is open.
+  gated('asked_before', async exec => {
+    localWait(exec, 'pause')
+    try { await hold(exec) } finally { localWait(exec, 'resume') }
+  })
+  // The mode changes first, and each kind of approval then takes longer than the time limit.
+  gated('hold', hold)
+  gated('asked_locally', async exec => {
+    localWait(exec, 'pause')
+    try { await new Promise(resolve => setTimeout(resolve, approvalMs)) } finally { localWait(exec, 'resume') }
+    exec.signal?.throwIfAborted()
+  })
+  gated('asked_through_dsh', async exec => {
+    await ctx.waterfall('approval/request', { agent: exec.agent, callId: exec.callId, signal: exec.signal }, () => new Promise(resolve => setTimeout(resolve, approvalMs)))
+    exec.signal?.throwIfAborted()
+  })
+
+  const runAcrossSwitch = async (id, body, from, to) => {
+    bot.codeMode = from
+    rt.scopeCodeMode(agent)
+    const before = ctx.tools.selectExecutor(agent)
+    reached = Promise.withResolvers()
+    const running = before.execute({
+      calls: [call('run_code', { code: `// @options: {"timeout_ms": 1500}\n${body}` }, id)],
+      agent,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await reached.promise
+    bot.codeMode = to
+    rt.scopeCodeMode(agent)
+    assert.notEqual(ctx.tools.selectExecutor(agent), before, 'the new mode takes over at once')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(listeners(), 2, 'the running script keeps its listeners')
+    release()
+    const stuck = Symbol('stuck')
+    const result = await Promise.race([running, new Promise(resolve => { setTimeout(resolve, 15_000, stuck).unref() })])
+    assert.notEqual(result, stuck, 'the time limit must run again after the answer')
+    // The replaced scope goes with its last script.
+    for (let i = 0; i < 50 && listeners() > 1; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(listeners(), 1)
+    return result
+  }
+
+  const resumed = await runAcrossSwitch('switch-1', 'await tools.mcp.test.asked_before({}); while (true) await new Promise(r => setTimeout(r, 20))', 'layered', 'hybrid')
+  assert.equal(resumed.results[0].result.isError, true, textOf(resumed))
+  assert.match(textOf(resumed), /1500 ?ms|timed out|time limit/i)
+
+  const later = await runAcrossSwitch('switch-2', 'await tools.mcp.test.hold({}); await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("finished")', 'hybrid', 'layered')
+  assert.equal(later.results[0].result.isError, false, textOf(later))
+  assert.match(textOf(later), /finished/)
+})

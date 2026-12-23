@@ -254,6 +254,10 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
     this._disposed = false
+    // Resolves once this executor is disposed and its last script has ended.
+    const settled = Promise.withResolvers()
+    this.settled = settled.promise
+    this._settle = settled.resolve
 
     this.nonEnumerableToolSurface = true
     this.runCodeTool = this.#createRunCodeTool()
@@ -1309,6 +1313,7 @@ export class CodeModeExecutor {
     this.activeApprovalHooks.clear()
     this.activeCallApprovalHooks.clear()
     this.activeSignalApprovalHooks.clear()
+    this._settle()
   }
 
   dispose() {
@@ -1318,6 +1323,7 @@ export class CodeModeExecutor {
     // If active runs survive a hot mode switch (because the session's ScriptRunManager is
     // preserved), keep approval pause listeners attached until the last live run settles so
     // surviving runs never unpause or time out prematurely while awaiting user approval.
+    // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
     if (this.liveApprovalHooks.size === 0) {
       this.#finalizeApprovalDisposal()
     }
