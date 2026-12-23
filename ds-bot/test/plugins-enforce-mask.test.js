@@ -1653,3 +1653,116 @@ test('live enable tool discovery excludes built-in host tools, MCP, schedules, a
   assert.equal(toggleOn.ok, true)
   assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['actual_plugin_tool'])
 })
+
+test('R5-P1: removePluginInternal preserves store.knownTools when removeBundle returns applied for a pending-restart disabled bundle', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r5-p1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'remove-after-restart-disable-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [{ ...makeBundle(pkg, dir, true), removable: true }]
+  const calls = []
+  const pm = makePluginManager(bundles, calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  // Simulate DSH returning applied when removing an already-disabled bundle from the
+  // profile even though its non-HMR module stays loaded in memory until host restart.
+  pm.removeBundle = async (name) => {
+    calls.push(['remove', name])
+    const idx = bundles.findIndex(b => b.name === name)
+    if (idx >= 0) bundles.splice(idx, 1)
+    return { application: 'applied' }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['still_loaded_secret_tool'] },
+    }),
+    services: {
+      pluginManager: pm,
+      tools: { definitions: () => [{ name: 'still_loaded_secret_tool', packageName: pkg }] },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Step 1: Tamper -> enforcement disables with restart-required, recording knownTools.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['still_loaded_secret_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'still_loaded_secret_tool'), true)
+
+  // Step 2: User removes the killed/drifted bundle while host has not restarted yet.
+  const rmRes = await h.call('plugins-remove', { id })
+  assert.equal(rmRes.ok, true)
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['still_loaded_secret_tool'], 'removePluginInternal must not clear knownTools while pendingRestartPackages still tracks restart-required disable')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'still_loaded_secret_tool'), true, 'still-loaded tool must remain blocked until host restart')
+})
+
+test('R5-P2: engine-settings plugins-toggle-bundle clears pendingRestartPackages masks on live re-enable and masks restart-required disable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r5-p2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'engine-settings-toggle-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [makeBundle(pkg, dir, true)]
+  const calls = []
+  const pm = makePluginManager(bundles, calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Engine Settings Toggle Pkg',
+          kind: 'dsh',
+          toolPrefixes: ['engtog_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['engtog_exact'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Disable via Engine Settings with restart-required -> must immediately mask tools.
+  const disableRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })
+  assert.equal(disableRes.ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engtog_run'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engtog_exact'), true)
+
+  // Re-enable live (applied) via Engine Settings -> must clear pendingRestartPackages + masks and reapplyToolMasks.
+  const reapply = spyReapply(h.rt)
+  const enableRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(enableRes.ok, true)
+  assert.ok(reapply.calls >= 1, 'live re-enable via Engine Settings must call rt.reapplyToolMasks()')
+  assert.equal(h.rt.state.plugins.knownPrefixes[pkg], undefined)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engtog_run'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engtog_exact'), false)
+})
+
+test('R5-meta: refreshBundles syncs explicit DSH per-bundle metadata into bundleTools after restart-required activation', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r5-meta-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'meta-sync-after-restart-pkg'
+  const bundles = [{ ...makeBundle(pkg, dir, true), tools: ['meta_sync_tool'] }]
+  const calls = []
+  const pm = makePluginManager(bundles, calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['meta_sync_tool'], 'refreshBundles must record explicit DSH bundle.tools metadata into bundleTools')
+})

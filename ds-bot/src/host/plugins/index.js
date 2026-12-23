@@ -887,11 +887,27 @@ export function install(rt) {
         }
       }
       cachedBundles = next
-      // Prune knownPrefixes/knownTools for packages that are gone after restart, are now
-      // cleanly re-enabled, or started disabled after a restart (never loaded in this process).
+      // Sync explicit DSH per-bundle tool ownership metadata into `bundleTools` for enabled
+      // bundles so unprefixed plugins activated via restart-required gain per-Bot controls
+      // and verified tool-surface masks without heuristic global diffs.
       const store = pluginStore()
       let pruned = false
       let maskPruned = false
+      for (const [pkg, bundle] of next.entries()) {
+        if (bundle.enabled !== true || !isBundleResolvable(bundle)) continue
+        const ownedByMeta = extractOwnedToolsFromHostMetadata(pkg, bundle)
+        if (ownedByMeta.length === 0) continue
+        const existing = Array.isArray(store.bundleTools[pkg])
+          ? store.bundleTools[pkg].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
+          : []
+        const merged = [...new Set([...existing, ...ownedByMeta])].sort()
+        if (merged.length !== existing.length || merged.some((name, idx) => name !== existing[idx])) {
+          store.bundleTools[pkg] = merged
+          pruned = true
+        }
+      }
+      // Prune knownPrefixes/knownTools for packages that are gone after restart, are now
+      // cleanly re-enabled, or started disabled after a restart (never loaded in this process).
       for (const pkg of Object.keys(store.knownPrefixes)) {
         const bundle = next.get(pkg)
         if ((!bundle || bundle.enabled === true || !seenEnabledInThisProcess.has(pkg)) && !pendingRestartPackages.has(pkg)) {
@@ -6443,17 +6459,28 @@ function oversizedConsentMessage(hashError) {
       }
 
       const capturedTools = removedPkg && Array.isArray(store.bundleTools[removedPkg])
-        ? store.bundleTools[removedPkg].filter(name => typeof name === 'string' && name.trim())
+        ? store.bundleTools[removedPkg].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
         : []
       if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && removalResult?.application === 'restart-required') {
         // `recordRestartRequiredDisableMaskState` already captured full prefixes/tools
         // before snapshot/custom entries were removed.
       } else if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && !removalResult && cachedBundles.has(removedPkg)) {
-        if (prefixes.length > 0) store.knownPrefixes[removedPkg] = prefixes
-        if (capturedTools.length > 0) store.knownTools[removedPkg] = [...new Set(capturedTools)]
+        const mergedPrefixes = cleanPrefixes([
+          ...(Array.isArray(store.knownPrefixes[removedPkg]) ? store.knownPrefixes[removedPkg] : []),
+          ...prefixes,
+        ])
+        if (mergedPrefixes.length > 0) store.knownPrefixes[removedPkg] = mergedPrefixes
+        const existingKnownTools = Array.isArray(store.knownTools[removedPkg])
+          ? store.knownTools[removedPkg].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
+          : []
+        const mergedTools = [...new Set([...existingKnownTools, ...capturedTools])]
+        if (mergedTools.length > 0) store.knownTools[removedPkg] = mergedTools
       } else if (removedPkg) {
-        delete store.bundleTools[removedPkg]
-        delete store.knownTools[removedPkg]
+        if (!pendingRestartPackages.has(removedPkg)) {
+          delete store.bundleTools[removedPkg]
+          delete store.knownTools[removedPkg]
+          delete store.knownPrefixes[removedPkg]
+        }
       }
 
       lastSyncSignature = fingerprint(store)
@@ -7957,6 +7984,42 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
+  async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null } = {}) {
+    return withHostMutation(async () => {
+      if (stopped || isReadOnly()) return
+      const cleanPkg = String(pkgName ?? '').trim()
+      if (!cleanPkg) return
+      await rt.load()
+      const app = res?.application ?? res?.outcome
+      const store = pluginStore()
+      if (enabled === true) {
+        if (app === 'restart-required') {
+          enforcementDisabled.delete(cleanPkg)
+          pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+        } else if (app === 'applied') {
+          const current = (await refreshBundles()).get(cleanPkg)
+          if (current?.enabled === true) {
+            enforcementDisabled.delete(cleanPkg)
+            const maskCleared = clearLiveEnableMaskState(cleanPkg)
+            const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools)
+            if (maskCleared) rt.reapplyToolMasks?.()
+            if (maskCleared || discoveredChanged) {
+              lastSyncSignature = fingerprint(store)
+              await rt.save()
+            }
+          }
+        }
+      } else if (enabled === false) {
+        if (app === 'restart-required') {
+          enforcementDisabled.delete(cleanPkg)
+          await applyRestartRequiredDisableMask(cleanPkg, res.restartReason ?? 'no-hmr', peekCatalog().entries, store)
+        } else if (app === 'applied') {
+          enforcementDisabled.delete(cleanPkg)
+        }
+      }
+    })
+  }
+
   rt.plugins = {
     registerBuiltin: registerBuiltinPlugin,
     registerNative: registerNativePlugin,
@@ -7967,6 +8030,8 @@ function oversizedConsentMessage(hashError) {
     reconcileAll,
     enableDshBundleGated,
     enableDshPluginGated,
+    snapshotHostToolNames,
+    syncExternalBundleToggle,
     getActiveMount: key => activeMounts.get(key) ?? null,
     getSlotActiveId: slot => activeMounts.get(`slot:${slot}`)?.slotTargetId ?? null,
     desiredSlotTarget,

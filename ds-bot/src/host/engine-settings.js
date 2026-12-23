@@ -1083,7 +1083,11 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '' || typeof body.enabled !== 'boolean') throw invalid('Bundle name and enabled flag are required')
+        const beforeTools = body.enabled ? rt.plugins?.snapshotHostToolNames?.() : null
         const res = await pm.setBundleEnabled(bundleName, body.enabled)
+        await rt.plugins?.syncExternalBundleToggle?.(bundleName, body.enabled, res, { beforeTools }).catch((error) => {
+          rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
+        })
         await rt.reconcilePlugins?.().catch((error) => {
           rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
         })
