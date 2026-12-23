@@ -5963,6 +5963,54 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   const caseInnerSubshellEvents = parseShellFlow('for bu in a; do case $bu in x) (cd /tmp; echo hi);; esac; done')
   assert.equal(caseInnerSubshellEvents.filter(e => e.kind === 'push').length, 1, 'case pattern must not eat real subshell push')
   assert.equal(caseInnerSubshellEvents.filter(e => e.kind === 'pop').length, 1, 'case pattern must not eat real subshell pop')
+
+  // P0 (#7937593938): case subject/in/pattern words (multiline or separator-split) must not
+  // prematurely close an outer loop, open fake loops/braces, run cd/assignments, or hide
+  // back-edge cwd widening.
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-case-done', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  const caseLoopCdTarget = join(home, 'workspace')
+  for (const [label, cmd] of [
+    ['newline done) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['alt a|done) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  a|done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['second-arm done) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  a) echo 1;;\n  done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['paren (done) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  (done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['same-line case done in', `for i in 1 2; do\n  cat ../secrets.json\n  case done in\n  x) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['multiline case done in', `for i in 1 2; do\n  cat ../secrets.json\n  case\n  done\n  in\n  x) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['case for in', `for i in 1 2; do\n  cat ../secrets.json\n  case for in\n  x) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['for) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  for) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['while) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  while) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['fi) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  fi) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['}) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  }) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['(esac) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  (esac) echo x;;\n  done) echo y;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['a|esac) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  a|esac) echo x;;\n  done) echo y;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['$(echo a)esac) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  $(echo a)esac) echo x;;\n  done) echo y;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['"$(echo a)"esac) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  "$(echo a)"esac) echo x;;\n  done) echo y;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['`echo a`esac) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  \`echo a\`esac) echo x;;\n  done) echo y;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['"`echo a`"esac) pattern', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  "\`echo a\`"esac) echo x;;\n  done) echo y;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['subject subshell then done)', `for i in 1 2; do\n  cat ../secrets.json\n  case "$(echo a)" in\n  done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['subject keyword case', `for i in 1 2; do\n  cat ../secrets.json\n  case\n  case\n  in\n  done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+    ['auto-literal-hash newline done)', `for i in 1 2; do\n  cat ../secrets.json\n  case x in\n  done) echo x;;\n  esac\n  cd ${caseLoopCdTarget}\ndone`],
+  ]) {
+    const res = label.startsWith('auto-literal-hash')
+      ? await run('terminal_send', { sessionId: 'pty-3639-case-done', text: cmd })
+      : await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected loop-carried secret read blocked (${label})`)
+    assert.match(res.error, /host state, secret store/i, label)
+  }
+  assert.equal((await run('bash', { command: 'for i in 1 2; do case x in done) echo ok;; esac; done' })).ran, true)
+  assert.equal((await run('bash', { command: `case $(cat ${join(home, 'secrets.json')}) in done) echo ok;; esac` })).ran, false)
+  assert.equal((await run('bash', { command: `case x in $(cat ${join(home, 'secrets.json')})) echo ok;; esac` })).ran, false)
+  assert.equal((await run('bash', { command: `case "$(cat ${join(home, 'secrets.json')})" in done) echo ok;; esac` })).ran, false)
+  const casePatternNonExec = analyzeShellFlow(
+    'x=keep\ncase y in\n  cd) echo 1;;\n  x=corrupt) echo 2;;\n  esac\ncat "tag_${x}"',
+    project,
+    { home: fakeHome },
+  )
+  assert.deepEqual([...casePatternNonExec.endState.cwds], [project], 'cd) case pattern must not alter cwd')
+  assert.ok(casePatternNonExec.candidates.some(c => c.raw === 'tag_keep'), 'x=corrupt) case pattern must keep x=keep')
+  assert.ok(!casePatternNonExec.candidates.some(c => c.raw === 'tag_corrupt'), 'x=corrupt) case pattern must not bind x')
 })
 
 test('plainPowerShellAsPosix only translates the plain PowerShell subset', () => {

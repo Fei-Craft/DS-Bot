@@ -1038,6 +1038,7 @@ function parseForHeader(rawTokens, nextSep) {
     if (tok.quoted || tok.redir) return null
     const lower = tok.value.toLowerCase()
     if (lower === 'for') break
+    if (lower === 'case') return null
     if (SHELL_COMPOUND_PREFIX_KEYWORDS.has(lower) || SHELL_BRANCH_OPEN_KEYWORDS.has(lower)
       || SHELL_BRANCH_CLOSE_KEYWORDS.has(lower) || lower === '}') {
       idx += 1
@@ -3120,6 +3121,7 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
   let hasToken = false
   let tokenRedir = false
   let tokenQuoted = false
+  let tokenEscaped = false
   let tokenUnquotedHash = false
   let tokenStartsWithComment = false
   let tokenHasLiveExpansion = false
@@ -3130,6 +3132,7 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
   let noMorePwshBlockClose = false
   let sawUncertainComment = false
   let subshellDepth = 0
+  let segmentCaseSyntax = false
   const caseStack = []
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
   const isPwsh = dialect === 'pwsh'
@@ -3138,21 +3141,50 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
   const allowPwshBlockComment = isPwsh
   const allowPosixBackslash = dialect === 'posix' || ((dialect === 'auto' || dialect === 'auto-literal-hash') && process.platform !== 'win32')
 
-  const flushToken = () => {
+  const markCaseSub = () => {
+    if (isPwsh || isCmd || caseStack.length === 0) return
+    const top = caseStack[caseStack.length - 1]
+    if (top.subshellDepth !== subshellDepth) return
+    if (top.state === 'subject') top.subjectHasSub = true
+    else if (top.state === 'pattern') top.patternHasTerm = true
+  }
+  const finishCaseSubject = () => {
+    if (isPwsh || isCmd || caseStack.length === 0) return
+    const top = caseStack[caseStack.length - 1]
+    if (top.subshellDepth === subshellDepth && top.state === 'subject' && top.subjectHasSub) {
+      top.state = 'in'
+      top.subjectHasSub = false
+    }
+  }
+  const popCaseStackAtDepth = () => {
+    while (caseStack.length > 0 && caseStack[caseStack.length - 1].subshellDepth >= subshellDepth) {
+      caseStack.pop()
+    }
+  }
+  const flushToken = (fromSubshell = false) => {
     if (!hasToken) return
-    if (!isPwsh && !isCmd && !tokenQuoted && !tokenRedir && !tokenHasLiveExpansion && !tokenHasUnquotedMeta && buf !== '') {
-      const lower = buf.toLowerCase()
+    if (!isPwsh && !isCmd) {
+      const top = caseStack.length > 0 ? caseStack[caseStack.length - 1] : undefined
+      const inSameCase = top !== undefined && top.subshellDepth === subshellDepth
+      const inCaseHeader = inSameCase && top.state !== 'body'
+      const isPlainKw = !tokenQuoted && !tokenEscaped && !tokenRedir && !tokenHasLiveExpansion && !tokenHasUnquotedMeta && buf !== ''
       const atCaseStart = current.every(t => !t.quoted && !t.redir && SHELL_CASE_PREFIX_KEYWORDS.has(t.value.toLowerCase()))
-      if (lower === 'case' && atCaseStart) {
-        caseStack.push({ state: 'word', subshellDepth })
-      } else if (caseStack.length > 0) {
-        const top = caseStack[caseStack.length - 1]
-        if (top.subshellDepth === subshellDepth) {
-          if (top.state === 'word' && lower === 'in') {
-            top.state = 'pattern'
-          } else if ((top.state === 'body' || top.state === 'pattern') && lower === 'esac' && atCaseStart) {
-            caseStack.pop()
-          }
+      if (inSameCase && top.state === 'subject') {
+        if (fromSubshell) {
+          top.subjectHasSub = true
+        } else {
+          top.state = 'in'
+          top.subjectHasSub = false
+        }
+      } else if (isPlainKw && buf === 'case' && atCaseStart && !inCaseHeader) {
+        caseStack.push({ state: 'subject', subshellDepth, inParenPattern: false, subjectHasSub: false, patternHasTerm: false })
+      } else if (inSameCase) {
+        if (top.state === 'in' && isPlainKw && buf === 'in') {
+          top.state = 'pattern'
+        } else if (isPlainKw && buf === 'esac' && atCaseStart
+          && (top.state === 'body' || (top.state === 'pattern' && !top.inParenPattern && !top.patternHasTerm))) {
+          caseStack.pop()
+          segmentCaseSyntax = false
         }
       }
     }
@@ -3170,27 +3202,37 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
     hasToken = false
     tokenRedir = false
     tokenQuoted = false
+    tokenEscaped = false
     tokenUnquotedHash = false
     tokenStartsWithComment = false
     tokenHasLiveExpansion = false
     tokenHasZeroFieldExpansion = false
     tokenHasUnquotedMeta = false
   }
-  const flushSegment = (nextSep = '') => {
-    flushToken()
+  const flushSegment = (nextSep = '', { subshell = false } = {}) => {
+    flushToken(subshell)
+    if (!subshell) finishCaseSubject()
     if (current.length > 0) {
-      events.push({ kind: 'cmd', tokens: current, nextSep })
+      events.push(segmentCaseSyntax
+        ? { kind: 'cmd', tokens: current, nextSep, caseSyntax: true }
+        : { kind: 'cmd', tokens: current, nextSep })
       current = []
     } else if (nextSep !== '' && events.length > 0 && events[events.length - 1].kind === 'pop' && events[events.length - 1].nextSep === undefined) {
       events[events.length - 1].nextSep = nextSep
     }
+    segmentCaseSyntax = false
     nextRedir = false
   }
   const startToken = () => {
     if (!hasToken) {
+      if (current.length === 0 && !isPwsh && !isCmd && caseStack.length > 0) {
+        const top = caseStack[caseStack.length - 1]
+        segmentCaseSyntax = top.subshellDepth === subshellDepth && top.state !== 'body'
+      }
       hasToken = true
       tokenRedir = nextRedir
       tokenQuoted = false
+      tokenEscaped = false
       tokenUnquotedHash = false
       tokenStartsWithComment = false
       tokenHasLiveExpansion = false
@@ -3233,16 +3275,18 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
         buf += text[i + 1]
         i += 1
       } else if (ch === '$' && text[i + 1] === '(') {
+        markCaseSub()
         frames.push({ kind: '$(', outerQuote: '"' })
         quote = null
-        flushSegment('$(')
+        flushSegment('$(', { subshell: true })
         events.push({ kind: 'push' })
         subshellDepth += 1
         i += 1
       } else if (!isPwsh && !isCmd && ch === '`') {
+        markCaseSub()
         frames.push({ kind: '`', outerQuote: '"' })
         quote = null
-        flushSegment('`')
+        flushSegment('`', { subshell: true })
         events.push({ kind: 'push' })
         subshellDepth += 1
       } else {
@@ -3326,6 +3370,7 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
       startToken()
       if (run % 2 === 1) {
         if (run > 1) buf += '\\'.repeat((run - 1) / 2)
+        tokenEscaped = true
         buf += after
         i += run
       } else {
@@ -3335,8 +3380,9 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
       continue
     }
     if (ch === '$' && text[i + 1] === '(') {
+      markCaseSub()
       frames.push({ kind: '$(', outerQuote: null })
-      flushSegment('$(')
+      flushSegment('$(', { subshell: true })
       events.push({ kind: 'push' })
       subshellDepth += 1
       i += 1
@@ -3344,6 +3390,7 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
     }
     if (ch === ')' && frames.length > 0 && frames[frames.length - 1].kind === '$(') {
       flushSegment(')')
+      popCaseStackAtDepth()
       events.push({ kind: 'pop' })
       subshellDepth = Math.max(0, subshellDepth - 1)
       quote = frames.pop().outerQuote
@@ -3354,6 +3401,7 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
         const top = caseStack[caseStack.length - 1]
         if (top.subshellDepth === subshellDepth && top.state === 'pattern') {
           flushToken()
+          top.inParenPattern = true
           continue
         }
       }
@@ -3368,21 +3416,27 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
         if (top.subshellDepth === subshellDepth && top.state === 'pattern') {
           flushSegment(')')
           top.state = 'body'
+          top.inParenPattern = false
+          top.patternHasTerm = false
           continue
         }
       }
       flushSegment(')')
+      popCaseStackAtDepth()
       events.push({ kind: 'pop' })
       subshellDepth = Math.max(0, subshellDepth - 1)
       continue
     }
     if (!isPwsh && !isCmd && ch === '`') {
-      flushSegment('`')
       if (frames.length > 0 && frames[frames.length - 1].kind === '`') {
+        flushSegment('`')
+        popCaseStackAtDepth()
         events.push({ kind: 'pop' })
         subshellDepth = Math.max(0, subshellDepth - 1)
         quote = frames.pop().outerQuote
       } else {
+        markCaseSub()
+        flushSegment('`', { subshell: true })
         frames.push({ kind: '`', outerQuote: null })
         events.push({ kind: 'push' })
         subshellDepth += 1
@@ -3404,11 +3458,19 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
       if (top.subshellDepth === subshellDepth && top.state === 'body' && (text[i + 1] === ';' || text[i + 1] === '&')) {
         flushSegment(';')
         top.state = 'pattern'
+        top.inParenPattern = false
+        top.patternHasTerm = false
         i += (text[i + 1] === ';' && text[i + 2] === '&') ? 2 : 1
         continue
       }
     }
     if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
+      if (!isPwsh && !isCmd && ch === '|' && caseStack.length > 0) {
+        const top = caseStack[caseStack.length - 1]
+        if (top.subshellDepth === subshellDepth && top.state === 'pattern') {
+          top.patternHasTerm = true
+        }
+      }
       flushSegment(ch)
       continue
     }
@@ -3426,6 +3488,7 @@ export function parseShellFlow(text, { dialect = 'posix' } = {}) {
     }
     if (/\s/.test(ch)) {
       flushToken()
+      finishCaseSubject()
       continue
     }
     const atTokenStart = !hasToken
@@ -3965,6 +4028,11 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0, braceDep
     const lower = tok.value.toLowerCase()
     if (SHELL_BRANCH_OPEN_KEYWORDS.has(lower)) {
       depth += 1
+      if (lower === 'case') {
+        // A `case` header's subject/pattern words never introduce nested command keywords.
+        start = tokens.length
+        break
+      }
       if (SHELL_LOOP_OPEN_KEYWORDS.has(lower)) {
         loops += 1
         openedLoopCount += 1
@@ -4834,12 +4902,14 @@ function buildLoopEndMap(events) {
       }
       continue
     }
+    if (ev.caseSyntax) continue
     const toks = ev.tokens
     let start = 0
     while (start < toks.length) {
       const tok = toks[start]
       if (tok.redir || tok.quoted) break
       const lower = tok.value.toLowerCase()
+      if (lower === 'case') break
       if (SHELL_LOOP_OPEN_KEYWORDS.has(lower)) {
         let stack = stacksByDepth.get(subshellDepth)
         if (stack === undefined) {
@@ -4899,6 +4969,10 @@ function buildBraceInfo(events) {
       prevSep = ev.nextSep ?? ''
       continue
     }
+    if (ev.caseSyntax) {
+      prevSep = ''
+      continue
+    }
     const toks = ev.tokens
     const closeCond = ev.nextSep === '|' || ev.nextSep === '&' || toks.some(t => t.redir)
     for (let tokIdx = 0; tokIdx < toks.length; tokIdx += 1) {
@@ -4907,6 +4981,7 @@ function buildBraceInfo(events) {
       const lower = tok.value.toLowerCase()
       if (SHELL_BRANCH_OPEN_KEYWORDS.has(lower)) {
         branchDepth += 1
+        if (lower === 'case') break
         continue
       }
       if (SHELL_BRANCH_CLOSE_KEYWORDS.has(lower)) {
@@ -5059,7 +5134,7 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, initia
         }
         break
       }
-      if (ev.kind === 'pop') {
+      if (ev.kind === 'pop' || ev.caseSyntax) {
         continue
       }
       const rawTokens = ev.tokens
@@ -5669,6 +5744,10 @@ function analyzeShellFlowSingle(rawText, initialBase, vars, {
     // the exact post-loop state.
     flushEmptyLoopAt(varStack.length, evIdx)
     forRestores.flushAt(varStack.length, evIdx, localVars)
+    if (event.caseSyntax) {
+      prevSep = ''
+      continue
+    }
 
     const { tokens: rawTokens, nextSep } = event
     const prevBranchDepth = branchDepth
@@ -6593,6 +6672,10 @@ export function install(rt) {
             localVars = list[0]
           }
           forRestores.flushAt(varStack.length, evIdx, localVars)
+          if (event.caseSyntax) {
+            prevSep = ''
+            continue
+          }
           const { tokens: rawTokens, nextSep } = event
           const prevBranchDepth = branchDepth
           const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth, braceDepth, (kind, tokIdx) => {
