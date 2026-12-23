@@ -2592,6 +2592,8 @@ export const ZH = {
   "Confirm installation": "确认安装",
   "Confirm update or repair": "确认更新或修复",
   "Confirm source migration": "确认迁移来源路径",
+  "Existing source": "已有来源路径",
+  "Install separately": "作为新插件单独安装",
   "Migrating updates the saved source path and clears existing grants.": "迁移会更新已保存的来源路径并清除既有授权。",
   "Managed plugins": "受管插件",
   "Not authorized": "未授权",

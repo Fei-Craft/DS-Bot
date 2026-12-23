@@ -61,16 +61,28 @@ function validSkill(id, bytes) {
   if (!front) return false
   const values = new Map()
   let block
+  let blockMode
   for (const line of front[1].split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue
     if (line.startsWith(' ')) {
-      if (block) values.set(block, (values.get(block) ? values.get(block) + '\n' : '') + line.trim())
+      if (block) {
+        const trimmed = line.trim()
+        if (blockMode === 'plain') {
+          if (trimmed.startsWith('#') || /^-(?:\s|$)/u.test(trimmed) || /^[\w-]+:(?:\s|$)/u.test(trimmed) || /^[\[\]{}]/u.test(trimmed)) return false
+          const cleaned = trimmed.replace(/\s+#.*$/u, '').trim()
+          if (!cleaned) return false
+          values.set(block, (values.get(block) ? values.get(block) + ' ' : '') + cleaned)
+        } else {
+          values.set(block, (values.get(block) ? values.get(block) + '\n' : '') + trimmed)
+        }
+      }
       continue
     }
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
     block = null
+    blockMode = null
     let value = raw.trim()
     if (/^['"]/u.test(value)) {
       const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(value)
@@ -78,9 +90,13 @@ function validSkill(id, bytes) {
       value = quoted[1].slice(1, -1)
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
-      if (!value && (key === 'description' || key === 'compatibility')) block = key
-      else if (/^[|>][-+]?$/u.test(value)) block = key
-      else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+      if (!value && (key === 'description' || key === 'compatibility')) {
+        block = key
+        blockMode = 'plain'
+      } else if (/^[|>][-+]?$/u.test(value)) {
+        block = key
+        blockMode = 'block'
+      } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     }
     values.set(key, block ? '' : value)
   }

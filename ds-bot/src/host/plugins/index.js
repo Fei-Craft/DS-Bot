@@ -4942,7 +4942,7 @@ function oversizedConsentMessage(hashError) {
         const existing = records.find(record => !relative(record.sourcePath, canonicalSourcePath))
         const samePackage = existing ? [] : records.filter(record => record.packageId === preview.name)
         const migrationCandidate = samePackage.length === 1
-          ? { sourceId: samePackage[0].sourceId, generation: samePackage[0].generation }
+          ? { sourceId: samePackage[0].sourceId, generation: samePackage[0].generation, sourcePath: samePackage[0].sourcePath }
           : undefined
         return {
           preview,

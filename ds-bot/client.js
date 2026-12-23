@@ -2648,6 +2648,8 @@ var init_zh = __esm({
       "Confirm installation": "确认安装",
       "Confirm update or repair": "确认更新或修复",
       "Confirm source migration": "确认迁移来源路径",
+      "Existing source": "已有来源路径",
+      "Install separately": "作为新插件单独安装",
       "Migrating updates the saved source path and clears existing grants.": "迁移会更新已保存的来源路径并清除既有授权。",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
@@ -7130,6 +7132,8 @@ var init_ja = __esm({
       "Confirm installation": "インストールを確定",
       "Confirm update or repair": "更新または修復を確定",
       "Confirm source migration": "ソース移行を確定",
+      "Existing source": "既存のソース",
+      "Install separately": "別のプラグインとしてインストール",
       "Migrating updates the saved source path and clears existing grants.": "移行すると保存済みのソースパスが更新され、既存の権限はクリアされます。",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
@@ -11883,6 +11887,8 @@ var init_ko = __esm({
       "Confirm installation": "설치 확인",
       "Confirm update or repair": "업데이트 또는 복구 확인",
       "Confirm source migration": "소스 마이그레이션 확인",
+      "Existing source": "기존 소스",
+      "Install separately": "별도로 설치",
       "Migrating updates the saved source path and clears existing grants.": "마이그레이션하면 저장된 소스 경로가 업데이트되고 기존 권한이 초기화됩니다.",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
@@ -16637,6 +16643,8 @@ var init_es = __esm({
       "Confirm installation": "Confirmar instalación",
       "Confirm update or repair": "Confirmar actualización o reparación",
       "Confirm source migration": "Confirmar migración de origen",
+      "Existing source": "Origen existente",
+      "Install separately": "Instalar por separado",
       "Migrating updates the saved source path and clears existing grants.": "La migración actualiza la ruta de origen guardada y borra los permisos existentes.",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
@@ -21347,6 +21355,8 @@ var init_fr = __esm({
       "Confirm installation": "Confirmer l’installation",
       "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
       "Confirm source migration": "Confirmer la migration de la source",
+      "Existing source": "Source existante",
+      "Install separately": "Installer séparément",
       "Migrating updates the saved source path and clears existing grants.": "La migration met à jour le chemin source enregistré et efface les autorisations existantes.",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
@@ -26100,6 +26110,8 @@ var init_de = __esm({
       "Confirm installation": "Installation bestätigen",
       "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
       "Confirm source migration": "Quellmigration bestätigen",
+      "Existing source": "Vorhandene Quelle",
+      "Install separately": "Separat installieren",
       "Migrating updates the saved source path and clears existing grants.": "Die Migration aktualisiert den gespeicherten Quellpfad und entfernt bestehende Freigaben.",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
@@ -97474,6 +97486,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         Section2,
         { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
         field(t("Source"), preview.sourceCandidate),
+        migrationCandidate && !managedSource && migrationCandidate.sourcePath ? field(t("Existing source"), migrationCandidate.sourcePath) : null,
         field(t("Plugin name"), preview.name),
         field(t("Schema version"), preview.schemaVersion),
         field(t("Fingerprint"), preview.fingerprint)
@@ -97498,11 +97511,23 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
       onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
         key: "install",
         start: migrationCandidate && !managedSource ? t("Migrating updates the saved source path and clears existing grants.") : t("Installation grants no permissions and runs no code."),
-        actions: [{
+        actions: migrationCandidate && !managedSource ? [
+          {
+            variant: "primary",
+            busy,
+            onClick: () => onInstall({ migrate: true }),
+            label: busy ? t("Installing…") : t("Confirm source migration")
+          },
+          {
+            busy,
+            onClick: () => onInstall({ migrate: false }),
+            label: busy ? t("Installing…") : t("Install separately")
+          }
+        ] : [{
           variant: "primary",
           busy,
-          onClick: onInstall,
-          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : migrationCandidate ? t("Confirm source migration") : t("Confirm installation")
+          onClick: () => onInstall(),
+          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
         }]
       })
     ]
@@ -97555,7 +97580,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       installAttempt.current = null;
       setResult(null);
     },
-    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async ({ migrate = false } = {}) => {
       if (disabled || installAttempt.current) return;
       const { sourceCandidate, fingerprint } = result.preview;
       const { managedSource, migrationCandidate } = result;
@@ -97563,14 +97588,14 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       installAttempt.current = attempt;
       const isCurrent = () => installAttempt.current === attempt;
       try {
-        const targetSource = managedSource ?? migrationCandidate;
+        const targetSource = managedSource ?? (migrate ? migrationCandidate : null);
         await onInstallManaged({
           path: sourceCandidate,
           fingerprint,
           ...targetSource ? {
             sourceId: targetSource.sourceId,
             expectedGeneration: targetSource.generation,
-            ...!managedSource && migrationCandidate ? { confirmMigration: true } : {}
+            ...!managedSource && migrate && migrationCandidate ? { confirmMigration: true } : {}
           } : {}
         }, isCurrent);
       } catch (error) {

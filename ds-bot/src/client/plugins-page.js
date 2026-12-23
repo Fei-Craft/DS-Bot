@@ -570,6 +570,9 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
     h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },
       field(t('Source'), preview.sourceCandidate),
+      migrationCandidate && !managedSource && migrationCandidate.sourcePath
+        ? field(t('Existing source'), migrationCandidate.sourcePath)
+        : null,
       field(t('Plugin name'), preview.name),
       field(t('Schema version'), preview.schemaVersion),
       field(t('Fingerprint'), preview.fingerprint)),
@@ -589,16 +592,25 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
       start: migrationCandidate && !managedSource
         ? t('Migrating updates the saved source path and clears existing grants.')
         : t('Installation grants no permissions and runs no code.'),
-      actions: [{
-        variant: 'primary', busy, onClick: onInstall,
-        label: busy
-          ? t('Installing…')
-          : managedSource
-            ? t('Confirm update or repair')
-            : migrationCandidate
-              ? t('Confirm source migration')
+      actions: migrationCandidate && !managedSource
+        ? [
+          {
+            variant: 'primary', busy, onClick: () => onInstall({ migrate: true }),
+            label: busy ? t('Installing…') : t('Confirm source migration'),
+          },
+          {
+            busy, onClick: () => onInstall({ migrate: false }),
+            label: busy ? t('Installing…') : t('Install separately'),
+          },
+        ]
+        : [{
+          variant: 'primary', busy, onClick: () => onInstall(),
+          label: busy
+            ? t('Installing…')
+            : managedSource
+              ? t('Confirm update or repair')
               : t('Confirm installation'),
-      }],
+        }],
     }),
   ])
 }
@@ -644,7 +656,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       installAttempt.current = null
       setResult(null)
     },
-    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async ({ migrate = false } = {}) => {
       if (disabled || installAttempt.current) return
       const { sourceCandidate, fingerprint } = result.preview
       const { managedSource, migrationCandidate } = result
@@ -652,13 +664,13 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       installAttempt.current = attempt
       const isCurrent = () => installAttempt.current === attempt
       try {
-        const targetSource = managedSource ?? migrationCandidate
+        const targetSource = managedSource ?? (migrate ? migrationCandidate : null)
         await onInstallManaged({
           path: sourceCandidate, fingerprint,
           ...(targetSource ? {
             sourceId: targetSource.sourceId,
             expectedGeneration: targetSource.generation,
-            ...(!managedSource && migrationCandidate ? { confirmMigration: true } : {}),
+            ...(!managedSource && migrate && migrationCandidate ? { confirmMigration: true } : {}),
           } : {}),
         }, isCurrent)
       } catch (error) {

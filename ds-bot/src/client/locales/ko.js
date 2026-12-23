@@ -2807,6 +2807,8 @@ export const KO = {
   "Confirm installation": "설치 확인",
   "Confirm update or repair": "업데이트 또는 복구 확인",
   "Confirm source migration": "소스 마이그레이션 확인",
+  "Existing source": "기존 소스",
+  "Install separately": "별도로 설치",
   "Migrating updates the saved source path and clears existing grants.": "마이그레이션하면 저장된 소스 경로가 업데이트되고 기존 권한이 초기화됩니다.",
   "Managed plugins": "관리형 플러그인",
   "Not authorized": "권한 미부여",

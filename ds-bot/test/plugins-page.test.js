@@ -252,6 +252,52 @@ test('managed update uses the previewed generation without leaving the custom vi
   assert.deepEqual(cache.current.managed, managed)
 })
 
+test('managed preview with migrationCandidate shows existing source and offers both migration and separate install', async () => {
+  const managed = [{ sourceId: 'local-tools', generation: 3, packageId: 'toolkit', components: [] }]
+  const requests = []
+  const previewResponse = {
+    preview: {
+      sourceCandidate: '/moved-kit', fingerprint: 'abc', name: 'toolkit', schemaVersion: 1,
+      components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    },
+    migrationCandidate: { sourceId: 'local-tools', generation: 2, sourcePath: '/original-kit' },
+  }
+  const { draw } = mountPluginsPage({ actions: {
+    pluginsPreview: async () => previewResponse,
+    pluginsInstallManaged: async body => {
+      requests.push(body)
+      return { managed }
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  assert.match(textOf(draw()), /\/original-kit/)
+  assert.ok(button('Confirm source migration'))
+  assert.ok(button('Install separately'))
+  await button('Install separately').props.onClick()
+  assert.deepEqual(requests, [{ path: '/moved-kit', fingerprint: 'abc' }])
+
+  const second = mountPluginsPage({ actions: {
+    pluginsPreview: async () => previewResponse,
+    pluginsInstallManaged: async body => {
+      requests.push(body)
+      return { managed }
+    },
+  } })
+  const button2 = label => findAll(second.draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  second.draw()
+  await flush()
+  button2('Custom').props.onClick()
+  await button2('Choose a folder…').props.onClick()
+  await button2('Confirm source migration').props.onClick()
+  assert.deepEqual(requests[1], {
+    path: '/moved-kit', fingerprint: 'abc', sourceId: 'local-tools', expectedGeneration: 2, confirmMigration: true,
+  })
+})
+
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
   const first = mountPluginsPage({ viewCache })

@@ -2807,6 +2807,8 @@ export const DE = {
   "Confirm installation": "Installation bestätigen",
   "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
   "Confirm source migration": "Quellmigration bestätigen",
+  "Existing source": "Vorhandene Quelle",
+  "Install separately": "Separat installieren",
   "Migrating updates the saved source path and clears existing grants.": "Die Migration aktualisiert den gespeicherten Quellpfad und entfernt bestehende Freigaben.",
   "Managed plugins": "Verwaltete Plugins",
   "Not authorized": "Nicht autorisiert",

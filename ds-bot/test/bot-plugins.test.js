@@ -191,7 +191,7 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   const relocation = { ...update, path: moved, expectedGeneration: repaired.generation }
   const movedPreview = await preview(moved)
   assert.equal(movedPreview.managedSource, undefined)
-  assert.deepEqual(movedPreview.migrationCandidate, { sourceId: first.sourceId, generation: repaired.generation })
+  assert.deepEqual(movedPreview.migrationCandidate, { sourceId: first.sourceId, generation: repaired.generation, sourcePath: path })
   assert.match((await install(relocation)).error.message, /Confirm plugin source migration/)
   assert.equal((await install({ ...relocation, confirmMigration: 'true' })).error.code, 'bot/invalid')
   const migrated = (await install({ ...relocation, confirmMigration: true })).value.managed[0]

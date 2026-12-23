@@ -2773,6 +2773,8 @@ export const JA = {
   "Confirm installation": "インストールを確定",
   "Confirm update or repair": "更新または修復を確定",
   "Confirm source migration": "ソース移行を確定",
+  "Existing source": "既存のソース",
+  "Install separately": "別のプラグインとしてインストール",
   "Migrating updates the saved source path and clears existing grants.": "移行すると保存済みのソースパスが更新され、既存の権限はクリアされます。",
   "Managed plugins": "管理対象のプラグイン",
   "Not authorized": "未承認",
