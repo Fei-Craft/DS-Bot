@@ -293,10 +293,10 @@ export class ClaudeEngine {
       if (row.id === 'default') return { ...row }
       // A route that rejected --effort entirely must not advertise levels it can
       // no longer send; a per-value rejection hides just that level.
-      if (this.engine.noEffort === true) return { ...row }
+      if (this.noEffort === true) return { ...row }
       const reasoning = reasoningForModel(capabilities, row.id)
       if (reasoning === undefined) return { ...row }
-      const rejected = this.engine.rejectedEfforts
+      const rejected = this.rejectedEfforts
       if (rejected === undefined || rejected.size === 0) return { ...row, reasoning }
       const efforts = reasoning.efforts.filter(level => !rejected.has(level.id))
       return efforts.length === 0 ? { ...row } : { ...row, reasoning: { efforts } }
@@ -526,12 +526,16 @@ class ClaudeSession {
       // the rest of the route keeps working.
       if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort/i.test(stderr)) {
         this.engine.noEffort = true
+        this.engine.invalidateListed?.()
+        this.emit({ type: 'capabilities' })
         this.effortUnsupported = true
         // The adapter's retry gate keys off cliFlagUnsupported: without it the
         // first turn dies as LOCAL_AGENT_EXIT instead of restarting without the flag.
         this.cliFlagUnsupported = true
       } else if (this.usedEffort === true && /--effort[^\n]*(?:invalid|must be one of|not (?:a )?valid)|(?:invalid|unrecognized)[^\n]*--effort/i.test(stderr)) {
         if (this.effort !== undefined) this.engine.rejectedEfforts?.add(this.effort)
+        this.engine.invalidateListed?.()
+        this.emit({ type: 'capabilities' })
         this.effortValueRejected = true
         this.cliFlagUnsupported = true
       }

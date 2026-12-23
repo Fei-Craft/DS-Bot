@@ -5694,3 +5694,17 @@ test('claude: a rejected effort value is dropped without disabling effort on the
   const last = argvs2[argvs2.length - 1]
   assert.equal(last[last.indexOf('--effort') + 1], 'high', 'another level still uses --effort')
   assert.equal(engine.noEffort, false, 'the route still has effort enabled')
+})
+
+// A host-side compact/note runs through maintain -> liveFor without a per-turn
+// reasoningEffort; it must pass the live effort back so an idle Claude process
+// that still carries --effort is reused, not torn down and resumed.
+test('claude: maintenance keeps the idle effort-bearing process instead of reopening it', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  const first = adapter.live.get('s1').engineSession
+  assert.ok(first !== undefined)
+  assert.equal(await adapter.compact('s1'), 'done')
+  assert.equal(adapter.live.get('s1').engineSession, first, 'compact must not reopen an idle claude process that already carries --effort')
+})

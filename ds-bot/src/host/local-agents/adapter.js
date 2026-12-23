@@ -1290,6 +1290,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   // window; a compaction makes the last figure stale until the CLI reports again,
   // except where it reported during the compaction itself (Codex).
   observe(live, event) {
+    if (event?.type === 'capabilities') {
+      // The CLI refused --effort (or one level): the probe cache still carries the
+      // old levels, so drop it and let the next probe rebuild from listModels().
+      this.dropModelCache(live.route)
+      return
+    }
     if (event?.type === 'models') {
       if (Array.isArray(event.models) && event.models.length > 0) this.recordDiscoveredModels(live.route, event.models, { cwd: live.cwd, liveModel: event.liveModel })
       return
@@ -4040,7 +4046,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             const nextSpec = nextRoute === undefined ? undefined : this.specOf(nextRoute)
             if (live === undefined && nextSpec?.kind === 'acp' && !nextSpec.sessionPerProcess && supportsSecretEnv(nextSpec) && hasSecretEnv(this.deps.secretEnvForSession?.(key))) {
               coldSharedAcpPrepared = true
-              live = await this.liveFor({ sessionId: key, provider: nextRoute, model: latestRecord?.model, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
+              live = await this.liveFor({ sessionId: key, provider: nextRoute, model: latestRecord?.model, reasoningEffort: latestRecord?.effort, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
               throwIfCancelled()
               if (live.state !== 'idle' || live.pending.size > 0 || live.activeStreams > 0) {
                 throw new LlmError('the local agent is in the middle of a turn', 'LOCAL_AGENT_BUSY')
@@ -4050,7 +4056,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (!coldSharedAcpPrepared && live !== undefined && supportsSecretEnv(live.spec) && live.state === 'idle' && live.pending.size === 0) {
           const maintainPreset = live.spec.kind === 'codex' ? undefined : live.preset
-          live = await this.liveFor({ sessionId: key, provider: live.route, model: live.model, signal: effectiveSignal }, maintainPreset, { skipMaintainBarrier: true })
+          live = await this.liveFor({ sessionId: key, provider: live.route, model: live.model, reasoningEffort: live.effort, signal: effectiveSignal }, maintainPreset, { skipMaintainBarrier: true })
           throwIfCancelled()
         }
 
@@ -4120,7 +4126,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
         let opened = false
         if (live === undefined || live.engineSession === undefined || live.engineSession.dead === true) {
-          live ??= await this.liveFor({ sessionId: key, provider: route, model: latestRecord?.model, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
+          live ??= await this.liveFor({ sessionId: key, provider: route, model: latestRecord?.model, reasoningEffort: latestRecord?.effort, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
           throwIfCancelled()
           if (!nonEmptyString(live.cliSessionId) && effectiveCliSessionId !== undefined) {
             live.cliSessionId = effectiveCliSessionId

@@ -296,3 +296,24 @@ test('a bare model keeps its own levels when a [1m] variant is also in the table
     }
   }
 })
+
+test('listModels hides thinking levels once --effort was refused, and drops a rejected level', async () => {
+  const dir = tempDir()
+  try {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      env: { CLAUDE_CODE_MODEL_CAPABILITIES: 'group/x=effort,xhigh_effort,max_effort' },
+      modelPicker: { options: [{ model: 'group/x' }] },
+    }), 'utf8')
+    const engine = engineFor(dir)
+    assert.deepEqual((await engine.listModels())[1].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+    // A route that refused --effort entirely advertises no levels at all.
+    engine.noEffort = true
+    assert.equal((await engine.listModels())[1].reasoning, undefined)
+    // A single rejected level is dropped, the rest stay.
+    engine.noEffort = false
+    engine.rejectedEfforts.add('max')
+    assert.deepEqual((await engine.listModels())[1].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high', 'xhigh'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
