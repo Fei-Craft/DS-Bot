@@ -312,13 +312,60 @@ test('closing a temporary document preserves a live Workspace opened in the back
   assert.equal(ui.getSnapshot().rightPanel, rightPanel)
 })
 
-test('closing a temporary document only restores a live browser for its conversation', async () => {
-  for (const owner of ['bot1', 'bot2', null]) {
+test('a retained browser is restored only after an explicit visit from a temporary document', async () => {
+  for (const [selected, owner] of [[false, 'bot1'], [true, 'bot1'], [true, 'bot2'], [true, null]]) {
     const { actions, ui } = sideAppBench(async () => ({}), {}, { hasOpenBrowserTabs: id => id === owner })
     const reader = await actions.openSideApp('bot1', card)
+    if (selected) {
+      actions.setPanelView('browser')
+      actions.activateSideApp('bot1', reader.key)
+    }
     actions.closeSideAppTab('bot1', reader.key)
-    assert.equal(ui.getSnapshot().details, owner === 'bot1' ? 'bot1' : null)
-    assert.equal(ui.getSnapshot().view, owner === 'bot1' ? 'browser' : 'details')
+    const restored = selected && owner === 'bot1'
+    assert.equal(ui.getSnapshot().details, restored ? 'bot1' : null)
+    assert.equal(ui.getSnapshot().view, restored ? 'browser' : 'details')
+  }
+})
+
+test('Escape discards the old details origin but keeps the document available', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'details' })
+  const reader = await actions.openSideApp('bot1', card)
+  actions.closeOverlay()
+  assert.equal(ui.getSnapshot().fileTab, null)
+  actions.activateSideApp('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'reader')
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, null)
+})
+
+for (const close of ['Escape', 'toggle', 'follow', 'classic']) {
+  test(`after closing a temporary panel via ${close}, a reopened document restores fresh Details`, async () => {
+    const { actions, ui } = sideAppBench(async () => ({}), { rightPanel: null })
+    const reader = await actions.openSideApp('bot1', card)
+    if (close === 'Escape') actions.closeOverlay()
+    else if (close === 'toggle') {
+      actions.showDetails('bot1')
+      actions.toggleDetails('bot1')
+    } else actions.followPanel(close === 'classic' ? 'outside' : 'bot2')
+    assert.equal(ui.getSnapshot().details, null)
+    actions.showDetails('bot1', 'permissions')
+    actions.activateSideApp('bot1', reader.key)
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().details, 'bot1')
+    assert.equal(ui.getSnapshot().tab, 'permissions')
+  })
+}
+
+test('Classic has no Details fallback when the original workspace disappeared', async () => {
+  for (const browser of [true, false]) {
+    const { actions, ui } = sideAppBench(async () => ({}), {
+      details: 'classic', view: 'workspace', rightPanel: { tabs: ['files'] },
+    }, { hasOpenBrowserTabs: id => browser && id === 'classic' })
+    const reader = await actions.openSideApp('classic', card)
+    ui.set(state => ({ ...state, rightPanel: null }))
+    actions.closeSideAppTab('classic', reader.key)
+    assert.equal(ui.getSnapshot().details, browser ? 'classic' : null)
+    if (browser) assert.equal(ui.getSnapshot().view, 'browser')
   }
 })
 
@@ -394,4 +441,14 @@ test('draftInsert targets the current part through partFor', () => {
   actions.draftInsert('old-part', ' revise this ')
   assert.equal(ui.getSnapshot().draft.sessionId, 'current-part')
   assert.equal(ui.getSnapshot().draft.text, ' revise this ')
+})
+
+test('dismissing an inbox over a document keeps its original panel', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'details', tab: 'permissions' })
+  const reader = await actions.openSideApp('bot1', card)
+  actions.openInbox()
+  actions.closeOverlay()
+  assert.equal(ui.getSnapshot().fileTab, reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().tab, 'permissions')
 })

@@ -50,9 +50,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // Origins are private to this team's transient document actions, not persisted tabs.
   const origins = new Map()
   const subjectPanel = (state, details, view) => ({ ...state, details, view, ...resetSubjectTab })
-  const closedPanel = state => ({
-    ...subjectPanel(state, null, 'details'), ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), fileTab: null,
-  })
+  const closedPanel = state => {
+    origins.delete(subjectOf(roster.getSnapshot(), state.details))
+    return {
+      ...subjectPanel(state, null, 'details'), ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), fileTab: null,
+    }
+  }
   const showFileTab = (state, snap, sessionId, tab) => {
     const { details, view, side, panelYield } = state
     const subject = subjectOf(snap, sessionId)
@@ -204,7 +207,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
         if (details === null && panelFolded?.('details') === true) return { ...state, ...resetTab, details: id, view: 'details', panelYield: true }
-        return { ...state, ...resetTab, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null) return closedPanel(state)
+        return { ...state, ...resetTab, details, view: 'details', panelYield: yieldTo(state, 'details') }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -221,7 +225,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const hasWorkspace = liveWorkspace(state)
         if (!hasSubject) {
           if (hasWorkspace) return subjectPanel(state, id, 'workspace')
-          if (state.rightPanel !== undefined) return subjectPanel(state, null, 'details')
+          if (state.rightPanel !== undefined) return closedPanel(state)
         }
         const previousSubject = subjectOf(snap, state.details)
         const subject = subjectOf(snap, id)
@@ -295,16 +299,18 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const rest = closeFileTab(own, key)
         const next = { ...state, fileTabs: { ...state.fileTabs, [subject]: rest } }
         const remaining = rest.at(-1)
-        let previous = origins.get(subject)
+        const previous = origins.get(subject)
         if (!remaining) origins.delete(subject)
         if (!active) return next
         if (remaining) return { ...next, ...showFileTab(state, snap, state.details, remaining) }
-        if (previous?.closed && (previous.view === 'details' || !isRestorableView(state, snap, previous))) {
-          const fallback = liveWorkspace(state) ? 'workspace' : liveBrowser(state) ? 'browser' : null
-          if (!fallback) return { ...closedPanel(next), panelYield: false }
-          previous = { view: fallback }
+        const hasDetails = Boolean(snap.byId[state.details] || snap.roomsById?.[state.details])
+        let view = isRestorableView(state, snap, previous) ? previous.view : 'details'
+        if (view === 'details' && (previous?.closed || !hasDetails)) {
+          // Retained browser tabs alone do not mean the user reopened a collapsed panel.
+          if (liveWorkspace(state)) view = 'workspace'
+          else if (!previous?.closed && liveBrowser(state)) view = 'browser'
+          else return { ...closedPanel(next), panelYield: false }
         }
-        const view = isRestorableView(state, snap, previous) ? previous.view : 'details'
         return {
           ...next, view, tab: view === 'details' ? previous?.tab ?? null : null,
           side: view === 'side' ? previous.side : null, task: view === 'task' ? previous.task : null,
@@ -373,7 +379,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closePanel: () => {
       ui.set(state => {
         if (!state.details && !state.rightPanel) return state
-        origins.delete(subjectOf(roster.getSnapshot(), state.details))
         return closedPanel(state)
       })
     },
@@ -434,14 +439,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox)
         return {
-          ...state,
+          ...(keepPanel ? state : closedPanel(state)),
           newChat: null,
           newChatSection: null,
           exchange: null,
           inbox: false,
           groupActivity: null,
-          details: keepPanel ? state.details : null,
-          ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }
       })
     },

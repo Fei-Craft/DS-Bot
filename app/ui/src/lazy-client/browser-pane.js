@@ -29,15 +29,17 @@ function pendingWorkspaceTabs(panel, entries) {
 const EMPTY_LIST = Object.freeze([])
 
 export function createBotPanel(loadTabs = loadRightPanelTabs) {
+  let loaded = null
   return function BotPanel({ workspace, ...props }) {
-    const { panel, pluginEntries, hasSubjectDetails, localeVersion, onSelect } = workspace
+    const { panel, pluginEntries = EMPTY_LIST, hasSubjectDetails, localeVersion, onSelect } = workspace ?? {}
     const needsTabs = Boolean(panel?.tab || panel?.tabs?.length || pluginEntries.length)
-    const [mod, setMod] = useState(null)
+    const [mod, setMod] = useState(loaded)
     const [attempt, setAttempt] = useState(0)
     useEffect(() => {
       if (!needsTabs || mod !== null) return undefined
       let active = true
       void loadTabs(attempt).then(next => {
+        loaded = next
         if (active) setMod(next)
       }).catch(() => {
         if (active && attempt < 2) setAttempt(value => value + 1)
@@ -59,7 +61,7 @@ export function createBotPanel(loadTabs = loadRightPanelTabs) {
       : ((raw === 'preview' || raw?.startsWith('preview:')) && tabs.some(tab => tab.id === 'files')
         ? 'files'
         : (tabs[0]?.id ?? null))
-    return h(SharedBotPanel, { ...props, workspace: { ...workspace, tabs, active, menuItems } })
+    return h(SharedBotPanel, { ...props, workspace: workspace && { ...workspace, tabs, active, menuItems } })
   }
 }
 export const BotPanel = createBotPanel()

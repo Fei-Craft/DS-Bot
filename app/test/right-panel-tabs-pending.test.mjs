@@ -210,7 +210,12 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [], selectTa
     return tree
   }
   const workspaceOf = tree => findAll(tree, node => node.props?.workspace !== undefined)[0]?.props?.workspace
-  return { render, workspaceOf, rawWorkspace: () => rawWorkspace, tabsModule: mod.exports }
+  const remount = (workspace) => {
+    slots.length = 0
+    idx = 0
+    return Panel({ workspace })
+  }
+  return { render, remount, workspaceOf, rawWorkspace: () => rawWorkspace, tabsModule: mod.exports }
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -235,6 +240,15 @@ test('pending workspace tab builders keep open tabs and replace the placeholders
   tree = app.render()
   workspace = app.workspaceOf(tree)
   assert.equal(workspace.tabs[0].label, 'REAL:files')
+  const reopened = app.remount(app.rawWorkspace())
+  assert.equal(app.workspaceOf(reopened).tabs[0].label, 'REAL:files')
+  assert.deepEqual(calls, [0])
+})
+
+test('the shared panel accepts a missing workspace and an empty plugin list', () => {
+  const app = mountApp(() => { throw new Error('no tabs requested') })
+  assert.equal(app.remount(undefined).props.workspace, undefined)
+  assert.equal(app.workspaceOf(app.remount({})).tabs.length, 0)
 })
 
 test('a failed workspace builder retries instead of treating the tab strip as empty', async () => {

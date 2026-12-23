@@ -40643,11 +40643,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const resetSubjectTab = { ...resetTab, task: null, side: null };
   const origins = /* @__PURE__ */ new Map();
   const subjectPanel = (state, details, view) => ({ ...state, details, view, ...resetSubjectTab });
-  const closedPanel = (state) => ({
-    ...subjectPanel(state, null, "details"),
-    ...state.rightPanel !== void 0 ? { rightPanel: null } : {},
-    fileTab: null
-  });
+  const closedPanel = (state) => {
+    origins.delete(subjectOf(roster.getSnapshot(), state.details));
+    return {
+      ...subjectPanel(state, null, "details"),
+      ...state.rightPanel !== void 0 ? { rightPanel: null } : {},
+      fileTab: null
+    };
+  };
   const showFileTab = (state, snap, sessionId, tab) => {
     const { details, view, side: side2, panelYield } = state;
     const subject = subjectOf(snap, sessionId);
@@ -40819,7 +40822,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id);
         const details = force || !sameSubject || state.view !== "details" ? id : null;
         if (details === null && panelFolded?.("details") === true) return { ...state, ...resetTab, details: id, view: "details", panelYield: true };
-        return { ...state, ...resetTab, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details") } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
+        if (details === null) return closedPanel(state);
+        return { ...state, ...resetTab, details, view: "details", panelYield: yieldTo(state, "details") };
       });
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -40836,7 +40840,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const hasWorkspace = liveWorkspace(state);
         if (!hasSubject) {
           if (hasWorkspace) return subjectPanel(state, id, "workspace");
-          if (state.rightPanel !== void 0) return subjectPanel(state, null, "details");
+          if (state.rightPanel !== void 0) return closedPanel(state);
         }
         const previousSubject = subjectOf(snap, state.details);
         const subject = subjectOf(snap, id);
@@ -40916,16 +40920,17 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const rest = closeFileTab(own, key);
         const next = { ...state, fileTabs: { ...state.fileTabs, [subject]: rest } };
         const remaining = rest.at(-1);
-        let previous = origins.get(subject);
+        const previous = origins.get(subject);
         if (!remaining) origins.delete(subject);
         if (!active) return next;
         if (remaining) return { ...next, ...showFileTab(state, snap, state.details, remaining) };
-        if (previous?.closed && (previous.view === "details" || !isRestorableView(state, snap, previous))) {
-          const fallback = liveWorkspace(state) ? "workspace" : liveBrowser(state) ? "browser" : null;
-          if (!fallback) return { ...closedPanel(next), panelYield: false };
-          previous = { view: fallback };
+        const hasDetails = Boolean(snap.byId[state.details] || snap.roomsById?.[state.details]);
+        let view = isRestorableView(state, snap, previous) ? previous.view : "details";
+        if (view === "details" && (previous?.closed || !hasDetails)) {
+          if (liveWorkspace(state)) view = "workspace";
+          else if (!previous?.closed && liveBrowser(state)) view = "browser";
+          else return { ...closedPanel(next), panelYield: false };
         }
-        const view = isRestorableView(state, snap, previous) ? previous.view : "details";
         return {
           ...next,
           view,
@@ -40996,7 +41001,6 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closePanel: () => {
       ui.set((state) => {
         if (!state.details && !state.rightPanel) return state;
-        origins.delete(subjectOf(roster.getSnapshot(), state.details));
         return closedPanel(state);
       });
     },
@@ -41065,14 +41069,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox);
         return {
-          ...state,
+          ...keepPanel ? state : closedPanel(state),
           newChat: null,
           newChatSection: null,
           exchange: null,
           inbox: false,
-          groupActivity: null,
-          details: keepPanel ? state.details : null,
-          ...keepPanel || state.rightPanel === void 0 ? {} : { rightPanel: null }
+          groupActivity: null
         };
       });
     },
