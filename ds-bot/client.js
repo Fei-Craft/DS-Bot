@@ -43974,6 +43974,230 @@ function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
   return "load";
 }
 
+// src/client/css-scale.js
+var RADIUS2 = /(border(?:-[a-z]+)*-radius\s*:\s*)([^;}]+)/g;
+var TEXT = /((?:^|[;{\s])(?:font-size|line-height)\s*:\s*)(\d+(?:\.\d+)?)px/g;
+var PX = /(?<![\w.-])(\d+(?:\.\d+)?)px/g;
+var PILL_PX = 100;
+var corners = (value) => value.replace(PX, (whole2, size) => {
+  const px = Number(size);
+  return px > 0 && px < PILL_PX ? `calc(${size}px*var(--bt-r,1))` : whole2;
+});
+function scaleCss(css) {
+  return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
+}
+
+// src/client/style-install.js
+var PLUGIN_ID = "ds-bot";
+var lastSheet = null;
+var tailSheets = /* @__PURE__ */ new Set();
+function syncTailOrder() {
+  for (const sheet of tailSheets) {
+    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
+  }
+  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
+}
+function installStyles(text, tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  style.textContent = scaleCss(text);
+  document.head.appendChild(style);
+  syncTailOrder();
+  return style;
+}
+function installLastStyles(tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  document.head.appendChild(style);
+  lastSheet = style;
+  return style;
+}
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
+}
+
+// src/client/managed-style.js
+var PLUGIN_ID2 = "ds-bot";
+var managedDocs = /* @__PURE__ */ new WeakMap();
+function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
+  if (typeof document === "undefined" || !document.head) return null;
+  let map = managedDocs.get(document);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    managedDocs.set(document, map);
+  }
+  let entry = map.get(tag);
+  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
+    return entry.style;
+  }
+  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
+  const isNew = !entry;
+  if (!entry) {
+    let style = null;
+    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
+      if (node.dataset?.dshBot === tag) {
+        style = node;
+        break;
+      }
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dshBot = tag;
+      style.dataset.plugin = PLUGIN_ID2;
+    }
+    entry = { style, raw: text, scaled, afterLazy };
+    map.set(tag, entry);
+  } else {
+    entry.raw = text;
+    entry.scaled = scaled;
+    entry.afterLazy = afterLazy;
+  }
+  if (afterLazy) tailSheets.add(entry.style);
+  else tailSheets.delete(entry.style);
+  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
+  if (!entry.style.isConnected) {
+    document.head.appendChild(entry.style);
+    syncTailOrder();
+  } else if (isNew && afterLazy) {
+    syncTailOrder();
+  }
+  return entry.style;
+}
+function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
+  if (!doc) return;
+  const map = managedDocs.get(doc);
+  if (!map) return;
+  for (const entry of map.values()) {
+    tailSheets.delete(entry.style);
+    entry.style.remove();
+  }
+  map.clear();
+}
+
 // src/shared/motion-springs.js
 var SPRINGS2 = {
   shape: { stiffness: 400, damping: 31.2 },
@@ -44607,165 +44831,6 @@ function stepMenuFocus(menu, event, trigger) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
-}
-
-// src/client/css-scale.js
-var RADIUS2 = /(border(?:-[a-z]+)*-radius\s*:\s*)([^;}]+)/g;
-var TEXT = /((?:^|[;{\s])(?:font-size|line-height)\s*:\s*)(\d+(?:\.\d+)?)px/g;
-var PX = /(?<![\w.-])(\d+(?:\.\d+)?)px/g;
-var PILL_PX = 100;
-var corners = (value) => value.replace(PX, (whole2, size) => {
-  const px = Number(size);
-  return px > 0 && px < PILL_PX ? `calc(${size}px*var(--bt-r,1))` : whole2;
-});
-function scaleCss(css) {
-  return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
-}
-
-// src/client/style-install.js
-var PLUGIN_ID = "ds-bot";
-var lastSheet = null;
-function installStyles(text, tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
-  document.head.appendChild(style);
-  if (lastSheet?.isConnected) document.head.appendChild(lastSheet);
-  return style;
-}
-function installLastStyles(tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  document.head.appendChild(style);
-  lastSheet = style;
-  return style;
-}
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
 }
 
 // src/client/styles.js
@@ -50749,8 +50814,8 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     (0, import_react14.createElement)("span", { className: "bt-liquid-rim", "aria-hidden": true })
   );
 }
-var LIQUID_CSS = `
-@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}
+var LIQUID_PROPERTY_CSS = `@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}`;
+var LIQUID_RULES_CSS = `
 .bt-liquid{--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
 .bt-liquid[data-moving]{contain:layout style}
 .bt-liquid-glass,.bt-liquid-rim,.bt-liquid-clip{position:absolute;inset:0;border-radius:inherit}
@@ -50766,6 +50831,8 @@ var LIQUID_CSS = `
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `;
+var LIQUID_CSS = `${LIQUID_PROPERTY_CSS}
+${LIQUID_RULES_CSS}`;
 
 // src/client/ui/hover.js
 var import_react15 = require("react");
@@ -111271,24 +111338,12 @@ var EMPTY_CATALOG = Object.freeze({
   searchIndex: null,
   models: []
 });
-var styledDocs = /* @__PURE__ */ new WeakMap();
+var DEVICE_SETTLE_MS = 150;
+var intentRulesCss = null;
 function ensureIntentStyles() {
-  if (typeof document === "undefined" || !document.head) return;
-  let style = styledDocs.get(document);
-  if (!style) {
-    style = document.head.querySelector('style[data-ds-bot="settings-intent"]');
-    if (!style) {
-      style = document.createElement("style");
-      style.dataset.dsBot = "settings-intent";
-      style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
-    }
-    styledDocs.set(document, style);
-  }
-  if (!style.isConnected) {
-    const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]');
-    if (userSheet) document.head.insertBefore(style, userSheet);
-    else document.head.appendChild(style);
-  }
+  intentRulesCss ??= LIQUID_RULES_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
+  ensureManagedStyle(LIQUID_PROPERTY_CSS, "liquid-property");
+  ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
 }
 var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
@@ -111317,19 +111372,76 @@ var sameFlat = (prev, next) => {
 };
 function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = (0, import_react111.useState)(null);
+  const mountedRef = (0, import_react111.useRef)(true);
+  (0, import_react111.useEffect)(() => () => {
+    mountedRef.current = false;
+  }, []);
+  const stateRef = (0, import_react111.useRef)({ value: null, pending: null, startedEpoch: 0 });
+  stateRef.current.value = value;
+  const setTracked = (0, import_react111.useCallback)((next) => {
+    stateRef.current.value = next;
+    setValue((prev) => equals(prev, next) ? prev : next);
+  }, []);
   (0, import_react111.useEffect)(() => {
     if (epoch === 0) return void 0;
     let live2 = true;
-    void Promise.resolve().then(read).then((next) => {
-      if (live2 && next) setValue((prev) => equals(prev, next) ? prev : next);
-    }, () => {
+    stateRef.current.startedEpoch = epoch;
+    const req = Promise.resolve().then(read).then((next) => {
+      if (live2 && mountedRef.current && next) {
+        stateRef.current.value = next;
+        setValue((prev) => equals(prev, next) ? prev : next);
+      }
+      return next ?? stateRef.current.value;
+    }, () => stateRef.current.value);
+    stateRef.current.pending = req;
+    void req.finally(() => {
+      if (stateRef.current.pending === req) stateRef.current.pending = null;
     });
     return () => {
       live2 = false;
     };
   }, [epoch, ...deps]);
-  return [value, setValue];
+  const kick2 = (0, import_react111.useCallback)(() => {
+    if (stateRef.current.pending) return stateRef.current.pending;
+    if (stateRef.current.value !== null || stateRef.current.startedEpoch > 0) return Promise.resolve(stateRef.current.value);
+    const req = Promise.resolve().then(read).then((next) => {
+      if (mountedRef.current && next) {
+        stateRef.current.value = next;
+        setValue((prev) => equals(prev, next) ? prev : next);
+      }
+      return next ?? stateRef.current.value;
+    }, () => stateRef.current.value);
+    stateRef.current.pending = req;
+    void req.finally(() => {
+      if (stateRef.current.pending === req) stateRef.current.pending = null;
+    });
+    return req;
+  }, deps);
+  return [value, setTracked, stateRef, kick2];
 }
+var raceWith = (promise, signal, timeoutMs = 0) => {
+  if (!promise) return Promise.resolve();
+  const racers = [promise];
+  let timer3 = 0;
+  if (timeoutMs > 0) racers.push(new Promise((resolve2) => {
+    timer3 = setTimeout(resolve2, timeoutMs);
+  }));
+  let onAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer3);
+      return Promise.resolve();
+    }
+    racers.push(new Promise((resolve2) => {
+      onAbort = resolve2;
+      signal.addEventListener("abort", onAbort, { once: true });
+    }));
+  }
+  return Promise.race(racers).finally(() => {
+    clearTimeout(timer3);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  });
+};
 var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "system", url: info?.url ?? before.url ?? "", bypass: info?.bypass ?? before.bypass ?? "" });
 function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
@@ -111338,25 +111450,40 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   askState.current.was = asking;
   const askEpoch = askState.current.count;
   const deviceEpoch = 1 + askEpoch;
-  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), deviceEpoch, [bridge3], sameFlat);
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat);
-  const [plugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList]);
+  const [proxy, setProxy, proxyRef] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), deviceEpoch, [bridge3], sameFlat);
+  const [telemetry, setTelemetry, telemetryRef] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat);
+  const [plugins, , pluginsRef, kickPlugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList]);
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
-  return (0, import_react111.useMemo)(() => ({
-    proxy: bridge3?.proxy && proxy ? { value: proxy, save: async (patch) => {
+  const buildDevice = (0, import_react111.useCallback)((p, tel, plg) => ({
+    proxy: bridge3?.proxy && p ? { value: p, save: async (patch) => {
       const next = { ...proxyOf(await bridge3.proxy.get()), ...patch };
       setProxy(proxyOf(await bridge3.proxy.set(next), next));
       onSaved();
     } } : null,
-    telemetry: telemetry && typeof actions.telemetryUpdate === "function" ? { value: telemetry, save: async (patch) => {
+    telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
       setTelemetry(await actions.telemetryUpdate(patch));
       onSaved();
     } } : null,
     notify: ownWindow ? { on: notify2.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
     updates: update?.source === "app" ? update.ownApp : null,
-    plugins
-  }), [bridge3, proxy, telemetry, plugins, notify2, update, ownWindow, actions, onSaved]);
+    plugins: plg
+  }), [bridge3, setProxy, setTelemetry, notify2, update, ownWindow, actions, onSaved]);
+  const settle = (0, import_react111.useCallback)(async (signal) => {
+    const waits = [];
+    if (proxyRef.current.pending) waits.push(proxyRef.current.pending);
+    if (telemetryRef.current.pending) waits.push(telemetryRef.current.pending);
+    if (typeof actions.pluginsList === "function") {
+      const pReq = pluginsRef.current.pending ?? (pluginsRef.current.value === null ? kickPlugins() : null);
+      if (pReq) waits.push(pReq);
+    }
+    if (waits.length === 0) return null;
+    await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS);
+    if (signal?.aborted) return null;
+    return buildDevice(proxyRef.current.value, telemetryRef.current.value, pluginsRef.current.value);
+  }, [actions.pluginsList, buildDevice, kickPlugins]);
+  const device = (0, import_react111.useMemo)(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins]);
+  return { device, settle };
 }
 function ColorWell({ value, label, disabled, set, delay }) {
   const [shown, pick2] = useResting(value, set, delay);
@@ -111458,7 +111585,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [done, setDone] = (0, import_react111.useState)(null);
   const [folds, setFolds] = (0, import_react111.useState)({});
   const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
+  const { device, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
   const context = (0, import_react111.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
   const catalog = (0, import_react111.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
   const screen = useWindowSize();
@@ -111560,7 +111687,16 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const end = input.current?.value.length ?? 0;
     input.current?.setSelectionRange(end, end);
   }, [phase]);
-  const fallBack = (wish, message) => show2("plan", previewRows(wish, latest.current.context, latest.current.catalog), message);
+  const mergeDevice = (current2, fresh) => {
+    if (!fresh) return current2;
+    return {
+      ...current2,
+      proxy: current2.proxy ?? fresh.proxy,
+      telemetry: current2.telemetry ?? fresh.telemetry,
+      plugins: current2.plugins ?? fresh.plugins
+    };
+  };
+  const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) => show2("plan", previewRows(wish, fallbackContext, fallbackCatalog), message);
   const ask = async () => {
     const wish = text.trim();
     if (wish === "" || phase === "thinking" || phase === "saving") return;
@@ -111571,7 +111707,11 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2("plan", planRows((wish.includes("://") ? ["network-proxy-address"] : ["add-provider", "secrets"]).map((id) => ({ id })), catalog), t("That looks like a key, so it was not sent to a model. Add it here:"));
       return;
     }
-    const named = namedRows(wish, catalog);
+    const freshDevice = await settleDevice(abort.signal);
+    if (abort.signal.aborted) return;
+    const activeContext = freshDevice ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) } : latest.current.context;
+    const activeCatalog = freshDevice ? intentCatalog(activeContext) : latest.current.catalog;
+    const named = namedRows(wish, activeCatalog);
     if (named.length > 0) {
       if (paged && !named.some(({ hit }) => hit.only) || named[0].hit.page === "overview") open(named[0].hit);
       else {
@@ -111580,23 +111720,25 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       }
       return;
     }
-    if (catalog.models.length === 0 || typeof actions.planSettings !== "function") {
-      fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "");
+    if (activeCatalog.models.length === 0 || typeof actions.planSettings !== "function") {
+      fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "", activeContext, activeCatalog);
       return;
     }
     show2("thinking", paged ? rows2.map(({ id, hit }) => ({ id, hit })) : []);
     let plan;
     try {
-      plan = await actions.planSettings({ text: wish, settings: intentSpecs(catalog), models: catalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
+      plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
     } catch (error) {
       if (abort.signal.aborted) return;
       fallBack(wish, hostText(error?.message ?? String(error)));
       return;
     }
     if (abort.signal.aborted) return;
-    let next = planRows(plan.items ?? [], latest.current.catalog);
-    if (next.length === 0 && !plan.note) next = previewRows(wish, latest.current.context, latest.current.catalog);
-    const place = next.length === 1 && !plan.note ? latest.current.catalog.places.get(next[0].id) : void 0;
+    const resolvedContext = freshDevice ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) } : latest.current.context;
+    const resolvedCatalog = freshDevice ? intentCatalog(resolvedContext) : latest.current.catalog;
+    let next = planRows(plan.items ?? [], resolvedCatalog);
+    if (next.length === 0 && !plan.note) next = previewRows(wish, resolvedContext, resolvedCatalog);
+    const place = next.length === 1 && !plan.note ? resolvedCatalog.places.get(next[0].id) : void 0;
     if (place?.page === "overview") {
       open(place);
       return;
@@ -132202,6 +132344,7 @@ ${rules.join("\n")}` : rules.join("\n");
       disposePictureCache();
       look.remove();
       userSheet.remove();
+      disposeManagedStyles();
       offTheme();
       if (skinRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(skinRaf);
       observer2?.disconnect();

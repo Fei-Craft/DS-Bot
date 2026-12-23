@@ -21,8 +21,9 @@ import { isShortcutRecording } from './shortcuts-model.js'
 import { AccentSwatches, THEME_CARD_CSS, ThemeCard, useDarkMode, useResting } from './theme-card.js'
 import { Choice, InlineText, SelectMenu, SettingRow, Switch } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
-import { LiquidSurface, LIQUID_CSS } from './ui/liquid.js'
+import { LiquidSurface, LIQUID_PROPERTY_CSS, LIQUID_RULES_CSS } from './ui/liquid.js'
 import { Slider } from './ui/slider.js'
+import { ensureManagedStyle } from './managed-style.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { liveBlocks, LiveFold, LiveSettings, LiveThing, PlaceRow, SETTINGS_LIVE_CSS } from './settings-live.js'
 import { SETTINGS_LOOK_CSS } from './settings-look.js'
@@ -50,24 +51,16 @@ const EMPTY_CATALOG = Object.freeze({
   models: [],
 })
 
-const styledDocs = new WeakMap()
+const DEVICE_SETTLE_MS = 150
+let intentRulesCss = null
+
 function ensureIntentStyles() {
-  if (typeof document === 'undefined' || !document.head) return
-  let style = styledDocs.get(document)
-  if (!style) {
-    style = document.head.querySelector('style[data-ds-bot="settings-intent"]')
-    if (!style) {
-      style = document.createElement('style')
-      style.dataset.dsBot = 'settings-intent'
-      style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS
-    }
-    styledDocs.set(document, style)
-  }
-  if (!style.isConnected) {
-    const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]')
-    if (userSheet) document.head.insertBefore(style, userSheet)
-    else document.head.appendChild(style)
-  }
+  // Keep `@property` in a dedicated non-moving sheet so lazy page sheet insertions never
+  // force Chromium to re-parse the registered property, while keeping intent override rules
+  // after lazy page stylesheets and before `user-stylesheet`.
+  intentRulesCss ??= LIQUID_RULES_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS
+  ensureManagedStyle(LIQUID_PROPERTY_CSS, 'liquid-property')
+  ensureManagedStyle(intentRulesCss, 'settings-intent', { afterLazy: true })
 }
 
 const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? '')
@@ -108,15 +101,67 @@ const sameFlat = (prev, next) => {
 // copy, so it is read again each time the user turns to the input.
 function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = useState(null)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
+  const stateRef = useRef({ value: null, pending: null, startedEpoch: 0 })
+  stateRef.current.value = value
+  const setTracked = useCallback((next) => {
+    stateRef.current.value = next
+    setValue(prev => (equals(prev, next) ? prev : next))
+  }, [])
   useEffect(() => {
     if (epoch === 0) return undefined
     let live = true
-    void Promise.resolve().then(read).then((next) => {
-      if (live && next) setValue(prev => (equals(prev, next) ? prev : next))
-    }, () => {})
+    stateRef.current.startedEpoch = epoch
+    const req = Promise.resolve().then(read).then((next) => {
+      if (live && mountedRef.current && next) {
+        stateRef.current.value = next
+        setValue(prev => (equals(prev, next) ? prev : next))
+      }
+      return next ?? stateRef.current.value
+    }, () => stateRef.current.value)
+    stateRef.current.pending = req
+    void req.finally(() => {
+      if (stateRef.current.pending === req) stateRef.current.pending = null
+    })
     return () => { live = false }
   }, [epoch, ...deps])
-  return [value, setValue]
+  const kick = useCallback(() => {
+    if (stateRef.current.pending) return stateRef.current.pending
+    if (stateRef.current.value !== null || stateRef.current.startedEpoch > 0) return Promise.resolve(stateRef.current.value)
+    const req = Promise.resolve().then(read).then((next) => {
+      if (mountedRef.current && next) {
+        stateRef.current.value = next
+        setValue(prev => (equals(prev, next) ? prev : next))
+      }
+      return next ?? stateRef.current.value
+    }, () => stateRef.current.value)
+    stateRef.current.pending = req
+    void req.finally(() => {
+      if (stateRef.current.pending === req) stateRef.current.pending = null
+    })
+    return req
+  }, deps)
+  return [value, setTracked, stateRef, kick]
+}
+
+const raceWith = (promise, signal, timeoutMs = 0) => {
+  if (!promise) return Promise.resolve()
+  const racers = [promise]
+  let timer = 0
+  if (timeoutMs > 0) racers.push(new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs) }))
+  let onAbort = null
+  if (signal) {
+    if (signal.aborted) { clearTimeout(timer); return Promise.resolve() }
+    racers.push(new Promise((resolve) => {
+      onAbort = resolve
+      signal.addEventListener('abort', onAbort, { once: true })
+    }))
+  }
+  return Promise.race(racers).finally(() => {
+    clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  })
 }
 
 const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'system', url: info?.url ?? before.url ?? '', bypass: info?.bypass ?? before.bypass ?? '' })
@@ -131,26 +176,40 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   if (asking && !askState.current.was) askState.current.count += 1
   askState.current.was = asking
   const askEpoch = askState.current.count
-  // Read proxy & telemetry immediately on mount so fast paste-and-Enter in full Settings
-  // always sees their controls, and refresh monotonically each time typing begins.
+  // Read proxy & telemetry immediately on mount and refresh monotonically each time typing begins.
   const deviceEpoch = 1 + askEpoch
-  const [proxy, setProxy] = useHeld(() => bridge?.proxy?.get().then(proxyOf), deviceEpoch, [bridge], sameFlat)
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat)
-  const [plugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList])
+  const [proxy, setProxy, proxyRef] = useHeld(() => bridge?.proxy?.get().then(proxyOf), deviceEpoch, [bridge], sameFlat)
+  const [telemetry, setTelemetry, telemetryRef] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat)
+  const [plugins, , pluginsRef, kickPlugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList])
   const notify = useNotifyPrefs()
   const update = useUpdate?.(value => value)
-  return useMemo(() => ({
-    proxy: bridge?.proxy && proxy ? { value: proxy, save: async (patch) => {
+  const buildDevice = useCallback((p, tel, plg) => ({
+    proxy: bridge?.proxy && p ? { value: p, save: async (patch) => {
       // On top of what is set by now, wherever that was changed.
       const next = { ...proxyOf(await bridge.proxy.get()), ...patch }
       setProxy(proxyOf(await bridge.proxy.set(next), next))
       onSaved()
     } } : null,
-    telemetry: telemetry && typeof actions.telemetryUpdate === 'function' ? { value: telemetry, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
+    telemetry: tel && typeof actions.telemetryUpdate === 'function' ? { value: tel, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
     notify: ownWindow ? { on: notify.enabled === true, save: enabled => changeNotify({ enabled }) } : null,
     updates: update?.source === 'app' ? update.ownApp : null,
-    plugins,
-  }), [bridge, proxy, telemetry, plugins, notify, update, ownWindow, actions, onSaved])
+    plugins: plg,
+  }), [bridge, setProxy, setTelemetry, notify, update, ownWindow, actions, onSaved])
+  const settle = useCallback(async (signal) => {
+    const waits = []
+    if (proxyRef.current.pending) waits.push(proxyRef.current.pending)
+    if (telemetryRef.current.pending) waits.push(telemetryRef.current.pending)
+    if (typeof actions.pluginsList === 'function') {
+      const pReq = pluginsRef.current.pending ?? (pluginsRef.current.value === null ? kickPlugins() : null)
+      if (pReq) waits.push(pReq)
+    }
+    if (waits.length === 0) return null
+    await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS)
+    if (signal?.aborted) return null
+    return buildDevice(proxyRef.current.value, telemetryRef.current.value, pluginsRef.current.value)
+  }, [actions.pluginsList, buildDevice, kickPlugins])
+  const device = useMemo(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins])
+  return { device, settle }
 }
 
 // The system's color picker reports every color the pointer passes; only the one it rests on
@@ -259,7 +318,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // Pages the user opened or closed by hand among the rows, by row.
   const [folds, setFolds] = useState({})
   const catalogNeeded = !paged || text !== '' || phase !== 'idle' || rows.length > 0
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
+  const { device, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
   const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
   const catalog = useMemo(() => (catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG), [catalogNeeded, context])
   const screen = useWindowSize()
@@ -359,7 +418,17 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     input.current?.setSelectionRange(end, end)
   }, [phase])
 
-  const fallBack = (wish, message) => show('plan', previewRows(wish, latest.current.context, latest.current.catalog), message)
+  const mergeDevice = (current, fresh) => {
+    if (!fresh) return current
+    return {
+      ...current,
+      proxy: current.proxy ?? fresh.proxy,
+      telemetry: current.telemetry ?? fresh.telemetry,
+      plugins: current.plugins ?? fresh.plugins,
+    }
+  }
+  const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) =>
+    show('plan', previewRows(wish, fallbackContext, fallbackCatalog), message)
   const ask = async () => {
     const wish = text.trim()
     if (wish === '' || phase === 'thinking' || phase === 'saving') return
@@ -371,33 +440,45 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       show('plan', planRows((wish.includes('://') ? ['network-proxy-address'] : ['add-provider', 'secrets']).map(id => ({ id })), catalog), t('That looks like a key, so it was not sent to a model. Add it here:'))
       return
     }
+    // Wait briefly for any in-flight proxy/telemetry/plugins snapshots so fast paste+Enter
+    // plans against a complete catalog rather than omitting pending device controls.
+    const freshDevice = await settleDevice(abort.signal)
+    if (abort.signal.aborted) return
+    const activeContext = freshDevice
+      ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) }
+      : latest.current.context
+    const activeCatalog = freshDevice ? intentCatalog(activeContext) : latest.current.catalog
     // The name of a setting says which one; there is nothing to think about.
-    const named = namedRows(wish, catalog)
+    const named = namedRows(wish, activeCatalog)
     if (named.length > 0) {
       // A page has no place of its own for one app, plugin or IM platform: its row stays.
       if ((paged && !named.some(({ hit }) => hit.only)) || named[0].hit.page === 'overview') open(named[0].hit)
       else { setFolds({}); show('preview', named) }
       return
     }
-    if (catalog.models.length === 0 || typeof actions.planSettings !== 'function') {
-      fallBack(wish, needsModel ? t('Add a model and you can ask in your own words.') : '')
+    if (activeCatalog.models.length === 0 || typeof actions.planSettings !== 'function') {
+      fallBack(wish, needsModel ? t('Add a model and you can ask in your own words.') : '', activeContext, activeCatalog)
       return
     }
     // Over a page what was found stays in view while the model thinks.
     show('thinking', paged ? rows.map(({ id, hit }) => ({ id, hit })) : [])
     let plan
     try {
-      plan = await actions.planSettings({ text: wish, settings: intentSpecs(catalog), models: catalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal)
+      plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal)
     } catch (error) {
       if (abort.signal.aborted) return
       fallBack(wish, hostText(error?.message ?? String(error)))
       return
     }
     if (abort.signal.aborted) return
-    let next = planRows(plan.items ?? [], latest.current.catalog)
+    const resolvedContext = freshDevice
+      ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) }
+      : latest.current.context
+    const resolvedCatalog = freshDevice ? intentCatalog(resolvedContext) : latest.current.catalog
+    let next = planRows(plan.items ?? [], resolvedCatalog)
     // An empty answer does not take away what the words found by themselves.
-    if (next.length === 0 && !plan.note) next = previewRows(wish, latest.current.context, latest.current.catalog)
-    const place = next.length === 1 && !plan.note ? latest.current.catalog.places.get(next[0].id) : undefined
+    if (next.length === 0 && !plan.note) next = previewRows(wish, resolvedContext, resolvedCatalog)
+    const place = next.length === 1 && !plan.note ? resolvedCatalog.places.get(next[0].id) : undefined
     if (place?.page === 'overview') { open(place); return }
     show('plan', next, plan.note || (next.length === 0 ? t('No setting matches that yet.') : ''))
   }

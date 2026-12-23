@@ -43,6 +43,8 @@ const entryCode = `
   export {
     SETTINGS_SECTION_ICON_SLOT,
     OpenDocumentAction,
+    applyEngineSettingsPlugin,
+    preloadEngineSettingsChunk,
     registerEngineSettingsPlugin,
     useDshSettingsBridge,
   } from './ui/src/engine-settings-bridge.js'
@@ -3164,4 +3166,22 @@ test('PluginsSettingsPage shares engine settings handlers with cache sync, combi
   await locked.openConfigFile()
   assert.deepEqual(structuredClone(batchRes), { ok: false, saved: [] })
   assert.equal(calls.length, callsBeforeBusy, 'non-empty busyKey blocks mutateField, saveNamespaces, and openConfigFile RPCs')
+})
+
+test('applyEngineSettingsPlugin returns a disposer that clears registeredEngineLazies on unload', async () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const stop = mod.registerEngineSettingsPlugin(runtime)
+  const entries = slots.list(mod.SETTINGS_SECTION_SLOT)
+  assert.ok(entries.length > 0)
+  let stalePreloads = 0
+  for (const entry of entries) {
+    entry.component.preload = () => { stalePreloads += 1; return Promise.resolve(null) }
+  }
+  // Disposing the plugin unregisters slots and clears preloadable lazy references cleanly.
+  stop()
+  assert.equal(slots.list(mod.SETTINGS_SECTION_SLOT).length, 0)
+  await mod.preloadEngineSettingsChunk()
+  assert.equal(stalePreloads, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
 })

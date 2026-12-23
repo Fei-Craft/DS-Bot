@@ -150,10 +150,9 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
   h('span', { className: 'bt-liquid-rim', 'aria-hidden': true }))
 }
 
-// The corner is registered as not inherited: an inherited variable would restyle everything
-// the pane holds, each frame.
-export const LIQUID_CSS = `
-@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}
+export const LIQUID_PROPERTY_CSS = `@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}`
+
+export const LIQUID_RULES_CSS = `
 .bt-liquid{--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
 .bt-liquid[data-moving]{contain:layout style}
 .bt-liquid-glass,.bt-liquid-rim,.bt-liquid-clip{position:absolute;inset:0;border-radius:inherit}
@@ -169,3 +168,7 @@ export const LIQUID_CSS = `
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `
+
+// The corner is registered as not inherited: an inherited variable would restyle everything
+// the pane holds, each frame.
+export const LIQUID_CSS = `${LIQUID_PROPERTY_CSS}\n${LIQUID_RULES_CSS}`

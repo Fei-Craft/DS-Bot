@@ -21,6 +21,8 @@ const { outputFiles } = await build({
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
+      export { installLastStyles, installStyles } from './src/client/style-install.js'
+      export { disposeManagedStyles, ensureManagedStyle } from './src/client/managed-style.js'
     `,
     resolveDir: pluginDir,
   },
@@ -46,7 +48,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
+const { SettingsDialog, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -706,21 +708,45 @@ test('full settings keeps a fixed console height across pages and never uses SVG
     await ui.escape()
     assert.equal(sheet.style.height, initialHeight)
     // Stylesheet is installed once in document.head synchronously before child layout effects
-    // measure DOM, and re-attaches cleanly if detached externally (e.g. plugin unload).
-    assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
-    window.document.head.querySelector('style[data-ds-bot="settings-intent"]').remove()
-    assert.equal(window.document.head.querySelector('style[data-ds-bot="settings-intent"]'), null)
+    // measure DOM, carries ds-bot ownership, stays after lazy page sheets and before
+    // user-stylesheet, refreshes on upgrade, and cleans up via disposeManagedStyles.
+    const managedByTag = tag => [...window.document.head.querySelectorAll('style[data-plugin="ds-bot"]')]
+      .filter(el => el.dataset.dshBot === tag)
+    assert.equal(managedByTag('settings-intent').length, 1)
+    assert.equal(managedByTag('liquid-property').length, 1)
+
+    const userSheet = installLastStyles('user-stylesheet')
+    const lazySheet = installStyles('.bt-lazy-test{color:red}', 'lazy-test')
+    try {
+      const nodes = [...window.document.head.querySelectorAll('style[data-plugin="ds-bot"]')]
+      const lazyIdx = nodes.indexOf(lazySheet)
+      const intentIdx = nodes.indexOf(managedByTag('settings-intent')[0])
+      const userIdx = nodes.indexOf(userSheet)
+      assert.ok(lazyIdx >= 0 && intentIdx > lazyIdx, 'settings-intent stays after lazy page stylesheets')
+      assert.ok(userIdx > intentIdx, 'user-stylesheet stays last after settings-intent')
+
+      ensureManagedStyle('.bt-upgraded{opacity:1}', 'settings-intent', { afterLazy: true })
+      assert.match(managedByTag('settings-intent')[0].textContent, /\.bt-upgraded/)
+    } finally {
+      lazySheet.remove()
+      userSheet.remove()
+    }
+
+    disposeManagedStyles(window.document)
+    assert.equal(managedByTag('settings-intent').length, 0)
+    assert.equal(managedByTag('liquid-property').length, 0)
     let stylePresentBeforeChildLayout = false
     const origObserver = globalThis.ResizeObserver
     globalThis.ResizeObserver = class {
-      observe() { stylePresentBeforeChildLayout = Boolean(window.document.head.querySelector('style[data-ds-bot="settings-intent"]')) }
+      observe() { stylePresentBeforeChildLayout = managedByTag('settings-intent').length === 1 }
       unobserve() {}
       disconnect() {}
     }
     try {
       const reopened = await open({ page: 'overview' })
       assert.equal(stylePresentBeforeChildLayout, true, 'stylesheet must be connected before child LiquidSurface measures')
-      assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
+      assert.equal(managedByTag('settings-intent').length, 1)
+      assert.equal(managedByTag('liquid-property').length, 1)
       await reopened.close()
     } finally {
       globalThis.ResizeObserver = origObserver
@@ -769,4 +795,42 @@ test('intentCatalog builds a reusable searchIndex shared by previewRows', () => 
   assert.ok(Array.isArray(catalog.namedEntries) && catalog.namedEntries.length > 0)
   const ids = previewRows('font size 16, github', context, catalog).map(row => row.id)
   assert.deepEqual(ids, ['font-size', 'go:app:github'])
+})
+
+test('fast paste + Enter waits briefly for pending proxy and plugins before planning', async (t) => {
+  let resolveProxy
+  let resolvePlugins
+  let receivedSpecs = null
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => new Promise((resolve) => { resolveProxy = () => resolve({ mode: 'system', url: '', bypass: '' }) }),
+      set: async next => next,
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => new Promise((resolve) => {
+        resolvePlugins = () => resolve({ plugins: [{ id: 'acme-sync', name: 'Acme Sync', state: 'on', enabled: true, installed: true }] })
+      }),
+    },
+    plan: async ({ settings }) => {
+      receivedSpecs = settings
+      return { items: [{ id: 'network', value: 'custom' }] }
+    },
+  })
+  await ui.type('set proxy to custom')
+  await ui.enter()
+  // Both proxy and plugins are still in flight; resolve them within DEVICE_SETTLE_MS.
+  await act(async () => {
+    resolveProxy?.()
+    resolvePlugins?.()
+  })
+  await ui.wait(30)
+  assert.ok(Array.isArray(receivedSpecs), 'planSettings ran after device snapshots settled')
+  assert.ok(receivedSpecs.some(spec => spec.id === 'network'), 'settled proxy control is included in model specs')
+  assert.ok(receivedSpecs.some(spec => spec.id === 'go:plugin:acme-sync'), 'settled plugin entry is included in model specs')
+  assert.equal(ui.phase(), 'plan')
 })
