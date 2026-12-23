@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE } from '../src/client/bot-model-batch.js'
+import { SKIP_CONFLICT, SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE } from '../src/client/bot-model-batch.js'
 import { planGroupModelChange, runGroupModelChange } from '../src/client/group-model-batch.js'
 
 // #1300: one place to move every member of a group chat, and the group's own Session,
@@ -121,4 +121,30 @@ test('clearing the level is a write too, and a member that only ran on the pick 
   assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash', { effort: 'low' })], 'official/flash', MODELS, null).map(entry => entry.action), ['change'])
   assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash')], 'official/flash', MODELS, null).map(entry => entry.action), ['keep'])
   assert.deepEqual(planGroupModelChange([{ id: 'x', name: 'X', appliedModel: 'official/flash' }], 'official/flash', MODELS).map(entry => entry.action), ['change'])
+})
+
+test('a member explicitly changed mid-batch is skipped instead of overwritten by stale plan', async () => {
+  const live = new Map([
+    ['a', bot('a', 'official/pro')],
+    ['b', bot('b', 'official/pro')],
+    ['c', bot('c', 'official/pro')],
+  ])
+  const { calls, result } = run({
+    members: [...live.values()],
+    latestMember: id => live.get(id),
+    setRoomModel: async (roomId, ref, effort) => {
+      // Simulate a concurrent explicit edit on B and C moving to a local agent before member loop runs.
+      live.set('b', bot('b', 'official/custom'))
+      live.set('c', bot('c', 'local-claude-code/default'))
+      return [roomId, ref, effort]
+    },
+  })
+  const results = await result
+  assert.deepEqual(calls, [['bot', 'a', { model: 'official/flash' }]])
+  assert.deepEqual(results.map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'updated', undefined],
+    ['a', 'updated', undefined],
+    ['b', 'skipped', SKIP_CONFLICT],
+    ['c', 'skipped', SKIP_LOCAL_AGENT],
+  ])
 })

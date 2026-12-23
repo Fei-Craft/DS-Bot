@@ -6,6 +6,7 @@ import { t } from './i18n.js'
 
 export const SKIP_LOCAL_AGENT = 'local-agent'
 export const SKIP_UNAVAILABLE = 'unavailable'
+export const SKIP_CONFLICT = 'conflict'
 
 // What a Bot runs on: its pick, else the model it last ran on.
 export const modelRefOf = bot => bot?.model ?? bot?.appliedModel
@@ -56,7 +57,11 @@ export function summarizeModelChange(results) {
 export const resultLine = (entry) => {
   if (entry.status === 'updated') return t('Changed')
   if (entry.status === 'unchanged') return t('Already on this model')
-  if (entry.status === 'skipped') return entry.reason === SKIP_LOCAL_AGENT ? t('Skipped: runs on a local agent') : t('Skipped: not available now')
+  if (entry.status === 'skipped') {
+    if (entry.reason === SKIP_LOCAL_AGENT) return t('Skipped: runs on a local agent')
+    if (entry.reason === SKIP_CONFLICT) return t('Skipped: changed while updating')
+    return t('Skipped: not available now')
+  }
   return t('Could not change: {error}', { error: entry.message })
 }
 

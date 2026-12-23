@@ -1,7 +1,7 @@
 // The model picker of a group chat's member panel: one pick moves every member and the
 // group's own Session together, and the Thinking level of the picked model then applies
 // to all of them. `ModelMenu` draws the picker; this only decides what a pick writes.
-import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SwitchIcon } from './icons.js'
 import { ModelMenu } from './model-menu.js'
 import { resultLine, summaryLine } from './bot-model-batch.js'
@@ -26,9 +26,15 @@ export function groupChangeLine(results) {
   return parts.join(' · ')
 }
 
-export function GroupModelPicker({ room, members, roster, actions }) {
+export function GroupModelPicker({ room, members, roster, actions, onBusyChange }) {
   const [busy, setBusy] = useState(false)
   const [results, setResults] = useState(null)
+  const busyCb = useRef(onBusyChange)
+  busyCb.current = onBusyChange
+  useEffect(() => {
+    busyCb.current?.(busy)
+  }, [busy])
+  useEffect(() => () => { busyCb.current?.(false) }, [])
   // One run at a time and none dropped: `EffortBar` hands back the save it started and queues
   // its next stop behind it, so a pick that lands mid-run follows the run before it.
   const last = useRef(Promise.resolve())
@@ -73,10 +79,15 @@ export function GroupModelPicker({ room, members, roster, actions }) {
       written.current.bots.set(id, { patch: { ...written.current.bots.get(id)?.patch, ...patch }, revision: reply?.revision })
       return reply
     }
+    const latestMember = (id) => {
+      const { members: people, roster: team } = latest.current
+      const member = people.find(item => item.id === id)
+      return member === undefined ? undefined : overlay(member, written.current.bots.get(id), team?.revision)
+    }
     const run = last.current.then(() => {
       const { room: current, members: people, roster: team } = latest.current
       const { own, bots } = withWrites(current, people, team.revision)
-      return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel })
+      return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel, latestMember })
     })
     last.current = run.then(() => {}, () => {})
     running.current += 1
@@ -109,7 +120,9 @@ export function GroupModelPicker({ room, members, roster, actions }) {
     h(ModelMenu, {
       bot: { id: room.id, name: room.name, model: own.model, effort: own.effort },
       roster, actions,
-      compact: true, disabled: readOnly || busy,
+      // Keep the group menu enabled while a batch is running so model picks inside an
+      // already-open menu queue onto `last.current` instead of closing and dropping.
+      compact: true, disabled: readOnly,
       label: t("Change every member's model"),
       leading,
       onPick: (ref) => { apply(ref)?.catch(() => {}) },

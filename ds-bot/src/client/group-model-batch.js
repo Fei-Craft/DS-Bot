@@ -4,12 +4,16 @@
 // onto a DS Bot model; the group's own Session is not a Bot, so it moves through its own
 // host call.
 import { isLocalRoute } from '../shared/agent-routes.js'
-import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, modelRefOf } from './bot-model-batch.js'
+import { SKIP_CONFLICT, SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, modelRefOf } from './bot-model-batch.js'
 
 // Whether an owner already runs on the pick. `effort` undefined means the level was not
 // part of the pick, so whatever level the owner has is left alone.
 const onPick = (owner, ref, effort) => owner.model === ref && (effort === undefined || (owner.effort ?? null) === effort)
 const canUseModel = (models, ref) => (models ?? []).some(model => model.ref === ref && model.needsKey !== true)
+const sameMemberState = (planned, current) => current !== undefined
+  && (planned.model ?? null) === (current.model ?? null)
+  && modelRefOf(planned) === modelRefOf(current)
+  && (planned.effort ?? null) === (current.effort ?? null)
 
 // One entry per member: `keep` means it already runs on the pick, `skip` means a rule
 // leaves it alone, and `change` is what the user asked for.
@@ -27,7 +31,7 @@ export function planGroupModelChange(members, ref, models, effort) {
 // The group's own Session goes first, so a pick the host refuses changes nothing at all;
 // then one member at a time, so two host calls cannot land at once and one failure never
 // stops the members after it. The group's own entry carries `group: true`.
-export async function runGroupModelChange({ members, room, ref, effort, models, updateBot, setRoomModel }) {
+export async function runGroupModelChange({ members, room, ref, effort, models, updateBot, setRoomModel, latestMember }) {
   const results = []
   const served = canUseModel(models, ref)
   if (room !== undefined) {
@@ -55,6 +59,21 @@ export async function runGroupModelChange({ members, room, ref, effort, models, 
     if (entry.action === 'keep') {
       results.push({ id: bot.id, name: bot.name, status: 'unchanged' })
       continue
+    }
+    // Re-check against the live roster before writing so an explicit single-member or
+    // external model change made while earlier RPCs were in flight is never overwritten.
+    if (typeof latestMember === 'function') {
+      const current = latestMember(bot.id)
+      if (!sameMemberState(bot, current)) {
+        if (current !== undefined && isLocalRoute(modelRefOf(current))) {
+          results.push({ id: bot.id, name: bot.name, status: 'skipped', reason: SKIP_LOCAL_AGENT })
+        } else if (current !== undefined && onPick(current, ref, effort)) {
+          results.push({ id: bot.id, name: bot.name, status: 'unchanged' })
+        } else {
+          results.push({ id: bot.id, name: bot.name, status: 'skipped', reason: SKIP_CONFLICT })
+        }
+        continue
+      }
     }
     try {
       await updateBot(bot.id, effort === undefined ? { model: ref } : { model: ref, effort })

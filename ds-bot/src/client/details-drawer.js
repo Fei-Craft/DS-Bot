@@ -168,7 +168,7 @@ function MemberPile({ room, roster }) {
 
 const markOf = entry => (entry?.state === 'ask' ? 'alert' : entry?.state === 'work' ? workState(entry.doing) : 'idle')
 
-function MemberRow({ member, entry, room, roster, actions, run }) {
+function MemberRow({ member, entry, room, roster, actions, run, modelDisabled }) {
   const activeHere = entry?.here === true || entry?.approvals.some(item => item.roomId === room.id) || entry?.computerAsks.length > 0
   const activity = activeHere && actions.openGroupActivity
   const label = activity ? t('View {name}’s group activity', { name: member.name }) : t("Open {name}'s chat", { name: member.name })
@@ -186,7 +186,7 @@ function MemberRow({ member, entry, room, roster, actions, run }) {
           h(MemberState, { entry, bot: member, room, roster }))),
       h(StopMemberWork, { entry, bot: member, room, actions })),
     h('div', { className: 'bt-member-model' },
-      h(ModelMenu, { bot: member, roster, actions, run, compact: true, disabled: Boolean(roster?.readOnly) })),
+      h(ModelMenu, { bot: member, roster, actions, run, compact: true, disabled: Boolean(roster?.readOnly) || Boolean(modelDisabled) })),
     h(MemberApprovals, { entry, bot: member, actions, readOnly: Boolean(roster?.readOnly) }))
 }
 
@@ -195,6 +195,7 @@ function MemberRow({ member, entry, room, roster, actions, run }) {
 function GroupOverview({ room, roster, actions, usage, useWork, useComputer, openSettings, run }) {
   const members = room.members.map(id => roster.byId[id]).filter(Boolean)
   const { entries } = useMemberWork(room, useWork, useComputer)
+  const [groupModelBusy, setGroupModelBusy] = useState(false)
   return [
     room.notice
       ? h(About, { key: 'notice', title: 'Notice', text: room.notice })
@@ -204,9 +205,9 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
       h('div', { className: 'bt-members-head' },
         h('div', { className: 'bt-section-title' }, t('Members · {count}', { count: members.length })),
         h(StopRoomWork, { room, entries, actions })),
-      h(GroupModelPicker, { key: room.id, room, members, roster, actions }),
+      h(GroupModelPicker, { key: room.id, room, members, roster, actions, onBusyChange: setGroupModelBusy }),
       h('div', { className: 'bt-members', role: 'list' }, members.map(member => h(MemberRow, {
-        key: member.id, member, entry: entries.find(item => item.id === member.id), room, roster, actions, run,
+        key: member.id, member, entry: entries.find(item => item.id === member.id), room, roster, actions, run, modelDisabled: groupModelBusy,
       })))),
     h(GroupDelegations, { key: 'delegations', room, roster, actions, useWork }),
     h('div', { key: 'tasks' }, h(TaskBoard, { room, roster, actions })),

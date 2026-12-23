@@ -1695,17 +1695,22 @@ export function install(rt) {
   // but DSH resolves the Session's selection before every step and rejects image uploads
   // (MODEL_DOES_NOT_SUPPORT_IMAGES) when that selection declares text-only input. Keep
   // the group Session on an image-capable route when one is available so members with
-  // vision (or OCR) can still receive pictures even when the team default is text-only.
-  // A model the user picked for the group wins while the catalog still serves it.
-  async function roomModel(sessionId, room = rt.roomOf?.(sessionId)) {
+  // vision (or OCR) can still receive pictures even when the team default or group pick
+  // is text-only. An image-capable group pick wins while the catalog still serves it;
+  // a text-only group pick stays saved on the room and is only applied to the group
+  // Session when no image-capable route exists.
+  async function roomModel(sessionId, room = rt.roomOf?.(sessionId), { requirePicked = false } = {}) {
     const { entries: listed, failed } = await listedCatalog()
     const entries = answerable(keyed(listed))
+    const byRef = new Map(entries.map(entry => [entry.ref, entry]))
     // A local agent route is never a group's own pick (setRoomModel refuses one), so a ref
     // stored before that check is ignored instead of locking the picker onto a CLI.
     const picked = typeof room?.model === 'string' && room.model !== '' && !isLocal(room.model) ? room.model : undefined
-    if (picked !== undefined && (entries.some(entry => entry.ref === picked) || (failed.has(splitRef(picked)?.provider) && !refused.has(picked)))) return picked
+    const pickedEntry = picked === undefined ? undefined : byRef.get(picked)
+    const pickedUsable = picked !== undefined && (pickedEntry !== undefined || (failed.has(splitRef(picked)?.provider) && !refused.has(picked)))
+    if (requirePicked && !pickedUsable) throw new Error(`Model ${room?.model} is not available`)
+    if (pickedUsable && (pickedEntry === undefined || await acceptsImages(pickedEntry))) return picked
     const fallback = pickBotDefault(entries)
-    const byRef = new Map(entries.map(entry => [entry.ref, entry]))
     if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
     const memberRefs = (room?.members ?? []).map(id => state.bots?.[id]?.model ?? state.bots?.[id]?.appliedModel).filter(Boolean)
     const usable = answerable(usableOf(entries))
@@ -1720,7 +1725,7 @@ export function install(rt) {
     if (memberLocal !== undefined) return memberLocal
     const anyLocal = await firstImageCapable(local)
     if (anyLocal !== undefined) return anyLocal
-    return fallback
+    return pickedUsable ? picked : fallback
   }
 
   // The Sessions whose selection failed. The models may not change again, so the next
@@ -1761,11 +1766,10 @@ export function install(rt) {
     }
     const forced = force === true || roomRetry.get(sessionId) === true
     try {
-      const ref = await roomModel(sessionId, room)
-      if (beforeSelect !== undefined && ref !== room.model) throw new Error(`Model ${room.model} is not available`)
+      const ref = await roomModel(sessionId, room, { requirePicked: beforeSelect !== undefined })
       if (ref === undefined) return
       // The level the user picked for the group, while the model it runs on serves it.
-      const { route, modelScope } = await roomSelectionRoute(sessionId, room, ref, explicitEffort)
+      const { route, modelScope } = await roomSelectionRoute(sessionId, room, ref, ref === room?.model ? explicitEffort : undefined)
       const applied = sessionSelections.get(sessionId)
       if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
       const result = await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect, persist })
@@ -1825,8 +1829,11 @@ export function install(rt) {
     const level = effort === undefined ? undefined
       : effort === null || effort === '' ? null
       : await resolveEffort(modelRef, effort, modelScope)
+    const inheritedEffort = level === undefined && live().effort !== undefined
+      ? ((await reasoningOf(modelRef, modelScope))?.efforts?.some(item => item.id === live().effort) ? live().effort : undefined)
+      : undefined
     const room = live()
-    const candidate = { ...room, model: modelRef, effort: level === undefined ? room.effort : level ?? undefined }
+    const candidate = { ...room, model: modelRef, effort: level === undefined ? inheritedEffort : level ?? undefined }
     const previous = sessionSelections.get(sessionId) ?? await recordedSelection(sessionId)
     const selection = await applyRoomSelection(sessionId, candidate, {
       force: true, beforeSelect: live, explicitEffort: level, persist: false,
@@ -1862,7 +1869,7 @@ export function install(rt) {
           }
         },
         commit: () => {
-          writePick(room, candidate.model, candidate.effort)
+          writePick(live(), candidate.model, candidate.effort)
           recordSelection(sessionId, selection.requested, selection.resolved)
           if (level !== undefined) rt.noteUserEffortEdit(modelRef)
           committed = true

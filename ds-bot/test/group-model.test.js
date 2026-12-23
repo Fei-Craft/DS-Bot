@@ -364,3 +364,41 @@ test('the status line names the tally, every failure with its reason, and the gr
   assert.equal(groupChangeLine([{ id: 'r1', name: 'Pair', group: true, status: 'failed', message: 'Unknown group chat' }]),
     'This group: Could not change: Unknown group chat')
 })
+
+test('a model picked from an open menu while an effort batch is busy queues instead of being disabled/dropped', async () => {
+  const calls = []
+  const gates = []
+  const allModels = [...MODELS, { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'Pro' }]
+  const actions = {
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    sideCall: async (name, body) => { calls.push([name, body]); await new Promise(resolve => gates.push(resolve)) },
+  }
+  const props = {
+    room: { ...room, model: 'official/flash' },
+    members,
+    roster: { models: allModels, byId: Object.fromEntries(members.map(bot => [bot.id, bot])) },
+    actions,
+  }
+  const render = mount(GroupModelPicker)
+  const menu = p => walk(render(p)).find(node => typeof node.props?.onPick === 'function').props
+  const first = menu(props).onPickEffort('high')
+  await settle()
+  // While busy, the group menu itself stays enabled so selecting another model queues behind the first run.
+  const whileBusy = menu(props)
+  assert.equal(whileBusy.disabled, false)
+  whileBusy.onPick('official/pro')
+  gates.shift()()
+  await first
+  await settle()
+  assert.equal(gates.length, 1)
+  gates.shift()()
+  await settle()
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: 'high' }],
+    ['bot', 'chief', { model: 'official/flash', effort: 'high' }],
+    ['bot', 'writer', { model: 'official/flash', effort: 'high' }],
+    ['room-model', { roomId: 'r1', ref: 'official/pro' }],
+    ['bot', 'chief', { model: 'official/pro' }],
+    ['bot', 'writer', { model: 'official/pro' }],
+  ])
+})
