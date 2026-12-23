@@ -415,6 +415,7 @@ app.on('login', (event, _webContents, details, authInfo, callback) => {
 })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
 app.once('will-quit', () => {
+  if (relaunching || shell.isSessionEnding()) updates?.disarmQuitInstall?.()
   clearPendingMenuActions()
   chatgptGates.get(host)?.cancel()
   shell.dispose()
@@ -2095,6 +2096,21 @@ async function moveRefused(to, workspace) {
   return true
 }
 
+// Self-relaunch after data migration or an aborted update install. Disarm any pending
+// quit-install synchronously before app.quit() so electron-updater does not unlink/replace a
+// versioned Linux AppImage (or spawn a Windows installer) while Electron relaunches. On Linux
+// AppImage, bare app.relaunch() spawns process.execPath inside the ephemeral FUSE mount
+// (/tmp/.mount_...) that unmounts on quit, so relaunchOptionsForApp() redirects execPath to
+// the persistent $APPIMAGE path.
+function relaunchApp() {
+  relaunching = true
+  updates?.disarmQuitInstall?.()
+  writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
+  const options = relaunchOptionsForApp()
+  if (options !== undefined) app.relaunch(options)
+  else app.relaunch()
+}
+
 // The move itself, on the start window's moving page. What keeps it from going through is said on
 // a card there, 「没有搬成」, and the app starts again on the old folder: a folder that cannot be
 // used after all, another DSH on the data (the move goes on by itself once it is closed), a copy
@@ -2110,16 +2126,11 @@ async function runMove(to, workspace) {
     await stopHost()
     const from = places.dataDir
     const stay = { kind: 'moveFailed', dataDir: from }
-    const relaunchSelf = () => {
-      relaunching = true
-      writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
-      app.relaunch()
-    }
     // The app may have heard of a team workspace change while the Host stopped.
     const reason = moveReason(to, workspace)
     if (reason !== undefined) {
       await askCard({ ...stay, why: 'place', place: reason, path: to }, { signal })
-      if (!signal.aborted) relaunchSelf()
+      if (!signal.aborted) relaunchApp()
       return
     }
     // Another DSH on the same data would go on writing while the copy is made.
@@ -2128,7 +2139,7 @@ async function runMove(to, workspace) {
       const answer = await askCard({ ...stay, why: 'inUse' }, { signal, settle: until(() => !teamInUse(from), free.signal) })
       free.abort()
       if (answer !== 'settled') {
-        if (!signal.aborted) relaunchSelf()
+        if (!signal.aborted) relaunchApp()
         return
       }
       startWindow.card(undefined)
@@ -2158,7 +2169,7 @@ async function runMove(to, workspace) {
         setProgress(-1)
       }
     }
-    relaunchSelf()
+    relaunchApp()
   })()
   await copying
   copying = undefined
@@ -2183,16 +2194,14 @@ function startUpdates() {
   }
   const abortInstallUpdate = () => {
     if (shell.isSessionEnding()) {
+      updates?.disarmQuitInstall?.()
       app.quit()
       return
     }
-    relaunching = true
-    writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
-    const relaunchOpts = relaunchOptionsForApp()
-    if (relaunchOpts !== undefined) app.relaunch(relaunchOpts)
-    else app.relaunch()
+    relaunchApp()
     app.quit()
   }
+  const shouldInstallOnQuit = () => !relaunching && !shell.isSessionEnding()
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {
@@ -2206,12 +2215,13 @@ function startUpdates() {
         channel,
         quit: () => { app.quit() },
         onWillQuit: (fn) => { app.once('will-quit', fn) },
-        shouldInstallOnQuit: () => !relaunching && !shell.isSessionEnding(),
+        shouldInstallOnQuit,
       })
       return watchUpdates({
         updater: macUpdater, current: currentVersion, channel, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
         beforeInstall: beforeInstallUpdate,
         onInstallAborted: abortInstallUpdate,
+        shouldInstallOnQuit,
       })
     }
     console.log(`DS Bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
@@ -2248,6 +2258,7 @@ function startUpdates() {
       createCancellationToken: typeof electronUpdater?.CancellationToken === 'function' ? () => new electronUpdater.CancellationToken() : undefined,
       beforeInstall: beforeInstallUpdate,
       onInstallAborted: abortInstallUpdate,
+      shouldInstallOnQuit,
     })
   }
   return undefined

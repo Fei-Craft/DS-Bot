@@ -498,6 +498,56 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
           ...(files.length > 0 ? { files } : {}),
           ...anchor,
         })
+      } else if (
+        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true && source.silent !== true)
+        || (source?.kind === 'event' && source.deferred !== true && source.silent !== true)
+      ) {
+        const text = textOf(content)
+        const vaultLocked = text === '[hidden until vault unlocks]'
+        const env = !vaultLocked && source.event && typeof source.event === 'object' && !Array.isArray(source.event)
+          ? source.event
+          : (!vaultLocked && source.envelope && typeof source.envelope === 'object' && !Array.isArray(source.envelope) ? source.envelope : null)
+        const nestedSrc = !vaultLocked && source.source && typeof source.source === 'object' && !Array.isArray(source.source)
+          ? source.source
+          : (!vaultLocked && env?.source && typeof env.source === 'object' && !Array.isArray(env.source) ? env.source : null)
+        const strField = v => (typeof v === 'string' && v !== '' ? v : undefined)
+        const eventId = strField(source.eventId) ?? strField(env?.id)
+        const watchId = strField(source.watchId) ?? strField(env?.watchId)
+        const watchKind = strField(source.watchKind)
+        const watchName = vaultLocked ? undefined : strField(source.watchName)
+        const sourceKind = strField(source.sourceKind) ?? strField(nestedSrc?.kind)
+        const sourceName = vaultLocked ? undefined : (strField(source.sourceName) ?? strField(nestedSrc?.name))
+        const actor = vaultLocked ? undefined : (strField(source.actor) ?? strField(nestedSrc?.actor))
+        const actorTrusted = typeof source.actorTrusted === 'boolean'
+          ? source.actorTrusted
+          : (typeof nestedSrc?.actorTrusted === 'boolean' ? nestedSrc.actorTrusted : undefined)
+        const eventType = vaultLocked ? undefined : (strField(source.eventType) ?? strField(env?.eventType))
+        const trust = strField(source.trust) ?? strField(env?.trust)
+        const title = vaultLocked ? undefined : (strField(source.title) ?? strField(env?.title))
+        const summary = vaultLocked ? undefined : (strField(source.summary) ?? strField(env?.summary))
+        const rawBody = vaultLocked ? undefined : (source.body ?? env?.body)
+        const body = rawBody !== undefined && rawBody !== null ? rawBody : undefined
+        items.push({
+          id: `${seq}`,
+          kind: 'event',
+          role: 'event',
+          text,
+          ...(eventId !== undefined ? { eventId } : {}),
+          ...(watchId !== undefined ? { watchId } : {}),
+          ...(watchKind !== undefined ? { watchKind } : {}),
+          ...(watchName !== undefined ? { watchName } : {}),
+          ...(sourceKind !== undefined ? { sourceKind } : {}),
+          ...(sourceName !== undefined ? { sourceName } : {}),
+          ...(actor !== undefined ? { actor } : {}),
+          ...(actorTrusted !== undefined ? { actorTrusted } : {}),
+          ...(eventType !== undefined ? { eventType } : {}),
+          ...(trust !== undefined ? { trust } : {}),
+          ...(title !== undefined ? { title } : {}),
+          ...(summary !== undefined ? { summary } : {}),
+          ...(body !== undefined ? { body } : {}),
+          time: event.time ?? null,
+          ...anchor,
+        })
       }
       continue
     }
