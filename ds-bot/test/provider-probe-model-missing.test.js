@@ -12,6 +12,12 @@ const cases = [
   ['prefixed unknown model', 400, { error: 'unknown model' }, true],
   ['model-specific code', 404, { error: { code: 'model_not_found', message: 'unavailable' } }, true],
   ['Gemini model name', 404, { error: { message: 'models/manual is not found' } }, true],
+  ['nested gateway detail', 404, { detail: { message: "Model 'manual' does not exist" } }, true],
+  ['nested gateway detail field', 400, { detail: { detail: 'unknown model' } }, true],
+  ['nested endpoint detail', 404, { detail: { message: 'The endpoint for this model does not exist' } }, false],
+  ['nested forbidden detail', 403, { detail: { message: "Model 'manual' does not exist" } }, false, 'AUTH'],
+  ['nested rate limit detail', 429, { detail: { message: "Model 'manual' does not exist" } }, false, 'RATE_LIMIT'],
+  ['nested validation list', 400, { detail: [{ message: 'unknown model' }] }, false],
   ['endpoint for this model', 404, { error: { message: 'The /v1/messages endpoint for this model is not found' } }, false],
   ['missing route', 404, { error: { message: 'The route for model does not exist' } }, false],
   ['model id containing a route word', 404, { error: { message: "The model 'my-endpoint-v2' does not exist" } }, true],
@@ -44,6 +50,22 @@ for (const [title, status, body, expected, code] of cases) {
     }
   })
 }
+
+test('an explicit SSE error supports nested gateway detail without classifying a missing route as model missing', async () => {
+  for (const [message, expected] of [
+    ["Model 'manual' does not exist", true],
+    ['The endpoint for this model does not exist', false],
+  ]) {
+    const payload = { type: 'error', detail: { message } }
+    const result = await probeHttpModel({
+      baseURL: 'https://example.invalid/v1', api: 'openai-completions', model: model.id,
+      fetchImpl: async () => new Response(`data: ${JSON.stringify(payload)}\n\n`, { headers: { 'content-type': 'text/event-stream' } }),
+    })
+    assert.equal(result.ok, false)
+    assert.equal(result.modelMissing, expected ? true : undefined)
+    assert.equal(result.error, message)
+  }
+})
 
 test('normalized authentication blocks missing-model claims without a status', async () => {
   const result = await probeStreamModel({ llm: { stream() {
@@ -84,6 +106,8 @@ test('pinned Responses adapter matches direct HTTP diagnostics', async t => {
   const outcomes = [
     [404, { error: { type: 'not_found_error', message: 'model: manual' } }, true],
     [404, { error: { message: 'The endpoint for this model does not exist' } }, false],
+    [404, { detail: { message: "Model 'manual' does not exist" } }, true],
+    [404, { detail: { message: 'The endpoint for this model does not exist' } }, false],
     [400, '400 unknown model', true],
     [500, { error: { code: 'model_not_found', message: 'internal failure' } }, false],
     [429, { error: { code: 'model_not_found', message: 'rate limited' } }, false],

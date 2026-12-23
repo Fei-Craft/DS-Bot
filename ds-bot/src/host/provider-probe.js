@@ -117,14 +117,20 @@ async function readBoundedText(response, maxBytes, { rejectOverflow = false, fir
   return text
 }
 
+// Some gateways (e.g. FastAPI) wrap a human-readable message in a detail object.
+// Do not search arbitrary JSON or validation arrays for model-like text.
+function detailMessage(detail) {
+  return nonEmpty(detail, detail?.message, detail?.detail)
+}
+
 function errorFromObject(parsed) {
   if (Array.isArray(parsed)) return errorFromObject(parsed[0])
   if (!parsed || typeof parsed !== 'object') return undefined
   if (parsed.error && typeof parsed.error === 'object') {
-    return nonEmpty(parsed.error.message, parsed.error.detail, parsed.error.status, parsed.error.type)
+    return nonEmpty(parsed.error.message, detailMessage(parsed.error.detail), parsed.error.status, parsed.error.type)
   }
   if (typeof parsed.error === 'string' && parsed.error.trim() !== '') return parsed.error.trim()
-  if (parsed.type === 'error') return nonEmpty(parsed.message, parsed.detail)
+  if (parsed.type === 'error') return nonEmpty(parsed.message, detailMessage(parsed.detail))
   return undefined
 }
 
@@ -136,7 +142,7 @@ function extractApiError(text, { requireErrorKey = false } = {}) {
     const explicit = errorFromObject(parsed)
     if (explicit !== undefined) return explicit
     if (!requireErrorKey && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return nonEmpty(parsed.message, parsed.detail)
+      return nonEmpty(parsed.message, detailMessage(parsed.detail))
     }
     return undefined
   } catch {

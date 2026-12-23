@@ -1670,6 +1670,7 @@ const httpProbeResult = (status, payload) => probeHttpModel({
 test('a missing model offers manual discovery without changing the provider (#4038)', async () => {
   for (const [status, payload] of [
     [404, { error: { message: "The model 'manual' does not exist" } }],
+    [404, { detail: { message: "Model 'manual' does not exist" } }],
     [404, { error: { message: 'Unavailable', code: 'model_not_found' } }],
     [400, { error: { message: 'Unavailable', code: 'model_not_found' } }],
     [400, { error: 'unknown model' }],
@@ -1713,6 +1714,23 @@ test('a generic endpoint 404 does not claim the selected model is missing (#4038
     const row = byClass('bt-pv-model-err')[0]
     assert.ok(textOf(row).includes(error.message))
     assert.doesNotMatch(textOf(row), /Fetch models/)
+  }
+})
+
+test('a nullish provider test response shows the connection failure fallback (#4038)', async () => {
+  for (const result of [null, undefined]) {
+    const calls = await open('provider:relay', {
+      roster: teamRoster([]),
+      acts: { testProvider: async () => result },
+    })
+    click('Test')
+    await settle()
+    assert.match(textOf(byClass('bt-pv-conn-status')[0]), /Connection failed/)
+    const row = byClass('bt-pv-model-err')[0]
+    assert.match(textOf(row), /Connection failed/)
+    assert.doesNotMatch(textOf(row), /Fetch models|modelMissing/)
+    assert.equal(calls.discover.length, 0)
+    assert.equal(calls.save.length, 0)
   }
 })
 

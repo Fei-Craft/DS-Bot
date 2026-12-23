@@ -720,7 +720,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})))
       if (!live.current || ticket !== testEpoch.current) return
-      const unavailable = !result?.ok && Boolean(targetModel) && result.modelMissing === true
+      const unavailable = !result?.ok && Boolean(targetModel) && result?.modelMissing === true
       const entry = result?.ok
         ? {
             status: 'ok',
