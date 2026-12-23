@@ -7,7 +7,7 @@
 //   2. Superseded duplicate `read` outputs for files later re-read or mutated.
 //   3. Stale oversized read-only exploration lists (`glob`, `grep`, `list_bots`, `web_search`).
 //   4. Earlier `skill-catalog` snapshots strictly superseded by a newer complete catalog.
-import { isAbsolute, posix as posixPath, resolve as resolvePath } from 'node:path'
+import { isAbsolute, normalize as normalizePath, resolve as resolvePath } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { isBaselineCompleteCatalog, readSkillCatalogEntries } from './skill-catalog-diff.js'
 import { estimateTokens, textOf } from './text.js'
@@ -157,8 +157,8 @@ function normalizePathKey(rawPath, cwd) {
     }
   }
   if (cwd === PRE_CHANGE_CWD) {
-    const rel = posixPath.normalize(trimmed.replace(/\\/g, '/'))
-    if (rel === '' || rel === '.' || rel === '..' || rel.startsWith('../')) return undefined
+    const rel = normalizePath(trimmed)
+    if (rel === '' || rel === '.' || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')) return undefined
     return `${PRE_CHANGE_CWD}:${rel}`
   }
   if (typeof cwd === 'string' && cwd !== '') {
@@ -283,7 +283,7 @@ function collectToolCalls(session) {
   if (baseSeq === 0 && headerCwd !== undefined) {
     for (let seq = baseSeq; seq < session.seq; seq += 1) {
       let ev
-      try { ev = session.eventAt(seq) } catch { break }
+      try { ev = session.eventAt(seq) } catch { continue }
       if (ev?.type === 'working-directory/change') {
         const nextCwd = normalizeCwd(ev.data?.cwd)
         if (nextCwd !== undefined) lastValidWdChange = nextCwd
