@@ -1744,7 +1744,7 @@ function renderTranscriptRows(props) {
             wrapVirtualRow: null,
             firstUnreadKey: null,
           })
-          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster, sessionId, lang }, inner)
+          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }, inner)
         }
         case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang, classic })
         case 'turn-trigger': return h(TurnTriggerRow, { row, lang })
