@@ -171,6 +171,18 @@ test('managed gateway handles upstream 401 without attempting a credential refre
   assert.deepEqual(f.reads, ['selected'])
 })
 
+test('an ambient differently-cased host env variable does not block stdio secret binding', async t => {
+  const prev = process.env.my_token
+  process.env.my_token = 'ambient'
+  t.after(() => {
+    if (prev === undefined) delete process.env.my_token
+    else process.env.my_token = prev
+  })
+  const f = await fixture(t, { type: 'stdio', command: 'node', args: [] })
+  assert.ok(f.input.request.target)
+  await assert.rejects(fixture(t, { type: 'stdio', command: 'node', env: { my_token: '' } }), /Unsafe MCP environment|Conflicting MCP binding/)
+})
+
 test('the Electron stdio wrapper enables node mode without adding it to the child environment', async t => {
   const electron = Object.getOwnPropertyDescriptor(process.versions, 'electron')
   const runAsNode = process.env.ELECTRON_RUN_AS_NODE

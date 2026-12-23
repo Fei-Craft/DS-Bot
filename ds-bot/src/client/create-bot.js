@@ -33,7 +33,7 @@ function needsConfirmation(previous, next, replace) {
   return next.diff.some(row => {
     const before = previous.diff.find(item => item.field === row.field)
     return row.candidate !== before?.candidate || ((!row.keep || replace.includes(row.field)) &&
-      row.current !== row.candidate && row.current !== before.current)
+      row.current !== row.candidate && row.current !== before?.current)
   })
 }
 

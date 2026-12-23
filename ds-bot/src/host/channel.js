@@ -33,6 +33,7 @@ import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { botTemplateRoutes, confirmBotTemplate } from './bot-templates.js'
+import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -824,6 +825,8 @@ export function install(rt) {
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   registerChannelRoutes('bot-templates', botTemplateRoutes(rt))
+  const liveVoiceLifetime = new AbortController()
+  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1311,7 +1314,8 @@ export function install(rt) {
         case 'create-bot': {
           await rt.bootstrap()
           if (remote && body.templateChoice != null) return fail('Bot templates require the local window', 'bot/refused')
-          const form = { role: body.role, instructions: body.instructions, model: body.model, agentPreset: body.agentPreset, workDir: body.workDir }
+          const form = { role: body.role, instructions: body.instructions, model: body.model, agentPreset: body.agentPreset, workDir: body.workDir,
+            ...(body.private === undefined ? {} : { private: body.private }) }
           const choice = remote ? null : body.templateChoice
           if (choice === undefined && state.prefs.defaultBotTemplate) return fail('Review the default Bot template or continue without it.', 'bot/refused')
           const template = choice == null ? {} : await confirmBotTemplate(rt, choice, { form, signal })
@@ -1840,6 +1844,8 @@ export function install(rt) {
               ...(entry.name ? { name: entry.name } : {}),
             })))
             const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+            const liveHeader = formatLiveContextHeader(body.liveContext)
+            const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
             delivered = await rt.sendUser({
               sessionId: body.sessionId,
               requestId,
@@ -1849,7 +1855,7 @@ export function install(rt) {
               mode,
               ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
               content: [
-                ...(text === '' ? [] : [{ type: 'text', text }]),
+                ...(promptText === '' ? [] : [{ type: 'text', text: promptText }]),
                 ...imageBlocks,
               ],
               ...(files.length > 0 ? { files } : {}),
@@ -3646,6 +3652,7 @@ export function install(rt) {
     // next owner.
     return () => {
       disposed = true
+      liveVoiceLifetime.abort()
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       stagedUploads.disposeSync()
       staged.clear()

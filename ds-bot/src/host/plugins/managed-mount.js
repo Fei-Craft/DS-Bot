@@ -31,10 +31,12 @@ export function canSelectManaged(managed, item, botId) {
 
 function managedSession(rt, agent, botId, kind) {
   const id = agent.session.id
-  const owner = rt.groupOwners?.get(id) ?? rt.taskOwners?.get(id)
-  const room = owner?.roomId ? rt.roomOf(owner.roomId) : undefined
+  const groupOwner = rt.groupOwners?.get(id)
+  const taskOwner = rt.taskOwners?.get(id)
+  const roomId = typeof groupOwner === 'string' ? groupOwner : (groupOwner?.roomId ?? taskOwner?.roomId)
+  const room = roomId ? rt.roomOf(roomId) : undefined
   const bot = rt.botOf(botId)
-  const recipient = owner?.botId ?? rt.selfOf(id)
+  const recipient = (typeof groupOwner === 'object' ? groupOwner?.botId : undefined) ?? taskOwner?.botId ?? rt.selfOf(id)
   const permission = room?.permission ?? bot?.permission
   const presets = rt.ctx.get?.('permissionPresets')
   const preset = permission && permission !== 'review' ? presets?.resolve?.(permission) : undefined
@@ -42,7 +44,7 @@ function managedSession(rt, agent, botId, kind) {
   const readOnly = permission === 'read-only' || preset?.sandbox === 'read-only' || sandbox?.mode === 'read-only'
   const isolated = !!scopeOf(agent.ctx) && scopeOf(agent.ctx) !== scopeOf(rt.ctx)
   const live = isolated && !!bot && rt.isBotSession(id) && rt.selfOf(id) === botId &&
-    recipient === botId && (!owner?.roomId || !!room) && !rt.pastOwners?.has(id) &&
+    recipient === botId && (!roomId || !!room) && !rt.pastOwners?.has(id) &&
     rt.readOnly() === undefined && !rt.inScheduledCheck?.()
   const privateBot = bot?.private === true
   return {
@@ -122,16 +124,18 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
     handle = await connect({ request, binding, dataDirectory }, signal)
     const allowed = op => grantFor(record, component, botId, op)
     const tools = await handle.listTools()
+    const registeredTools = new Set()
     for (const tool of tools) {
       if (!allowed('tools/call:' + tool.name) || !/^[a-zA-Z0-9_-]+$/.test(tool.name)) continue
+      registeredTools.add(tool.name)
       register(tool.name, tool.description, tool.inputSchema, (args, abort) => handle.call(tool.name, args, abort))
     }
     const resources = record.grants.filter(g => g.subject.kind === 'bot' && g.subject.id === botId &&
       g.component === component && g.operation.startsWith('resources/read:')).map(g => g.operation.slice(15))
-    if (allowed('resources/list') && !tools.some(t => t.name === 'list_resources')) {
+    if (allowed('resources/list') && !registeredTools.has('list_resources')) {
       register('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, (args, abort) => handle.listResources(args.cursor, abort))
     }
-    if (resources.length && !tools.some(t => t.name === 'read_resource')) {
+    if (resources.length && !registeredTools.has('read_resource')) {
       register('read_resource', 'Read an approved resource', { type: 'object', required: ['uri'],
         properties: { uri: { type: 'string', enum: resources } } }, (args, abort) => handle.read(args.uri, abort))
     }

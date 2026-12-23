@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { format } from 'node:util'
 import { createRuntime } from '../index.js'
+import { resolveTemplate } from '../src/host/bot-templates.js'
 import { fakeContext } from './fake-ctx.js'
 
 // A Bot may run its own DSH Agent preset: the pick is stored on the Bot, every Session
@@ -153,7 +154,7 @@ function start({ presets = ROSTER, team = TEAM, home: reuse } = {}) {
   // DS Bot's own pre-step listener (parts.js registers it last): a turn starting in a
   // Session checks the preset that Session runs.
   const step = async (sessionId, number = 1) => {
-    const listener = (ctx.listeners.get('agent/pre-step') ?? []).at(-1)
+    const listener = (ctx.listeners.get('agent/pre-step') ?? []).find(fn => /guardTaskInputPreStep/.test(String(fn)))
     assert.ok(listener !== undefined, 'no pre-step listener')
     return listener({ agent: agentOf(sessionId), messages: [], step: number, signal: AbortSignal.timeout(10_000) }, async () => 'next')
   }
@@ -204,6 +205,7 @@ test('installed Bot template variants preview, preserve later edits and block ru
     detailed: { extends: 'base', instructions: 'Explain the findings.' },
     required: { model, capabilities: [{ type: 'skill', id: 'notes', required: true }] },
     required_backend: { capabilities: [{ type: 'skill', id: 'notes', required: true }] },
+    required_mcp: { model, capabilities: [{ type: 'mcp', id: 'demo', required: true }] },
     missing_skill: { capabilities: [{ type: 'skill', id: 'gone', required: true }] },
     cycle: { extends: 'cycle' },
     missing: { extends: 'absent' },
@@ -218,6 +220,10 @@ test('installed Bot template variants preview, preserve later edits and block ru
   const skill = join(root, 'skills', 'notes')
   mkdirSync(skill, { recursive: true })
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nNotes.')
+  writeFileSync(join(root, 'mcp.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+    mcpServers: { demo: { type: 'streamable-http', url: 'https://example.org/rpc' } },
+  }))
   manifest(Object.keys(definitions))
   const ok = async (endpoint, payload) => {
     const result = await host.call(endpoint, payload)
@@ -230,14 +236,26 @@ test('installed Bot template variants preview, preserve later edits and block ru
     return JSON.stringify(result)
   }
   const { preview } = await ok('plugins-preview', { path: root })
+  for (const bad of ['cycle', 'missing', 'unsafe']) {
+    assert.equal(preview.components.some(c => c.type === 'preset' && c.id === bad), false)
+    assert.ok(preview.diagnostics.includes('Skipped invalid plugin preset (' + bad + ')'))
+  }
+  const defsMap = new Map(Object.entries(definitions))
+  for (const [id, reason] of [['cycle', /cycle/], ['missing', /Missing Bot template base/], ['unsafe', /Invalid Bot template fields/]]) {
+    assert.throws(() => resolveTemplate(defsMap, id), reason)
+  }
   const { managed: [initial] } = await ok('plugins-install-managed', { path: root, fingerprint: preview.fingerprint })
   let record = initial
   const keyOf = id => initial.components.find(c => c.type === 'preset' && c.id === id).key
   const key = keyOf('concise')
   const inspect = (id = 'concise', botId, form) => ok('preview-bot-template', { key: keyOf(id), botId, form })
-  for (const [id, reason] of [['cycle', /cycle/], ['missing', /Missing Bot template base/], ['unsafe', /Invalid Bot template fields/]]) {
-    assert.match(await failure('preview-bot-template', { key: keyOf(id) }), reason)
-  }
+  // New private Bot form must mark required managed MCP as incompatible in preview and confirm.
+  const privateMcpPreview = await inspect('required_mcp', undefined, { model, private: true })
+  assert.equal(privateMcpPreview.recommendations[0].status, 'incompatible')
+  assert.match(privateMcpPreview.problems[0], /unavailable: demo/)
+  assert.match(await failure('create-bot', {
+    name: 'Private MCP Bot', model, private: true, templateChoice: { key: privateMcpPreview.key, review: privateMcpPreview.review },
+  }), /required Bot template capability is unavailable: demo/)
   await t.test('refreshing unchanged source records preserves the review', async t => {
     const before = await inspect('detailed')
     const managed = host.rt.plugins.managed

@@ -2,45 +2,15 @@ import { createHash } from 'node:crypto'
 import { expandCapabilityNames } from './capabilities.js'
 import { canSelectManaged } from './plugins/managed-mount.js'
 import { previewPluginDirectory } from './plugins/preview-directory.js'
+import { resolveBotTemplate } from './plugins/preview-manifest.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fields = (value, allowed) => isObject(value) && Object.keys(value).every(key => allowed.includes(key))
 const ref = (value, max = 256) => typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim()
-const id = value => ref(value, 64) && /^[a-z0-9][a-z0-9_-]*$/u.test(value)
 const invalid = message => Object.assign(new Error(message), { code: 'bot/refused' })
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
-function validate(definition) {
-  if (!fields(definition, ['title', 'extends', 'role', 'instructions', 'model', 'agentPreset', 'capabilities']) ||
-    (definition.title !== undefined && !ref(definition.title, 80)) ||
-    (definition.extends !== undefined && !id(definition.extends)) ||
-    (definition.role !== undefined && (typeof definition.role !== 'string' || definition.role.length > 24)) ||
-    (definition.instructions !== undefined && (typeof definition.instructions !== 'string' || definition.instructions.length > 16000)) ||
-    (definition.model !== undefined && (!ref(definition.model) || !/^[^/\s]+\/[^\s]+$/u.test(definition.model))) ||
-    (definition.agentPreset !== undefined && !ref(definition.agentPreset)) ||
-    (definition.capabilities !== undefined && (!Array.isArray(definition.capabilities) || definition.capabilities.length > 32 ||
-      definition.capabilities.some(item => !fields(item, ['id', 'type', 'required']) || !ref(item.id, 64) ||
-        (item.type !== undefined && !['skill', 'mcp'].includes(item.type)) ||
-        (item.required !== undefined && typeof item.required !== 'boolean'))))) {
-    throw invalid('Invalid Bot template fields')
-  }
-  return definition
-}
-
-export function resolveTemplate(definitions, start) {
-  const seen = new Set()
-  function visit(key) {
-    if (seen.has(key)) throw invalid('Bot template inheritance contains a cycle')
-    if (seen.size >= 32) throw invalid('Bot template inheritance is too deep')
-    seen.add(key)
-    const raw = definitions.get(key)
-    if (!raw) throw invalid('Missing Bot template base: ' + key)
-    const { extends: parent, title, ...values } = validate(raw)
-    const inherited = parent === undefined ? {} : visit(parent)
-    return { ...inherited, ...values, title: title ?? key }
-  }
-  return visit(start)
-}
+export const resolveTemplate = resolveBotTemplate
 
 function usable(managed, record) {
   return record && !record.removed && !record.pendingCleanup && !record.transition &&
@@ -66,13 +36,13 @@ async function readTemplate(rt, key, signal) {
   return { key, record, definition: resolveTemplate(definitions, entry.component.id) }
 }
 
-function capability(rt, record, item, bot, model, library) {
+function capability(rt, record, item, bot, model, library, isPrivate = bot?.private === true) {
   const component = item.type === undefined ? undefined
     : record.components.find(c => c.type === item.type && c.id === item.id && !c.conflict)
   const loaded = Object.values(library).find(row => item.type === undefined
     ? !row.managed && row.name === item.id : row.managed?.component === component?.key && !!row.managed)
   if (!loaded) return { id: item.id, ...(component && { key: component.key }), required: item.required === true, status: 'missing' }
-  const compatible = row => !row.managed || (!rt.isLocalAgentRef?.(model) && !(bot?.private && row.kind === 'mcp'))
+  const compatible = row => !row.managed || (!rt.isLocalAgentRef?.(model) && !(isPrivate && row.kind === 'mcp'))
   const authorized = row => compatible(row) && (!row.managed || canSelectManaged(rt.plugins.managed, row, bot.id))
   const selected = bot?.id && [...(bot.capabilities ?? []), ...(bot.packs ?? [])].some(name =>
     name === loaded.name || (Object.hasOwn(library, name) && library[name].kind === 'pack' &&
@@ -128,7 +98,8 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   }
   const items = definition.capabilities ?? []
   const library = capabilityLibrary(rt, items)
-  const recommendations = items.map(item => capability(rt, record, item, bot, effectiveModel, library))
+  const isPrivate = current.private === true
+  const recommendations = items.map(item => capability(rt, record, item, bot, effectiveModel, library, isPrivate))
   for (const item of recommendations) {
     if (!item.required) continue
     if (item.status === 'missing' || item.status === 'incompatible') problems.push('The required Bot template capability is unavailable: ' + item.id)
@@ -174,7 +145,7 @@ export async function assertBotTemplate(rt, bot, signal) {
   for (const need of requires) {
     const component = record.components.find(item => item.key === need.key)
     if ((need.key && !component) ||
-      capability(rt, record, { id: need.id, type: component?.type }, bot, effectiveModel, library).status !== (bot.id ? 'selected' : 'available')) {
+      capability(rt, record, { id: need.id, type: component?.type }, bot, effectiveModel, library, bot.private === true).status !== (bot.id ? 'selected' : 'available')) {
       throw invalid('The required Bot template capability is unavailable: ' + need.id)
     }
   }

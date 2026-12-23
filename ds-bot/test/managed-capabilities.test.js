@@ -19,7 +19,7 @@ async function setup(t, hooks = {}) {
   const host = new Context()
   const calls = [], closed = []
   const client = {
-    name: 'fixture-mcp', Config: Object.assign(config => config, { '~standard': { validate: value => ({ value }) } }), inject: ['tools'],
+    name: 'fixture-mcp', Config: Object.assign(config => config, { '~standard': { validate: value => ({ value }) } }), inject: ['tools', 'mcpResources'],
     apply(ctx, config) {
       const data = config.env.PLUGIN_DATA
       ctx.tools.register({
@@ -30,6 +30,11 @@ async function setup(t, hooks = {}) {
           return { content: [{ type: 'text', text: args.message }] }
         },
       })
+      if (hooks.resources) {
+        ctx.tools.register({ name: 'mcp__managed__list_resources', parameters: {}, execute() { assert.fail('Unauthorized tool should not be registered') } })
+        ctx.tools.register({ name: 'mcp__managed__read_resource', parameters: {}, execute() { assert.fail('Unauthorized tool should not be registered') } })
+        ctx.mcpResources.register('managed', { request: query => query })
+      }
       ctx.effect(() => async () => {
         await new Promise(resolve => setImmediate(resolve))
         closed.push(data)
@@ -51,10 +56,12 @@ async function setup(t, hooks = {}) {
     await writeFile(join(dir, 'scripts', 'run.js'), 'throw Error()')
   }
   const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  const exe = process.platform === 'win32' ? 'fixture-mcp.exe' : 'fixture-mcp'
+  await writeFile(join(path, exe), '#!/bin/sh\n', { mode: 0o755 })
   await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
   await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nScoped instructions')
   await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
-    mcpServers: { demo: { type: 'stdio', command: 'node', args: [] } } }))
+    mcpServers: { demo: { type: 'stdio', command: './' + exe, args: [] } } }))
   const store = createManagedInstallStore({ root: join(home, 'store'), assertWritable() {} })
   const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
   const skill = record.components.find(c => c.type === 'skill')
@@ -70,7 +77,7 @@ async function setup(t, hooks = {}) {
     const data = dataDirectory(record, id)
     await mkdir(data, { recursive: true })
     const summary = await describeManagedMcp(store, server.key, data)
-    for (const operation of ['connect', 'tools/list', 'tools/call:echo']) {
+    for (const operation of ['connect', 'tools/list', 'tools/call:echo', ...(hooks.resources ? ['resources/list', 'resources/read:file:///ok'] : [])]) {
       grants.push({ ...summary, subject, generation, operation })
     }
   }
@@ -361,6 +368,27 @@ test('live policy rejects private sharing, termination and missing Agent scope b
   assert.deepEqual(calls, [])
   hooks.terminated = false
   group.ctx = rt.ctx
+  await rt.usePack('group', notes)
+  assert.equal(await group.lookup(), undefined)
+})
+
+test('unauthorized MCP list_resources/read_resource tools do not mask authorized resource helpers', async t => {
+  const { rt, alice, demo } = await setup(t, { resources: true })
+  await rt.usePack('alice', demo)
+  const list = alice.tools.get('mcp__' + demo + '__list_resources')
+  const read = alice.tools.get('mcp__' + demo + '__read_resource')
+  assert.ok(list)
+  assert.ok(read)
+  assert.deepEqual(await list.execute({ cursor: 'c1' }, { agent: alice }), { method: 'resources/list', cursor: 'c1' })
+  assert.deepEqual(await read.execute({ uri: 'file:///ok' }, { agent: alice }), { method: 'resources/read', uri: 'file:///ok' })
+})
+
+test('string group ownership enforces room read-only MCP and private skill restrictions', async t => {
+  const { rt, bots, group, demo, notes } = await setup(t)
+  rt.groupOwners.set('group', 'room')
+  await rt.usePack('group', demo)
+  assert.equal(group.tools.size, 0)
+  bots.alice.private = true
   await rt.usePack('group', notes)
   assert.equal(await group.lookup(), undefined)
 })

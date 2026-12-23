@@ -8,6 +8,42 @@ const fields = (value, allowed) => Object.keys(value).every(key => allowed.inclu
 const extensions = value => record(value) && Object.values(value).every(record)
 const presetExtension = 'com.github.fei-craft.ds-bot'
 export const presetPath = /^com\.github\.fei-craft\.ds-bot\/presets\/([a-z0-9][a-z0-9_-]{0,63})\.json$/u
+const templateRef = (value, max = 256) => typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim()
+const templateId = value => templateRef(value, 64) && /^[a-z0-9][a-z0-9_-]*$/u.test(value)
+const refusedTemplate = message => Object.assign(new Error(message), { code: 'bot/refused' })
+
+function validateBotTemplate(definition) {
+  if (!record(definition) ||
+    !fields(definition, ['title', 'extends', 'role', 'instructions', 'model', 'agentPreset', 'capabilities']) ||
+    (definition.title !== undefined && !templateRef(definition.title, 80)) ||
+    (definition.extends !== undefined && !templateId(definition.extends)) ||
+    (definition.role !== undefined && (typeof definition.role !== 'string' || definition.role.length > 24)) ||
+    (definition.instructions !== undefined && (typeof definition.instructions !== 'string' || definition.instructions.length > 16000)) ||
+    (definition.model !== undefined && (!templateRef(definition.model) || !/^[^/\s]+\/[^\s]+$/u.test(definition.model))) ||
+    (definition.agentPreset !== undefined && !templateRef(definition.agentPreset)) ||
+    (definition.capabilities !== undefined && (!Array.isArray(definition.capabilities) || definition.capabilities.length > 32 ||
+      definition.capabilities.some(item => !record(item) || !fields(item, ['id', 'type', 'required']) || !templateRef(item.id, 64) ||
+        (item.type !== undefined && !['skill', 'mcp'].includes(item.type)) ||
+        (item.required !== undefined && typeof item.required !== 'boolean'))))) {
+    throw refusedTemplate('Invalid Bot template fields')
+  }
+  return definition
+}
+
+export function resolveBotTemplate(definitions, start) {
+  const seen = new Set()
+  function visit(key) {
+    if (seen.has(key)) throw refusedTemplate('Bot template inheritance contains a cycle')
+    if (seen.size >= 32) throw refusedTemplate('Bot template inheritance is too deep')
+    seen.add(key)
+    const raw = definitions.get(key)
+    if (!raw) throw refusedTemplate('Missing Bot template base: ' + key)
+    const { extends: parent, title, ...values } = validateBotTemplate(raw)
+    const inherited = parent === undefined ? {} : visit(parent)
+    return { ...inherited, ...values, title: title ?? key }
+  }
+  return visit(start)
+}
 
 function decode(bytes) {
   try {
@@ -156,13 +192,22 @@ export function parsePluginPreview(files, directories, onMcp, onPreset) {
   const { presets, ...root } = manifest(files.get('plugin.json'), diagnostics)
   if (presets !== undefined) {
     if (!strings(presets)) diagnostics.push('Invalid plugin presets declaration')
-    else for (const path of [...new Set(presets)].sort()) {
-      const id = presetPath.exec(path)?.[1]
-      const definition = id && json(files.get(path))
-      if (!id || !record(definition)) diagnostics.push('Skipped invalid plugin preset' + label(id ?? ''))
-      else {
-        components.push({ type: 'preset', id, dependencies: [] })
-        onPreset?.(id, definition)
+    else {
+      const parsedPresets = new Map()
+      for (const path of [...new Set(presets)].sort()) {
+        const id = presetPath.exec(path)?.[1]
+        const definition = id && json(files.get(path))
+        if (!id || !record(definition)) diagnostics.push('Skipped invalid plugin preset' + label(id ?? ''))
+        else parsedPresets.set(id, definition)
+      }
+      for (const [id, definition] of parsedPresets) {
+        try {
+          resolveBotTemplate(parsedPresets, id)
+          components.push({ type: 'preset', id, dependencies: [] })
+          onPreset?.(id, definition)
+        } catch {
+          diagnostics.push('Skipped invalid plugin preset' + label(id))
+        }
       }
     }
   }
