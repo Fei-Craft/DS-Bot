@@ -314,8 +314,10 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
+      # Large single-file suites (e.g. test/group-work.test.js, test/group-room-durability-fifo.test.js)
+      # take ~86-110s standalone and can exceed 120s under concurrent CI load.
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
-        run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=120000 --test-force-exit "test/*.test.js"
+        run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=240000 --test-force-exit "test/*.test.js"
       - name: Lint
         if: matrix.shard == 1
         run: npm run lint
