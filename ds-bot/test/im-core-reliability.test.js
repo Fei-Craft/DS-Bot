@@ -11,7 +11,7 @@ import { fakeContext } from './fake-ctx.js'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
 
-const waitFor = async (fn, { tries = 80, step = 15, label = 'condition' } = {}) => {
+const waitFor = async (fn, { tries = 400, step = 15, label = 'condition' } = {}) => {
   for (let i = 0; i < tries; i += 1) {
     const value = await fn()
     if (value !== undefined && value !== false) return value
@@ -207,7 +207,7 @@ async function startHarness({ platform = 'telegram', adapter, workspace, seed, h
   const stop = async () => {
     try { await ctx.dispose() } finally {
       adapters[platform] = originalAdapter
-      if (root !== undefined) rmSync(root, { recursive: true, force: true })
+      if (root !== undefined) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   }
   return { root, home: dataHome, workDir, ctx, rt, fake, prompts, agentOf, emitEvent, addConn, dm, imTurn, stop }

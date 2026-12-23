@@ -216,6 +216,10 @@ function formatFlakeWarning(file, attempt, maxRetries, env = process.env, label 
   return env.GITHUB_ACTIONS === 'true' ? `::warning::${msg}` : `warning: ${msg}`
 }
 
+function formatFailureAnnotation(msg, env = process.env) {
+  return env.GITHUB_ACTIONS === 'true' ? `::error::${msg}` : msg
+}
+
 /**
  * Execute a list of test files and, when `retries > 0`, sequentially retry only
  * the files that failed in the initial run.
@@ -262,11 +266,11 @@ export function runShardFiles({
 
     const initialRes = spawnSync(process.execPath, initialArgs, { cwd, env, stdio: 'inherit' })
     if (initialRes.error) {
-      log(`${label}: failed to spawn node: ${initialRes.error.message}`)
+      log(formatFailureAnnotation(`${label}: failed to spawn node: ${initialRes.error.message}`, env))
       return { status: 1, flaked: [], failed: [...files] }
     }
     if (initialRes.signal) {
-      log(`${label}: terminated by signal ${initialRes.signal}`)
+      log(formatFailureAnnotation(`${label}: terminated by signal ${initialRes.signal}`, env))
       return { status: 1, flaked: [], failed: [...files] }
     }
     const initialStatus = initialRes.status ?? 1
@@ -276,9 +280,10 @@ export function runShardFiles({
 
     const { matched, unmatched } = readRecordedFailedFiles(reportPath, files, cwd)
     if (matched.length === 0 || unmatched.length > 0) {
-      log(
+      log(formatFailureAnnotation(
         `${label}: initial run failed (exit ${String(initialStatus)}) without a complete failing-file list (matched=${String(matched.length)}, unmatched=${String(unmatched.length)}); refusing to retry`,
-      )
+        env,
+      ))
       return { status: initialStatus, flaked: [], failed: [...files] }
     }
 
@@ -308,7 +313,7 @@ export function runShardFiles({
       }
       if (!passed) {
         stillFailed.push(file)
-        log(`${label}: persistent failure after ${String(retries)} retr${retries === 1 ? 'y' : 'ies'}: ${file}`)
+        log(formatFailureAnnotation(`${label}: persistent failure after ${String(retries)} retr${retries === 1 ? 'y' : 'ies'}: ${file}`, env))
       }
     }
 

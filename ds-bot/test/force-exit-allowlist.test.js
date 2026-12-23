@@ -11,6 +11,7 @@ import {
   parseCliArgs,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
+import { runShardFiles } from '../scripts/run-tests-shard.mjs'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
@@ -201,4 +202,35 @@ test('non-allowlisted ds-bot test runs without --test-force-exit so open handles
   assert.equal(res.error, undefined, `runner spawn failed: ${res.error?.message}`)
   assert.equal(existsSync(markerFile), true, 'open handle should keep the process alive when --test-force-exit is not passed')
   assert.notEqual(res.status, 0, 'non-allowlisted test should not be force-exited before open handles settle')
+})
+
+test('runShardFiles emits ::error:: annotation for persistent failures in GitHub Actions', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-err-ann-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+
+  writeFileSync(join(dir, 'always-fail.test.js'), [
+    "import assert from 'node:assert/strict'",
+    "import { test } from 'node:test'",
+    "test('fails persistently', () => { assert.fail('boom') })",
+    '',
+  ].join('\n'))
+
+  const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+  const logs = []
+  const outcome = runShardFiles({
+    files: ['always-fail.test.js'],
+    concurrency: 1,
+    timeoutMs: 30_000,
+    retries: 1,
+    cwd: dir,
+    importModule: null,
+    env: { ...cleanEnv, GITHUB_ACTIONS: 'true' },
+    log: line => logs.push(line),
+  })
+  assert.notEqual(outcome.status, 0)
+  assert.deepEqual(outcome.failed, ['always-fail.test.js'])
+  assert.ok(
+    logs.some(line => line.startsWith('::error::') && line.includes('persistent failure') && line.includes('always-fail.test.js')),
+    `expected ::error:: persistent failure annotation, got:\n${logs.join('\n')}`,
+  )
 })
