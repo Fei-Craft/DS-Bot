@@ -1313,7 +1313,7 @@ test('same-process restore clears in-process delete tombstones via onBotRestore'
   assert.equal(existsSync(join(host.home, 'side', 'helper.json')), true, 'restored Bot side chat must persist to disk')
 })
 
-test('purgeBotMemory refuses ENOENT purge when active Bot memory folder exists on disk', async (t) => {
+test('purgeBotMemory reconciles interrupted restore for deleted-only Bot and refuses when Bot is active', async (t) => {
   const host = startHost({
     version: 1,
     mainBotIds: ['chief'],
@@ -1333,22 +1333,26 @@ test('purgeBotMemory refuses ENOENT purge when active Bot memory folder exists o
   const deletedEntry = host.rt.state.deletedBots.find(e => e.id === 'helper')
   assert.ok(deletedEntry?.archivePath, 'deleteBot must archive memory')
 
-  // Simulate Host A having moved archive -> bots/helper before losing the write lock.
+  // Simulate interrupted restore: archive was moved to bots/helper before save committed.
   mkdirSync(activeDir, { recursive: true })
   writeFileSync(join(activeDir, 'MEMORY.md'), '# restored on disk\n')
   rmSync(deletedEntry.archivePath, { recursive: true, force: true })
 
-  // Host B's purge must refuse rather than treating ENOENT as success and orphaning the rollback.
-  await assert.rejects(
-    () => host.rt.purgeDeletedBot('helper'),
-    /Could not permanently delete archived memory/,
-  )
-  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'helper'), true, 'recycle bin entry must stay intact while active dir exists')
+  // If an active Bot exists in state.bots with the same id, purgeBotMemory must fail closed
+  // and never touch the active Bot's memory folder.
+  host.rt.state.bots.helper = { id: 'helper', name: 'Helper', role: '', instructions: 'Active', capabilities: [], packs: [] }
+  assert.equal(await host.rt.purgeBotMemory(deletedEntry.archivePath, 'helper'), false, 'must refuse purge when Bot is active in state.bots')
+  assert.equal(existsSync(activeDir), true, 'active Bot memory must not be touched')
+  delete host.rt.state.bots.helper
 
-  // Once the active dir is gone (no in-flight restore), ENOENT purge succeeds cleanly.
-  rmSync(activeDir, { recursive: true, force: true })
+  // When helper is only in state.deletedBots, purge reconciles bots/helper -> archivePath and deletes it,
+  // leaving neither activeDir nor archivePath on disk (so a late rollback from another host is a no-op).
   await host.rt.purgeDeletedBot('helper')
-  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'helper'), false, 'recycle bin entry should purge once both archive and active dirs are absent')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'helper'), false, 'recycle bin entry should purge cleanly')
+  assert.equal(existsSync(activeDir), false, 'reconciled active dir must be removed')
+  assert.equal(existsSync(deletedEntry.archivePath), false, 'reconciled archive dir must be removed')
+  assert.equal(await host.rt.rollbackBotMemoryRestore('helper', deletedEntry.archivePath), false, 'late rollback after purge must be a no-op')
+  assert.equal(existsSync(deletedEntry.archivePath), false, 'no orphan archive should appear after late rollback')
 })
 
 test('releaseArchive is blocked while purgeDeletedBot is saving and rollback keeps privateArchives intact', async (t) => {
@@ -1469,6 +1473,90 @@ test('set-prefs returns recycleBinCleanup summary including skipped count when e
   assert.deepEqual(res.value.recycleBinCleanup, { purged: 1, skipped: 1, failed: false })
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'old1'), false, 'old1 must be purged')
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'old2'), true, 'old2 must remain in Recently deleted when skipped')
+})
+
+test('interrupted restore before save can still be restored, purged, or reconciled on startup (online and offline)', async (t) => {
+  for (const memoryEnabled of [true, false]) {
+    const home = mkdtempSync(join(tmpdir(), `ds-bot-reconcile-${memoryEnabled ? 'on' : 'off'}-`))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+
+    const host1 = startHost({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+        helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Assist', capabilities: [], packs: [] },
+        expired: { id: 'expired', name: 'Expired', role: '', instructions: 'Old', capabilities: [], packs: [] },
+      },
+    }, { home, ...(memoryEnabled ? {} : { memory: false }) })
+    t.after(() => host1.stop({ removeHome: false }))
+
+    await host1.rt.load()
+    for (const id of ['helper', 'expired']) {
+      const dir = join(home, 'memory', 'bots', id)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'MEMORY.md'), `# ${id} memory\n`)
+      await host1.rt.deleteBot(id)
+    }
+
+    const helperEntry = host1.rt.state.deletedBots.find(e => e.id === 'helper')
+    const expiredEntry = host1.rt.state.deletedBots.find(e => e.id === 'expired')
+    assert.ok(helperEntry?.archivePath && existsSync(helperEntry.archivePath))
+    assert.ok(expiredEntry?.archivePath && existsSync(expiredEntry.archivePath))
+
+    // Mark `expired` past retention window and save state before simulating crash-after-rename.
+    expiredEntry.deletedAt = Date.now() - 40 * 24 * 60 * 60 * 1000
+    await host1.rt.save({ required: true })
+
+    // Simulate interrupted restore before save for `helper` in-process (e.g. save + rollback both failed):
+    // archivePath is gone, memory/bots/helper exists, and helper is still only in state.deletedBots.
+    const helperActiveDir = join(home, 'memory', 'bots', 'helper')
+    mkdirSync(helperActiveDir, { recursive: true })
+    writeFileSync(join(helperActiveDir, 'MEMORY.md'), '# helper interrupted restore\n')
+    rmSync(helperEntry.archivePath, { recursive: true, force: true })
+
+    // In-process restoreBot must reconcile and succeed instead of wedging.
+    const { bot } = await host1.rt.restoreBot('helper')
+    assert.equal(bot.id, 'helper')
+    assert.equal(existsSync(join(helperActiveDir, 'MEMORY.md')), true)
+    assert.equal(readFileSync(join(helperActiveDir, 'MEMORY.md'), 'utf8'), '# helper interrupted restore\n')
+
+    // Re-delete helper so we can test startup reconciliation across host restart for both
+    // a non-expired entry (reconciled back to archivePath) and an expired entry (reconciled & purged).
+    await host1.rt.deleteBot('helper')
+    const helperEntry2 = host1.rt.state.deletedBots.find(e => e.id === 'helper')
+    assert.ok(helperEntry2?.archivePath && existsSync(helperEntry2.archivePath))
+    await host1.rt.save({ required: true })
+    await host1.stop({ removeHome: false })
+
+    // Simulate process crash after rename and before save for BOTH helper and expired.
+    mkdirSync(helperActiveDir, { recursive: true })
+    writeFileSync(join(helperActiveDir, 'MEMORY.md'), '# helper crash before save\n')
+    rmSync(helperEntry2.archivePath, { recursive: true, force: true })
+
+    const expiredActiveDir = join(home, 'memory', 'bots', 'expired')
+    mkdirSync(expiredActiveDir, { recursive: true })
+    writeFileSync(join(expiredActiveDir, 'MEMORY.md'), '# expired crash before save\n')
+    rmSync(expiredEntry.archivePath, { recursive: true, force: true })
+
+    // Restart host on the same home directory.
+    const host2 = startHost(undefined, { home, ...(memoryEnabled ? {} : { memory: false }) })
+    t.after(() => host2.stop({ removeHome: false }))
+    await host2.rt.whenMemoryReady()
+
+    // Non-expired `helper` must be reconciled back to its archivePath and restorable.
+    assert.equal(existsSync(helperActiveDir), false, `startup must move stranded active dir back to archive (memory=${memoryEnabled})`)
+    assert.equal(existsSync(join(helperEntry2.archivePath, 'MEMORY.md')), true, `startup must restore archivePath on disk (memory=${memoryEnabled})`)
+    const restoredAfterRestart = await host2.rt.restoreBot('helper')
+    assert.equal(restoredAfterRestart.bot.id, 'helper')
+    assert.equal(readFileSync(join(helperActiveDir, 'MEMORY.md'), 'utf8'), '# helper crash before save\n')
+
+    // Expired `expired` must be reconciled and purged on startup without wedging.
+    assert.equal(host2.rt.state.deletedBots.some(e => e.id === 'expired'), false, `expired interrupted restore must purge on startup (memory=${memoryEnabled})`)
+    assert.equal(existsSync(expiredActiveDir), false, `expired active dir must be removed on startup (memory=${memoryEnabled})`)
+    assert.equal(existsSync(expiredEntry.archivePath), false, `expired archive dir must be removed on startup (memory=${memoryEnabled})`)
+    await host2.stop({ removeHome: false })
+  }
 })
 
 
