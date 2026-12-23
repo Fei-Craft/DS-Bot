@@ -111373,25 +111373,31 @@ var sameFlat = (prev, next) => {
 function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = (0, import_react111.useState)(null);
   const mountedRef = (0, import_react111.useRef)(true);
-  (0, import_react111.useEffect)(() => () => {
-    mountedRef.current = false;
+  (0, import_react111.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
-  const stateRef = (0, import_react111.useRef)({ value: null, pending: null, startedEpoch: 0 });
-  stateRef.current.value = value;
-  const setTracked = (0, import_react111.useCallback)((next) => {
+  const stateRef = (0, import_react111.useRef)({ value: null, pending: null, startedEpoch: 0, seq: 0 });
+  const commit = (0, import_react111.useCallback)((next) => {
     stateRef.current.value = next;
     setValue((prev) => equals(prev, next) ? prev : next);
   }, []);
+  const setTracked = (0, import_react111.useCallback)((next) => {
+    stateRef.current.seq += 1;
+    commit(next);
+  }, [commit]);
   (0, import_react111.useEffect)(() => {
     if (epoch === 0) return void 0;
     let live2 = true;
+    const mySeq = ++stateRef.current.seq;
     stateRef.current.startedEpoch = epoch;
     const req = Promise.resolve().then(read).then((next) => {
-      if (live2 && mountedRef.current && next) {
-        stateRef.current.value = next;
-        setValue((prev) => equals(prev, next) ? prev : next);
+      if (live2 && mountedRef.current && next && stateRef.current.seq === mySeq) {
+        commit(next);
       }
-      return next ?? stateRef.current.value;
+      return stateRef.current.value;
     }, () => stateRef.current.value);
     stateRef.current.pending = req;
     void req.finally(() => {
@@ -111400,23 +111406,23 @@ function useHeld(read, epoch, deps, equals = Object.is) {
     return () => {
       live2 = false;
     };
-  }, [epoch, ...deps]);
+  }, [epoch, commit, ...deps]);
   const kick2 = (0, import_react111.useCallback)(() => {
     if (stateRef.current.pending) return stateRef.current.pending;
     if (stateRef.current.value !== null || stateRef.current.startedEpoch > 0) return Promise.resolve(stateRef.current.value);
+    const mySeq = ++stateRef.current.seq;
     const req = Promise.resolve().then(read).then((next) => {
-      if (mountedRef.current && next) {
-        stateRef.current.value = next;
-        setValue((prev) => equals(prev, next) ? prev : next);
+      if (mountedRef.current && next && stateRef.current.seq === mySeq) {
+        commit(next);
       }
-      return next ?? stateRef.current.value;
+      return stateRef.current.value;
     }, () => stateRef.current.value);
     stateRef.current.pending = req;
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null;
     });
     return req;
-  }, deps);
+  }, [commit, ...deps]);
   return [value, setTracked, stateRef, kick2];
 }
 var raceWith = (promise, signal, timeoutMs = 0) => {
@@ -111469,6 +111475,13 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
     updates: update?.source === "app" ? update.ownApp : null,
     plugins: plg
   }), [bridge3, setProxy, setTelemetry, notify2, update, ownWindow, actions, onSaved]);
+  const buildDeviceRef = (0, import_react111.useRef)(buildDevice);
+  buildDeviceRef.current = buildDevice;
+  const readDevice = (0, import_react111.useCallback)(() => buildDeviceRef.current(
+    proxyRef.current.value,
+    telemetryRef.current.value,
+    pluginsRef.current.value
+  ), []);
   const settle = (0, import_react111.useCallback)(async (signal) => {
     const waits = [];
     if (proxyRef.current.pending) waits.push(proxyRef.current.pending);
@@ -111477,13 +111490,12 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
       const pReq = pluginsRef.current.pending ?? (pluginsRef.current.value === null ? kickPlugins() : null);
       if (pReq) waits.push(pReq);
     }
-    if (waits.length === 0) return null;
-    await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS);
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS);
     if (signal?.aborted) return null;
-    return buildDevice(proxyRef.current.value, telemetryRef.current.value, pluginsRef.current.value);
-  }, [actions.pluginsList, buildDevice, kickPlugins]);
+    return readDevice();
+  }, [actions.pluginsList, kickPlugins, readDevice]);
   const device = (0, import_react111.useMemo)(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins]);
-  return { device, settle };
+  return { device, readDevice, settle };
 }
 function ColorWell({ value, label, disabled, set, delay }) {
   const [shown, pick2] = useResting(value, set, delay);
@@ -111585,7 +111597,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [done, setDone] = (0, import_react111.useState)(null);
   const [folds, setFolds] = (0, import_react111.useState)({});
   const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
-  const { device, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
+  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
   const context = (0, import_react111.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
   const catalog = (0, import_react111.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
   const screen = useWindowSize();
@@ -111687,15 +111699,6 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const end = input.current?.value.length ?? 0;
     input.current?.setSelectionRange(end, end);
   }, [phase]);
-  const mergeDevice = (current2, fresh) => {
-    if (!fresh) return current2;
-    return {
-      ...current2,
-      proxy: current2.proxy ?? fresh.proxy,
-      telemetry: current2.telemetry ?? fresh.telemetry,
-      plugins: current2.plugins ?? fresh.plugins
-    };
-  };
   const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) => show2("plan", previewRows(wish, fallbackContext, fallbackCatalog), message);
   const ask = async () => {
     const wish = text.trim();
@@ -111707,10 +111710,10 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2("plan", planRows((wish.includes("://") ? ["network-proxy-address"] : ["add-provider", "secrets"]).map((id) => ({ id })), catalog), t("That looks like a key, so it was not sent to a model. Add it here:"));
       return;
     }
-    const freshDevice = await settleDevice(abort.signal);
+    const settledDevice = await settleDevice(abort.signal);
     if (abort.signal.aborted) return;
-    const activeContext = freshDevice ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) } : latest.current.context;
-    const activeCatalog = freshDevice ? intentCatalog(activeContext) : latest.current.catalog;
+    const activeContext = settledDevice ? { ...latest.current.context, device: settledDevice } : latest.current.context;
+    const activeCatalog = settledDevice ? intentCatalog(activeContext) : latest.current.catalog;
     const named = namedRows(wish, activeCatalog);
     if (named.length > 0) {
       if (paged && !named.some(({ hit }) => hit.only) || named[0].hit.page === "overview") open(named[0].hit);
@@ -111734,8 +111737,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       return;
     }
     if (abort.signal.aborted) return;
-    const resolvedContext = freshDevice ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) } : latest.current.context;
-    const resolvedCatalog = freshDevice ? intentCatalog(resolvedContext) : latest.current.catalog;
+    const resolvedContext = { ...latest.current.context, device: readDevice() };
+    const resolvedCatalog = intentCatalog(resolvedContext);
     let next = planRows(plan.items ?? [], resolvedCatalog);
     if (next.length === 0 && !plan.note) next = previewRows(wish, resolvedContext, resolvedCatalog);
     const place = next.length === 1 && !plan.note ? resolvedCatalog.places.get(next[0].id) : void 0;

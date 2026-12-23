@@ -102,46 +102,52 @@ const sameFlat = (prev, next) => {
 function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = useState(null)
   const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
-  const stateRef = useRef({ value: null, pending: null, startedEpoch: 0 })
-  stateRef.current.value = value
-  const setTracked = useCallback((next) => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const stateRef = useRef({ value: null, pending: null, startedEpoch: 0, seq: 0 })
+  const commit = useCallback((next) => {
     stateRef.current.value = next
     setValue(prev => (equals(prev, next) ? prev : next))
   }, [])
+  const setTracked = useCallback((next) => {
+    stateRef.current.seq += 1
+    commit(next)
+  }, [commit])
   useEffect(() => {
     if (epoch === 0) return undefined
     let live = true
+    const mySeq = ++stateRef.current.seq
     stateRef.current.startedEpoch = epoch
     const req = Promise.resolve().then(read).then((next) => {
-      if (live && mountedRef.current && next) {
-        stateRef.current.value = next
-        setValue(prev => (equals(prev, next) ? prev : next))
+      if (live && mountedRef.current && next && stateRef.current.seq === mySeq) {
+        commit(next)
       }
-      return next ?? stateRef.current.value
+      return stateRef.current.value
     }, () => stateRef.current.value)
     stateRef.current.pending = req
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null
     })
     return () => { live = false }
-  }, [epoch, ...deps])
+  }, [epoch, commit, ...deps])
   const kick = useCallback(() => {
     if (stateRef.current.pending) return stateRef.current.pending
     if (stateRef.current.value !== null || stateRef.current.startedEpoch > 0) return Promise.resolve(stateRef.current.value)
+    const mySeq = ++stateRef.current.seq
     const req = Promise.resolve().then(read).then((next) => {
-      if (mountedRef.current && next) {
-        stateRef.current.value = next
-        setValue(prev => (equals(prev, next) ? prev : next))
+      if (mountedRef.current && next && stateRef.current.seq === mySeq) {
+        commit(next)
       }
-      return next ?? stateRef.current.value
+      return stateRef.current.value
     }, () => stateRef.current.value)
     stateRef.current.pending = req
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null
     })
     return req
-  }, deps)
+  }, [commit, ...deps])
   return [value, setTracked, stateRef, kick]
 }
 
@@ -195,6 +201,13 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
     updates: update?.source === 'app' ? update.ownApp : null,
     plugins: plg,
   }), [bridge, setProxy, setTelemetry, notify, update, ownWindow, actions, onSaved])
+  const buildDeviceRef = useRef(buildDevice)
+  buildDeviceRef.current = buildDevice
+  const readDevice = useCallback(() => buildDeviceRef.current(
+    proxyRef.current.value,
+    telemetryRef.current.value,
+    pluginsRef.current.value,
+  ), [])
   const settle = useCallback(async (signal) => {
     const waits = []
     if (proxyRef.current.pending) waits.push(proxyRef.current.pending)
@@ -203,13 +216,12 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
       const pReq = pluginsRef.current.pending ?? (pluginsRef.current.value === null ? kickPlugins() : null)
       if (pReq) waits.push(pReq)
     }
-    if (waits.length === 0) return null
-    await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS)
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS)
     if (signal?.aborted) return null
-    return buildDevice(proxyRef.current.value, telemetryRef.current.value, pluginsRef.current.value)
-  }, [actions.pluginsList, buildDevice, kickPlugins])
+    return readDevice()
+  }, [actions.pluginsList, kickPlugins, readDevice])
   const device = useMemo(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins])
-  return { device, settle }
+  return { device, readDevice, settle }
 }
 
 // The system's color picker reports every color the pointer passes; only the one it rests on
@@ -318,7 +330,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // Pages the user opened or closed by hand among the rows, by row.
   const [folds, setFolds] = useState({})
   const catalogNeeded = !paged || text !== '' || phase !== 'idle' || rows.length > 0
-  const { device, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
+  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
   const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
   const catalog = useMemo(() => (catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG), [catalogNeeded, context])
   const screen = useWindowSize()
@@ -418,15 +430,6 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     input.current?.setSelectionRange(end, end)
   }, [phase])
 
-  const mergeDevice = (current, fresh) => {
-    if (!fresh) return current
-    return {
-      ...current,
-      proxy: current.proxy ?? fresh.proxy,
-      telemetry: current.telemetry ?? fresh.telemetry,
-      plugins: current.plugins ?? fresh.plugins,
-    }
-  }
   const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) =>
     show('plan', previewRows(wish, fallbackContext, fallbackCatalog), message)
   const ask = async () => {
@@ -441,13 +444,13 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       return
     }
     // Wait briefly for any in-flight proxy/telemetry/plugins snapshots so fast paste+Enter
-    // plans against a complete catalog rather than omitting pending device controls.
-    const freshDevice = await settleDevice(abort.signal)
+    // plans against the authoritative latest device state rather than stale pre-render values.
+    const settledDevice = await settleDevice(abort.signal)
     if (abort.signal.aborted) return
-    const activeContext = freshDevice
-      ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) }
+    const activeContext = settledDevice
+      ? { ...latest.current.context, device: settledDevice }
       : latest.current.context
-    const activeCatalog = freshDevice ? intentCatalog(activeContext) : latest.current.catalog
+    const activeCatalog = settledDevice ? intentCatalog(activeContext) : latest.current.catalog
     // The name of a setting says which one; there is nothing to think about.
     const named = namedRows(wish, activeCatalog)
     if (named.length > 0) {
@@ -471,10 +474,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       return
     }
     if (abort.signal.aborted) return
-    const resolvedContext = freshDevice
-      ? { ...latest.current.context, device: mergeDevice(latest.current.context.device, freshDevice) }
-      : latest.current.context
-    const resolvedCatalog = freshDevice ? intentCatalog(resolvedContext) : latest.current.catalog
+    const resolvedContext = { ...latest.current.context, device: readDevice() }
+    const resolvedCatalog = intentCatalog(resolvedContext)
     let next = planRows(plan.items ?? [], resolvedCatalog)
     // An empty answer does not take away what the words found by themselves.
     if (next.length === 0 && !plan.note) next = previewRows(wish, resolvedContext, resolvedCatalog)

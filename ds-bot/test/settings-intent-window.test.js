@@ -834,3 +834,64 @@ test('fast paste + Enter waits briefly for pending proxy and plugins before plan
   assert.ok(receivedSpecs.some(spec => spec.id === 'go:plugin:acme-sync'), 'settled plugin entry is included in model specs')
   assert.equal(ui.phase(), 'plan')
 })
+
+test('fast paste + Enter uses freshly settled proxy/telemetry over stale rendered snapshots and works under StrictMode', async (t) => {
+  let edited = false
+  let resolveSecondProxy
+  let resolveSecondTelemetry
+  let receivedSpecs = null
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => {
+        if (!edited) return Promise.resolve({ mode: 'system', url: '', bypass: '' })
+        return new Promise((resolve) => { resolveSecondProxy = () => resolve({ mode: 'direct', url: '', bypass: '' }) })
+      },
+      set: async next => next,
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  // Mount inside React.StrictMode so useHeld's mountedRef reset on double-effect is exercised.
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  t.after(async () => { await act(async () => root.unmount()); host.remove() })
+  const actions = {
+    openSettings() {}, closeSettings() {}, setSurface() {}, folders: async () => ({ team: '/work' }),
+    telemetryStatus: () => {
+      if (!edited) return Promise.resolve({ noticeAccepted: true, usage: true, errors: false })
+      return new Promise((resolve) => { resolveSecondTelemetry = () => resolve({ noticeAccepted: true, usage: false, errors: false }) })
+    },
+    telemetryUpdate: async patch => ({ noticeAccepted: true, usage: false, errors: false, ...patch }),
+    planSettings: async ({ settings }) => {
+      receivedSpecs = settings
+      return { items: [{ id: 'privacy-usage', value: false }] }
+    },
+    setPrefs: async () => {},
+  }
+  await act(async () => root.render(React.createElement(React.StrictMode, null,
+    React.createElement(SettingsDialog, { page: 'appearance', id: null, roster: makeRoster(), actions }))))
+  // Wait for mount reads (initial non-null stale snapshots: proxy=system, usage=true).
+  await act(async () => { await new Promise(done => setTimeout(done, 20)) })
+  // Simulate user editing underneath (next reads will return direct / usage=false), then fast paste+Enter.
+  edited = true
+  await act(async () => {
+    const input = window.document.querySelector('.bt-intent-input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'turn off anonymous usage')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    window.document.querySelector('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
+    resolveSecondProxy?.()
+    resolveSecondTelemetry?.()
+  })
+  await act(async () => { await new Promise(done => setTimeout(done, 30)) })
+  assert.ok(Array.isArray(receivedSpecs), 'planSettings ran after StrictMode mount and settle')
+  assert.equal(receivedSpecs.find(spec => spec.id === 'network')?.value, 'direct', 'fresh proxy overrides stale non-null snapshot')
+  assert.equal(receivedSpecs.find(spec => spec.id === 'privacy-usage')?.value, false, 'fresh telemetry overrides stale non-null snapshot')
+  // Because usage is already false in the fresh snapshot, the Apply button must not offer a redundant save.
+  assert.equal(window.document.querySelector('.bt-intent-apply'), null)
+})
