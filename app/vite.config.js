@@ -204,6 +204,7 @@ const UI_LAZY_ALIASES = new Map([
   ['composer-rails.js', lazyTarget('composer-rails-lazy.js')],
   ['failed-send-bar.js', lazyTarget('failed-send-bar-lazy.js')],
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
+  ['markdown-image.js', lazyTarget('markdown-image-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
   ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
   ['text-selection-overlay.js', lazyTarget('text-selection-overlay-lazy.js')],
