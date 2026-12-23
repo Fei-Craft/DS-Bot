@@ -24,6 +24,7 @@
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND, SOURCE_KIND } from './constants.js'
+import { sameImChat } from './im/origin.js'
 import { COME_BACK, OWN_TIME } from './pace.js'
 import { output } from './tools.js'
 
@@ -252,6 +253,7 @@ export function install(rt) {
       // Given back at once: what is made from the chat meanwhile starts out as the user set it.
       queueMicrotask(() => syncPermission(id))
     }
+    // The exchange stays the same when it is tried again or moves to a new part (`handoffSource`).
     const turn = bot.pace?.turn
     if (turn !== undefined && info?.exchangeId === turn.exchangeId) {
       delete bot.pace.turn
@@ -306,7 +308,9 @@ export function install(rt) {
   async function start(bot, kind) {
     const pace = bot.pace
     const back = kind === COME_BACK ? pace.next : undefined
-    const imOrigin = back === undefined ? pace.imOrigin : back.imOrigin
+    // To the messaging chat the user last worked with it from. A return also has to have been set
+    // there: what was said in one place is not answered in another.
+    const imOrigin = back === undefined || sameImChat(back.imOrigin, pace.imOrigin) ? pace.imOrigin : undefined
     const turn = {
       kind, exchangeId: randomUUID(), at: Date.now(),
       ...(back === undefined || back.own === true ? { own: true } : {}),
@@ -398,7 +402,8 @@ export function install(rt) {
   }
 
   // A restart in the middle of a turn: its work is in the chat, so the Bot picks it up again.
-  // Nothing else runs it: resume.js takes up what the user wrote, never one of these.
+  // Nothing else runs it: resume.js takes up what the user wrote, never one of these. That
+  // nobody asked for it stays noted until the next turn opens, so it can only err on that side.
   async function restore() {
     await rt.load()
     if (stopped || rt.readOnly?.() !== undefined) return

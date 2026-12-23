@@ -637,6 +637,21 @@ test('a user who writes, or switches it off, while the Bot is being woken gets n
   }
 })
 
+test('a return goes to a messaging chat only while that is where it was set and where the user last wrote', async (t) => {
+  for (const [set, later, expected] of [['im', 'im', 'k'], ['im', undefined, undefined], [undefined, 'im', undefined], ['im', 'other', undefined]]) {
+    const host = await start(t, { times: { minWaitMs: 0 } })
+    const from = where => () => (where === undefined ? undefined : { connId: 'c', chatKey: where === 'im' ? 'k' : 'k2' })
+    host.rt.captureImOrigin = from(set)
+    host.open('b', host.userWrites('b', 'Watch the build'))
+    await host.comeBack({ in_minutes: 0.002, for: 'See the build' })
+    host.end('b')
+    host.rt.captureImOrigin = from(later)
+    host.open('b', host.userWrites('b', 'And this?')); host.say('b', 'Sure.'); host.end('b')
+    const { message } = (await host.until(() => host.started('come-back')[0], 'the return'))
+    assert.equal(message.source.imOrigin?.chatKey, expected, `${set} then ${later}`)
+  }
+})
+
 test('a turn tried again stays the same turn: held, silent, then over', async (t) => {
   const host = await start(t, { bot: { permission: 'danger-full-access' } })
   host.worked()
