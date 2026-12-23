@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readZipBuffer } from '../src/host/zip.js'
+import { serializeSessionLogBuffer } from '../src/host/session-log-repair.js'
 
 const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
 
@@ -58,7 +59,7 @@ test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with -
     assert.equal(backupJson.ok, true)
     assert.ok(existsSync(backupJson.location))
 
-    // 2. Seed existing bot in dstHome and restore with --merge
+    // 2. Seed existing bot in dstHome and verify default restore mode is merge (safe default)
     writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
       version: 1,
       workspaceId: 'ws-dst-existing',
@@ -66,7 +67,7 @@ test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with -
       rooms: {},
     }, null, 2))
 
-    const mergeOut = runCli(['restore', backupJson.location, '--home', dstHome, '--merge', '--json'])
+    const mergeOut = runCli(['restore', backupJson.location, '--home', dstHome, '--json'])
     const mergeJson = JSON.parse(mergeOut)
     assert.equal(mergeJson.ok, true)
     assert.equal(mergeJson.report.mode, 'merge')
@@ -75,8 +76,8 @@ test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with -
     const mergedState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
     assert.deepEqual(Object.keys(mergedState.bots).sort(), ['bot-cli', 'bot-existing'])
 
-    // 3. Replace mode restore
-    const replaceOut = runCli(['restore', backupJson.location, '--home', dstHome, '--json'])
+    // 3. Explicit --mode replace restore
+    const replaceOut = runCli(['restore', backupJson.location, '--home', dstHome, '--mode', 'replace', '--json'])
     const replaceJson = JSON.parse(replaceOut)
     assert.equal(replaceJson.ok, true)
     assert.equal(replaceJson.report.mode, 'replace')
@@ -138,6 +139,47 @@ test('ds-bot CLI export reads real DSH session logs and group ledgers for md, js
     assert.equal(allRes.conversationCount, 4)
     const allEntries = readZipBuffer(readFileSync(allPath))
     assert.equal(allEntries.size, 4, 'all 4 conversations must produce unique ZIP entries')
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
+test('ds-bot CLI export reads real nested zstd-compressed v4 DSH session logs', () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-zstd-dsh-'))
+  const home = join(dshRoot, 'bot')
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-zstd-out-'))
+  try {
+    const cwdKey = 'workspace-abc123'
+    const sessionId = 'sess-zstd-1'
+    mkdirSync(home, { recursive: true })
+    mkdirSync(join(dshRoot, 'sessions', cwdKey, sessionId), { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-zstd': { id: 'bot-zstd', name: 'ZstdBot', segments: [{ sessionId }] },
+      },
+      rooms: {},
+    }, null, 2))
+
+    const header = { type: 'session', version: 4, sessionId, createdAt: '2026-01-15T09:00:00Z' }
+    const events = [
+      { seq: 1, type: 'user/message', time: '2026-01-15T09:00:01Z', data: { source: { kind: 'user' }, content: 'Hello from zstd v4' } },
+      { seq: 2, type: 'assistant/message', time: '2026-01-15T09:00:05Z', data: { message: { content: 'Compressed reply from ZstdBot' } } },
+    ]
+    const compressed = serializeSessionLogBuffer(header, events, { compressed: true })
+    writeFileSync(join(dshRoot, 'sessions', cwdKey, sessionId, 'session.v4.jsonl.zstd'), compressed)
+
+    const outPath = join(outDir, 'zstd-bot.json')
+    const res = JSON.parse(runCli(['export', '--home', home, '--bot', 'bot-zstd', '--format', 'json', '--out', outPath, '--json']))
+    assert.equal(res.ok, true)
+    const parsed = JSON.parse(readFileSync(outPath, 'utf8'))
+    assert.equal(parsed.messages.length, 2)
+    assert.equal(parsed.messages[0].role, 'user')
+    assert.equal(parsed.messages[0].text, 'Hello from zstd v4')
+    assert.equal(parsed.messages[1].role, 'assistant')
+    assert.equal(parsed.messages[1].speaker, 'ZstdBot')
+    assert.equal(parsed.messages[1].text, 'Compressed reply from ZstdBot')
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })

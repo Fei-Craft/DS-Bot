@@ -53,6 +53,7 @@ export const ZH = {
   'Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.': '仅加密 secrets.json；对话记录与 Bot 记忆在归档中以未加密形式存储。',
   'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '完全覆盖需要离线恢复。请先退出 DS Bot，再运行 "ds-bot restore <archive.zip> --mode replace"。',
   'Archive includes encrypted secrets': '归档包含加密密钥',
+  'Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.': '定时备份不会保存归档口令，无人值守任务将跳过 secrets.json。',
   'Recent backups': '最近备份',
   'No backups yet.': '暂无备份记录。',
   'Conversation export': '对话导出',

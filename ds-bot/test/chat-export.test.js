@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { readZipBuffer } from '../src/host/zip.js'
 import { buildConversationDocx } from '../src/host/docx.js'
 import {
@@ -183,4 +186,65 @@ test('host exportConversation paginates real chatPage and room-chat item shapes 
   assert.equal(bulkEntries.size, 2)
   assert.ok([...bulkEntries.keys()].some(k => k.startsWith('bots/')))
   assert.ok([...bulkEntries.keys()].some(k => k.startsWith('groups/')))
+})
+
+test('host exportConversation includes kind=answer items as user messages and attributes room.log user rows', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-export-edge-'))
+  try {
+    mkdirSync(home, { recursive: true })
+    // Fallback room.log: rows without kind/who/botId are user messages; rows with who/botId are bot messages.
+    const fakeRt = {
+      state: {
+        bots: {
+          'bot-q': { id: 'bot-q', name: 'Advisor', parts: ['p1'] },
+        },
+        rooms: {
+          'room-log': {
+            id: 'room-log',
+            name: 'Fallback Room',
+            members: ['bot-q'],
+            log: [
+              { text: 'User prompt without who/kind', at: 1736935600000 },
+              { who: 'bot-q', name: 'Advisor', text: 'Bot reply in room.log', at: 1736935605000 },
+            ],
+          },
+        },
+      },
+      home,
+      chatPage: async () => ({
+        sessionId: 'p1',
+        cursor: null,
+        items: [
+          { kind: 'bot', text: 'Which mode do you prefer?', at: 1736935100000 },
+          {
+            kind: 'answer',
+            questions: [{ id: 'q1', question: 'Restore mode' }],
+            answers: [{ id: 'q1', selected: ['Merge'] }],
+            at: 1736935105000,
+          },
+          { kind: 'answer', text: 'Confirmed via handoff', at: 1736935110000 },
+        ],
+      }),
+      // No mobileEndpoint so collectGroupTranscript falls back to room.log.
+    }
+
+    const botJson = await exportConversation(fakeRt, { targetId: 'bot-q', kind: 'bot', format: 'json' })
+    const botParsed = JSON.parse(botJson.bytes.toString('utf8'))
+    assert.equal(botParsed.messages.length, 3)
+    assert.equal(botParsed.messages[1].role, 'user')
+    assert.match(botParsed.messages[1].text, /Restore mode\nAnswer: Merge/)
+    assert.equal(botParsed.messages[2].role, 'user')
+    assert.equal(botParsed.messages[2].text, 'Confirmed via handoff')
+
+    const groupJson = await exportConversation(fakeRt, { targetId: 'room-log', kind: 'group', format: 'json' })
+    const groupParsed = JSON.parse(groupJson.bytes.toString('utf8'))
+    assert.equal(groupParsed.messages.length, 2)
+    assert.equal(groupParsed.messages[0].role, 'user')
+    assert.equal(groupParsed.messages[0].speaker, 'User')
+    assert.equal(groupParsed.messages[0].text, 'User prompt without who/kind')
+    assert.equal(groupParsed.messages[1].role, 'assistant')
+    assert.equal(groupParsed.messages[1].speaker, 'Advisor')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

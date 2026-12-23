@@ -102,6 +102,7 @@ var init_zh = __esm({
       "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "仅加密 secrets.json；对话记录与 Bot 记忆在归档中以未加密形式存储。",
       'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '完全覆盖需要离线恢复。请先退出 DS Bot，再运行 "ds-bot restore <archive.zip> --mode replace"。',
       "Archive includes encrypted secrets": "归档包含加密密钥",
+      "Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.": "定时备份不会保存归档口令，无人值守任务将跳过 secrets.json。",
       "Recent backups": "最近备份",
       "No backups yet.": "暂无备份记录。",
       "Conversation export": "对话导出",
@@ -4489,6 +4490,7 @@ var init_ja = __esm({
       "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "secrets.json のみを暗号化します。会話履歴や Bot メモリはアーカイブ内に未暗号化で保存されます。",
       'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '完全置換にはオフライン復元が必要です。DS Bot を終了してから "ds-bot restore <archive.zip> --mode replace" を実行してください。',
       "Archive includes encrypted secrets": "アーカイブに暗号化されたシークレットが含まれる",
+      "Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.": "アーカイブパスフレーズは自動実行用に保存されないため、定期バックアップでは secrets.json がスキップされます。",
       "Recent backups": "最近のバックアップ",
       "No backups yet.": "バックアップはまだありません。",
       "Conversation export": "会話のエクスポート",
@@ -9276,6 +9278,7 @@ var init_ko = __esm({
       "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "secrets.json만 암호화되며, 대화 기록과 Bot 메모리는 아카이브에 암호화되지 않은 상태로 저장됩니다.",
       'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '전체 덮어쓰기는 오프라인 복원이 필요합니다. DS Bot을 종료한 뒤 "ds-bot restore <archive.zip> --mode replace"를 실행하세요.',
       "Archive includes encrypted secrets": "아카이브에 암호화된 시크릿 포함",
+      "Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.": "자동 실행을 위해 아카이브 암호를 저장하지 않으므로 예약 백업에서는 secrets.json을 건너뜁니다.",
       "Recent backups": "최근 백업",
       "No backups yet.": "아직 백업이 없습니다.",
       "Conversation export": "대화 내보내기",
@@ -14108,6 +14111,7 @@ var init_es = __esm({
       "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "Cifra solo secrets.json; las conversaciones y la memoria de los Bots se guardan sin cifrar en el archivo.",
       'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': 'El reemplazo completo requiere restauración sin conexión. Cierra DS Bot y ejecuta "ds-bot restore <archive.zip> --mode replace".',
       "Archive includes encrypted secrets": "El archivo incluye secretos cifrados",
+      "Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.": "Las copias programadas omiten secrets.json porque la frase de paso no se guarda para ejecuciones desatendidas.",
       "Recent backups": "Copias recientes",
       "No backups yet.": "Aún no hay copias de seguridad.",
       "Conversation export": "Exportación de conversaciones",
@@ -18940,6 +18944,7 @@ var init_fr = __esm({
       "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "Chiffre uniquement secrets.json ; les conversations et la mémoire des Bots sont stockées non chiffrées dans l’archive.",
       'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': "Le remplacement complet nécessite une restauration hors ligne. Quittez DS Bot et exécutez « ds-bot restore <archive.zip> --mode replace ».",
       "Archive includes encrypted secrets": "L’archive contient des secrets chiffrés",
+      "Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.": "Les sauvegardes planifiées ignorent secrets.json car la phrase secrète n’est pas enregistrée pour les exécutions automatiques.",
       "Recent backups": "Sauvegardes récentes",
       "No backups yet.": "Aucune sauvegarde pour le moment.",
       "Conversation export": "Export de conversation",
@@ -23727,6 +23732,7 @@ var init_de = __esm({
       "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "Verschlüsselt nur secrets.json; Unterhaltungen und Bot-Gedächtnis werden unverschlüsselt im Archiv gespeichert.",
       'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': "Vollständiges Ersetzen erfordert eine Offline-Wiederherstellung. Beende DS Bot und führe „ds-bot restore <archive.zip> --mode replace“ aus.",
       "Archive includes encrypted secrets": "Archiv enthält verschlüsselte Geheimnisse",
+      "Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.": "Geplante Backups überspringen secrets.json, da die Archiv-Passphrase nicht für unbeaufsichtigte Läufe gespeichert wird.",
       "Recent backups": "Letzte Sicherungen",
       "No backups yet.": "Noch keine Sicherungen vorhanden.",
       "Conversation export": "Unterhaltungsexport",
@@ -91047,6 +91053,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
   const [restorePassphrase, setRestorePassphrase] = (0, import_react78.useState)("");
   const [restoreHasEncryptedSecrets, setRestoreHasEncryptedSecrets] = (0, import_react78.useState)(false);
   const [restoreFile, setRestoreFile] = (0, import_react78.useState)(null);
+  const [restoreError, setRestoreError] = (0, import_react78.useState)("");
   const fileInputRef = (0, import_react78.useRef)(null);
   const MAX_BROWSER_RESTORE_BYTES = 25 * 1024 * 1024;
   const applyStatus = (next) => {
@@ -91151,10 +91158,12 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     setRestoreMode("merge");
     setRestorePassphrase("");
     setRestoreHasEncryptedSecrets(historyItem?.includesSecrets === true);
+    setRestoreError("");
     setError("");
     setRestoreOpen(true);
   };
   const onConfirmRestore = async () => {
+    setRestoreError("");
     setError("");
     setNotice("");
     setBusy("restore");
@@ -91183,7 +91192,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       }));
       await refresh();
     } catch (err) {
-      setError(err?.message ?? String(err));
+      setRestoreError(err?.message ?? String(err));
     } finally {
       setBusy("");
     }
@@ -91455,7 +91464,10 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       { key: "schedule", title: t("Automatic schedule") },
       (0, import_react78.createElement)(
         Row4,
-        { label: t("Auto backup") },
+        {
+          label: t("Auto backup"),
+          hint: autoEnabled && includeSecrets ? t("Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.") : void 0
+        },
         (0, import_react78.createElement)(Switch, {
           label: t("Auto backup"),
           on: autoEnabled,
@@ -91508,6 +91520,11 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             size: formatBytes(lastBackup.sizeBytes)
           })
         )
+      ) : null,
+      lastBackup?.warning ? (0, import_react78.createElement)(
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react78.createElement)("span", { className: "bt-set-hint" }, lastBackup.warning)
       ) : null
     ),
     // Section 3: Recent backups
@@ -91583,6 +91600,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         key: "restore-dialog",
         variant: "modal",
         size: "md",
+        portal: true,
         title: t("Restore archive"),
         label: t("Restore archive"),
         onClose: () => setRestoreOpen(false)
@@ -91590,19 +91608,26 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       (0, import_react78.createElement)(
         "div",
         { className: "bt-bk-modal-body" },
+        (0, import_react78.createElement)(StatusAlert, { error: restoreError }),
         restoreHistoryItem ? (0, import_react78.createElement)("div", { className: "bt-set-hint" }, t("Archive: {name}", { name: restoreHistoryItem.filename })) : (0, import_react78.createElement)("input", {
           ref: fileInputRef,
           type: "file",
           accept: ".zip,application/zip",
           className: "bt-bk-file-input",
           "aria-label": t("Select backup archive"),
-          onChange: (e) => setRestoreFile(e.target.files?.[0] ?? null)
+          onChange: (e) => {
+            setRestoreError("");
+            setRestoreFile(e.target.files?.[0] ?? null);
+          }
         }),
         (0, import_react78.createElement)(Choice, {
           label: t("Restore mode"),
           value: restoreMode,
           options: RESTORE_MODE_OPTIONS,
-          pick: setRestoreMode
+          pick: (nextMode) => {
+            setRestoreError("");
+            setRestoreMode(nextMode);
+          }
         }),
         (0, import_react78.createElement)(
           "div",
@@ -112208,9 +112233,14 @@ var SEARCH_ENTRIES = [
   { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
   { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
   { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
-  // Plugins & Usage
+  // Plugins, Usage & Backup
   { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
+  { id: "backup", label: "Backup & export", group: "Backup & export", page: "backup", icon: "backup", isPage: true, keywords: "backup restore export archive webdav s3 local schedule docx markdown json 备份 恢复 还原 导出 自动备份 计划备份 对话导出 归档" },
+  { id: "backup-destination", label: "Backup destination", group: "Backup & export", section: "Backup destination", page: "backup", icon: "backup", keywords: "backup destination local folder webdav nutstore s3 bucket endpoint 备份目的地 本地文件夹 坚果云 对象存储" },
+  { id: "backup-schedule", label: "Automatic schedule", group: "Backup & export", section: "Automatic schedule", page: "backup", icon: "backup", keywords: "auto backup schedule interval retention daily weekly 自动备份 定时备份 计划备份 保留份数" },
+  { id: "backup-restore", label: "Restore archive", group: "Backup & export", section: "Recent backups", page: "backup", icon: "backup", keywords: "restore archive merge replace zip passphrase 恢复归档 恢复备份 合并 替换" },
+  { id: "backup-export", label: "Conversation export", group: "Backup & export", section: "Conversation export", page: "backup", icon: "backup", keywords: "export conversation chat markdown json word docx zip 导出对话 聊天记录导出" },
   // About, Privacy, Feedback
   { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
   { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },

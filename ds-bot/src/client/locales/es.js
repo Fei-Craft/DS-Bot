@@ -53,6 +53,7 @@ export const ES = {
   'Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.': 'Cifra solo secrets.json; las conversaciones y la memoria de los Bots se guardan sin cifrar en el archivo.',
   'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': 'El reemplazo completo requiere restauración sin conexión. Cierra DS Bot y ejecuta "ds-bot restore <archive.zip> --mode replace".',
   'Archive includes encrypted secrets': 'El archivo incluye secretos cifrados',
+  'Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.': 'Las copias programadas omiten secrets.json porque la frase de paso no se guarda para ejecuciones desatendidas.',
   'Recent backups': 'Copias recientes',
   'No backups yet.': 'Aún no hay copias de seguridad.',
   'Conversation export': 'Exportación de conversaciones',

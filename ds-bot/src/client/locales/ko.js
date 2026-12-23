@@ -53,6 +53,7 @@ export const KO = {
   'Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.': 'secrets.json만 암호화되며, 대화 기록과 Bot 메모리는 아카이브에 암호화되지 않은 상태로 저장됩니다.',
   'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '전체 덮어쓰기는 오프라인 복원이 필요합니다. DS Bot을 종료한 뒤 "ds-bot restore <archive.zip> --mode replace"를 실행하세요.',
   'Archive includes encrypted secrets': '아카이브에 암호화된 시크릿 포함',
+  'Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.': '자동 실행을 위해 아카이브 암호를 저장하지 않으므로 예약 백업에서는 secrets.json을 건너뜁니다.',
   'Recent backups': '최근 백업',
   'No backups yet.': '아직 백업이 없습니다.',
   'Conversation export': '대화 내보내기',

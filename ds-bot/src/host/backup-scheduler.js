@@ -167,6 +167,7 @@ export function createBackupScheduler({
   let config = loadConfigSync()
   let timer = null
   let running = null
+  let pendingScheduledReschedule = false
   let consecutiveFailures = 0
   let deferredCount = 0
   let nextRunAt = null
@@ -287,7 +288,10 @@ export function createBackupScheduler({
   }
 
   async function runBackup({ trigger = 'manual', passphrase = '', overrideTarget = null } = {}) {
-    if (running !== null) return running
+    if (running !== null) {
+      if (trigger === 'scheduled') pendingScheduledReschedule = true
+      return running
+    }
     const job = (async () => {
       const effectiveConfig = overrideTarget ? normalizeConfig({ ...config, target: overrideTarget }, home) : config
       const nowDate = new Date(nowFn())
@@ -394,6 +398,12 @@ export function createBackupScheduler({
       throw error
     }).finally(() => {
       if (running === job) running = null
+      if (pendingScheduledReschedule) {
+        pendingScheduledReschedule = false
+        if (!disposed && config.schedule.enabled && timer === null) {
+          reconcileSchedule()
+        }
+      }
     })
 
     running = job
@@ -439,7 +449,7 @@ export function createBackupScheduler({
       throw new Error('Provide an archive file, archivePath, or recent backup filename to restore')
     }
 
-    return await restoreBackupArchive({
+    const res = await restoreBackupArchive({
       ...(validatedArchivePath ? { archivePath: validatedArchivePath } : { archiveBuffer }),
       home,
       dshHome,
@@ -449,6 +459,11 @@ export function createBackupScheduler({
       ensureWorkspace,
       reloadHost,
     })
+    // Reload backup-config.json from disk in case the restored archive updated backup settings.
+    config = loadConfigSync()
+    consecutiveFailures = 0
+    reconcileSchedule()
+    return res
   }
 
   function status() {

@@ -254,6 +254,11 @@ test('searchHits finds real granular settings across pages in both Chinese and E
   assert.equal(searchHits('approval model', { roster, dsh: dshDesktop })[0]?.id, 'approval-model')
   assert.equal(searchHits('openai compatibility', { roster, dsh: dshDesktop })[0]?.id, 'api-openai-compat')
   assert.equal(searchHits('toggle sidebar', { roster, dsh: dshDesktop })[0]?.id, 'shortcut:sidebar')
+  assert.equal(searchHits('backup', { roster, dsh: dshDesktop }).some(h => h.page === 'backup'), true)
+  assert.equal(searchHits('restore archive', { roster, dsh: dshDesktop }).some(h => h.page === 'backup'), true)
+  setLocale('zh')
+  assert.equal(searchHits('备份', { roster, dsh: dshDesktop }).some(h => h.page === 'backup'), true)
+  setLocale('en')
 
   // Desktop-only items stay hidden when ownWindow is false, unless hosted by a matching DSH item.
   const webDsh = { ...dshDesktop, ownWindow: false, items: [{ id: 'language' }] }

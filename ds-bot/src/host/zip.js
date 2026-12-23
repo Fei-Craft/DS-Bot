@@ -155,6 +155,11 @@ function writeBufferChunk(stream, buf) {
 export async function createZipFile(outputPath, entries) {
   if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
   const out = createWriteStream(outputPath)
+  let outError = null
+  const onOutError = (err) => {
+    outError = err
+  }
+  out.on('error', onOutError)
   const centralParts = []
   const seen = new Set()
   let offset = 0
@@ -203,28 +208,53 @@ export async function createZipFile(outputPath, entries) {
         const src = createReadStream(entry.filePath)
         if (method === METHOD_DEFLATE) {
           const deflater = createDeflateRaw({ level: 6 })
+          let pipeErr = null
           const pipePromise = (async () => {
             for await (const chunk of deflater) {
               compSize += chunk.length
               await writeBufferChunk(out, chunk)
             }
-          })()
+          })().catch((err) => {
+            pipeErr = err
+            deflater.destroy(err)
+          })
           try {
             for await (const chunk of src) {
+              if (outError) throw outError
+              if (pipeErr) throw pipeErr
               actualUncomp += chunk.length
               checksum = crc32Update(checksum, chunk)
               if (!deflater.write(chunk)) {
                 await new Promise((res, rej) => {
-                  deflater.once('drain', res)
-                  deflater.once('error', rej)
+                  if (outError) return rej(outError)
+                  if (pipeErr) return rej(pipeErr)
+                  const cleanup = () => {
+                    deflater.off('drain', onDrain)
+                    deflater.off('error', onErr)
+                    out.off('error', onErr)
+                  }
+                  const onDrain = () => {
+                    cleanup()
+                    res()
+                  }
+                  const onErr = (err) => {
+                    cleanup()
+                    rej(err)
+                  }
+                  deflater.once('drain', onDrain)
+                  deflater.once('error', onErr)
+                  out.once('error', onErr)
                 })
               }
             }
             deflater.end()
             await pipePromise
+            if (pipeErr) throw pipeErr
+            if (outError) throw outError
           } catch (err) {
             deflater.destroy()
             src.destroy()
+            await pipePromise
             throw err
           }
         } else {
@@ -346,7 +376,9 @@ export async function createZipFile(outputPath, entries) {
     }
     const totalBytes = offset + centralDir.length + buildEocdBuffers(entries.length, centralDir.length, offset).reduce((sum, b) => sum + b.length, 0)
 
+    if (outError) throw outError
     await new Promise((resolve, reject) => {
+      if (outError) return reject(outError)
       out.once('error', reject)
       out.end(() => resolve())
     })
@@ -354,6 +386,8 @@ export async function createZipFile(outputPath, entries) {
   } catch (err) {
     out.destroy()
     throw err
+  } finally {
+    out.off('error', onOutError)
   }
 }
 
@@ -575,6 +609,9 @@ export function normalizeZipPath(raw) {
   for (const seg of segments) {
     if (seg === '..') {
       throw new Error(`ZIP entry path escapes archive root: ${raw}`)
+    }
+    if (/^[a-zA-Z]:/.test(seg)) {
+      throw new Error(`ZIP entry path contains drive letter segment: ${raw}`)
     }
   }
   return segments.join('/')

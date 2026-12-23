@@ -25,6 +25,22 @@ function extractText(item) {
   return ''
 }
 
+function extractAnswerText(item) {
+  if (typeof item?.text === 'string' && item.text.trim() !== '') return item.text
+  if (Array.isArray(item?.questions) && item.questions.length > 0) {
+    const answers = Array.isArray(item.answers) ? item.answers : []
+    return item.questions.map((question) => {
+      const answer = answers.find(entry => entry?.id === question?.id)
+      const values = [
+        ...(Array.isArray(answer?.selected) ? answer.selected : []),
+        ...(typeof answer?.custom === 'string' && answer.custom !== '' ? [answer.custom] : []),
+      ]
+      return `[Answer to question card] ${question.question}\nAnswer: ${values.length > 0 ? values.join(', ') : '(skipped)'}`
+    }).join('\n\n')
+  }
+  return extractText(item)
+}
+
 function normalizeBotItem(item, botName) {
   if (!item || typeof item !== 'object') return null
   const kind = item.kind
@@ -37,6 +53,16 @@ function normalizeBotItem(item, botName) {
       speaker: 'User',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
       text: extractText(item),
+    }
+  }
+  if (kind === 'answer') {
+    const text = extractAnswerText(item)
+    if (!text) return null
+    return {
+      role: 'user',
+      speaker: 'User',
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text,
     }
   }
   if (kind === 'bot' || kind === 'post') {
@@ -71,10 +97,11 @@ function normalizeGroupItem(item, botsById) {
       text: extractText(item),
     }
   }
-  // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined` is a Bot reply.
+  // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined`:
+  // rows without `botId`/`who`/`from` (or explicitly from User) are user messages (see groups.js).
   if (item.kind === undefined && typeof item.text === 'string') {
     const whoRaw = item.who ?? item.from ?? item.botId
-    if (whoRaw === 'User' || whoRaw === 'user') {
+    if (whoRaw === undefined || whoRaw === null || whoRaw === '' || whoRaw === 'User' || whoRaw === 'user') {
       return {
         role: 'user',
         speaker: 'User',

@@ -5,7 +5,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createZipBuffer, readZipBuffer } from '../src/host/zip.js'
+import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets } from '../src/host/secrets-crypto.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
@@ -902,4 +902,203 @@ test('backup scheduler enforces read-only function check, passphrase for include
     rmSync(dest, { recursive: true, force: true })
   }
 })
+
+test('normalizeZipPath rejects nested Windows drive letters and restore rejects disallowed dsh-home entries', async () => {
+  assert.throws(() => normalizeZipPath('bot-home/C:/evil.txt'), /drive letter/i)
+  assert.throws(() => normalizeZipPath('dsh-home/D:foo/bar.txt'), /drive letter/i)
+  assert.equal(normalizeZipPath('bot-home/memory/MEMORY.md'), 'bot-home/memory/MEMORY.md')
+
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-dsh-allow-'))
+  const targetHome = join(dshRoot, 'bot')
+  mkdirSync(targetHome, { recursive: true })
+  try {
+    const baseState = JSON.stringify({ version: 1, bots: {}, rooms: {} })
+    const manifest = JSON.stringify({ format: 'ds-bot-backup', version: 1 })
+
+    // Disallowed dsh-home entry (not in STORAGE_MANIFEST portable dsh-home allowlist)
+    const badDshZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/.credentials.yaml', data: 'api_key: stolen\n' },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badDshZip, mode: 'merge' }),
+      /Disallowed dsh-home entry/i,
+    )
+
+    // Overlapping bot-home path smuggled under dsh-home/bot/
+    const overlapDshZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/bot/secrets.json', data: '{"secrets":[]}' },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: overlapDshZip, mode: 'merge' }),
+      /Disallowed dsh-home entry|overlaps bot-home/i,
+    )
+
+    // Manifest-approved dsh-home/sessions/... restores cleanly
+    const goodDshZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/cwd-1/sess-1/session.jsonl', data: '{}\n' },
+    ])
+    const ok = await restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: goodDshZip, mode: 'merge' })
+    assert.equal(ok.ok, true)
+    assert.equal(existsSync(join(dshRoot, 'sessions', 'cwd-1', 'sess-1', 'session.jsonl')), true)
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
+test('merge restore overwrites root state.json without clobbering nested state.json files', async () => {
+  const sourceHome = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-nested-state-'))
+  try {
+    mkdirSync(join(sourceHome, 'learning'), { recursive: true })
+    writeFileSync(join(sourceHome, 'learning', 'state.json'), JSON.stringify({ from: 'archive' }))
+
+    mkdirSync(join(targetHome, 'learning'), { recursive: true })
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-local',
+      bots: { 'bot-local': { id: 'bot-local', name: 'LocalBot' } },
+      rooms: {},
+    }))
+    writeFileSync(join(targetHome, 'learning', 'state.json'), JSON.stringify({ from: 'local-keep' }))
+
+    const archive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    const res = await restoreBackupArchive({
+      home: targetHome,
+      archiveBuffer: archive.buffer,
+      mode: 'merge',
+    })
+    assert.equal(res.ok, true)
+    const rootState = JSON.parse(readFileSync(join(targetHome, 'state.json'), 'utf8'))
+    assert.ok(rootState.bots['bot-a'], 'root state.json must be merged')
+    assert.ok(rootState.bots['bot-local'], 'existing local bot must be preserved in root state.json')
+    const nestedState = JSON.parse(readFileSync(join(targetHome, 'learning', 'state.json'), 'utf8'))
+    assert.equal(nestedState.from, 'local-keep', 'nested learning/state.json must not be overwritten in merge mode')
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('createS3Target.uploadFile streams from disk with Content-Length and SigV4 hash', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'ds-bot-s3-stream-'))
+  let seenLength = ''
+  let seenHash = ''
+  let received = Buffer.alloc(0)
+  const server = http.createServer((req, res) => {
+    seenLength = req.headers['content-length'] || ''
+    seenHash = req.headers['x-amz-content-sha256'] || ''
+    const chunks = []
+    req.on('data', c => chunks.push(c))
+    req.on('end', () => {
+      received = Buffer.concat(chunks)
+      res.writeHead(200)
+      res.end()
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const filePath = join(tmpDir, 'ds-bot-20260101-140000.zip')
+    const payload = Buffer.alloc(128 * 1024, 0x5a)
+    writeFileSync(filePath, payload)
+    const { port } = server.address()
+    const target = createS3Target({
+      endpoint: `http://127.0.0.1:${port}`,
+      bucket: 'my-backups',
+      region: 'us-east-1',
+      prefix: 'ds-bot',
+      accessKeyId: 'AKIAEXAMPLE',
+      secretAccessKey: 'SECRETEXAMPLEKEY',
+      timeoutMs: 5000,
+      transferTimeoutMs: 60_000,
+    })
+    assert.equal(typeof target.uploadFile, 'function')
+    await target.uploadFile('ds-bot-20260101-140000.zip', filePath)
+    assert.equal(Number(seenLength), payload.length)
+    assert.match(seenHash, /^[0-9a-f]{64}$/)
+    assert.deepEqual(received, payload)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('backup scheduler reschedules after overlapping manual run and reloads config after restore', async () => {
+  const home = makeTempHome()
+  const dest = mkdtempSync(join(tmpdir(), 'ds-bot-sched-reload-'))
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({}),
+      writeSecret: () => {},
+    })
+    await scheduler.saveConfig({
+      target: 'local',
+      local: { dir: dest },
+      schedule: { enabled: true, interval: 'daily', retention: 5 },
+    })
+
+    // Create a backup containing retention: 5
+    const backed = await scheduler.runBackup({ trigger: 'manual' })
+    assert.equal(backed.ok, true)
+
+    // Overlapping scheduled trigger while a manual backup is already running must still re-arm the timer.
+    const [manualRes, skippedSchedRes] = await Promise.all([
+      scheduler.runBackup({ trigger: 'manual' }),
+      scheduler.runBackup({ trigger: 'scheduled' }),
+    ])
+    assert.equal(manualRes.ok, true)
+    assert.equal(skippedSchedRes.ok, true)
+    assert.ok(scheduler.status().scheduler.nextRunAt, 'scheduled timer must remain armed after overlapping run')
+
+    // Verify restore reloads restored backup-config.json into memory and reconciles the schedule.
+    const restoreHome = mkdtempSync(join(tmpdir(), 'ds-bot-sched-restore-home-'))
+    try {
+      const sched2 = createBackupScheduler({
+        home: restoreHome,
+        readSecrets: () => ({}),
+        writeSecret: () => {},
+      })
+      await sched2.saveConfig({
+        target: 'local',
+        local: { dir: dest },
+        schedule: { enabled: false, interval: 'weekly', retention: 3 },
+      })
+      // Remove local backup-config.json so merge restore brings in the archived one, then verify in-memory reload.
+      rmSync(join(restoreHome, 'backup-config.json'), { force: true })
+      const res = await sched2.restore({ filename: backed.entry.filename, mode: 'merge' })
+      assert.equal(res.ok, true)
+      const status = sched2.status()
+      assert.equal(status.config.schedule.enabled, true, 'restored backup-config.json must be reloaded into memory')
+      assert.equal(status.config.schedule.retention, 5)
+      assert.ok(status.scheduler.nextRunAt, 'restored schedule must be reconciled immediately')
+      sched2.dispose()
+    } finally {
+      rmSync(restoreHome, { recursive: true, force: true })
+    }
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dest, { recursive: true, force: true })
+  }
+})
+
+test('createZipFile rejects cleanly when output path cannot be opened', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-zip-err-'))
+  try {
+    // Passing an existing directory as outPath triggers EISDIR error on the write stream.
+    await assert.rejects(
+      () => createZipFile([{ name: 'a.txt', data: Buffer.alloc(64 * 1024, 0x61) }], dir),
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 

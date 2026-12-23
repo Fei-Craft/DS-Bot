@@ -563,13 +563,13 @@ export async function main(argv) {
         const { restoreBackupArchive } = await import('../src/host/backup.js')
         const archivePath = positional[0] || (typeof flags.in === 'string' ? flags.in : '')
         if (!archivePath) {
-          console.error('ds-bot restore: specify an archive path (e.g. ds-bot restore backup.zip [--merge])')
+          console.error('ds-bot restore: specify an archive path (e.g. ds-bot restore backup.zip [--mode merge|replace])')
           return 2
         }
         const { home, dshHome } = resolveBotHome()
         const mode = flags.merge === true
           ? 'merge'
-          : (typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : 'replace')
+          : (typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : 'merge')
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
         const restored = await restoreBackupArchive({
           archivePath: resolve(archivePath),
@@ -589,14 +589,12 @@ export async function main(argv) {
       if (command === 'export') {
         const [
           { readdirSync },
-          zlibMod,
           { formatConversationExport, formatTimestamp, normalizeExportFormat },
           { createZipBuffer },
           { bookFile, parseBook },
-          { decompressZstdFrames, parseSessionLogBuffer },
+          { parseSessionLogBuffer },
         ] = await Promise.all([
           import('node:fs'),
-          import('node:zlib'),
           import('../src/host/chat-export-format.js'),
           import('../src/host/zip.js'),
           import('../src/host/ledger.js'),
@@ -626,7 +624,8 @@ export async function main(argv) {
             if (!row || typeof row.text !== 'string') continue
             // Skip round system events (`kind` present and not `'user'`).
             if (row.kind !== undefined && row.kind !== 'user') continue
-            const isUser = row.kind === 'user' || row.who === 'User' || row.who === 'user'
+            const whoRaw = row.who ?? row.from ?? row.botId
+            const isUser = row.kind === 'user' || whoRaw === undefined || whoRaw === null || whoRaw === '' || whoRaw === 'User' || whoRaw === 'user'
             const bot = (row.botId && bots[row.botId]) || (row.who && bots[row.who])
             messages.push({
               role: isUser ? 'user' : 'assistant',
@@ -653,33 +652,66 @@ export async function main(argv) {
             .trim()
         }
 
+        const isSessionLogFilename = fname => (
+          fname.endsWith('.v4.jsonl.zstd')
+          || fname.endsWith('.v4.jsonl.zst')
+          || fname.endsWith('.jsonl.zstd')
+          || fname.endsWith('.jsonl.zst')
+          || fname.endsWith('.v4.jsonl')
+          || fname.endsWith('.jsonl')
+        )
+
+        const findSessionDirs = (rootDir, sessionId, depth = 0, out = []) => {
+          if (depth > 3 || !existsSync(rootDir)) return out
+          let entries
+          try {
+            entries = readdirSync(rootDir, { withFileTypes: true })
+          } catch {
+            return out
+          }
+          for (const dirent of entries) {
+            if (!dirent.isDirectory()) continue
+            const full = join(rootDir, dirent.name)
+            if (dirent.name === sessionId) {
+              out.push(full)
+            } else if (depth < 3) {
+              findSessionDirs(full, sessionId, depth + 1, out)
+            }
+          }
+          return out
+        }
+
         const readSessionEvents = (sessionId) => {
-          const sessionDir = join(dshHome, 'sessions', sessionId)
-          if (!existsSync(sessionDir)) return null
-          const files = readdirSync(sessionDir).sort()
+          const sessionsRoot = join(dshHome, 'sessions')
+          const sessionDirs = findSessionDirs(sessionsRoot, sessionId)
+          if (sessionDirs.length === 0) return null
           const events = []
           let foundLog = false
-          for (const fname of files) {
-            const full = join(sessionDir, fname)
-            if (fname.endsWith('.v4.jsonl.zstd') || fname.endsWith('.jsonl.zstd')) {
+          for (const sessionDir of sessionDirs) {
+            const files = readdirSync(sessionDir).sort()
+            for (const fname of files) {
+              if (!isSessionLogFilename(fname)) continue
+              const full = join(sessionDir, fname)
               foundLog = true
               const rawBytes = readFileSync(full)
-              const decompressed = decompressZstdFrames(rawBytes, zlibMod)
-              const parsed = parseSessionLogBuffer(decompressed)
-              for (const row of parsed.rows) {
-                if (row?.kind === 'event' && row.event) events.push(row.event)
-                else if (row?.type) events.push(row)
-              }
-            } else if (fname.endsWith('.jsonl')) {
-              foundLog = true
-              const text = readFileSync(full, 'utf8')
-              for (const line of text.split('\n')) {
-                if (!line.trim()) continue
-                try {
-                  const row = JSON.parse(line)
-                  if (row?.kind === 'event' && row.event) events.push(row.event)
-                  else if (row?.type) events.push(row)
-                } catch { /* skip partial line */ }
+              const isZstd = fname.endsWith('.zstd') || fname.endsWith('.zst')
+              try {
+                const parsed = parseSessionLogBuffer(rawBytes, isZstd ? { compressed: true } : undefined)
+                for (const ev of parsed.events) {
+                  if (ev?.type) events.push(ev)
+                }
+              } catch (err) {
+                if (isZstd) throw err
+                // Fallback for legacy headerless plain-text JSONL session files.
+                const text = rawBytes.toString('utf8')
+                for (const line of text.split('\n')) {
+                  if (!line.trim()) continue
+                  try {
+                    const row = JSON.parse(line)
+                    if (row?.kind === 'event' && row.event) events.push(row.event)
+                    else if (row?.type) events.push(row)
+                  } catch { /* skip partial line */ }
+                }
               }
             }
           }

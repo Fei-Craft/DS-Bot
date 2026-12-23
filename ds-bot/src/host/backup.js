@@ -603,6 +603,27 @@ async function cleanupOrphanedRestoreStages(parentDir, baseName) {
   }
 }
 
+function resolveWithinRoot(rootDir, relPath, label = 'restore') {
+  const resolvedRoot = resolve(rootDir)
+  const dest = resolve(resolvedRoot, relPath)
+  if (!within(dest, resolvedRoot) || dest === resolvedRoot) {
+    throw new Error(`Unsafe ${label} path escapes staging root: ${relPath}`)
+  }
+  return dest
+}
+
+function getAllowedDshHomeEntries() {
+  const allowed = new Set()
+  for (const item of STORAGE_MANIFEST) {
+    if (item.scope !== 'dsh-home') continue
+    if (item.kind === 'prefix') continue
+    if (item.moveWithData !== true || item.rebuildable !== false) continue
+    if (item.name.includes('/')) continue
+    allowed.add(item.name)
+  }
+  return allowed
+}
+
 async function streamChunksToFile(destPath, chunks, { mode } = {}) {
   await mkdir(dirname(destPath), { recursive: true })
   const ws = createWriteStream(destPath, mode !== undefined ? { mode } : undefined)
@@ -713,6 +734,8 @@ export async function restoreBackupArchive({
   try {
     await writeFile(join(stageDir, RESTORE_STAGE_MARK), '')
 
+    const allowedDshEntries = getAllowedDshHomeEntries()
+
     // Stream-extract and verify every entry directly into the sibling staging directory.
     await readZipFile(sourceZipPath, async ({ name, chunks }) => {
       const safePath = normalizeZipPath(name)
@@ -744,13 +767,23 @@ export async function restoreBackupArchive({
           for await (const chunk of chunks) { void chunk }
           return
         }
-        await streamChunksToFile(join(stageBotDir, rel), chunks)
+        const dest = resolveWithinRoot(stageBotDir, rel, 'bot-home')
+        await streamChunksToFile(dest, chunks)
         report.restoredFiles += 1
         return
       }
       if (safePath.startsWith('dsh-home/')) {
         const rel = safePath.slice('dsh-home/'.length)
-        await streamChunksToFile(join(stageDshDir, rel), chunks)
+        const topSeg = rel.split('/')[0]
+        if (!allowedDshEntries.has(topSeg)) {
+          throw new Error(`Disallowed dsh-home entry in backup archive: ${safePath}`)
+        }
+        const liveDshDest = resolve(resolvedDshHome, rel)
+        if (within(liveDshDest, resolvedHome) || topSeg === homeBase) {
+          throw new Error(`Disallowed dsh-home entry overlaps bot-home: ${safePath}`)
+        }
+        const dest = resolveWithinRoot(stageDshDir, rel, 'dsh-home')
+        await streamChunksToFile(dest, chunks)
         report.restoredFiles += 1
         return
       }
@@ -981,17 +1014,19 @@ async function copyStagedMerge(srcDir, dstDir, {
   overwriteFiles = new Set(),
   rollbackLog = [],
   rollbackBackupDir = '',
+  relBase = '',
 } = {}) {
   const entries = await readdir(srcDir, { withFileTypes: true })
   for (const dirent of entries) {
     const srcPath = join(srcDir, dirent.name)
     const dstPath = join(dstDir, dirent.name)
+    const relPath = relBase ? `${relBase}/${dirent.name}` : dirent.name
     if (dirent.isDirectory()) {
       await mkdir(dstPath, { recursive: true })
-      await copyStagedMerge(srcPath, dstPath, { overwriteAll, overwriteFiles, rollbackLog, rollbackBackupDir })
+      await copyStagedMerge(srcPath, dstPath, { overwriteAll, overwriteFiles, rollbackLog, rollbackBackupDir, relBase: relPath })
     } else if (dirent.isFile()) {
       const existed = existsSync(dstPath)
-      const shouldOverwrite = overwriteAll || overwriteFiles.has(dirent.name) || !existed
+      const shouldOverwrite = overwriteAll || overwriteFiles.has(relPath) || !existed
       if (!shouldOverwrite) continue
       let backupCopy = null
       if (existed && rollbackBackupDir) {

@@ -224,6 +224,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
   const [restorePassphrase, setRestorePassphrase] = useState('')
   const [restoreHasEncryptedSecrets, setRestoreHasEncryptedSecrets] = useState(false)
   const [restoreFile, setRestoreFile] = useState(null)
+  const [restoreError, setRestoreError] = useState('')
   const fileInputRef = useRef(null)
 
   const MAX_BROWSER_RESTORE_BYTES = 25 * 1024 * 1024
@@ -338,11 +339,13 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
     setRestoreMode('merge')
     setRestorePassphrase('')
     setRestoreHasEncryptedSecrets(historyItem?.includesSecrets === true)
+    setRestoreError('')
     setError('')
     setRestoreOpen(true)
   }
 
   const onConfirmRestore = async () => {
+    setRestoreError('')
     setError('')
     setNotice('')
     setBusy('restore')
@@ -371,7 +374,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
       }))
       await refresh()
     } catch (err) {
-      setError(err?.message ?? String(err))
+      setRestoreError(err?.message ?? String(err))
     } finally {
       setBusy('')
     }
@@ -593,7 +596,12 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
 
     // Section 2: Automatic schedule
     h(Section, { key: 'schedule', title: t('Automatic schedule') },
-      h(Row, { label: t('Auto backup') },
+      h(Row, {
+        label: t('Auto backup'),
+        hint: autoEnabled && includeSecrets
+          ? t('Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.')
+          : undefined,
+      },
         h(Switch, {
           label: t('Auto backup'),
           on: autoEnabled,
@@ -635,7 +643,9 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             : t('Last backup: {time} · {size} · Verified', {
               time: formatDate(lastBackup.createdAt),
               size: formatBytes(lastBackup.sizeBytes),
-            }))) : null),
+            }))) : null,
+      lastBackup?.warning ? h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-hint' }, lastBackup.warning)) : null),
 
     // Section 3: Recent backups
     h(Section, { key: 'recent', title: t('Recent backups') },
@@ -685,11 +695,13 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
       key: 'restore-dialog',
       variant: 'modal',
       size: 'md',
+      portal: true,
       title: t('Restore archive'),
       label: t('Restore archive'),
       onClose: () => setRestoreOpen(false),
     },
       h('div', { className: 'bt-bk-modal-body' },
+        h(StatusAlert, { error: restoreError }),
         restoreHistoryItem
           ? h('div', { className: 'bt-set-hint' }, t('Archive: {name}', { name: restoreHistoryItem.filename }))
           : h('input', {
@@ -698,13 +710,19 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             accept: '.zip,application/zip',
             className: 'bt-bk-file-input',
             'aria-label': t('Select backup archive'),
-            onChange: e => setRestoreFile(e.target.files?.[0] ?? null),
+            onChange: (e) => {
+              setRestoreError('')
+              setRestoreFile(e.target.files?.[0] ?? null)
+            },
           }),
         h(Choice, {
           label: t('Restore mode'),
           value: restoreMode,
           options: RESTORE_MODE_OPTIONS,
-          pick: setRestoreMode,
+          pick: (nextMode) => {
+            setRestoreError('')
+            setRestoreMode(nextMode)
+          },
         }),
         h('div', { className: 'bt-set-hint' },
           restoreMode === 'merge'

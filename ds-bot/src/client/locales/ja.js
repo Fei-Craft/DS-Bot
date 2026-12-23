@@ -53,6 +53,7 @@ export const JA = {
   'Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.': 'secrets.json のみを暗号化します。会話履歴や Bot メモリはアーカイブ内に未暗号化で保存されます。',
   'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '完全置換にはオフライン復元が必要です。DS Bot を終了してから "ds-bot restore <archive.zip> --mode replace" を実行してください。',
   'Archive includes encrypted secrets': 'アーカイブに暗号化されたシークレットが含まれる',
+  'Scheduled backups skip secrets.json because the archive passphrase is not saved for unattended runs.': 'アーカイブパスフレーズは自動実行用に保存されないため、定期バックアップでは secrets.json がスキップされます。',
   'Recent backups': '最近のバックアップ',
   'No backups yet.': 'バックアップはまだありません。',
   'Conversation export': '会話のエクスポート',
