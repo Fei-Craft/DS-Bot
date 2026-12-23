@@ -125377,6 +125377,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
   }, []);
   const last = (0, import_react140.useRef)(Promise.resolve());
   const running = (0, import_react140.useRef)(0);
+  const target = (0, import_react140.useRef)({ epoch: 0, model: null });
   const latest = (0, import_react140.useRef)({ room: room2, members, roster, actions });
   const written = (0, import_react140.useRef)({ room: null, bots: /* @__PURE__ */ new Map() });
   (0, import_react140.useLayoutEffect)(() => {
@@ -125396,7 +125397,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     bots: members2.map((bot) => overlay(bot, written.current.bots.get(bot.id), revision))
   });
   const readOnly = Boolean(roster?.readOnly);
-  const apply2 = (ref, effort) => {
+  const apply2 = (ref, effort, expectedEpoch) => {
     if (readOnly || !ref) return void 0;
     const setRoomModel = async (roomId, model, level) => {
       const reply = await latest.current.actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
@@ -125415,6 +125416,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       return member === void 0 ? void 0 : overlay(member, written.current.bots.get(id), team?.revision);
     };
     const run2 = last.current.then(() => {
+      if (effort !== void 0 && expectedEpoch !== void 0 && target.current.epoch !== expectedEpoch) return null;
       const { room: current2, members: people, roster: team } = latest.current;
       const { own: own2, bots: bots2 } = withWrites(current2, people, team.revision);
       return runGroupModelChange({ members: bots2, room: own2, ref, effort, models: team.models, updateBot, setRoomModel, latestMember });
@@ -125425,6 +125427,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     running.current += 1;
     setBusy(true);
     return run2.then((entries3) => {
+      if (entries3 === null) return false;
       setResults(entries3);
       const own2 = entries3.find((entry) => entry.group);
       if (own2?.status === "failed" || own2?.status === "skipped") throw new Error(resultLine(own2));
@@ -125433,7 +125436,10 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       throw error;
     }).finally(() => {
       running.current -= 1;
-      if (running.current === 0) setBusy(false);
+      if (running.current === 0) {
+        target.current.model = null;
+        setBusy(false);
+      }
     });
   };
   const hasFailure = (results ?? []).some((entry) => entry.status === "failed");
@@ -125464,12 +125470,16 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       label: t("Change every member's model"),
       leading,
       onPick: (ref) => {
-        apply2(ref)?.catch(() => {
+        if (readOnly || !ref) return;
+        target.current = { epoch: target.current.epoch + 1, model: ref };
+        apply2(ref, void 0, target.current.epoch)?.catch(() => {
         });
       },
       onPickEffort: (effort) => {
-        const { room: room3, roster: roster2 } = latest.current;
-        return apply2(overlay(room3, written.current.room, roster2?.revision).model, effort === void 0 ? null : effort);
+        const { room: currentRoom, roster: currentRoster } = latest.current;
+        const currentModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model;
+        if (!own.model || currentModel !== own.model) return Promise.resolve(false);
+        return apply2(own.model, effort === void 0 ? null : effort, target.current.epoch);
       },
       reapplyEffort
     }),

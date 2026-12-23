@@ -1754,7 +1754,7 @@ export function install(rt) {
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     return { route, modelScope }
   }
-  async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true } = {}) {
+  async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true, onProbe } = {}) {
     beforeSelect?.()
     if (readOnly()) return
     if (missingRoomSessions.has(sessionId)) {
@@ -1768,6 +1768,15 @@ export function install(rt) {
     try {
       const ref = await roomModel(sessionId, room, { requirePicked: beforeSelect !== undefined })
       if (ref === undefined) return
+      if (beforeSelect !== undefined && room?.model !== undefined && ref !== room.model) {
+        // Validate the requested text-only pick (and its effort) with DSH before saving
+        // room.model, then immediately apply the image-capable route so group image uploads
+        // keep working.
+        const { route: pickedRoute, modelScope: pickedScope } = await roomSelectionRoute(sessionId, room, room.model, explicitEffort)
+        await selectSessionModel(sessionId, pickedRoute, { force: true, modelScope: pickedScope, beforeSelect, persist: false })
+        onProbe?.()
+        beforeSelect()
+      }
       // The level the user picked for the group, while the model it runs on serves it.
       const { route, modelScope } = await roomSelectionRoute(sessionId, room, ref, ref === room?.model ? explicitEffort : undefined)
       const applied = sessionSelections.get(sessionId)
@@ -1835,16 +1844,19 @@ export function install(rt) {
     const room = live()
     const candidate = { ...room, model: modelRef, effort: level === undefined ? inheritedEffort : level ?? undefined }
     const previous = sessionSelections.get(sessionId) ?? await recordedSelection(sessionId)
-    const selection = await applyRoomSelection(sessionId, candidate, {
-      force: true, beforeSelect: live, explicitEffort: level, persist: false,
-    })
     const writePick = (target, model, effort) => {
       target.model = model
       if (effort === undefined) delete target.effort
       else target.effort = effort
     }
     let committed = false
+    let sessionTouched = false
     try {
+      const selection = await applyRoomSelection(sessionId, candidate, {
+        force: true, beforeSelect: live, explicitEffort: level, persist: false,
+        onProbe: () => { sessionTouched = true },
+      })
+      sessionTouched = true
       await rt.save({
         required: true,
         syncRename: true,
@@ -1876,7 +1888,7 @@ export function install(rt) {
         },
       })
     } catch (error) {
-      if (!committed) {
+      if (!committed && sessionTouched) {
         roomRetry.set(sessionId, true)
         try {
           const restored = live()

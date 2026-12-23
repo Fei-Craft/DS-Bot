@@ -395,10 +395,40 @@ test('a text-only group pick saves on the room without pinning the group Session
   assert.equal(reply.value.effort, 'high')
   assert.equal(rt.roomOf(room.id).model, 'deepseek/text-only')
   assert.equal(rt.roomOf(room.id).effort, 'high')
-  // The group's own DSH Session stays on the image-capable route so group image uploads keep working.
-  assert.deepEqual(selected, [`${room.id}:other/vision`])
+  // DSH validates the text-only pick (and effort), then the group's own DSH Session stays
+  // on the image-capable route so group image uploads keep working.
+  assert.deepEqual(selected, [`${room.id}:deepseek/text-only:high`, `${room.id}:other/vision`])
   selected.length = 0
   await rt.syncRoomSessions()
+  assert.deepEqual(selected, [])
+})
+
+test('a refused text-only group pick is rejected even when an image-capable fallback route exists', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async (provider) => provider === 'deepseek'
+    ? [{ id: 'text-only', name: 'text-only' }]
+    : [{ id: 'vision', name: 'vision' }]
+  ctx.llm.resolveModelInfo = async (provider, model) => (
+    provider === 'deepseek' && model === 'text-only'
+      ? { inputModalities: ['text'], reasoning: { efforts: [{ id: 'high' }] } }
+      : { inputModalities: ['text', 'image'] }
+  )
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'other/vision' })).ok, true)
+  const selectModel = ctx.sessionController.selectModel
+  ctx.sessionController.selectModel = async (selection) => {
+    if (selection.model === 'text-only') throw Object.assign(new Error('Model unavailable'), { code: 'session/model-unavailable' })
+    return selectModel(selection)
+  }
+  rt.dropCatalog()
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/text-only', effort: 'high' })
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.message, 'Model unavailable')
+  assert.equal(rt.roomOf(room.id).model, 'other/vision')
+  assert.equal(rt.roomOf(room.id).effort, undefined)
   assert.deepEqual(selected, [])
 })
 

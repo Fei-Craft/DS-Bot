@@ -39,6 +39,9 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
   // its next stop behind it, so a pick that lands mid-run follows the run before it.
   const last = useRef(Promise.resolve())
   const running = useRef(0)
+  // Track the latest queued model pick so a pending EffortBar commit from an earlier
+  // model cannot drain after a newer model pick and revert the group back to the old model.
+  const target = useRef({ epoch: 0, model: null })
   // The queue runs after the render that started it, and `EffortBar` calls its next pick in
   // the microtask its save settled in, before React commits a new render. A queued run
   // therefore reads the newest props here, plus what this picker already wrote to the host:
@@ -63,7 +66,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     bots: members.map(bot => overlay(bot, written.current.bots.get(bot.id), revision)),
   })
   const readOnly = Boolean(roster?.readOnly)
-  const apply = (ref, effort) => {
+  const apply = (ref, effort, expectedEpoch) => {
     if (readOnly || !ref) return undefined
     // A group chat's own Session is not a Bot, so update-bot cannot change its model. The
     // host call goes through the actions' generic passthrough: this picker loads with the
@@ -85,6 +88,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       return member === undefined ? undefined : overlay(member, written.current.bots.get(id), team?.revision)
     }
     const run = last.current.then(() => {
+      if (effort !== undefined && expectedEpoch !== undefined && target.current.epoch !== expectedEpoch) return null
       const { room: current, members: people, roster: team } = latest.current
       const { own, bots } = withWrites(current, people, team.revision)
       return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel, latestMember })
@@ -93,6 +97,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     running.current += 1
     setBusy(true)
     return run.then((entries) => {
+      if (entries === null) return false
       setResults(entries)
       // The knob follows the group's own Session, so anything short of a write there sends
       // the save back as a failure and lets `EffortBar` fall back to what it really runs on.
@@ -103,7 +108,10 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       throw error
     }).finally(() => {
       running.current -= 1
-      if (running.current === 0) setBusy(false)
+      if (running.current === 0) {
+        target.current.model = null
+        setBusy(false)
+      }
     })
   }
   const hasFailure = (results ?? []).some(entry => entry.status === 'failed')
@@ -125,10 +133,16 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       compact: true, disabled: readOnly,
       label: t("Change every member's model"),
       leading,
-      onPick: (ref) => { apply(ref)?.catch(() => {}) },
+      onPick: (ref) => {
+        if (readOnly || !ref) return
+        target.current = { epoch: target.current.epoch + 1, model: ref }
+        apply(ref, undefined, target.current.epoch)?.catch(() => {})
+      },
       onPickEffort: (effort) => {
-        const { room, roster } = latest.current
-        return apply(overlay(room, written.current.room, roster?.revision).model, effort === undefined ? null : effort)
+        const { room: currentRoom, roster: currentRoster } = latest.current
+        const currentModel = target.current.model ?? overlay(currentRoom, written.current.room, currentRoster?.revision).model
+        if (!own.model || currentModel !== own.model) return Promise.resolve(false)
+        return apply(own.model, effort === undefined ? null : effort, target.current.epoch)
       },
       reapplyEffort,
     }),

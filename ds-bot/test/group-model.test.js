@@ -402,3 +402,52 @@ test('a model picked from an open menu while an effort batch is busy queues inst
     ['bot', 'writer', { model: 'official/pro' }],
   ])
 })
+
+test('a superseded slider commit from an older model cannot revert a newer model pick', async () => {
+  const calls = []
+  const gates = []
+  const allModels = [...MODELS, { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'Pro' }]
+  const reasoning = {
+    defaultEffort: 'low',
+    efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+  }
+  const actions = {
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    sideCall: async (name, body) => { calls.push([name, body]); await new Promise(resolve => gates.push(resolve)) },
+  }
+  const props = {
+    room: { ...room, model: 'official/flash', effort: 'high' },
+    members: members.map(bot => ({ ...bot, model: 'official/flash', effort: 'high' })),
+    roster: { models: allModels, byId: Object.fromEntries(members.map(bot => [bot.id, bot])) },
+    actions,
+  }
+  const renderPicker = mount(GroupModelPicker)
+  const renderEffort = mount(EffortBar)
+  const menu = walk(renderPicker(props)).find(node => typeof node.props?.onPick === 'function').props
+  const sliderProps = { reasoning, current: 'high', onPick: menu.props?.onPickEffort ?? menu.onPickEffort }
+  const sliderEl = renderEffort(sliderProps)
+  const slider = sliderEl.props
+  // 1. Move slider to low (starts Run #1 on Flash).
+  slider.onCommit('low')
+  await settle()
+  assert.equal(gates.length, 1)
+  // 2. While Run #1 is saving, move slider to medium (queued inside EffortBar).
+  slider.onCommit('medium')
+  // 3. Before Run #1 finishes, pick Pro in the open menu (queues Run #2 on Pro).
+  menu.onPick('official/pro')
+  // 4. Finish Run #1 (Flash low) -> EffortBar wakes up to drain medium, which must NOT revert Pro back to Flash.
+  gates.shift()()
+  await settle()
+  assert.equal(gates.length, 1, 'Pro batch starts next')
+  gates.shift()()
+  await settle()
+  assert.equal(gates.length, 0, 'no stale Flash medium batch is queued after Pro')
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: 'low' }],
+    ['bot', 'chief', { model: 'official/flash', effort: 'low' }],
+    ['bot', 'writer', { model: 'official/flash', effort: 'low' }],
+    ['room-model', { roomId: 'r1', ref: 'official/pro' }],
+    ['bot', 'chief', { model: 'official/pro' }],
+    ['bot', 'writer', { model: 'official/pro' }],
+  ])
+})
