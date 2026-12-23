@@ -8,8 +8,21 @@ import * as ReactDomClient from 'react-dom/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
+import { accentIn, themeVars } from '../../../ds-bot/src/client/themes.js'
+import { fontStack, readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { getAppLocale } from './locale.js'
-import { buildThemeSnapshotState, getDesktopTheme, observeThemeDocument, readDomMode, readDomPreference, subscribeDesktopTheme, themeSnapshotEqual } from './desktop-theme-bus.js'
+import {
+  BUILTIN_THEME_DEFS,
+  DEFAULT_FONT_FAMILIES,
+  DEFAULT_FONT_SIZES,
+  desktopThemeSnapshotEqual,
+  getDesktopTheme,
+  observeThemeDocument,
+  readDomMode,
+  readDomPreference,
+  registerDesktopThemeProjector,
+  subscribeDesktopTheme,
+} from './desktop-theme-bus.js'
 import * as OwnPrimitives from './primitives.js'
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
@@ -344,6 +357,119 @@ export function createDshRemote(rpc) {
   })
 }
 
+const THEME_HEX = /^#[0-9a-f]{6}$/i
+const DANGER_LIGHT = '#e02135'
+const DANGER_DARK = '#ff6b72'
+const SUCCESS_COLOR = '#16a34a'
+
+const clampThemeInt = (value, min, max, fallback) => {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, Math.round(n)))
+}
+
+function deriveFontSizes(appearance) {
+  const text = clampThemeInt(appearance.fontSize, 10, 22, 14)
+  if (text === 14) return DEFAULT_FONT_SIZES
+  return Object.freeze({
+    text,
+    code: clampThemeInt((11 * text) / 14, 10, 16, 11),
+    terminal: clampThemeInt((13 * text) / 14, 10, 20, 13),
+  })
+}
+
+function deriveFontFamilies(appearance) {
+  const text = appearance.uiFont ? fontStack(appearance.uiFont) : ''
+  const code = appearance.codeFont ? fontStack(appearance.codeFont) : ''
+  if (!text && !code) return DEFAULT_FONT_FAMILIES
+  return Object.freeze({ text, code, terminal: code })
+}
+
+function deriveDshTokens(modeColors, dark, accent) {
+  const v = themeVars(modeColors, dark, accent)
+  return Object.freeze({
+    '--dsw-alias-bg-base': v['--bt-solid-main'],
+    '--dsw-alias-bg-layer-1': modeColors.sidebar,
+    '--dsw-alias-bg-layer-2': modeColors.card,
+    '--dsw-alias-bg-layer-3': v['--bt-hover'],
+    '--dsw-alias-bg-layer-4': v['--bt-active'],
+    '--dsw-alias-bg-overlay': modeColors.card,
+    '--dsw-alias-border-l1': v['--bt-line'],
+    '--dsw-alias-border-l2': v['--bt-line-2'],
+    '--dsw-alias-brand-primary': v['--bt-accent'],
+    '--dsw-alias-link': v['--bt-accent'],
+    '--dsw-alias-label-primary': v['--bt-ink'],
+    '--dsw-alias-label-secondary': v['--bt-ink-2'],
+    '--dsw-alias-label-tertiary': v['--bt-ink-3'],
+    '--dsw-alias-state-business-primary': v['--bt-accent'],
+    '--dsw-alias-state-error-primary': dark ? DANGER_DARK : DANGER_LIGHT,
+    '--dsw-alias-state-idle-primary': v['--bt-ink-3'],
+    '--dsw-alias-state-success-primary': SUCCESS_COLOR,
+    '--dsw-alias-state-warn-primary': v['--bt-warn'],
+    '--dsw-specific-sidebar-fill': modeColors.sidebar,
+    '--dsw-specific-input-major': modeColors.card,
+  })
+}
+
+const isValidThemeColors = mode => Boolean(
+  mode && typeof mode === 'object' && THEME_HEX.test(mode.bg) && THEME_HEX.test(mode.sidebar)
+  && THEME_HEX.test(mode.bubble) && THEME_HEX.test(mode.card) && THEME_HEX.test(mode.text)
+  && THEME_HEX.test(mode.user) && THEME_HEX.test(mode.userText) && THEME_HEX.test(mode.accent),
+)
+
+function buildFullThemeSnapshotState(currentMode, preference, hostState) {
+  if (!hostState || typeof hostState !== 'object') {
+    return {
+      preference,
+      fontSizes: DEFAULT_FONT_SIZES,
+      fontFamilies: DEFAULT_FONT_FAMILIES,
+      active: BUILTIN_THEME_DEFS[currentMode === 'dark' ? 1 : 0],
+      themes: BUILTIN_THEME_DEFS,
+    }
+  }
+  const dark = currentMode === 'dark'
+  const appearance = readAppearance(hostState.appearance)
+  // Preserve case so `darkAccent()` matches uppercase preset hexes in `INKS`.
+  const accent = typeof hostState.accent === 'string' && THEME_HEX.test(hostState.accent)
+    ? hostState.accent
+    : undefined
+  const rawThemes = hostState.themes && typeof hostState.themes === 'object' ? hostState.themes : null
+  const list = []
+  let active = null
+  const wantedId = typeof hostState.themeId === 'string' && hostState.themeId ? hostState.themeId : undefined
+  if (rawThemes) {
+    for (const [id, def] of Object.entries(rawThemes)) {
+      if (id === 'system' || !isValidThemeColors(def?.[currentMode])) continue
+      const entry = Object.freeze({
+        id,
+        colorScheme: currentMode,
+        tokens: deriveDshTokens(def[currentMode], dark, accentIn(def, currentMode, accent)),
+      })
+      list.push(entry)
+      if (id === wantedId) active = entry
+    }
+  }
+  if (!active && isValidThemeColors(hostState.theme?.[currentMode])) {
+    const id = wantedId && wantedId !== 'system' ? wantedId : 'deepseek'
+    active = Object.freeze({
+      id,
+      colorScheme: currentMode,
+      tokens: deriveDshTokens(hostState.theme[currentMode], dark, accentIn(hostState.theme, currentMode, accent)),
+    })
+    if (!list.some(item => item.id === id)) list.push(active)
+  }
+  if (!active) active = list[0] ?? BUILTIN_THEME_DEFS[dark ? 1 : 0]
+  return {
+    preference,
+    fontSizes: deriveFontSizes(appearance),
+    fontFamilies: deriveFontFamilies(appearance),
+    active,
+    themes: list.length > 0 ? Object.freeze(list) : BUILTIN_THEME_DEFS,
+  }
+}
+
+registerDesktopThemeProjector(buildFullThemeSnapshotState)
+
 function createThemeBridge(doc = undefined, onChange = null, appearanceSource = undefined) {
   const globalDoc = typeof document !== 'undefined' ? document : null
   const targetDoc = doc === undefined ? globalDoc : doc
@@ -362,7 +488,7 @@ function createThemeBridge(doc = undefined, onChange = null, appearanceSource = 
 
   // Keep a referentially stable snapshot between theme/appearance changes so React
   // `useSyncExternalStore` consumers (e.g. `() => ctx.theme.getTheme()`) do not loop.
-  let snapshot = buildSnapshot(buildThemeSnapshotState(currentMode, currentPreference, lastHost))
+  let snapshot = buildSnapshot(buildFullThemeSnapshotState(currentMode, currentPreference, lastHost))
   let notifiedRevision = revision
   const mode = createStaticObservable(currentMode)
 
@@ -374,8 +500,8 @@ function createThemeBridge(doc = undefined, onChange = null, appearanceSource = 
     lastMode = nextMode
     lastPref = nextPref
     lastHost = nextHost
-    const nextState = buildThemeSnapshotState(nextMode, nextPref, nextHost)
-    if (themeSnapshotEqual(snapshot, nextState)) return false
+    const nextState = buildFullThemeSnapshotState(nextMode, nextPref, nextHost)
+    if (desktopThemeSnapshotEqual(snapshot, nextState)) return false
     currentMode = nextMode
     currentPreference = nextPref
     revision += 1

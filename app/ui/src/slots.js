@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { getAppLocale } from './locale.js'
-import { buildThemeSnapshotState, getDesktopTheme, observeThemeDocument, readDomMode, readDomPreference, subscribeDesktopTheme, themeSnapshotEqual } from './desktop-theme-bus.js'
+import { buildDesktopThemeSnapshot, desktopThemeSnapshotEqual, getDesktopTheme, getDesktopThemeProjectorVersion, observeThemeDocument, readDomMode, readDomPreference, subscribeDesktopTheme } from './desktop-theme-bus.js'
 import { reloadWindowSafely } from './retryable-lazy.js'
 
 export const TOOL_VIEW_SLOT = 'tool.call.toolview'
@@ -139,19 +139,28 @@ let defaultThemeSnap = null
 let lastDefaultMode = ''
 let lastDefaultPref = ''
 let lastDefaultHost = undefined
+let lastDefaultProjector = -1
 const readDefaultTheme = () => {
   const doc = typeof document !== 'undefined' ? document : null
   const nextMode = readDomMode(doc)
   const nextPref = readDomPreference(doc, nextMode)
   const nextHost = getDesktopTheme()
-  if (defaultThemeSnap && nextMode === lastDefaultMode && nextPref === lastDefaultPref && Object.is(nextHost, lastDefaultHost)) {
+  const nextProjector = getDesktopThemeProjectorVersion()
+  if (
+    defaultThemeSnap
+    && nextMode === lastDefaultMode
+    && nextPref === lastDefaultPref
+    && nextProjector === lastDefaultProjector
+    && Object.is(nextHost, lastDefaultHost)
+  ) {
     return defaultThemeSnap
   }
   lastDefaultMode = nextMode
   lastDefaultPref = nextPref
   lastDefaultHost = nextHost
-  const nextState = buildThemeSnapshotState(nextMode, nextPref, nextHost)
-  if (defaultThemeSnap && themeSnapshotEqual(defaultThemeSnap, nextState)) return defaultThemeSnap
+  lastDefaultProjector = nextProjector
+  const nextState = buildDesktopThemeSnapshot(nextMode, nextPref, nextHost)
+  if (defaultThemeSnap && desktopThemeSnapshotEqual(defaultThemeSnap, nextState)) return defaultThemeSnap
   defaultThemeSnap = Object.freeze({ ...nextState, revision: defaultThemeSnap ? defaultThemeSnap.revision + 1 : 0 })
   return defaultThemeSnap
 }

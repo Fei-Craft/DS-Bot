@@ -1,21 +1,19 @@
-// Shared host theme/appearance state for desktop slot hooks (`slots.js`) and the lazy
-// third-party DSH client bridge (`dsh-client-bridge.js`). Keeping the bus and snapshot
-// derivation here avoids duplicating token math while keeping the eager footprint small.
-import { fontStack, readAppearance } from '../../../ds-bot/src/shared/appearance.js'
-import { accentIn, DANGER_DARK, derivePaletteTokens } from '../../../ds-bot/src/shared/theme-palette.js'
-
-const HEX = /^#[0-9a-f]{6}$/i
-const DANGER_LIGHT = '#e02135'
-const SUCCESS_COLOR = '#16a34a'
+// Ultra-light shared host theme/appearance bus for eager desktop code (`app.js`,
+// `slots.js`) and the lazy DSH client bridge (`dsh-client-bridge.js`). Zero imports
+// from `ds-bot/src/*` keep the eager bundle small and preserve narrow test stubs;
+// `dsh-client-bridge.js` registers the full `--dsw-*` token projector when loaded.
+const EMPTY_TOKENS = Object.freeze({})
 
 export const BUILTIN_THEME_DEFS = Object.freeze([
-  Object.freeze({ id: 'light', colorScheme: 'light', tokens: Object.freeze({}) }),
-  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: Object.freeze({}) }),
+  Object.freeze({ id: 'light', colorScheme: 'light', tokens: EMPTY_TOKENS }),
+  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: EMPTY_TOKENS }),
 ])
 export const DEFAULT_FONT_SIZES = Object.freeze({ text: 14, code: 11, terminal: 13 })
 export const DEFAULT_FONT_FAMILIES = Object.freeze({ text: '', code: '', terminal: '' })
 
 let currentState = null
+let projector = null
+let projectorVersion = 0
 const listeners = new Set()
 
 const notify = () => {
@@ -46,60 +44,15 @@ export function subscribeDesktopTheme(listener) {
   return () => { listeners.delete(listener) }
 }
 
-const clampInt = (value, min, max, fallback) => {
-  const n = Number(value)
-  if (!Number.isFinite(n)) return fallback
-  return Math.max(min, Math.min(max, Math.round(n)))
+export function registerDesktopThemeProjector(fn) {
+  projector = typeof fn === 'function' ? fn : null
+  projectorVersion += 1
+  notify()
 }
 
-function deriveFontSizes(appearance) {
-  const text = clampInt(appearance.fontSize, 10, 22, 14)
-  if (text === 14) return DEFAULT_FONT_SIZES
-  return Object.freeze({
-    text,
-    code: clampInt((11 * text) / 14, 10, 16, 11),
-    terminal: clampInt((13 * text) / 14, 10, 20, 13),
-  })
+export function getDesktopThemeProjectorVersion() {
+  return projectorVersion
 }
-
-function deriveFontFamilies(appearance) {
-  const text = appearance.uiFont ? fontStack(appearance.uiFont) : ''
-  const code = appearance.codeFont ? fontStack(appearance.codeFont) : ''
-  if (!text && !code) return DEFAULT_FONT_FAMILIES
-  return Object.freeze({ text, code, terminal: code })
-}
-
-function deriveDshTokens(modeColors, dark, accent) {
-  const p = derivePaletteTokens(modeColors, dark, accent)
-  return Object.freeze({
-    '--dsw-alias-bg-base': p.main,
-    '--dsw-alias-bg-layer-1': p.sidebar,
-    '--dsw-alias-bg-layer-2': p.card,
-    '--dsw-alias-bg-layer-3': p.hover,
-    '--dsw-alias-bg-layer-4': p.active,
-    '--dsw-alias-bg-overlay': p.card,
-    '--dsw-alias-border-l1': p.line,
-    '--dsw-alias-border-l2': p.line2,
-    '--dsw-alias-brand-primary': p.accent,
-    '--dsw-alias-link': p.accent,
-    '--dsw-alias-label-primary': p.ink,
-    '--dsw-alias-label-secondary': p.ink2,
-    '--dsw-alias-label-tertiary': p.ink3,
-    '--dsw-alias-state-business-primary': p.accent,
-    '--dsw-alias-state-error-primary': dark ? DANGER_DARK : DANGER_LIGHT,
-    '--dsw-alias-state-idle-primary': p.ink3,
-    '--dsw-alias-state-success-primary': SUCCESS_COLOR,
-    '--dsw-alias-state-warn-primary': p.warn,
-    '--dsw-specific-sidebar-fill': p.sidebar,
-    '--dsw-specific-input-major': p.card,
-  })
-}
-
-const isValidColors = mode => Boolean(
-  mode && typeof mode === 'object' && HEX.test(mode.bg) && HEX.test(mode.sidebar)
-  && HEX.test(mode.bubble) && HEX.test(mode.card) && HEX.test(mode.text)
-  && HEX.test(mode.user) && HEX.test(mode.userText) && HEX.test(mode.accent),
-)
 
 export function readDomMode(doc) {
   return doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light'
@@ -123,55 +76,64 @@ export function observeThemeDocument(doc, callback) {
   return observer
 }
 
-export function buildThemeSnapshotState(currentMode, preference, hostState) {
+function buildFallbackSnapshotState(currentMode, preference, hostState) {
+  const fallback = BUILTIN_THEME_DEFS[currentMode === 'dark' ? 1 : 0]
   if (!hostState || typeof hostState !== 'object') {
     return {
       preference,
       fontSizes: DEFAULT_FONT_SIZES,
       fontFamilies: DEFAULT_FONT_FAMILIES,
-      active: BUILTIN_THEME_DEFS[currentMode === 'dark' ? 1 : 0],
+      active: fallback,
       themes: BUILTIN_THEME_DEFS,
     }
   }
-  const dark = currentMode === 'dark'
-  const appearance = readAppearance(hostState.appearance)
-  // Preserve case so `darkAccent()` matches uppercase preset hexes in `INKS`.
-  const accent = typeof hostState.accent === 'string' && HEX.test(hostState.accent)
-    ? hostState.accent
-    : undefined
+  const appearance = hostState.appearance && typeof hostState.appearance === 'object' ? hostState.appearance : {}
+  const textPx = Number.isInteger(appearance.fontSize) && appearance.fontSize >= 12 && appearance.fontSize <= 20
+    ? appearance.fontSize
+    : 14
+  const fontSizes = textPx === 14
+    ? DEFAULT_FONT_SIZES
+    : Object.freeze({
+        text: textPx,
+        code: Math.max(10, Math.min(16, Math.round((11 * textPx) / 14))),
+        terminal: Math.max(10, Math.min(20, Math.round((13 * textPx) / 14))),
+      })
+  const uiFont = typeof appearance.uiFont === 'string' ? appearance.uiFont.trim() : ''
+  const codeFont = typeof appearance.codeFont === 'string' ? appearance.codeFont.trim() : ''
+  const fontFamilies = (!uiFont && !codeFont)
+    ? DEFAULT_FONT_FAMILIES
+    : Object.freeze({ text: uiFont, code: codeFont, terminal: codeFont })
   const rawThemes = hostState.themes && typeof hostState.themes === 'object' ? hostState.themes : null
+  const wantedId = typeof hostState.themeId === 'string' && hostState.themeId && hostState.themeId !== 'system'
+    ? hostState.themeId
+    : undefined
   const list = []
   let active = null
-  const wantedId = typeof hostState.themeId === 'string' && hostState.themeId ? hostState.themeId : undefined
   if (rawThemes) {
-    for (const [id, def] of Object.entries(rawThemes)) {
-      if (id === 'system' || !isValidColors(def?.[currentMode])) continue
-      const entry = Object.freeze({
-        id,
-        colorScheme: currentMode,
-        tokens: deriveDshTokens(def[currentMode], dark, accentIn(def, currentMode, accent)),
-      })
+    for (const id of Object.keys(rawThemes)) {
+      if (id === 'system') continue
+      const entry = Object.freeze({ id, colorScheme: currentMode, tokens: EMPTY_TOKENS })
       list.push(entry)
       if (id === wantedId) active = entry
     }
   }
-  if (!active && isValidColors(hostState.theme?.[currentMode])) {
-    const id = wantedId && wantedId !== 'system' ? wantedId : 'deepseek'
-    active = Object.freeze({
-      id,
-      colorScheme: currentMode,
-      tokens: deriveDshTokens(hostState.theme[currentMode], dark, accentIn(hostState.theme, currentMode, accent)),
-    })
-    if (!list.some(item => item.id === id)) list.push(active)
+  if (!active && wantedId) {
+    active = Object.freeze({ id: wantedId, colorScheme: currentMode, tokens: EMPTY_TOKENS })
+    list.push(active)
   }
-  if (!active) active = list[0] ?? BUILTIN_THEME_DEFS[dark ? 1 : 0]
   return {
     preference,
-    fontSizes: deriveFontSizes(appearance),
-    fontFamilies: deriveFontFamilies(appearance),
-    active,
+    fontSizes,
+    fontFamilies,
+    active: active ?? list[0] ?? fallback,
     themes: list.length > 0 ? Object.freeze(list) : BUILTIN_THEME_DEFS,
   }
+}
+
+export function buildDesktopThemeSnapshot(currentMode, preference, hostState) {
+  return projector
+    ? projector(currentMode, preference, hostState)
+    : buildFallbackSnapshotState(currentMode, preference, hostState)
 }
 
 const shallowEqual = (a, b) => {
@@ -199,7 +161,7 @@ const themesEqual = (a, b) => {
   return true
 }
 
-export function themeSnapshotEqual(a, b) {
+export function desktopThemeSnapshotEqual(a, b) {
   return Boolean(a && b)
     && a.preference === b.preference
     && shallowEqual(a.fontSizes, b.fontSizes)
