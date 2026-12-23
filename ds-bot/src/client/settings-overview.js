@@ -7,9 +7,9 @@ import { modelLine } from './bot-models-page.js'
 import { modelRefOf } from './bot-model-batch.js'
 import { nextText, useSchedules } from './schedules.js'
 import { platformOf } from './im-page.js'
-import { RANGES, compact, summarize } from './usage-data.js'
+import { RANGES, compact, summarize } from '../shared/usage-data.js'
 import { effectsOf, layoutOf, themesOf } from './themes.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { t } from './i18n.js'
 
 // Settings → Overview: what needs the user first, the team, and one card per area.

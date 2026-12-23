@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { resolveRef } from './schema-helpers.js'
 
 export const TOP_LEVEL_ONLY_TOOLS = new Set([
   // Interactive / cards
@@ -8,6 +9,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'request_secret',
   'request_connector',
   'browser_handoff',
+  'browser_exec',
   'computer_handoff',
   'group_relay',
   'mail_send',
@@ -109,7 +111,7 @@ export function safeIdent(raw) {
 
 export function isProgramTool(tool, mode = 'script') {
   const name = toolNameOf(tool)
-  if (!name || name === 'run_code' || name === 'wait_for_script') return false
+  if (!name || name === 'run_code' || name === 'wait_for_script' || name === 'browser_exec') return false
   if (mode === 'off') return false
   if (mode === 'code-only') return true
   if (TOP_LEVEL_ONLY_TOOLS.has(name)) return false
@@ -184,17 +186,6 @@ export function buildBindings(tools, mode = 'script') {
 
   bindings.sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
   return bindings
-}
-
-function resolveRef(ref, root) {
-  if (typeof ref !== 'string' || !ref.startsWith('#/') || !root || typeof root !== 'object') return undefined
-  const parts = ref.slice(2).split('/').map(seg => seg.replace(/~1/g, '/').replace(/~0/g, '~'))
-  let cur = root
-  for (const part of parts) {
-    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, part)) return undefined
-    cur = cur[part]
-  }
-  return cur && typeof cur === 'object' ? cur : undefined
 }
 
 function formatPropKey(key) {

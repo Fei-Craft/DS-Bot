@@ -4,7 +4,7 @@
 import { FONT_SIZE, LINE_HEIGHT, readAppearance } from '../shared/appearance.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { runningEnterMode } from './enter-key.js'
 import { t } from './i18n.js'
 import { ROOM_MODES, shownMode } from './room-modes.js'

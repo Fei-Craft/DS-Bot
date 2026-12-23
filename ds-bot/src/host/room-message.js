@@ -83,6 +83,13 @@ export function resolveOpeningCall(rt, room, opener) {
     return at([], 'visible')
   }
 
+  // Watch event delivered to a group: never treat as a user message, never parse
+  // untrusted `@Name` mentions in event body, and wake only the group admin (or first
+  // member if no admin) so one coordinator triages the event safely.
+  if (opener.eventSource === true) {
+    return at(admin ? [admin] : (everyone.length > 0 ? [everyone[0]] : []), 'invite')
+  }
+
   // User message -> `invite`.
   const mentions = mentionsIn(opener.text ?? '', everyone, opener.references)
   const invite = resolveUserInvite({ members: everyone, adminId: room.admin, mode: room.mode, mentions })
