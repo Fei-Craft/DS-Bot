@@ -239,6 +239,18 @@ function loadBundleModule() {
   return { mod: mod.exports, sandbox, fakeDoc }
 }
 
+const SCRIPT_LOAD_CONTEXT_SYM = Symbol.for('ds-bot.dsh-client-bridge.script-load-context')
+
+function createBrowserLoaderWithoutAls(mod, sandbox, scriptLoader) {
+  const savedProcess = sandbox.process
+  sandbox.process = undefined
+  try {
+    return mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
+  } finally {
+    sandbox.process = savedProcess
+  }
+}
+
 test('third-party DSH plugin renders settings.section + icon + reactive hooks + locale and isolates crashes', async () => {
   const { mod, sandbox, fakeDoc } = loadBundleModule()
   const h = mod.React.createElement
@@ -2552,30 +2564,23 @@ test('theme snapshots freeze the nested font size and font family maps', () => {
   bridge.dispose()
 })
 
-test('browser load context picks the current generation when document.currentScript matches two same-URL loads', async () => {
+test('browser load context attributes same-URL script elements to their own load context', async () => {
   const { mod, sandbox, fakeDoc } = loadBundleModule()
   fakeDoc.baseURI = 'http://127.0.0.1:1234/'
   const releases = []
   let loads = 0
   const applied = []
-  let loader = null
-  const scriptLoader = async (url) => {
+  const scriptLoader = async (url, context) => {
     const current = ++loads
     await new Promise((resolve) => { releases[current] = resolve })
-    fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href }
+    fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href, [SCRIPT_LOAD_CONTEXT_SYM]: context }
     try {
       sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push(current === 1 ? 'old' : 'new') } }) })
     } finally {
       fakeDoc.currentScript = null
     }
   }
-  const savedProcess = sandbox.process
-  sandbox.process = undefined
-  try {
-    loader = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
-  } finally {
-    sandbox.process = savedProcess
-  }
+  const loader = createBrowserLoaderWithoutAls(mod, sandbox, scriptLoader)
   const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
   const stale = loader.loadDshClientPlugin(descriptor, {})
   for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
@@ -2588,11 +2593,163 @@ test('browser load context picks the current generation when document.currentScr
   releases[2]()
   const install = await fresh
   install(makeFakeCtx('alpha'))
-  assert.deepEqual(applied, ['new'], 'the new generation registration went to the current generation context')
+  assert.deepEqual(applied, ['new'], 'the new generation registration came from its own script element')
 
   releases[1]()
   await assert.rejects(stale, /invalidated while loading/)
   assert.deepEqual(applied, ['new'], 'the stale generation registration was still rejected')
+  loader.dispose()
+})
+
+test('browser load context rejects a stale script element bound to its old load while the new generation is in flight', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  fakeDoc.baseURI = 'http://127.0.0.1:1234/'
+  const releases = []
+  let loads = 0
+  const applied = []
+  const scriptLoader = async (url, context) => {
+    const current = ++loads
+    await new Promise((resolve) => { releases[current] = resolve })
+    fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href, [SCRIPT_LOAD_CONTEXT_SYM]: context }
+    try {
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push(current === 1 ? 'old' : 'new') } }) })
+    } finally {
+      fakeDoc.currentScript = null
+    }
+  }
+  const loader = createBrowserLoaderWithoutAls(mod, sandbox, scriptLoader)
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const stale = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[1], 'the first script load started')
+  loader.invalidate('alpha')
+  const fresh = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the newer script load is in flight')
+
+  releases[1]()
+  await assert.rejects(stale, /invalidated while loading/)
+  assert.deepEqual(applied, [])
+  let probeSettled = false
+  const probe = loader.loadDshClientPlugin(descriptor, {})
+  probe.then(() => { probeSettled = true }, () => { probeSettled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(probeSettled, false, 'the stale script did not write a factory for the owner')
+
+  releases[2]()
+  const install = await fresh
+  install(makeFakeCtx('alpha'))
+  assert.deepEqual(applied, ['new'])
+  await probe
+  loader.dispose()
+})
+
+test('browser load context keeps the new generation when same-tick script releases arrive in either order', async () => {
+  for (const firstRelease of ['new', 'old']) {
+    const { mod, sandbox, fakeDoc } = loadBundleModule()
+    fakeDoc.baseURI = 'http://127.0.0.1:1234/'
+    const releases = []
+    let loads = 0
+    const applied = []
+    const scriptLoader = async (url, context) => {
+      const current = ++loads
+      await new Promise((resolve) => { releases[current] = resolve })
+      fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href, [SCRIPT_LOAD_CONTEXT_SYM]: context }
+      try {
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push(current === 1 ? 'old' : 'new') } }) })
+      } finally {
+        fakeDoc.currentScript = null
+      }
+    }
+    const loader = createBrowserLoaderWithoutAls(mod, sandbox, scriptLoader)
+    const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+    const stale = loader.loadDshClientPlugin(descriptor, {})
+    for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+    assert.ok(releases[1], 'the first script load started')
+    loader.invalidate('alpha')
+    const fresh = loader.loadDshClientPlugin(descriptor, {})
+    for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+    assert.ok(releases[2], 'the newer script load started while the old one was still in flight')
+
+    if (firstRelease === 'new') {
+      releases[2]()
+      releases[1]()
+    } else {
+      releases[1]()
+      releases[2]()
+    }
+    const [install] = await Promise.all([fresh, assert.rejects(stale, /invalidated while loading/)])
+    install(makeFakeCtx('alpha'))
+    assert.deepEqual(applied, ['new'], `${firstRelease} first: only the new generation applies`)
+    loader.dispose()
+  }
+})
+
+test('browser load context refuses an unbound same-URL currentScript instead of guessing a generation', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  fakeDoc.baseURI = 'http://127.0.0.1:1234/'
+  const releases = []
+  let loads = 0
+  const applied = []
+  const scriptLoader = async (url) => {
+    const current = ++loads
+    await new Promise((resolve) => { releases[current] = resolve })
+    fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href }
+    try {
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push('registered') } }) })
+    } finally {
+      fakeDoc.currentScript = null
+    }
+  }
+  const loader = createBrowserLoaderWithoutAls(mod, sandbox, scriptLoader)
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const stale = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[1], 'the first script load started')
+  loader.invalidate('alpha')
+  const fresh = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the newer script load started while the old one was still in flight')
+
+  releases[2]()
+  await assert.rejects(fresh, /loaded without registering "alpha"/)
+  assert.deepEqual(applied, [])
+  releases[1]()
+  await assert.rejects(stale, /invalidated while loading/)
+  loader.dispose()
+})
+
+test('browser load context accepts an unbound currentScript that matches exactly one pending load', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  fakeDoc.baseURI = 'http://127.0.0.1:1234/'
+  const releases = []
+  let loads = 0
+  const applied = []
+  const scriptLoader = async (url) => {
+    const current = ++loads
+    await new Promise((resolve) => { releases[current] = resolve })
+    fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href }
+    try {
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push(url.includes('second') ? 'second' : 'first') } }) })
+    } finally {
+      fakeDoc.currentScript = null
+    }
+  }
+  const loader = createBrowserLoaderWithoutAls(mod, sandbox, scriptLoader)
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const first = loader.loadDshClientPlugin(descriptor, { url: '/api/alpha/client.js?first' })
+  for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[1], 'the first script load started')
+  const second = loader.loadDshClientPlugin(descriptor, { url: '/api/alpha/client.js?second' })
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the second script load started while the first one was still in flight')
+
+  releases[2]()
+  const install = await second
+  install(makeFakeCtx('alpha'))
+  assert.deepEqual(applied, ['second'])
+  releases[1]()
+  await first
   loader.dispose()
 })
 

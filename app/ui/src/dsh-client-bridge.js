@@ -982,12 +982,17 @@ function loadDefaultBundledModule(pkgId, importFn, targetGlobal) {
   return cached
 }
 
-function defaultLoadScript(url) {
+const SCRIPT_LOAD_CONTEXT_SYM = Symbol.for('ds-bot.dsh-client-bridge.script-load-context')
+
+function defaultLoadScript(url, loadContext) {
   if (typeof document === 'undefined' || !document.head) {
     return Promise.reject(new Error(`dsh-bridge: cannot load script ${url} without a DOM document`))
   }
   return new Promise((resolve, reject) => {
     const el = document.createElement('script')
+    // Bind the load that created this element so registration is attributed to
+    // it even while another generation's same-URL load is still in flight.
+    if (loadContext) el[SCRIPT_LOAD_CONTEXT_SYM] = loadContext
     el.async = true
     el.src = url
     el.addEventListener('load', () => { el.remove(); resolve() }, { once: true })
@@ -1107,31 +1112,23 @@ export function createDshClientLoader({
     }
     return ''
   }
-  const pickLoadContext = (matches, registration) => {
-    const registrationOwnerId = stripClientSuffix(registration.id)
-    const eligible = matches.filter((context) =>
-      context.onlyModuleId === undefined || context.onlyModuleId === registrationOwnerId)
-    if (eligible.length === 0) return AMBIGUOUS_LOAD_CONTEXT
-    const current = eligible.filter((context) => context.generation === generationOf(context.ownerId))
-    if (current.length === 1) return current[0]
-    if (current.length === 0) return AMBIGUOUS_LOAD_CONTEXT
-    const targeted = current.filter((context) => context.onlyModuleId === registrationOwnerId)
-    if (targeted.length === 1) return targeted[0]
-    const general = current.filter((context) => context.onlyModuleId === undefined)
-    if (general.length === 1) return general[0]
-    return AMBIGUOUS_LOAD_CONTEXT
-  }
-  const contextForRegistration = (registration) => {
+  const contextForRegistration = () => {
     const scoped = loadContextStore ? loadContextStore.getStore() : null
     if (scoped) return scoped
     if (currentLoadContext) return currentLoadContext
-    if (loadContexts.size === 0) return null
-    if (loadContexts.size === 1) return loadContexts.values().next().value
-    // Multiple in-flight loads with no async context (browser): identify the
-    // executing script element's URL. If that does not pick exactly one load,
-    // refuse the registration instead of guessing an owner or generation.
     const doc = targetGlobal && typeof targetGlobal.document === 'object' ? targetGlobal.document : null
     const currentScript = doc ? doc.currentScript : null
+    // defaultLoadScript stamps its load context on the script element it created.
+    // Prefer that over URL matching so a same-URL stale load cannot be mistaken
+    // for the current one; register's generation guard rejects an expired context.
+    const bound = currentScript && typeof currentScript === 'object'
+      ? currentScript[SCRIPT_LOAD_CONTEXT_SYM]
+      : null
+    if (bound) return bound
+    if (loadContexts.size === 0) return null
+    if (loadContexts.size === 1) return loadContexts.values().next().value
+    // No element attribution (e.g. a custom scriptLoader): fall back to the
+    // script URL, but refuse multiple same-URL candidates instead of guessing.
     let src = ''
     if (currentScript) {
       src = typeof currentScript.src === 'string' && currentScript.src
@@ -1149,7 +1146,6 @@ export function createDshClientLoader({
         }
       })
       if (matches.length === 1) return matches[0]
-      if (matches.length > 1) return pickLoadContext(matches, registration)
     }
     return AMBIGUOUS_LOAD_CONTEXT
   }
@@ -1292,7 +1288,7 @@ export function createDshClientLoader({
     if (registration.chunk !== undefined && !CLIENT_CHUNK_RE.test(registration.chunk)) {
       throw new Error(`dsh-bridge: invalid package-local chunk ${JSON.stringify(registration.chunk)}`)
     }
-    const context = contextForRegistration(registration)
+    const context = contextForRegistration()
     if (context === AMBIGUOUS_LOAD_CONTEXT) return
     if (context) {
       // A load whose owner was invalidated (or superseded) must not write
@@ -1430,8 +1426,8 @@ export function createDshClientLoader({
         if (!context) return scriptLoader(url)
         currentLoadContext = context
         try {
-          if (loadContextStore) return loadContextStore.run(context, () => scriptLoader(url))
-          return scriptLoader(url)
+          if (loadContextStore) return loadContextStore.run(context, () => scriptLoader(url, context))
+          return scriptLoader(url, context)
         } finally {
           if (currentLoadContext === context) currentLoadContext = null
         }
