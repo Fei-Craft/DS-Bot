@@ -440,11 +440,15 @@ export class CodexEngine {
     if (resumeId !== undefined) thread.threadId = resumeId
     // Codex 0.166 reads `ThreadStartParams` from the top level and takes the MCP
     // servers from `config`; it drops unknown keys without a word. So the fields keep
-    // their documented names: `sandbox`, `approvalPolicy`, and `config.mcp_servers`.
+    // their documented names: `sandbox`, `approvalPolicy`, `approvalsReviewer`, and
+    // `config.mcp_servers`. Pin `approvalsReviewer: 'user'` per thread so a user's
+    // `approvals_reviewer = "auto_review"` setting cannot let Codex's native guardian
+    // intercept approvals ahead of DS Bot without editing `~/.codex/config.toml` (#4402).
     // The team instructions belong to a new thread: a resumed one keeps the
     // instructions it was started with, and instruct() updates them later.
     const params = {
       cwd,
+      approvalsReviewer: 'user',
       ...(model && model !== 'default' ? { model } : {}),
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
       ...teamMcpConfig(mcp),
@@ -488,6 +492,7 @@ export class CodexEngine {
     const peer = await this.ensure()
     const params = {
       threadId: sourceThreadId,
+      approvalsReviewer: 'user',
       ...(cwd ? { cwd } : {}),
       ...(model && model !== 'default' ? { model } : {}),
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
