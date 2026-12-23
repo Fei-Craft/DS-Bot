@@ -5679,9 +5679,19 @@ test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInF
   await rt.plugins.reconcileAll()
 
   // Trigger an in-flight pmChanged reconcile and hold it open.
+  // Keep a ref'd timeout alive while awaiting the unref'd 250ms pmChangedTimer
+  // so Node 22 does not drain the event loop before listBundles() is entered.
   holdNextList = true
   ctx.emit('plugin-manager/changed', { reason: 'install' })
-  await inFlightListReady
+  {
+    let keepAliveTimer
+    await Promise.race([
+      inFlightListReady,
+      new Promise((_, reject) => {
+        keepAliveTimer = setTimeout(() => reject(new Error('timed out waiting for pmChanged reconcile')), 5_000)
+      }),
+    ]).finally(() => { clearTimeout(keepAliveTimer) })
+  }
   // Emit a second external event while pmChangedInFlight === true -> sets pmChangedDirty = true.
   ctx.emit('plugin-manager/changed', { reason: 'install' })
   // Start an overlapping host mutation so hostMutationDepth > 0 when pmChangedInFlight settles.
