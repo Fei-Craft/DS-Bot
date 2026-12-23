@@ -42,6 +42,9 @@ import {
   shouldPruneForCache,
   unmarkPrefixReusableCompaction,
 } from './cache-prefix.js'
+import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSkillContent } from './cold-cache-compactor.js'
+import { installSkillCatalogDiff } from './skill-catalog-diff.js'
+import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
@@ -462,6 +465,10 @@ export function resolveHeldBackStartupDelayMs(raw) {
 
 export function install(rt) {
   const { ctx, config, state } = rt
+  if (config.losslessTokenCompaction !== false) {
+    installToolResultNormalizer(rt)
+    installSkillCatalogDiff(rt)
+  }
 
   const RECENT_TOKENS = config.handoffRecentTokens ?? 16_384
   const RECENT_LINE_MAX = 4_000
@@ -6453,40 +6460,141 @@ export function install(rt) {
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
     // Cold-cache opportunistic cleanup: when a session wakes up after its KV
-    // cache has already expired, reclaiming old oversized tool outputs and
-    // earlier-turn images incurs zero extra cache-invalidation penalty and
-    // directly shrinks the cold reload.
+    // cache has already expired, reclaiming stale reloadable skills, superseded
+    // duplicate file reads, old oversized tool outputs, and earlier-turn images
+    // incurs zero extra cache-invalidation penalty and directly shrinks the cold reload.
     if (
       !readOnly()
       && payload.step === 1
       && lines !== undefined
       && tokens !== undefined
       && !localPart(agent.session)
-      && tokens >= Math.floor(lines.check * 0.5)
       && lastSessionUsage(agent.session) !== undefined
       && !isSessionPrefixWarm(agent.session)
     ) {
       try {
         const cutoff = protectedPruneCutoff(agent.session)
-        if (cutoff !== undefined) {
-          const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
-          if (Number.isFinite(offloaded) && offloaded > 0) {
-            const afterImages = tokensOf(agent.session)
-            if (afterImages !== undefined) {
-              tokens = afterImages
-              lowerPartBase(agent.id, afterImages)
+        if (config.losslessTokenCompaction !== false && cutoff !== undefined) {
+          const groupName = place.roomId !== undefined ? rt.roomOf(place.roomId)?.name : undefined
+          const taskId = rt.taskOwners?.get(agent.id)?.taskId
+          const scopeParts = taskId !== undefined
+            ? (rt.partsOfTask?.(place.botId, taskId) ?? [])
+            : place.roomId !== undefined
+              ? rt.partsOf(place.botId, place.roomId)
+              : partsOfThread(place.botId, agent.id)
+          const partIndex = scopeParts.findIndex(part => part?.sessionId === agent.id)
+          const partNumber = partIndex >= 0 ? partIndex + 1 : (scopeParts.length > 0 ? scopeParts.length : undefined)
+          // Verify live model-invocable skill contents byte-for-byte before archiving so
+          // skills edited on disk, unloaded, or switched to user-only while the session
+          // was idle are never replaced with a stale or uncallable `skill("...")` stub.
+          const candidateSkillNames = collectCandidateSkillNames(agent.session, { beforeSeq: cutoff })
+          const liveSkillContents = new Map()
+          const serviceOf = (name) => {
+            try {
+              const viaGet = typeof ctx.get === 'function' ? ctx.get(name) : undefined
+              if (viaGet !== undefined) return viaGet
+            } catch {}
+            try { return ctx[name] } catch { return undefined }
+          }
+          const toolsSvc = serviceOf('tools')
+          const skillsSvc = serviceOf('skills')
+          const wdSvc = serviceOf('workingDirectory')
+          const skillTool = typeof toolsSvc?.get === 'function' ? toolsSvc.get('skill', agent) : undefined
+          const skillToolAvailable = typeof toolsSvc?.get !== 'function' || skillTool !== undefined
+          if (
+            candidateSkillNames.size > 0
+            && skillToolAvailable
+            && typeof skillsSvc?.snapshot === 'function'
+            && typeof skillsSvc?.get === 'function'
+          ) {
+            try {
+              const cwd = typeof wdSvc?.ensure === 'function'
+                ? await wdSvc.ensure(agent, payload.signal)
+                : (typeof wdSvc?.get === 'function'
+                    ? wdSvc.get(agent.session)
+                    : agent.session.header?.cwd)
+              const lookup = { cwd, signal: payload.signal, scope: agent }
+              const snap = await skillsSvc.snapshot(lookup)
+              if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
+              if (snap?.complete === true && Array.isArray(snap.skills)) {
+                const reloadableNames = snap.skills
+                  .filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string' && candidateSkillNames.has(s.name))
+                  .map(s => s.name)
+                for (const skillName of reloadableNames) {
+                  try {
+                    const def = await skillsSvc.get(skillName, lookup)
+                    if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
+                    if (def === undefined || def.name !== skillName || def.invocation?.modelInvocable !== true || typeof def.content !== 'string') {
+                      continue
+                    }
+                    let rendered
+                    if (typeof skillTool?.output?.render === 'function') {
+                      const hasResourceBase = def.resourceBase !== null && typeof def.resourceBase === 'object'
+                      const value = {
+                        name: def.name,
+                        provider: def.provider,
+                        ...(hasResourceBase ? { resourceBase: { ...def.resourceBase } } : {}),
+                        content: def.content,
+                      }
+                      const blocks = skillTool.output.render({ name: def.name }, value)
+                      if (Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block?.type === 'text' && typeof block.text === 'string')) {
+                        rendered = blocks.map(block => block.text).join('')
+                      }
+                    } else {
+                      rendered = renderCanonicalSkillContent(def)
+                    }
+                    if (typeof rendered === 'string' && rendered !== '') {
+                      liveSkillContents.set(skillName, rendered)
+                    }
+                  } catch (err) {
+                    if (payload.signal?.aborted) throw err
+                  }
+                }
+              }
+            } catch (err) {
+              if (payload.signal?.aborted) throw err
             }
           }
+          const semantic = compactColdCacheSurface(agent.session, {
+            beforeSeq: cutoff,
+            meter: ctx.get?.('tokenMeter'),
+            fallbackMessageTokens,
+            recallScope: { groupName, taskId, partNumber },
+            matchesCurrentSkillContent: (skillName, archivedText) => liveSkillContents.get(skillName) === archivedText,
+            turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
+            signal: payload.signal,
+          })
+          if (semantic.replaced.length > 0) {
+            await ctx.sessions.flush(agent.session)
+            const afterSemantic = tokensOf(agent.session)
+            if (afterSemantic !== undefined) {
+              tokens = afterSemantic
+              lowerPartBase(agent.id, afterSemantic)
+            }
+            ctx.logger?.info?.('ds-bot: cold-cache lossless compaction replaced %d node(s) in %s (~%d tokens, %d chars saved)', semantic.replaced.length, agent.id, semantic.savedTokens, semantic.savedChars)
+          }
         }
-        const pruner = prunerOf(agent)
-        const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
-        if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
-          const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
-          if (reclaimed.pruned > 0) {
-            const afterCold = tokensOf(agent.session)
-            if (afterCold !== undefined) {
-              tokens = afterCold
-              lowerPartBase(agent.id, afterCold)
+        if (tokens >= Math.floor(lines.check * 0.5)) {
+          if (cutoff !== undefined) {
+            const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
+            if (Number.isFinite(offloaded) && offloaded > 0) {
+              const afterImages = tokensOf(agent.session)
+              if (afterImages !== undefined) {
+                tokens = afterImages
+                lowerPartBase(agent.id, afterImages)
+              }
+            }
+          }
+          const pruner = prunerOf(agent)
+          const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
+          if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
+            const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
+            if (reclaimed.pruned > 0) {
+              const afterCold = tokensOf(agent.session)
+              if (afterCold !== undefined) {
+                tokens = afterCold
+                lowerPartBase(agent.id, afterCold)
+              }
             }
           }
         }
@@ -7646,6 +7754,70 @@ export function install(rt) {
       } else if (options.taskView === true && source?.kind === SOURCE_KIND && source.role === 'request') {
         const body = safeText(stripRelayHeader(textOf(event.data.content)))
         if (body !== '') stamp(event, { kind: 'task-brief', name: source.senderName ?? null, text: body, time: event.time })
+      } else if (
+        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true && source.silent !== true)
+        || (source?.kind === 'event' && source.deferred !== true && source.silent !== true)
+      ) {
+        const text = safeText(textOf(event.data.content))
+        const projectEventSource = (raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+          const out = {
+            ...(typeof raw.kind === 'string' && raw.kind !== '' ? { kind: raw.kind } : {}),
+            ...(typeof raw.id === 'string' && raw.id !== '' ? { id: safeText(raw.id) } : {}),
+            ...(typeof raw.name === 'string' && raw.name !== '' ? { name: safeText(raw.name) } : {}),
+            ...(typeof raw.actor === 'string' && raw.actor !== '' ? { actor: safeText(raw.actor) } : {}),
+            ...(typeof raw.actorTrusted === 'boolean' ? { actorTrusted: raw.actorTrusted } : {}),
+          }
+          return Object.keys(out).length > 0 ? out : undefined
+        }
+        const projectNestedEnvelope = (raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+          const out = {}
+          if (typeof raw.id === 'string' && raw.id !== '') out.id = raw.id
+          if (typeof raw.watchId === 'string' && raw.watchId !== '') out.watchId = raw.watchId
+          if (typeof raw.eventType === 'string' && raw.eventType !== '') out.eventType = safeText(raw.eventType)
+          if (typeof raw.trust === 'string' && raw.trust !== '') out.trust = raw.trust
+          if (typeof raw.title === 'string' && raw.title !== '') out.title = safeText(raw.title)
+          if (typeof raw.summary === 'string' && raw.summary !== '') out.summary = safeText(raw.summary)
+          if (raw.body !== undefined && raw.body !== null) {
+            out.body = rt.redactGroupVault?.(partId, raw.body) ?? raw.body
+          }
+          const nestedSrc = projectEventSource(raw.source)
+          if (nestedSrc !== undefined) out.source = nestedSrc
+          return Object.keys(out).length > 0 ? out : undefined
+        }
+        const projectedSource = projectEventSource(source.source)
+        const projectedEvent = projectNestedEnvelope(source.event)
+        const projectedEnvelope = projectNestedEnvelope(source.envelope)
+        stamp(event, {
+          kind: 'event',
+          role: 'event',
+          text,
+          ...(typeof source.eventId === 'string' && source.eventId !== '' ? { eventId: source.eventId } : {}),
+          ...(typeof source.watchId === 'string' && source.watchId !== '' ? { watchId: source.watchId } : {}),
+          ...(typeof source.watchKind === 'string' && source.watchKind !== '' ? { watchKind: source.watchKind } : {}),
+          ...(typeof source.watchName === 'string' && source.watchName !== '' ? { watchName: safeText(source.watchName) } : {}),
+          ...(typeof source.subId === 'string' && source.subId !== '' ? { subId: source.subId } : {}),
+          ...(typeof source.sourceKind === 'string' && source.sourceKind !== '' ? { sourceKind: source.sourceKind } : {}),
+          ...(typeof source.sourceId === 'string' && source.sourceId !== '' ? { sourceId: safeText(source.sourceId) } : {}),
+          ...(typeof source.sourceName === 'string' && source.sourceName !== '' ? { sourceName: safeText(source.sourceName) } : {}),
+          ...(typeof source.actor === 'string' && source.actor !== '' ? { actor: safeText(source.actor) } : {}),
+          ...(typeof source.actorTrusted === 'boolean' ? { actorTrusted: source.actorTrusted } : {}),
+          ...(typeof source.eventType === 'string' && source.eventType !== '' ? { eventType: safeText(source.eventType) } : {}),
+          ...(typeof source.threadKey === 'string' && source.threadKey !== '' ? { threadKey: safeText(source.threadKey) } : {}),
+          ...(typeof source.entityKey === 'string' && source.entityKey !== '' ? { entityKey: safeText(source.entityKey) } : {}),
+          ...(typeof source.trust === 'string' && source.trust !== '' ? { trust: source.trust } : {}),
+          ...(typeof source.title === 'string' && source.title !== '' ? { title: safeText(source.title) } : {}),
+          ...(typeof source.summary === 'string' && source.summary !== '' ? { summary: safeText(source.summary) } : {}),
+          ...(source.body !== undefined && source.body !== null ? { body: rt.redactGroupVault?.(partId, source.body) ?? source.body } : {}),
+          ...(typeof source.roomId === 'string' && source.roomId !== '' ? { roomId: source.roomId } : {}),
+          ...(typeof source.mandate === 'string' && source.mandate !== '' ? { mandate: safeText(source.mandate) } : {}),
+          ...(source.speculative === true ? { speculative: true } : {}),
+          ...(projectedSource !== undefined ? { source: projectedSource } : {}),
+          ...(projectedEvent !== undefined ? { event: projectedEvent } : {}),
+          ...(projectedEnvelope !== undefined ? { envelope: projectedEnvelope } : {}),
+          time: event.time,
+        })
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
         stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {

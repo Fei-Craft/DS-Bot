@@ -60,7 +60,11 @@ async function createRealPtcRuntime(t, executionMode = 'per-call') {
   await host.plugin(FsLocal)
   await host.plugin(SubprocessLocal)
   await host.plugin(SandboxLocal)
-  await host.plugin(SandboxPolicy, { defaultMode: 'workspace-write' })
+  // Use danger-full-access for the test NodePtcRuntime host so Linux CI/Colab
+  // containers without unprivileged bwrap userns or Landlock can still spawn the
+  // real worker; production script-schedules.js still forces read-only when
+  // ctx.sandboxPolicy is present.
+  await host.plugin(SandboxPolicy, { mode: 'danger-full-access' })
   await host.plugin(NodePtcRuntime, { executionMode, timeoutMs: 30000 })
   const runtime = host.get('ptcRuntime')
   assert.ok(runtime instanceof PtcRuntime, 'expected real @deepseek-ai/dsh-ptc-runtime-node instance')
@@ -359,6 +363,8 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     { name: 'bash', description: 'run shell', parameters: {}, async execute() { return 'shell' } },
     { name: 'save_capability', description: 'save cap', parameters: {}, async execute() { return 'cap' } },
     { name: 'delete_section', description: 'delete a section', parameters: {}, async execute() { return 'gone' } },
+    { name: 'browser_exec', description: 'run browser script', parameters: {}, async execute() { return 'scripted' } },
+    { name: 'browser_resume', description: 'resume browser handoff', parameters: {}, async execute() { return 'resumed' } },
     { name: 'read', description: 'read file', parameters: {}, async execute() { return 'ok' } },
   ]
   const { home, call } = setupHost(t, { ptcRuntime, tools: fakeTools })
@@ -427,7 +433,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
   const checkTools = await call('schedule-test', {
     target: 'm1',
     title: 'Tool surface check',
-    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section });',
+    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section, hasBrowserExec: typeof tools.browser_exec, hasBrowserResume: typeof tools.browser_resume });',
   })
   assert.equal(checkTools.ok, true)
   assert.equal(checkTools.value.result.outcome, 'triggered')
@@ -437,6 +443,8 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     hasBash: 'undefined',
     hasSaveCap: 'undefined',
     hasDeleteSection: 'undefined',
+    hasBrowserExec: 'undefined',
+    hasBrowserResume: 'undefined',
   })
 })
 
