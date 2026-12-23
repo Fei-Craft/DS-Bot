@@ -171,6 +171,50 @@ function normalizeFileUrlPath(dest) {
   return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, '$1:') + fragment
 }
 
+// Match the `[` that opens the label ending at `closeBracket` (`](`). Skips code
+// spans, `\[`/`\]` escapes, and nested brackets, and never crosses a blank line.
+function labelOpenForward(text, openPos, closeBracket) {
+  let depth = 1
+  let i = openPos + 1
+  while (i <= closeBracket) {
+    const ch = text[i]
+    if (ch === '\\' && i + 1 <= closeBracket) { i += 2; continue }
+    if (ch === '`') {
+      let ticksEnd = i
+      while (ticksEnd <= closeBracket && text[ticksEnd] === '`') ticksEnd += 1
+      const spanEnd = findCodeSpanEnd(text, ticksEnd, ticksEnd - i)
+      if (spanEnd !== -1 && spanEnd <= closeBracket + 1) { i = spanEnd; continue }
+      i = ticksEnd
+      continue
+    }
+    if (ch === '[') depth += 1
+    else if (ch === ']') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+function isImageLabel(text, closeBracket) {
+  // CommonMark labels cap at 999 chars; 2000 keeps pathological unbalanced `[` cheap.
+  const windowStart = Math.max(0, closeBracket - 2000)
+  const before = text.slice(windowStart, closeBracket)
+  const blank = /.*(?:\r?\n[ \t]*){2}/g
+  let floor = windowStart
+  for (const match of before.matchAll(blank)) floor = windowStart + match.index + match[0].length
+  for (let pos = closeBracket - 1; pos >= floor; pos -= 1) {
+    if (text[pos] === '[' && !isEscaped(text, pos)) {
+      if (labelOpenForward(text, pos, closeBracket) === closeBracket) {
+        const bang = pos - 1
+        return bang >= 0 && text[bang] === '!' && !isEscaped(text, bang)
+      }
+    }
+  }
+  return false
+}
+
 export function normalizeFileLinks(text) {
   if (typeof text !== 'string' || !text.includes('](')) return text
   if (!WINDOWS_DRIVE_LINK_RE.test(text) && !text.includes('file://') && !FILE_SCHEME_LINK_RE.test(text)) return text
@@ -276,9 +320,12 @@ export function normalizeFileLinks(text) {
         const linkEnd = skipOptionalTitleAndClose(text, afterDest)
         if (linkEnd !== -1) {
           const dest = text.slice(destInnerStart, destInnerEnd)
+          // Markdown images keep `file://` for the host's native image loader; only
+          // `[...]` links rewrite `file://` to a local path. Windows `C:\` still
+          // normalizes for both so image paths do not lose backslashes.
           const normalized = DRIVE_BACKSLASH_PATH.test(dest)
             ? dest.replace(/\\/g, '/')
-            : normalizeFileUrlPath(dest)
+            : isImageLabel(text, i) ? null : normalizeFileUrlPath(dest)
           if (normalized !== null) {
             out += text.slice(cursor, destInnerStart) + normalized
             cursor = destInnerEnd

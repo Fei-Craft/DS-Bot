@@ -29017,6 +29017,51 @@ function normalizeFileUrlPath(dest) {
   if (hasControlChars(decodedPath) || decodedPath.startsWith("//") || decodedPath.startsWith("\\\\")) return null;
   return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, "$1:") + fragment;
 }
+function labelOpenForward(text, openPos, closeBracket) {
+  let depth = 1;
+  let i = openPos + 1;
+  while (i <= closeBracket) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 <= closeBracket) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let ticksEnd = i;
+      while (ticksEnd <= closeBracket && text[ticksEnd] === "`") ticksEnd += 1;
+      const spanEnd = findCodeSpanEnd(text, ticksEnd, ticksEnd - i);
+      if (spanEnd !== -1 && spanEnd <= closeBracket + 1) {
+        i = spanEnd;
+        continue;
+      }
+      i = ticksEnd;
+      continue;
+    }
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function isImageLabel(text, closeBracket) {
+  const windowStart = Math.max(0, closeBracket - 2e3);
+  const before = text.slice(windowStart, closeBracket);
+  const blank3 = /.*(?:\r?\n[ \t]*){2}/g;
+  let floor = windowStart;
+  for (const match of before.matchAll(blank3)) floor = windowStart + match.index + match[0].length;
+  for (let pos = closeBracket - 1; pos >= floor; pos -= 1) {
+    if (text[pos] === "[" && !isEscaped(text, pos)) {
+      if (labelOpenForward(text, pos, closeBracket) === closeBracket) {
+        const bang = pos - 1;
+        return bang >= 0 && text[bang] === "!" && !isEscaped(text, bang);
+      }
+    }
+  }
+  return false;
+}
 function normalizeFileLinks(text) {
   if (typeof text !== "string" || !text.includes("](")) return text;
   if (!WINDOWS_DRIVE_LINK_RE.test(text) && !text.includes("file://") && !FILE_SCHEME_LINK_RE.test(text)) return text;
@@ -29119,7 +29164,7 @@ function normalizeFileLinks(text) {
         const linkEnd = skipOptionalTitleAndClose(text, afterDest);
         if (linkEnd !== -1) {
           const dest = text.slice(destInnerStart, destInnerEnd);
-          const normalized2 = DRIVE_BACKSLASH_PATH.test(dest) ? dest.replace(/\\/g, "/") : normalizeFileUrlPath(dest);
+          const normalized2 = DRIVE_BACKSLASH_PATH.test(dest) ? dest.replace(/\\/g, "/") : isImageLabel(text, i) ? null : normalizeFileUrlPath(dest);
           if (normalized2 !== null) {
             out += text.slice(cursor, destInnerStart) + normalized2;
             cursor = destInnerEnd;

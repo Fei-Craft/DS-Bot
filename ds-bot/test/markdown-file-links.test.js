@@ -187,6 +187,54 @@ test('skips file:// inside inline code, fenced blocks, indented code, and link t
   assert.equal(normalizeFileLinks(input), expected)
 })
 
+test('leaves Markdown image file:// destinations untouched while rewriting file:// links', () => {
+  assert.equal(
+    normalizeFileLinks('![Local 2](file:///repo/sample%20image.png) and ![Live chart](file:///repo/live.png)'),
+    '![Local 2](file:///repo/sample%20image.png) and ![Live chart](file:///repo/live.png)',
+  )
+  assert.equal(
+    normalizeFileLinks('[open](file:///repo/a.md) ![img](file:///repo/b.png)'),
+    '[open](/repo/a.md) ![img](file:///repo/b.png)',
+  )
+  // Windows backslash destinations still normalize for images (existing contract).
+  assert.equal(
+    normalizeFileLinks('![img](C:\\work\\a.png) ![posix](file:///C:/work/b.png)'),
+    '![img](C:/work/a.png) ![posix](file:///C:/work/b.png)',
+  )
+})
+
+test('detects image labels with nested brackets, escapes, code spans, and blank-line boundaries', () => {
+  assert.equal(
+    normalizeFileLinks('![a [nested] \\] tail](file:///repo/img.png)'),
+    '![a [nested] \\] tail](file:///repo/img.png)',
+  )
+  assert.equal(
+    normalizeFileLinks('![label with `]` and `![x](file:///in-code.png)` ticks](file:///repo/img.png)'),
+    '![label with `]` and `![x](file:///in-code.png)` ticks](file:///repo/img.png)',
+  )
+  // Unclosed `![foo` cannot claim a label across a blank line.
+  assert.equal(
+    normalizeFileLinks('![unclosed\n\n[real](file:///repo/a.md)'),
+    '![unclosed\n\n[real](/repo/a.md)',
+  )
+})
+
+test('rewrites outer link of a linked image while preserving inner image file://', () => {
+  assert.equal(
+    normalizeFileLinks('[![alt](file:///repo/thumb.png)](file:///repo/full.html)'),
+    '[![alt](file:///repo/thumb.png)](/repo/full.html)',
+  )
+  assert.equal(
+    normalizeFileLinks('[![a [b]](<file:///repo/thumb.png>)](<file:///repo/full.html>)'),
+    '[![a [b]](<file:///repo/thumb.png>)](</repo/full.html>)',
+  )
+  // Escaped bang: `\!` is literal punctuation, so `[label](...)` is still a link.
+  assert.equal(
+    normalizeFileLinks('\\![label](file:///repo/a.md) \\\\![real-img](file:///repo/b.md)'),
+    '\\![label](/repo/a.md) \\\\![real-img](file:///repo/b.md)',
+  )
+})
+
 test('skips inline code spans, multi-backtick spans, fenced blocks (``` and ~~~), and indented code blocks', () => {
   const input = [
     'Inline `[a](C:\\work\\.dsh\\a.md)` and multi `` ``` [b](C:\\work\\.dsh\\b.md) `` plus [real](C:\\work\\.dsh\\real.md).',
