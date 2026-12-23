@@ -2088,6 +2088,7 @@ function runEvaluation(quickjs, frame, onDone) {
     if (ended || exited) return ctx.undefined
     const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
+    const droppedTimers = activeTimers.size
     clearAllTimers()
     if (storeOps.length > 0) {
       const { skeleton, slots, buffers } = liftStringSlots(storeOps)
@@ -2097,12 +2098,14 @@ function runEvaluation(quickjs, frame, onDone) {
         storeOps: skeleton,
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'exit' }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }

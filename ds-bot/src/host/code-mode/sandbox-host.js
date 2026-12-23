@@ -620,6 +620,7 @@ export class ScriptWorkerPool {
             if (typeof frame.storeOpsError === 'string' && frame.storeOpsError) {
               out.storeOpsError = frame.storeOpsError
             }
+            if (Number.isInteger(frame.droppedTimers)) out.droppedTimers = frame.droppedTimers
             if (frame.settled) out.settled = frame.settled
             finish(out, false)
             return

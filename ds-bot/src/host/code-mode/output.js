@@ -475,7 +475,7 @@ export class ScriptOutputLedger {
         parts.push(`${inFlightCalls} unfinished ${inFlightCalls === 1 ? 'call' : 'calls'} cancelled`)
       }
       if (this.droppedTimers > 0) {
-        parts.push(`${this.droppedTimers} unfired ${this.droppedTimers === 1 ? 'timer' : 'timers'} cancelled`)
+        parts.push(`${this.droppedTimers} pending ${this.droppedTimers === 1 ? 'timer' : 'timers'} cancelled`)
       }
       if (this.lateErrors) parts.push(`failed after the script returned: ${this.lateErrors}`)
       if (this.storeWarnings.length > 0) {
