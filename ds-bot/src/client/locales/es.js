@@ -255,7 +255,7 @@ export const ES = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
   "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
   "Auxiliary tasks model": "Modelo para tareas auxiliares",
-  "Used for compaction decisions, memory summaries, and memory review fallback.": "Se usa para decisiones de compactación, resúmenes de memoria y respaldo de revisión de memoria.",
+  "Used for compaction decisions, memory summaries and Q&A, and memory review fallback.": "Se usa para decisiones de compactación, resúmenes y preguntas de memoria, y respaldo de revisión de memoria.",
   "Choose a model API for auxiliary tasks": "Elige un modelo de API para las tareas auxiliares",
   "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
   "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",

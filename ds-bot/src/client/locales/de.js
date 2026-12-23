@@ -255,7 +255,7 @@ export const DE = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
   "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
   "Auxiliary tasks model": "Modell für Hilfsaufgaben",
-  "Used for compaction decisions, memory summaries, and memory review fallback.": "Wird für Komprimierungsentscheidungen, Speicherzusammenfassungen und als Fallback für die Speicherprüfung verwendet.",
+  "Used for compaction decisions, memory summaries and Q&A, and memory review fallback.": "Wird für Komprimierungsentscheidungen, Speicherzusammenfassungen und -fragen sowie als Fallback für die Speicherprüfung verwendet.",
   "Choose a model API for auxiliary tasks": "Wähle für Hilfsaufgaben ein API-Modell",
   "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
   "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",

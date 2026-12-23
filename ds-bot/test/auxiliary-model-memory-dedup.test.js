@@ -478,7 +478,7 @@ test('parts.js steward routes to auxiliaryModel with transparent fallback on err
           yield { type: 'finish', reason: { kind: 'stop' } }
           return
         }
-        const text = JSON.stringify({ action: 'keep', reason: 'fits comfortably' })
+        const text = JSON.stringify({ action: 'compact', reason: 'task still in progress' })
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text }
         yield { type: 'block-end', index: 0, block: { type: 'text', text } }
@@ -549,17 +549,69 @@ test('parts.js steward routes to auxiliaryModel with transparent fallback on err
   // Turn 1: steward tries mock/mini, fails with 503, transparently falls back to mock/big!
   await runTurn('Trigger context check 1')
   await waitFor(() => stewardCalls.length >= 2)
-  assert.deepEqual(stewardCalls.slice(0, 2), ['mock/mini', 'mock/big'])
+  assert.deepEqual(stewardCalls, ['mock/mini', 'mock/big'])
 
   // Turn 2: mock/mini emits unparseable non-JSON reply -> transparently falls back to mock/big!
   await runTurn('Trigger context check 2')
   await waitFor(() => stewardCalls.length >= 4)
-  assert.deepEqual(stewardCalls.slice(2, 4), ['mock/mini', 'mock/big'])
+  assert.deepEqual(stewardCalls, ['mock/mini', 'mock/big', 'mock/mini', 'mock/big'])
 
-  // Turn 3: mock/mini succeeds directly with valid JSON, saving main model cost!
+  // Turn 3: mock/mini succeeds directly with schema-valid `compact` decision -> NO fallback to mock/big!
   await runTurn('Trigger context check 3')
   await waitFor(() => stewardCalls.length >= 5)
-  assert.equal(stewardCalls[4], 'mock/mini')
+  assert.deepEqual(stewardCalls, ['mock/mini', 'mock/big', 'mock/mini', 'mock/big', 'mock/mini'])
+})
+
+test('legacy recall without shownKeys verifies entry text so 4-hex ID collisions across scopes never suppress unseen facts', async (t) => {
+  const { ctx, tool, home, stop } = start()
+  t.after(() => stop())
+
+  const preStep = ctx.listeners.get('agent/pre-step').find(listener => /isGroupMemory|memoryUpdate/.test(String(listener)))
+  assert.ok(preStep, 'memory pre-step listener should be installed')
+
+  const teamText = 'Deployment freeze begins every Friday at 17:00 UTC for production clusters'
+  await tool('bot_remember', { text: teamText, scope: 'team', topic: 'release' }, 'm1')
+  const topicPath = join(home, 'memory', 'team', 'release.md')
+  const idMatch = /\bid:\s*([a-z0-9]+)/i.exec(readFileSync(topicPath, 'utf8'))
+  assert.ok(idMatch, 'expected real 4-hex entry id on disk in release.md')
+  const realTeamId = idMatch[1]
+
+  const agent = {
+    id: 'b2',
+    session: { deriveMessages: () => [] },
+  }
+  const trigger = createUserMessage({
+    content: [{ type: 'text', text: 'When does the deployment freeze begin for production clusters?' }],
+    source: { kind: 'user' },
+  })
+
+  // 1) Legacy recall message carries the SAME 4-hex ID (`realTeamId`) from another scope
+  // with DIFFERENT text: MUST NOT suppress the unseen team memory!
+  const collidingLegacy = createUserMessage({
+    content: [{ type: 'text', text: 'Memories recalled for this message:\n- (own · notes) Unrelated personal preference with same 4-hex id' }],
+    source: { kind: 'ds-bot-memory-recall', form: 'snapshot', epoch: 0, ids: [realTeamId] },
+  })
+  agent.session.deriveMessages = () => [collidingLegacy]
+  const res1 = await preStep(
+    { agent, messages: [trigger], step: 1, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [trigger] }),
+  )
+  const recalled1 = res1.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
+  assert.ok(recalled1, 'colliding 4-hex legacy id with different text must NOT suppress unseen team memory')
+  assert.match(recalled1.content[0].text, /Deployment freeze begins every Friday/)
+
+  // 2) Control: legacy recall message carrying both the SAME ID and the ACTUAL entry text
+  // DOES suppress duplicate recall!
+  const matchingLegacy = createUserMessage({
+    content: [{ type: 'text', text: `Memories recalled for this message:\n- (team · release) ${teamText}` }],
+    source: { kind: 'ds-bot-memory-recall', form: 'snapshot', epoch: 0, ids: [realTeamId] },
+  })
+  agent.session.deriveMessages = () => [matchingLegacy]
+  const res2 = await preStep(
+    { agent, messages: [trigger], step: 1, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [trigger] }),
+  )
+  assert.equal(res2.messages.some(m => m.source?.kind === 'ds-bot-memory-recall'), false, 'matching legacy recall with same id and text should suppress duplicate')
 })
 
 test('settings intent, palette search, and all 7 non-English locales include auxiliary-model', async () => {
@@ -584,7 +636,7 @@ test('settings intent, palette search, and all 7 non-English locales include aux
   await loadAllLocales()
   const keys = [
     'Auxiliary tasks model',
-    'Used for compaction decisions, memory summaries, and memory review fallback.',
+    'Used for compaction decisions, memory summaries and Q&A, and memory review fallback.',
     'Choose a model API for auxiliary tasks',
   ]
   for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {

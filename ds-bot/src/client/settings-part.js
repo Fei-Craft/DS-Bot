@@ -173,7 +173,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         })) : null,
         h(SetRow, {
           key: 'auxiliary-model', label: t('Auxiliary tasks model'), className: 'bt-set-model', settingId: 'auxiliary-model',
-          hint: t('Used for compaction decisions, memory summaries, and memory review fallback.'),
+          hint: t('Used for compaction decisions, memory summaries and Q&A, and memory review fallback.'),
         },
         h(ModelMenu, {
           bot: { id: 'auxiliary-model', name: t('Auxiliary tasks model'), model: prefs.auxiliaryModel },

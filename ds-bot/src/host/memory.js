@@ -2509,14 +2509,23 @@ export function install(rt) {
       ? historyOf()
       : (() => { try { return agent.session?.deriveMessages?.() ?? [] } catch { return [] } })()
     const shownKeys = new Set()
-    const legacyShownIds = new Set()
+    const legacyShown = []
     for (const message of [...history, ...front, ...decision.messages]) {
       if (!(isRecalled(message) || message?.source?.kind === MEMORY_UPDATE_SOURCE)) continue
       if (epoch !== 0 && (message.source?.epoch ?? 0) < epoch) continue
       if (Array.isArray(message.source?.shownKeys)) {
         for (const key of message.source.shownKeys) shownKeys.add(key)
-      } else if (Array.isArray(message.source?.ids)) {
-        for (const id of message.source.ids) legacyShownIds.add(id)
+      } else if (Array.isArray(message.source?.ids) && message.source.ids.length > 0) {
+        // Legacy recall messages lack scope+content `shownKeys`; capture their rendered
+        // text alongside `ids` so a 4-hex-char ID collision across scopes or an edited
+        // entry never suppresses a fact that was not actually shown in that message.
+        const sectionTexts = Array.isArray(message.source?.sections)
+          ? message.source.sections.map(s => (typeof s?.text === 'string' ? s.text : '')).join('\n')
+          : ''
+        legacyShown.push({
+          ids: new Set(message.source.ids),
+          text: `${textOf(message.content)}\n${sectionTexts}`,
+        })
       }
     }
     const own = ownScope(bot.id)
@@ -2557,7 +2566,7 @@ export function install(rt) {
     const open = candidates.filter((entry) => {
       if (isExpired(entry, day)) return false
       const id = entryId(entry)
-      if (legacyShownIds.has(id)) return false
+      if (legacyShown.some(item => item.ids.has(id) && item.text.includes(entry.text))) return false
       return !shownKeys.has(shownKeyOf(entry.scopeKey, id, entry.text))
     })
     const picked = []
