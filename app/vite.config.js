@@ -182,6 +182,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
@@ -205,6 +206,7 @@ const UI_LAZY_ALIASES = new Map([
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
   ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
+  ['text-selection-overlay.js', lazyTarget('text-selection-overlay-lazy.js')],
   ['tool-card.js', lazyTarget('tool-card-lazy.js')],
   ['deepseek-account-modal.js', lazyTarget('deepseek-account-modal-lazy.js')],
   ['upload.js', lazyTarget('upload-lazy.js')],
