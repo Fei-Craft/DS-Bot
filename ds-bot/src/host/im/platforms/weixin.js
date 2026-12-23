@@ -47,6 +47,73 @@ const SESSION_EXPIRED_ERROR = 'WeChat session expired; scan the QR code again'
 // Transient iLink business codes (system busy / rate limit): safe to retry.
 const TRANSIENT_CODES = new Set([-1, 429])
 const isTransientCode = code => TRANSIENT_CODES.has(Number(code))
+
+// Classify a single iLink status field (`ret` or `errcode`).
+// Returns null when absent/blank, `{ zero: true }` for numeric 0 (including '0'),
+// or `{ zero: false, numeric, code }` for any non-zero or unreadable value so
+// callers checking `Number(code) !== 0` can never confuse booleans/arrays/objects
+// (e.g. `false` or `[]`, which coerce via Number() to 0) with success.
+const classifyIlinkCode = (raw) => {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw === 0
+      ? { zero: true }
+      : { zero: false, numeric: raw, code: raw }
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed === '') return null
+    const numeric = Number(trimmed)
+    return Number.isFinite(numeric) && numeric === 0
+      ? { zero: true }
+      : { zero: false, numeric, code: Number.isFinite(numeric) ? numeric : trimmed }
+  }
+  return { zero: false, numeric: Number.NaN, code: typeof raw === 'boolean' ? String(raw) : 'invalid' }
+}
+
+// Priority for selecting a single actionable error code when an iLink envelope
+// carries non-zero values in both `ret` and `errcode`:
+//   4: SESSION_EXPIRED (-14) — session is dead, must stop immediately
+//   3: auth refusal (401/403) — token refused, poll() must stop instead of retrying
+//   2: other permanent / unreadable errors
+//   1: rate limit (429) — transient with Retry-After
+//   0: other transient errors (-1)
+// Within the same tier, `errcode` (business code) wins over `ret` (RPC envelope).
+const ilinkCodePriority = (numeric) => {
+  if (numeric === SESSION_EXPIRED) return 4
+  if (numeric === 401 || numeric === 403) return 3
+  if (!isTransientCode(numeric)) return 2
+  if (numeric === 429) return 1
+  return 0
+}
+
+// iLink JSON envelopes can carry both `ret` and `errcode` (for example
+// `{ ret: 0, errcode: -14 }` or `{ ret: 0, errcode: -2 }`). Plain `ret ?? errcode`
+// stops at `ret: 0` and masks a non-zero `errcode`. Inspect both fields: return
+// the highest-priority non-zero/unreadable code, return `0` only when at least
+// one field is present and every present field is zero, and return `undefined`
+// when neither field is set.
+const ilinkErrorCode = (answer) => {
+  if (answer === null || typeof answer !== 'object') return undefined
+  let sawZero = false
+  let chosen
+  let chosenPriority = -1
+  for (const raw of [answer.errcode, answer.ret]) {
+    const parsed = classifyIlinkCode(raw)
+    if (parsed === null) continue
+    if (parsed.zero) {
+      sawZero = true
+      continue
+    }
+    const priority = ilinkCodePriority(parsed.numeric)
+    if (priority > chosenPriority) {
+      chosen = parsed
+      chosenPriority = priority
+    }
+  }
+  if (chosen !== undefined) return chosen.code
+  return sawZero ? 0 : undefined
+}
 // Retried multi-chunk sends must not repeat chunks WeChat already accepted:
 // track delivered chunks per message object so retries resume cleanly while
 // keeping every accepted chunk's ids/text intact for quote memory.
@@ -284,9 +351,12 @@ export default {
   // one the answer must still look like a getupdates answer.
   async check(fields, env) {
     const answer = await request(env, base(env, fields), fields.token, 'getupdates', { get_updates_buf: '', timeout_ms: 0 }, 8_000, { requireJson: true })
-    const code = answer?.ret ?? answer?.errcode
+    const code = ilinkErrorCode(answer)
     if (code !== undefined) {
-      if (Number(code) !== 0) throw fail(`WeChat answered ${code}`, { permanent: true })
+      if (Number(code) !== 0) {
+        if (Number(code) === SESSION_EXPIRED) throw fail(SESSION_EXPIRED_ERROR, { permanent: true })
+        throw fail(`WeChat answered ${code}`, { permanent: true })
+      }
     } else if (!isUpdatesAnswer(answer)) {
       throw fail('WeChat answered an unreadable response')
     }
@@ -692,7 +762,7 @@ export default {
             await sleep(wait, stopping.signal)
             continue
           }
-          const code = answer.ret ?? answer.errcode
+          const code = ilinkErrorCode(answer)
           if (code !== undefined && Number(code) === SESSION_EXPIRED) {
             env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
             emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
@@ -856,7 +926,10 @@ export default {
           } else if (wait !== undefined) {
             env.log?.warn?.('ds-bot im: weixin session start failed, retrying: %s', reason)
           }
-          await sleep(wait ?? (hasCustomDelays ? delays.at(-1) : retryDelay(attempt)), stopping.signal)
+          const retryAfterMs = Number.isFinite(error?.retryAfter) && error.retryAfter > 0
+            ? Math.min(error.retryAfter * 1000, 5 * 60_000)
+            : undefined
+          await sleep(retryAfterMs ?? wait ?? (hasCustomDelays ? delays.at(-1) : retryDelay(attempt)), stopping.signal)
         }
       }
       if (!stopped) void poll()
@@ -892,14 +965,14 @@ export default {
         aeskey: aesKey.toString('hex'),
       }, undefined, { requireJson: true })
       const ticketError = (message, permanent = true) => fail(message, isFile ? { permanent, rawAnswer: upload } : { permanent })
-      const upCode = upload?.ret ?? upload?.errcode
+      const upCode = ilinkErrorCode(upload)
       if (upCode !== undefined && Number(upCode) !== 0) {
         if (Number(upCode) === SESSION_EXPIRED) {
           env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
           emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
           throw ticketError(SESSION_EXPIRED_ERROR, true)
         }
-        throw ticketError(`WeChat refused the ${kind} upload (${upload.errmsg ?? upCode})`, !isTransientCode(upCode))
+        throw ticketError(`WeChat refused the ${kind} upload (${upload.errmsg || upCode})`, !isTransientCode(upCode))
       }
       const full = String(upload?.upload_full_url ?? '').trim()
       const param = String(upload?.upload_param ?? '').trim()
@@ -981,14 +1054,14 @@ export default {
         }
         throw error
       }
-      const sendCode = answer?.ret ?? answer?.errcode
+      const sendCode = ilinkErrorCode(answer)
       if (sendCode !== undefined && Number(sendCode) !== 0) {
         if (Number(sendCode) === SESSION_EXPIRED) {
           env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
           emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
           throw fail(SESSION_EXPIRED_ERROR, { permanent: true })
         }
-        throw fail(`WeChat refused the ${kind} (${answer.errmsg ?? sendCode})`, { permanent: !isTransientCode(sendCode) })
+        throw fail(`WeChat refused the ${kind} (${answer.errmsg || sendCode})`, { permanent: !isTransientCode(sendCode) })
       }
       return { messageId: clientId }
     }
@@ -998,6 +1071,8 @@ export default {
       if (cached !== undefined && cached.expiresAt > Date.now()) return cached.ticket
       typingTickets.delete(chatKey)
       const answer = await call('getconfig', { ilink_user_id: chatKey }, 8_000).catch(() => undefined)
+      const code = ilinkErrorCode(answer)
+      if (code !== undefined && Number(code) !== 0) return ''
       const ticket = String(answer?.typing_ticket ?? '')
       if (ticket === '') return ''
       typingTickets.set(chatKey, { ticket, expiresAt: Date.now() + TYPING_TICKET_TTL_MS })
@@ -1011,7 +1086,7 @@ export default {
       if (ticket === '' || stopped || stopping.signal.aborted) return
       try {
         const answer = await call('sendtyping', { ilink_user_id: chat.key, typing_ticket: ticket, status }, 8_000)
-        const code = answer?.ret ?? answer?.errcode
+        const code = ilinkErrorCode(answer)
         if (code !== undefined && Number(code) !== 0) typingTickets.delete(chat.key)
       } catch {
         typingTickets.delete(chat.key)
@@ -1061,7 +1136,7 @@ export default {
             }
             throw error
           }
-          const code = answer?.ret ?? answer?.errcode
+          const code = ilinkErrorCode(answer)
           if (code !== undefined && Number(code) !== 0) {
             // WeChat may already have accepted earlier chunks. Hand them back on
             // the error so the host can still remember them for quoted replies:
@@ -1071,7 +1146,7 @@ export default {
               emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
               throw fail(SESSION_EXPIRED_ERROR, { permanent: true, parts })
             }
-            throw fail(`WeChat refused the reply (${answer.errmsg ?? code})`, { permanent: !isTransientCode(code), parts })
+            throw fail(`WeChat refused the reply (${answer.errmsg || code})`, { permanent: !isTransientCode(code), parts })
           }
           messageId = clientId
           addId(ids, clientId)
@@ -1191,7 +1266,7 @@ const answerIds = (answer) => {
 // the server keeps answering {"errcode":-14,"errmsg":"session timeout"}.
 async function notifyStart(env, baseUrl, token, signal) {
   const answer = await request(env, baseUrl, token, 'msg/notifystart', {}, 10_000, { signal, requireJson: true })
-  const code = answer?.ret ?? answer?.errcode
+  const code = ilinkErrorCode(answer)
   if (code === undefined || Number(code) === 0) return
   const reason = Number(code) === SESSION_EXPIRED
     ? SESSION_EXPIRED_ERROR
@@ -1349,7 +1424,7 @@ async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIM
         let parsed
         try { parsed = text === '' ? {} : JSON.parse(text) } catch { parsed = undefined }
         const json = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
-        const code = json?.ret ?? json?.errcode
+        const code = ilinkErrorCode(json)
         if (code !== undefined && Number(code) === 429) {
           const retryAfter = parseRetryAfter(response.headers)
           throw fail('WeChat rate limited the request', retryAfter !== undefined ? { retryAfter } : {})
