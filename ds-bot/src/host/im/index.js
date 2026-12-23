@@ -9,9 +9,10 @@ import { basename, extname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
+import { isScheduleChangeNotice } from '../schedules.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
-import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
+import { isSilentTurnText, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
@@ -48,6 +49,7 @@ const WITHHELD_ORIGINS_MAX = 500
 const LAUNCH_ORIGINS_MAX = 200
 const TAINTED_COORD_WORKS_MAX = 500
 const IM_VIA_SEQS_MAX = 500
+const PROACTIVE_SENT_MAX = 2_000
 const NUMBERS = /^\s*\d+(\s+\d+)*\s*$/
 // A quoted reply is answered with the message it quotes: the last messages sent
 // to a chat are kept by the ids the platform named them, and only their start.
@@ -1114,6 +1116,106 @@ export function install(rt) {
   const sentQuestions = new Set()
   // IM origin held across a part switch until the resumed/handoff message opens.
   const resumedOrigins = new Map()
+  // Opt-in proactive IM delivery state: tracks clean scheduled/event turns and
+  // zero-token notify alerts without widening default origin-only IM forwarding.
+  const proactiveTurns = new Map()
+  const proactiveTainted = new Set()
+  const proactiveSentKeys = new Set()
+  let proactiveSeq = 0
+  const rememberProactiveSent = (key) => {
+    proactiveSentKeys.delete(key)
+    proactiveSentKeys.add(key)
+    while (proactiveSentKeys.size > PROACTIVE_SENT_MAX) {
+      proactiveSentKeys.delete(proactiveSentKeys.values().next().value)
+    }
+  }
+  const proactiveTriggerOf = (data) => {
+    const source = data?.source
+    if (source?.kind === 'schedule' && !isScheduleChangeNotice(data)) {
+      return { kind: 'schedule', triggerId: String(source.id ?? source.scheduleId ?? '') }
+    }
+    if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true) {
+      return { kind: 'event', triggerId: String(source.eventId ?? source.exchangeId ?? '') }
+    }
+    return undefined
+  }
+  const resolveProactiveTargets = (expectedBinding, triggerKind) => {
+    if (stopped || typeof expectedBinding !== 'string' || expectedBinding === '') return []
+    if (expectedBinding.startsWith('bot:') && rt.botOf(expectedBinding.slice(4)) === undefined) return []
+    if (expectedBinding.startsWith('room:') && rt.roomOf(expectedBinding.slice(5)) === undefined) return []
+    const out = []
+    for (const conn of Object.values(connections())) {
+      if (conn.enabled === false || removingConnections.has(conn.id) || !runners.has(conn.id)) continue
+      if (!Array.isArray(conn.paired) || conn.paired.length === 0) continue
+      for (const [chatKey, chat] of Object.entries(conn.chats ?? {})) {
+        const cfg = chat?.proactive
+        if (!cfg || typeof cfg !== 'object') continue
+        if (triggerKind === 'schedule' && cfg.schedules !== true) continue
+        if (triggerKind === 'event' && cfg.events !== true) continue
+        const liveBinding = bindingOf(conn, chatKey)
+        if (liveBinding !== expectedBinding || cfg.binding !== expectedBinding) continue
+        if (typeof cfg.senderId === 'string' && cfg.senderId !== '' && !paired(conn, cfg.senderId)) continue
+        out.push({
+          conn,
+          chatKey,
+          chat,
+          ...(typeof cfg.senderId === 'string' && cfg.senderId !== '' ? { senderId: cfg.senderId } : {}),
+          binding: liveBinding,
+        })
+      }
+    }
+    return out
+  }
+  const deliverProactive = (sessionId, expectedBinding, triggerKind, rawText, { botId, prefix = '', dedupeScope = '', sourceRoomId } = {}) => {
+    if (stopped || typeof rawText !== 'string' || rawText.trim() === '' || isSilentTurnText(rawText)) return 0
+    if (sessionId && (proactiveTainted.has(sessionId) || mixed.has(sessionId) || apiOrigins.has(sessionId))) return 0
+    const targets = resolveProactiveTargets(expectedBinding, triggerKind)
+    if (targets.length === 0) return 0
+    let safeText = rawText
+    const effectiveRoomId = expectedBinding.startsWith('room:')
+      ? expectedBinding.slice(5)
+      : (typeof sourceRoomId === 'string' && sourceRoomId !== '' ? sourceRoomId : undefined)
+    if (effectiveRoomId) {
+      if (rt.groupVaultUnavailable?.() === true) {
+        rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
+        return 0
+      }
+      safeText = typeof rt.redactGroupVaultScope === 'function'
+        ? (rt.redactGroupVaultScope({ sessionId, botId, roomId: effectiveRoomId }, safeText) ?? safeText)
+        : (rt.redactGroupVault?.(sessionId ?? rt.sessionOfRoom?.(rt.roomOf?.(effectiveRoomId)), safeText) ?? safeText)
+    }
+    if (rt.secretStoreStatus?.().locked === true) {
+      rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
+      return 0
+    }
+    safeText = rt.redactSecrets?.(safeText) ?? safeText
+    if (typeof safeText !== 'string' || safeText.trim() === '' || isSilentTurnText(safeText)) return 0
+    const digest = createHash('sha256').update(safeText).digest('hex').slice(0, 16)
+    let delivered = 0
+    for (const target of targets) {
+      const dedupeKey = `${dedupeScope}:${target.conn.id}:${target.chatKey}:${digest}`
+      if (proactiveSentKeys.has(dedupeKey)) continue
+      rememberProactiveSent(dedupeKey)
+      try {
+        sendReply(target, safeText, { sessionId, botId, prefix })
+        delivered += 1
+      } catch (error) {
+        rt.warn('ds-bot: proactive IM push to %s/%s failed: %s', target.conn.id, target.chatKey, rt.redactSecrets?.(String(error?.message ?? error)) ?? error)
+      }
+    }
+    return delivered
+  }
+  const imDeliverProactiveNotify = (expectedBinding, rawText, { dedupeScope = '', deliveryKey, sourceRoomId } = {}) => {
+    const botId = typeof expectedBinding === 'string' && expectedBinding.startsWith('bot:')
+      ? expectedBinding.slice(4)
+      : undefined
+    const effectiveScope = dedupeScope || (typeof deliveryKey === 'string' && deliveryKey !== '' ? `notify:${deliveryKey}` : '')
+    return deliverProactive(undefined, expectedBinding, 'event', rawText, {
+      botId,
+      dedupeScope: effectiveScope,
+      ...(typeof sourceRoomId === 'string' && sourceRoomId !== '' ? { sourceRoomId } : {}),
+    })
+  }
   const jobImageBytes = (job) => {
     const data = job?.image?.data ?? job?.file?.data
     if (data === undefined || data === null) return 0
@@ -1260,6 +1362,7 @@ export function install(rt) {
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
     origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    proactiveTurns.delete(sessionId)
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
   }
@@ -1272,6 +1375,8 @@ export function install(rt) {
     else if (origin !== undefined) markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(origin.connId))
     origins.delete(sessionId)
     mixed.add(sessionId)
+    proactiveTurns.delete(sessionId)
+    proactiveTainted.add(sessionId)
     forgetHeldOrigins(sessionId)
     taintCoordForSession(sessionId)
     const droppedRoom = rt.roomOf(sessionId)
@@ -1285,6 +1390,8 @@ export function install(rt) {
     nonImInput.delete(sessionId)
     memberRoundOrigins.delete(sessionId)
     withheldOrigins.delete(sessionId)
+    proactiveTurns.delete(sessionId)
+    proactiveTainted.delete(sessionId)
   }
   const warnWithheldOrigin = (sessionId, turn) => {
     const withheld = withheldOrigins.get(sessionId)
@@ -3991,6 +4098,13 @@ export function install(rt) {
           while (past.length > 16) past.shift()
         }
         conn.botId = nextBotId
+        // Direct chats inheriting `conn.botId` now point at a different Bot: clear any
+        // proactive opt-in pinned to the previous binding so messages never misroute.
+        for (const [chatKey, chat] of Object.entries(conn.chats ?? {})) {
+          if (chat?.proactive && bindingOf(conn, chatKey) !== chat.proactive.binding) {
+            delete chat.proactive
+          }
+        }
       }
       if (nextEnabled !== undefined) conn.enabled = nextEnabled
     }
@@ -4592,6 +4706,120 @@ export function install(rt) {
     return true
   }
 
+  const applyProactivePatch = (conn, chatKey, rawPatch) => {
+    const chat = conn?.chats?.[chatKey]
+    if (chat === undefined) throw Object.assign(new Error('No such chat'), { code: 'bot/invalid' })
+    if (rawPatch === null || rawPatch === false || rawPatch?.enabled === false) {
+      delete chat.proactive
+      return null
+    }
+    if (typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+      throw Object.assign(new Error('Proactive IM settings must be an object or null'), { code: 'bot/invalid' })
+    }
+    const schedules = rawPatch.schedules === true
+    const events = rawPatch.events === true
+    if (!schedules && !events) {
+      delete chat.proactive
+      return null
+    }
+    const target = resolveTarget(conn, chat)
+    const binding = bindingOf(conn, chatKey)
+    if (target === undefined || binding === undefined) {
+      throw Object.assign(new Error('Bind this IM chat to a Bot or group before enabling proactive push'), { code: 'bot/invalid' })
+    }
+    if (!Array.isArray(conn.paired) || conn.paired.length === 0) {
+      throw Object.assign(new Error('Pair an owner on this IM connection before enabling proactive push'), { code: 'bot/invalid' })
+    }
+    let senderId
+    if (typeof rawPatch.senderId === 'string' && rawPatch.senderId.trim() !== '') {
+      senderId = rawPatch.senderId.trim()
+      if (!paired(conn, senderId)) {
+        throw Object.assign(new Error('Proactive push senderId must be a paired owner on this IM connection'), { code: 'bot/invalid' })
+      }
+    }
+    chat.proactive = {
+      schedules,
+      events,
+      binding,
+      ...(senderId !== undefined ? { senderId } : {}),
+      updatedAt: Date.now(),
+    }
+    return { ...chat.proactive }
+  }
+
+  const imProactiveList = ({ botId, roomId } = {}) => {
+    const filterBinding = typeof botId === 'string' && botId !== ''
+      ? `bot:${botId}`
+      : (typeof roomId === 'string' && roomId !== '' ? `room:${roomId}` : undefined)
+    const out = []
+    for (const conn of Object.values(connections())) {
+      for (const [chatKey, chat] of Object.entries(conn.chats ?? {})) {
+        const cfg = chat?.proactive
+        if (!cfg || typeof cfg !== 'object') continue
+        const liveBinding = bindingOf(conn, chatKey)
+        if (filterBinding !== undefined && cfg.binding !== filterBinding && liveBinding !== filterBinding) continue
+        const target = resolveTarget(conn, chat)
+        const pairedOk = Array.isArray(conn.paired) && conn.paired.length > 0
+          && (typeof cfg.senderId !== 'string' || cfg.senderId === '' || paired(conn, cfg.senderId))
+        out.push({
+          connId: conn.id,
+          platform: conn.platform,
+          chatKey,
+          chatKind: chat.kind,
+          chatTitle: chat.title ?? chatKey,
+          binding: cfg.binding,
+          liveBinding: liveBinding ?? null,
+          schedules: cfg.schedules === true,
+          events: cfg.events === true,
+          ...(cfg.senderId ? { senderId: cfg.senderId } : {}),
+          active: conn.enabled !== false && runners.has(conn.id) && target !== undefined && liveBinding === cfg.binding && pairedOk,
+          updatedAt: cfg.updatedAt ?? null,
+        })
+      }
+    }
+    return out
+  }
+
+  const imProactiveSet = async (body = {}) => {
+    if (rt.readOnly() !== undefined) throw Object.assign(new Error(rt.readOnly()), { code: 'bot/read-only' })
+    const connId = String(body.connId ?? body.id ?? '').trim()
+    const chatKey = String(body.chatKey ?? '').trim()
+    const conn = connections()[connId]
+    if (conn === undefined) throw Object.assign(new Error('No such IM bot'), { code: 'bot/invalid' })
+    const patch = body.enabled === false
+      ? null
+      : (body.proactive !== undefined ? body.proactive : {
+          schedules: body.schedules === true,
+          events: body.events === true,
+          ...(body.senderId !== undefined ? { senderId: body.senderId } : {}),
+        })
+    const saved = applyProactivePatch(conn, chatKey, patch)
+    await rt.save()
+    return {
+      connId: conn.id,
+      chatKey,
+      proactive: saved,
+    }
+  }
+
+  const imProactiveRoutes = () => ({
+    'im-proactive-list': {
+      readOnly: true,
+      handler: ({ body, remote }) => {
+        if (remote) throw Object.assign(new Error('Proactive IM push settings are managed on the computer'), { code: 'bot/refused' })
+        return imProactiveList(body ?? {})
+      },
+    },
+    'im-proactive-set': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        if (remote) throw Object.assign(new Error('Proactive IM push settings are managed on the computer'), { code: 'bot/refused' })
+        await rt.load()
+        return await imProactiveSet(body ?? {})
+      },
+    },
+  })
+
   const endpoints = {
     async 'im-add'(body) {
       const platform = imPlatform(String(body.platform ?? ''))
@@ -4672,7 +4900,13 @@ export function install(rt) {
     async 'im-unpair'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      conn.paired = (conn.paired ?? []).filter(entry => entry.id !== String(body.senderId ?? ''))
+      const removedId = String(body.senderId ?? '')
+      conn.paired = (conn.paired ?? []).filter(entry => entry.id !== removedId)
+      for (const chat of Object.values(conn.chats ?? {})) {
+        if (chat?.proactive && (chat.proactive.senderId === removedId || conn.paired.length === 0)) {
+          delete chat.proactive
+        }
+      }
       await rt.save()
       return true
     },
@@ -4779,6 +5013,7 @@ export function install(rt) {
       } else if (body.target === null) {
         rememberPastTarget(resolveTarget(conn, chat))
         delete chat.target
+        delete chat.proactive
       } else if (body.target !== undefined) {
         const target = body.target
         if (target.botId !== undefined && rt.botOf(target.botId) === undefined) throw new Error('Choose a Bot or a group')
@@ -4787,6 +5022,7 @@ export function install(rt) {
         const prevTarget = resolveTarget(conn, chat)
         if ((prevTarget?.botId ?? prevTarget?.roomId) !== (nextTarget.botId ?? nextTarget.roomId)) {
           rememberPastTarget(prevTarget)
+          delete chat.proactive
         }
         chat.target = nextTarget
       }
@@ -5083,6 +5319,8 @@ export function install(rt) {
     }
     nonImTurn.add(roomSid)
     if (origins.has(roomSid)) dropOrigin(roomSid)
+    proactiveTurns.delete(roomSid)
+    proactiveTainted.add(roomSid)
     roomWebRounds.add(room.id)
     return { ignored: false, origin: undefined }
   }
@@ -5134,6 +5372,9 @@ export function install(rt) {
       if (origin !== undefined) turnWork.get(session.id)?.children.set(event.data.childId, { origin, mode: event.data.mode })
     }
     if (event.type === 'user/message') {
+      // In-place surface replacements (e.g. cold-cache skill/catalog archiving) rewrite
+      // an earlier slot and are not new user input for the active turn's IM origin.
+      if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') return
       const source = event.data?.source
       if (typeof source?.rpcId === 'string' && consumedRequests.has(source.rpcId)) return
       const savedRequest = weixinRequestOf(source, session.id)
@@ -5204,17 +5445,37 @@ export function install(rt) {
         } else {
           // Non-IM input can join an already-claimed IM turn, but a turn that started with
           // non-IM input must not be retroactively claimed by an async dispatch or task return.
+          const proactiveTrigger = proactiveTriggerOf(event.data)
           const room = rt.roomOf(session.id)
           if (room !== undefined) {
             const preservesRoomOrigin = continuesRoomWork || source?.kind === REPLY_KIND
-            if (!preservesRoomOrigin) {
-              // Any non-IM input joining a group (Web/Desktop/App user message, external
-              // post_to_group, schedule, or goal step) immediately cuts off external IM
-              // forwarding so private group replies never leak to an IM chat. Like a Bot
-              // session, the turn keeps its non-IM character even when a later IM message
-              // joins and claims it, so work launched here never migrates an IM origin.
+            if (proactiveTrigger !== undefined) {
               nonImTurn.add(session.id)
               if (origins.has(session.id)) dropOrigin(session.id)
+              roomWebRounds.add(room.id)
+              if (!proactiveTainted.has(session.id) && !origins.has(session.id) && !mixed.has(session.id) && !apiOrigins.has(session.id)) {
+                const prior = proactiveTurns.get(session.id)
+                if (prior && prior.kind !== proactiveTrigger.kind) {
+                  proactiveTurns.delete(session.id)
+                  proactiveTainted.add(session.id)
+                } else {
+                  proactiveTurns.set(session.id, {
+                    seq: ++proactiveSeq,
+                    kind: proactiveTrigger.kind,
+                    turn: turnWork.get(session.id)?.turn,
+                    triggerId: proactiveTrigger.triggerId,
+                    at: Date.now(),
+                  })
+                }
+              }
+            } else if (!preservesRoomOrigin) {
+              // Any non-IM input joining a group (Web/Desktop/App user message, external
+              // post_to_group, or goal step) immediately cuts off external IM forwarding
+              // and cancels any proactive push so private group replies never leak to IM.
+              nonImTurn.add(session.id)
+              if (origins.has(session.id)) dropOrigin(session.id)
+              proactiveTurns.delete(session.id)
+              proactiveTainted.add(session.id)
               roomWebRounds.add(room.id)
             } else if (!origins.has(session.id)) {
               roomWebRounds.add(room.id)
@@ -5239,9 +5500,29 @@ export function install(rt) {
                   roomWebRounds.add(memberRoom.id)
                 }
               }
+            } else if (proactiveTrigger !== undefined) {
+              if (!origins.has(session.id)) nonImTurn.add(session.id)
+              nonImInput.add(session.id)
+              if (!proactiveTainted.has(session.id) && !origins.has(session.id) && !mixed.has(session.id) && !apiOrigins.has(session.id)) {
+                const prior = proactiveTurns.get(session.id)
+                if (prior && prior.kind !== proactiveTrigger.kind) {
+                  proactiveTurns.delete(session.id)
+                  proactiveTainted.add(session.id)
+                } else {
+                  proactiveTurns.set(session.id, {
+                    seq: ++proactiveSeq,
+                    kind: proactiveTrigger.kind,
+                    turn: turnWork.get(session.id)?.turn,
+                    triggerId: proactiveTrigger.triggerId,
+                    at: Date.now(),
+                  })
+                }
+              }
             } else {
               if (!origins.has(session.id)) nonImTurn.add(session.id)
               nonImInput.add(session.id)
+              proactiveTurns.delete(session.id)
+              proactiveTainted.add(session.id)
             }
           }
         }
@@ -5359,7 +5640,9 @@ export function install(rt) {
       }
       flushText()
     }
-    for (const item of outboundItems) {
+    const proactive = origin === undefined ? proactiveTurns.get(session.id) : undefined
+    for (let itemIndex = 0; itemIndex < outboundItems.length; itemIndex += 1) {
+      const item = outboundItems[itemIndex]
       if (item.kind === 'deliverables') {
         if (origin === undefined) {
           warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
@@ -5369,11 +5652,19 @@ export function install(rt) {
         continue
       }
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
+      const body = item.kind === 'bot' ? item.text : viewCardImText({ title: item.title, view: item.view }) || (item.title ?? '')
       if (origin === undefined) {
+        if (proactive !== undefined) {
+          const turnNum = event.data?.turn ?? proactive.turn ?? turnWork.get(session.id)?.turn ?? ''
+          deliverProactive(session.id, `bot:${botId}`, proactive.kind, body, {
+            botId,
+            dedupeScope: `dm:${session.id}:p${proactive.seq}:t${turnNum}:s${event.seq ?? ''}:i${itemIndex}`,
+          })
+          continue
+        }
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      const body = item.kind === 'bot' ? item.text : viewCardImText({ title: item.title, view: item.view }) || (item.title ?? '')
       if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
@@ -5406,6 +5697,18 @@ export function install(rt) {
     }
     const origin = originOf(roomSessionId)
     if (origin === undefined) {
+      const proactive = proactiveTurns.get(roomSessionId)
+      if (proactive !== undefined) {
+        const proactiveBody = rawImText !== undefined
+          ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
+          : line.text
+        deliverProactive(roomSessionId, `room:${room.id}`, proactive.kind, proactiveBody, {
+          botId: line.botId,
+          prefix: `**${line.who}**: `,
+          dedupeScope: `room:${room.id}:p${proactive.seq}:seq${line.seq ?? ''}:${line.botId}`,
+        })
+        return
+      }
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
@@ -5555,6 +5858,9 @@ export function install(rt) {
     taintedCoordWorks.clear()
     withheldQuestions.clear()
     sentQuestions.clear()
+    proactiveTurns.clear()
+    proactiveTainted.clear()
+    proactiveSentKeys.clear()
     typingInFlight.clear()
     disposePromise = Promise.all([...runners.keys()].map(stop)).then(async () => {
       await drainOutboundBounded()
@@ -5598,7 +5904,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }
