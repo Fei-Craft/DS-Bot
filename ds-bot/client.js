@@ -2599,7 +2599,9 @@ var init_phone = __esm({
       "Could not reach the Server": "无法连接到服务器",
       "Custom relay": "自定义中转",
       "Direct IP": "直连 IP",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "请在 Tailscale 管理后台 DNS 页开启 HTTPS 证书后点击刷新，或关闭 Tailscale HTTPS",
       "Exposes port on all interfaces; use a wss:// proxy": "会在全部网卡暴露端口，请配合 wss:// 代理使用",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS 中未开启 HTTPS 证书",
       "HTTPS port": "HTTPS 端口",
       "Identity file": "私钥路径",
       "Local listener offline. Trying again…": "本地监听已断开，正在重试…",
@@ -2630,6 +2632,7 @@ var init_phone = __esm({
       "Sign in required for this Relay Server": "此中转服务器需要登录账号",
       Tailscale: "Tailscale",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "当前 Tailnet 未开启 HTTPS 证书；请在 Tailscale 管理后台 DNS 页开启 HTTPS 证书后点击刷新，或关闭 Tailscale HTTPS",
       "Tailscale is installed but not signed in": "已安装 Tailscale，但尚未登录",
       "Tailscale is not installed": "未安装 Tailscale",
       "Tailscale is not ready": "Tailscale 尚未就绪",
@@ -6968,7 +6971,9 @@ var init_phone2 = __esm({
       "Could not reach the Server": "サーバーに接続できませんでした",
       "Custom relay": "カスタムリレー",
       "Direct IP": "直接 IP",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Tailscale 管理画面の DNS で HTTPS 証明書を有効にしてから更新をクリックするか、Tailscale HTTPS をオフにしてください",
       "Exposes port on all interfaces; use a wss:// proxy": "すべてのインターフェースにポートを公開します。wss:// プロキシと併用してください",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS で HTTPS 証明書が有効になっていません",
       "HTTPS port": "HTTPS ポート",
       "Identity file": "秘密鍵ファイル",
       "Local listener offline. Trying again…": "ローカルリスナーがオフラインです。再試行しています…",
@@ -6999,6 +7004,7 @@ var init_phone2 = __esm({
       "Sign in required for this Relay Server": "このリレーサーバーを使用するにはサインインが必要です",
       Tailscale: "Tailscale",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "この Tailnet では Tailscale HTTPS 証明書が有効になっていません。Tailscale 管理画面の DNS で HTTPS 証明書を有効にしてから更新をクリックするか、Tailscale HTTPS をオフにしてください",
       "Tailscale is installed but not signed in": "Tailscale はインストール済みですが未ログインです",
       "Tailscale is not installed": "Tailscale がインストールされていません",
       "Tailscale is not ready": "Tailscale の準備ができていません",
@@ -11794,7 +11800,9 @@ var init_phone3 = __esm({
       "Could not reach the Server": "서버에 연결할 수 없습니다",
       "Custom relay": "사용자 지정 릴레이",
       "Direct IP": "직접 IP",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Tailscale 관리 콘솔 DNS에서 HTTPS 인증서를 활성화한 뒤 새로고침을 클릭하거나 Tailscale HTTPS를 끄세요",
       "Exposes port on all interfaces; use a wss:// proxy": "모든 인터페이스에 포트가 노출됩니다. wss:// 프록시와 함께 사용하세요",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS에서 HTTPS 인증서가 활성화되지 않았습니다",
       "HTTPS port": "HTTPS 포트",
       "Identity file": "키 파일 경로",
       "Local listener offline. Trying again…": "로컬 리스너가 오프라인입니다. 다시 시도 중…",
@@ -11825,6 +11833,7 @@ var init_phone3 = __esm({
       "Sign in required for this Relay Server": "이 릴레이 서버를 사용하려면 로그인이 필요합니다",
       Tailscale: "Tailscale",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "이 Tailnet에서 Tailscale HTTPS 인증서가 활성화되지 않았습니다. Tailscale 관리 콘솔 DNS에서 HTTPS 인증서를 활성화한 뒤 새로고침을 클릭하거나 Tailscale HTTPS를 끄세요",
       "Tailscale is installed but not signed in": "Tailscale이 설치되었지만 로그인되지 않았습니다",
       "Tailscale is not installed": "Tailscale이 설치되어 있지 않습니다",
       "Tailscale is not ready": "Tailscale이 준비되지 않았습니다",
@@ -16621,7 +16630,9 @@ var init_phone4 = __esm({
       "Could not reach the Server": "No se pudo conectar con el servidor",
       "Custom relay": "Relé personalizado",
       "Direct IP": "IP directa",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Activa los certificados HTTPS en Tailscale Admin DNS y luego haz clic en Actualizar, o desactiva Tailscale HTTPS",
       "Exposes port on all interfaces; use a wss:// proxy": "Expone el puerto en todas las interfaces; usa un proxy wss://",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Los certificados HTTPS no están activados en Tailscale DNS",
       "HTTPS port": "Puerto HTTPS",
       "Identity file": "Archivo de clave",
       "Local listener offline. Trying again…": "Escucha local sin conexión. Reintentando…",
@@ -16652,6 +16663,7 @@ var init_phone4 = __esm({
       "Sign in required for this Relay Server": "Se requiere iniciar sesión para este servidor de retransmisión",
       Tailscale: "Tailscale",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Los certificados HTTPS de Tailscale no están activados en esta Tailnet; actívalos en Tailscale Admin DNS y luego haz clic en Actualizar, o desactiva Tailscale HTTPS",
       "Tailscale is installed but not signed in": "Tailscale está instalado pero no ha iniciado sesión",
       "Tailscale is not installed": "Tailscale no está instalado",
       "Tailscale is not ready": "Tailscale no está listo",
@@ -21448,7 +21460,9 @@ var init_phone5 = __esm({
       "Could not reach the Server": "Impossible de joindre le serveur",
       "Custom relay": "Relais personnalisé",
       "Direct IP": "IP directe",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Activez les certificats HTTPS dans Tailscale Admin DNS puis cliquez sur Actualiser, ou désactivez Tailscale HTTPS",
       "Exposes port on all interfaces; use a wss:// proxy": "Expose le port sur toutes les interfaces ; utilisez un proxy wss://",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Certificats HTTPS non activés dans Tailscale DNS",
       "HTTPS port": "Port HTTPS",
       "Identity file": "Fichier de clé",
       "Local listener offline. Trying again…": "Écoute locale hors ligne. Nouvelle tentative…",
@@ -21479,6 +21493,7 @@ var init_phone5 = __esm({
       "Sign in required for this Relay Server": "Connexion requise pour ce serveur relais",
       Tailscale: "Tailscale",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Les certificats HTTPS Tailscale ne sont pas activés sur ce Tailnet ; activez-les dans Tailscale Admin DNS puis cliquez sur Actualiser, ou désactivez Tailscale HTTPS",
       "Tailscale is installed but not signed in": "Tailscale est installé mais non connecté",
       "Tailscale is not installed": "Tailscale n'est pas installé",
       "Tailscale is not ready": "Tailscale n'est pas prêt",
@@ -26274,7 +26289,9 @@ var init_phone6 = __esm({
       "Could not reach the Server": "Server nicht erreichbar",
       "Custom relay": "Eigenes Relay",
       "Direct IP": "Direkte IP",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Aktiviere HTTPS-Zertifikate im Tailscale-Admin-DNS und klicke dann auf Aktualisieren, oder schalte Tailscale HTTPS aus",
       "Exposes port on all interfaces; use a wss:// proxy": "Gibt den Port auf allen Schnittstellen frei; nutze einen wss://-Proxy",
+      "HTTPS Certificates not enabled in Tailscale DNS": "HTTPS-Zertifikate in Tailscale DNS nicht aktiviert",
       "HTTPS port": "HTTPS-Port",
       "Identity file": "Schlüsseldatei",
       "Local listener offline. Trying again…": "Lokaler Listener offline. Erneuter Versuch…",
@@ -26305,6 +26322,7 @@ var init_phone6 = __esm({
       "Sign in required for this Relay Server": "Für diesen Relay-Server ist eine Anmeldung erforderlich",
       Tailscale: "Tailscale",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Tailscale-HTTPS-Zertifikate sind in diesem Tailnet nicht aktiviert; aktiviere sie im Tailscale-Admin-DNS und klicke dann auf Aktualisieren, oder schalte Tailscale HTTPS aus",
       "Tailscale is installed but not signed in": "Tailscale ist installiert, aber nicht angemeldet",
       "Tailscale is not installed": "Tailscale ist nicht installiert",
       "Tailscale is not ready": "Tailscale ist nicht bereit",
@@ -97670,6 +97688,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const sshCommand = ssh.managed ? ssh.commands.reverseForward : ssh.commands.localForward;
   const tsProbe = phone.probe?.tailscale;
   const tsWarn = Boolean(tsProbe && !tsProbe.running);
+  const tsNoHttps = Boolean(
+    mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
+  );
+  const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
+  const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : null;
   return (0, import_react91.createElement)(
     "div",
     { className: "bt-phone" },
@@ -97784,7 +97807,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           {
             key: "ts-serve",
             label: t("Tailscale HTTPS"),
-            hint: ts.useServe ? "tailscale serve" : t("Direct IP")
+            hint: tsNoHttps ? t("HTTPS Certificates not enabled in Tailscale DNS") : ts.useServe ? "tailscale serve" : t("Direct IP"),
+            className: tsNoHttps ? "bt-phone-warn" : ""
           },
           (0, import_react91.createElement)(Switch, {
             on: ts.useServe,
@@ -98124,8 +98148,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           key: "qr",
           label: t("Show QR code"),
-          hint: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : null,
-          className: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? "bt-phone-warn" : ""
+          hint: qrHint,
+          className: qrHint ? "bt-phone-warn" : ""
         },
         wantPair ? [
           (0, import_react91.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
@@ -115017,10 +115041,25 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
     })
   ];
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject("sidebar.toggle.badge", () => slots.register({
-      name: "sidebar.toggle.badge",
-      inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
-    }, DesktopUpdateBadge)));
+    disposers.push(slots.inject("sidebar.toggle.badge", () => {
+      try {
+        const rawEntries = typeof slots.entries === "function" ? slots.entries("sidebar.toggle.badge") : [];
+        const existing = Array.isArray(rawEntries) ? rawEntries : [];
+        const priority = Math.max(
+          100,
+          ...existing.map((entry) => Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)
+        );
+        return slots.register({
+          name: "sidebar.toggle.badge",
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
+        }, DesktopUpdateBadge);
+      } catch (error) {
+        console.warn("[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge", error);
+        return () => {
+        };
+      }
+    }));
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
