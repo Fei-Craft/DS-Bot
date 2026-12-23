@@ -851,8 +851,9 @@ test('Memory.ask defers view update while a concurrent reload is still in flight
     let alertBanner = container.querySelector('[role="alert"]')
     assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'error banner should surface reconcile failure')
 
-    // Older in-flight memory-view #2 then resolves with a pre-ask snapshot [Initial entry, Launch note].
-    // It must NOT overwrite the list or dismiss #3's Retry banner.
+    // Older in-flight save reload memory-view #2 then resolves with [Initial entry, Launch note].
+    // Because it is newer than the currently displayed view (#1), it should surface Launch note,
+    // while #3's Retry banner MUST remain visible so the user can still reconcile Ask's update.
     await React.act(async () => {
       resolveConcurrentView({
         entries: [
@@ -862,7 +863,8 @@ test('Memory.ask defers view update while a concurrent reload is still in flight
       })
       await new Promise(resolve => setImmediate(resolve))
     })
-    assert.equal(container.textContent.includes('Launch note'), false, 'older pre-ask memory-view #2 must not overwrite the list after reconciling load #3 was issued')
+    assert.ok(container.textContent.includes('Launch note'), 'in-flight save reload #2 newer than displayed view should surface Launch note when reconciling load #3 fails')
+    assert.equal(container.textContent.includes('Prefers green tea'), false, 'ask entry still waits for Retry after reconciling load #3 failed')
     alertBanner = container.querySelector('[role="alert"]')
     assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'older memory-view #2 succeeding must not dismiss reconciling #3 Retry banner')
 

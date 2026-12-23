@@ -922,7 +922,6 @@ export function Memory({ route, navigation }: any) {
       setAnswer(typeof r.reply === 'string' ? r.reply : null)
       const hadConcurrentLoad = loadGenRef.current > askStartGen
       if (hadConcurrentLoad) {
-        appliedLoadGenRef.current = loadGenRef.current
         load()
       } else if (r.view !== undefined) {
         appliedLoadGenRef.current = ++loadGenRef.current
