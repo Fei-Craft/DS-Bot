@@ -26,6 +26,24 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
   const listeners = new Set()
   const pending = new Map()
   const granting = new Map()
+  const dataDirHolders = new Map()
+  const dirHoldKey = (sourceId, botId) => JSON.stringify([sourceId, botId])
+  const holdDataDir = (sourceId, botId) => {
+    const key = dirHoldKey(sourceId, botId)
+    dataDirHolders.set(key, (dataDirHolders.get(key) ?? 0) + 1)
+  }
+  async function releaseHeldDataDir(record, botId, remove) {
+    const key = dirHoldKey(record.sourceId, botId)
+    const remaining = (dataDirHolders.get(key) ?? 1) - 1
+    if (remaining > 0) dataDirHolders.set(key, remaining)
+    else dataDirHolders.delete(key)
+    if (!remove || remaining > 0) return
+    const inflight = granting.get(record.sourceId)
+    if (inflight) await inflight.promise.catch(() => {})
+    if ((dataDirHolders.get(key) ?? 0) > 0 || granting.has(record.sourceId)) return
+    const live = records.find(r => r.sourceId === record.sourceId) ?? record
+    await releaseDirectory(live, botId).catch(() => {})
+  }
   let records = []
   // Teams without managed installs need no extra disk wait during Agent startup.
   let initialized = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
@@ -154,27 +172,30 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
     if (binding !== undefined && (binding?.kind !== 'secret' || item.type !== 'mcp')) refuse()
     let result
     let created = false
+    let holding = false
     if (item.type === 'mcp') {
       rt.assertTeamWriteLease(lease, 'managed plugin data')
-      const original = dataDirectory(record, botId)
-      const dir = await managedDataPath(original, true)
-      created = Boolean(await mkdir(dir, { recursive: true, mode: 0o700 }))
+      holdDataDir(record.sourceId, botId)
+      holding = true
+      let transfer = false
       try {
+        const original = dataDirectory(record, botId)
+        const dir = await managedDataPath(original, true)
+        created = Boolean(await mkdir(dir, { recursive: true, mode: 0o700 }))
         if (relative(dir, await realPluginDirectory(dir))) refuse()
         result = await describeManagedMcp(store, item.key, dir, binding)
+        if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
+        if (!preview) transfer = true
       } finally {
-        if (created && (preview || !result)) await releaseDirectory(record, botId)
+        if (!transfer) await releaseHeldDataDir(record, botId, created)
       }
-    } else {
-      result = await store.resolveComponent(item.key)
-      if (!result || item.type !== 'skill') refuse()
-      result = { ...result, target: item.key, purpose: 'skill.read' }
+      return { target: result.target, purpose: result.purpose, created: created && !preview, holdingDataDir: !preview }
     }
-    if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) {
-      if (created && !preview) await releaseDirectory(record, botId).catch(() => {})
-      refuse()
-    }
-    return { target: result.target, purpose: result.purpose, created: created && !preview }
+    result = await store.resolveComponent(item.key)
+    if (!result || item.type !== 'skill') refuse()
+    result = { ...result, target: item.key, purpose: 'skill.read' }
+    if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
+    return { target: result.target, purpose: result.purpose, created: false, holdingDataDir: holding }
   }
 
   async function commit(input, lease, denial) {
@@ -304,7 +325,7 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
       return commit({ sourceId, expectedGeneration: latest.generation, grants: retained(latest, denial.blocks) }, lease, denial)
     }
     const allowed = operationsFor(item.type, operations)
-    const { target: describedTarget, purpose, created } = await describe(record, item, botId, binding, lease, action === 'describe-managed')
+    const { target: describedTarget, purpose, created, holdingDataDir } = await describe(record, item, botId, binding, lease, action === 'describe-managed')
     const summary = { target: describedTarget, purpose }
     if (action === 'describe-managed') return summary
     let committed = false
@@ -333,10 +354,7 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
         }
       }
     } finally {
-      if (created && !committed) {
-        const live = records.find(r => r.sourceId === sourceId) ?? record
-        await releaseDirectory(live, botId).catch(() => {})
-      }
+      if (holdingDataDir) await releaseHeldDataDir(record, botId, created && !committed)
     }
   }
 

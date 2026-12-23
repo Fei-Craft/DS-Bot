@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { createManagedGrants } from '../src/host/plugins/managed-grants.js'
+import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { fakeContext } from './fake-ctx.js'
 
 test('only a local review of the exact managed target grants operations to a single Bot', async t => {
@@ -440,6 +441,91 @@ test('failed grant-managed removes newly created managed plugin data directory',
     sourceId: record.sourceId, expectedGeneration: record.generation, component, botId: 'reader', target: 'https://wrong.example/rpc',
   }))
   await assert.rejects(stat(dir), { code: 'ENOENT' })
+})
+
+test('overlapping grant-managed loser does not remove shared data directory needed by winning commit', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-grant-race-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  rt.state.bots.reader = { id: 'reader' }
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  const urlA = 'https://example.org/a'
+  const urlB = 'https://example.org/b'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schema + 'mcp.schema.json',
+    mcpServers: {
+      alpha: { type: 'streamable-http', url: urlA },
+      beta: { type: 'streamable-http', url: urlB },
+    },
+  }))
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  const alpha = record.components.find(c => c.id === 'alpha').key
+  const beta = record.components.find(c => c.id === 'beta').key
+
+  const baseStore = rt.plugins.managed.store
+  const alphaDescribed = Promise.withResolvers()
+  const releaseAlphaDescribe = Promise.withResolvers()
+  const betaWriting = Promise.withResolvers()
+  const releaseBetaWrite = Promise.withResolvers()
+  const storeFactory = lease => {
+    const writableStore = createManagedInstallStore({
+      root: join(home, 'managed-plugins'),
+      assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
+    })
+    return {
+      ...baseStore,
+      async resolveComponent(key, signal) {
+        const result = await baseStore.resolveComponent(key, signal)
+        if (key === alpha) {
+          alphaDescribed.resolve()
+          await releaseAlphaDescribe.promise
+        }
+        return result
+      },
+      async setGrants(input, signal) {
+        betaWriting.resolve()
+        await releaseBetaWrite.promise
+        return writableStore.setGrants(input, signal)
+      },
+    }
+  }
+  const grants = createManagedGrants(rt, storeFactory, { load() {}, evaluate() {} })
+  t.after(grants.dispose)
+  await grants.managed.refresh()
+  const dir = grants.managed.dataDirectory(record, 'reader')
+
+  // Request 1 (alpha) creates the data directory in describe(), then pauses before acquiring granting.
+  const loser = grants.endpoint('grant-managed', {
+    sourceId: record.sourceId, expectedGeneration: record.generation, component: alpha, botId: 'reader', target: urlA,
+  })
+  await alphaDescribed.promise
+  assert.ok((await stat(dir)).isDirectory())
+
+  // Request 2 (beta) enters commit() and holds the write open.
+  const winner = grants.endpoint('grant-managed', {
+    sourceId: record.sourceId, expectedGeneration: record.generation, component: beta, botId: 'reader', target: urlB,
+  })
+  await betaWriting.promise
+
+  // Release Request 1 so it hits granting.has(sourceId) and fails while Request 2 is still committing.
+  releaseAlphaDescribe.resolve()
+  await assert.rejects(loser, { code: 'bot/refused' })
+  assert.ok((await stat(dir)).isDirectory())
+
+  // Complete Request 2 and verify the shared data directory survived.
+  releaseBetaWrite.resolve()
+  const committed = await winner
+  assert.equal(committed.managed[0].generation, record.generation + 1)
+  assert.ok((await stat(dir)).isDirectory())
 })
 
 test('catalog refresh and custom MCP save do not silently shadow installed managed components', async t => {
