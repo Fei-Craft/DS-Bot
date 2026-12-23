@@ -420,6 +420,8 @@ export interface HostRuntime {
   connectorsView: any
   /** @owner src/host/bot-tasks.js */
   consumeEmptyTaskWake: any
+  /** @owner src/host/capabilities.js */
+  consumeFeaturePackDelta: any
   /** @owner src/host/context-runtime.js */
   contextRuntime: any
   /** @owner src/host/coordination-db.js */
@@ -1798,6 +1800,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/im/index.js */
+  stopIm: any
   /** @owner src/host/bot-tasks.js */
   stopMemberRoomTasks: any
   /** @owner src/host/groups.js */
