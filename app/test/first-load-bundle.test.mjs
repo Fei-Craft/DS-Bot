@@ -115,8 +115,8 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
       `expected lazy chunk starting with "${prefix}" in ui/dist/assets/`,
     )
     assert.ok(
-      !eagerJs.some(f => f.startsWith(prefix)),
-      `lazy chunk "${prefix}" leaked into eager index.html preloads`,
+      !startJs.some(f => f.startsWith(`assets/${prefix}`)),
+      `lazy chunk "${prefix}" loads at start`,
     )
   }
   const termChunk = allAssets.find(f => f.startsWith('workspace-terminal-') && f.endsWith('.js'))
