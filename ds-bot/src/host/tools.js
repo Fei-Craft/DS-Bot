@@ -1691,12 +1691,13 @@ export function install(rt) {
         if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore, so nothing was deleted.'
         const live = rt.botOf(target.id)
         if (live === undefined) return `${target.name} was already deleted, so there was nothing left to do.`
+        if (live.name !== target.name) return `The Bot confirmed as ${target.name} was renamed to ${live.name} while the approval was open, so nothing was deleted. Ask to delete it again if it is still the right Bot.`
         if (live.private === true) return `${target.name} became a private Bot while the approval was open, and other Bots cannot delete it.`
         if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
           rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
         }
         await rt.deleteBot(live.id)
-        return `Deleted ${target.name}. Its open work was stopped and its memory and history are archived.`
+        return `Deleted ${live.name}. Its open work was stopped and its memory and history are archived.`
       } catch (error) {
         return `Could not delete the Bot: ${error.message}`
       }

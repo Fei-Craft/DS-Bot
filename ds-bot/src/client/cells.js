@@ -2317,7 +2317,10 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
     case 'delete_bot': {
       const deleted = { name: arg('bot') ?? '…', color: 'gray' }
       if (!done) return h(CellEmpty)
-      if (call.isError || !contentText(call.content).startsWith('Deleted ')) return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
+      const result = contentText(call.content)
+      if (call.isError || !(result.startsWith('Deleted ') && result.includes('memory and history are archived'))) {
+        return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
+      }
       return h(EventLine, { prefix: t('Deleted'), bots: [deleted], whole: true })
     }
     case 'update_bot': {
