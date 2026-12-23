@@ -29,6 +29,15 @@ test('lookup cwd selects the workspace winner independently of mount cwd', async
   assert.equal((await host.skills.get(shortName, { scope, cwd: home }))?.source, 'runtime')
   assert.equal((await host.skills.get(shortName, { scope, cwd }))?.source, 'runtime')
   assert.equal((await handle.readResource('references/guide.md')).toString(), 'original')
+  // Captured handle read/readResource honor per-call cwd workspace precedence and signal cancellation.
+  await assert.rejects(handle.read({ cwd: workspace }), /Workspace Skill already exists/)
+  await assert.rejects(handle.readResource('references/guide.md', { cwd: workspace }), /Workspace Skill already exists/)
+  assert.equal((await handle.read({ cwd })).name, shortName)
+  assert.equal((await handle.readResource('references/guide.md', { cwd })).toString(), 'original')
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(handle.read({ signal: aborted.signal }))
+  await assert.rejects(handle.readResource('references/guide.md', { signal: aborted.signal }))
 })
 
 test('lookup cancellation reaches pending store work without releasing the mount', async t => {

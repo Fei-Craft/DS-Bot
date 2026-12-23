@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
-import { replaceFile } from '../files.js'
+import { replaceFile, syncDir } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
@@ -150,6 +150,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       assertWritable()
       await writeFile(temp, JSON.stringify({ format: 1, records }), { flag: 'wx', mode: 0o600, flush: true, signal })
       await replaceFile(temp, index, assertWritable, { signal })
+      await syncDir(root)
     } catch (error) {
       await rm(temp, { force: true })
       throw error

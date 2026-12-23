@@ -105,10 +105,10 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     authorize()
     return { ...summary, content }
   }
-  async function readResource(path) {
+  async function readResource(path, options) {
     if (typeof path !== 'string' || /[\\:\p{Cc}]/u.test(path) || /^scripts(?:\/|$)/iu.test(path) ||
       path.split('/').some(part => !part || /[. ]$/u.test(part))) unavailable()
-    const bytes = await load(path)
+    const bytes = await load(path, lookup(options))
     authorize()
     return bytes
   }
@@ -149,7 +149,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     authorize()
     await checkWorkspace()
     ctx.effect(() => dispose)
-    return { name, read: () => read(), readResource, dispose }
+    return { name, read: options => read(lookup(options)), readResource, dispose }
   } catch (error) {
     dispose()
     throw error
