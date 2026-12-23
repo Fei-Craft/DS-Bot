@@ -1119,7 +1119,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   return vals
 }
 
-function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, maxOutputLen = 4096) {
+export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, maxOutputLen = 4096) {
   if (typeof text !== 'string' || text === '' || !vars) {
     return { values: [text], indeterminate: false, indeterminateWildcard: undefined }
   }
@@ -1163,15 +1163,15 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner)) return `sh:${inner}`
     return null
   }
-  // Pre-count pure variable references by exact binding key. Only keys referenced >= 2
-  // times participate in state binding so single-use variables keep pure text-dedup
-  // semantics (identical to baseline), and track last token end for dead-binding removal.
-  const refCounts = new Map()
-  const lastSpanEnd = new Map()
-  const noteRef = (key, spanEnd) => {
-    if (key === null) return
-    refCounts.set(key, (refCounts.get(key) ?? 0) + 1)
-    lastSpanEnd.set(key, spanEnd)
+  // Single-pass parse into ordered literal / resolved-variable segments. Only references
+  // whose lookup returned a value (vals !== undefined) emit variable segments and count
+  // toward per-state binding (>= 2 effective refs); unresolved text stays literal.
+  const segments = []
+  let litStart = 0
+  const pushVarSegment = (start, end, vals, rawBindKey) => {
+    if (start > litStart) segments.push({ kind: 'lit', text: text.slice(litStart, start), end: start })
+    segments.push({ kind: 'var', vals, rawBindKey, fallback: text.slice(start, end), end })
+    litStart = end
   }
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
@@ -1179,7 +1179,9 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       if (text[i + 1] === '{') {
         const closeIdx = findMatchingCloseBrace(i + 1)
         if (closeIdx !== -1) {
-          noteRef(rawBindKeyForBraced(text.slice(i + 2, closeIdx)), closeIdx + 1)
+          const inner = text.slice(i + 2, closeIdx)
+          const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
+          if (vals !== undefined) pushVarSegment(i, closeIdx + 1, vals, rawBindKeyForBraced(inner))
           i = closeIdx
         }
         continue
@@ -1188,7 +1190,8 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
       if (psVar !== null) {
         const end = i + 1 + psVar[0].length
-        noteRef(`psenv:${psVar[1]}`, end)
+        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: process.platform === 'win32', overflowCaseInsensitive: true })
+        if (vals !== undefined) pushVarSegment(i, end, vals, `psenv:${psVar[1]}`)
         i = end - 1
         continue
       }
@@ -1196,7 +1199,8 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       const bareVar = BARE_VAR_STICKY_RE.exec(text)
       if (bareVar !== null) {
         const end = i + 1 + bareVar[0].length
-        noteRef(`sh:${bareVar[0]}`, end)
+        const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars)
+        if (vals !== undefined) pushVarSegment(i, end, vals, `sh:${bareVar[0]}`)
         i = end - 1
       }
     } else if (ch === '%') {
@@ -1204,11 +1208,22 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       const winVar = WIN_VAR_STICKY_RE.exec(text)
       if (winVar !== null) {
         const end = i + winVar[0].length
-        noteRef(`cmdenv:${winVar[1]}`, end)
+        const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
+        if (vals !== undefined) pushVarSegment(i, end, vals, `cmdenv:${winVar[1]}`)
         i = end - 1
       }
     }
   }
+  if (text.length > litStart) segments.push({ kind: 'lit', text: text.slice(litStart), end: text.length })
+
+  const refCounts = new Map()
+  const lastSpanEnd = new Map()
+  for (const seg of segments) {
+    if (seg.kind !== 'var' || seg.rawBindKey === null) continue
+    refCounts.set(seg.rawBindKey, (refCounts.get(seg.rawBindKey) ?? 0) + 1)
+    lastSpanEnd.set(seg.rawBindKey, seg.end)
+  }
+
   const MAX_STATE_CAP = MAX_EXPAND_VARIANTS * 4
   let forceFullIndetWildcard = false
   const appendChoices = (choices, spanEnd, rawBindKey = null) => {
@@ -1228,6 +1243,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     const seenTexts = new Set()
     let overflowed = false
     let stateCapHit = false
+    let textCapHit = false
     outer: for (const state of states) {
       const hasBound = bindKey !== null && state.bound !== null && state.bound.has(bindKey)
       const pieceList = hasBound ? [state.bound.get(bindKey)] : choices
@@ -1240,6 +1256,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const combined = state.text + piece
         if (!seenTexts.has(combined) && seenTexts.size >= MAX_EXPAND_VARIANTS) {
           overflowed = true
+          textCapHit = true
           continue
         }
         let nextBound = state.bound ?? null
@@ -1264,7 +1281,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         next.push({ text: combined, bound: nextBound })
       }
     }
-    if (stateCapHit) forceFullIndetWildcard = true
+    if (stateCapHit || textCapHit) forceFullIndetWildcard = true
     if (overflowed) {
       indeterminate = true
       if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
@@ -1286,74 +1303,11 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     }
     return out.length > 0 ? [...new Set(out)] : ['']
   }
-  let litStart = 0
-  const flushLit = (end) => {
-    if (end > litStart) appendChoices([text.slice(litStart, end)], end)
+  for (const seg of segments) {
+    if (seg.kind === 'lit') appendChoices([seg.text], seg.end, null)
+    else appendChoices(resolveChoices(seg.vals, seg.fallback, seg.end), seg.end, seg.rawBindKey)
   }
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (ch === '$') {
-      if (text[i + 1] === '{') {
-        const closeIdx = findMatchingCloseBrace(i + 1)
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 2, closeIdx)
-          const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
-          if (vals !== undefined) {
-            const bindKey = rawBindKeyForBraced(inner)
-            flushLit(i)
-            appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1, bindKey)
-            litStart = closeIdx + 1
-          }
-          i = closeIdx
-          continue
-        }
-        continue
-      }
-      PS_ENV_VAR_STICKY_RE.lastIndex = i + 1
-      const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
-      if (psVar !== null) {
-        const end = i + 1 + psVar[0].length
-        const isWin = process.platform === 'win32'
-        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: isWin, overflowCaseInsensitive: true })
-        if (vals !== undefined) {
-          flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `psenv:${psVar[1]}`)
-          litStart = end
-        }
-        i = end - 1
-        continue
-      }
-      BARE_VAR_STICKY_RE.lastIndex = i + 1
-      const bareVar = BARE_VAR_STICKY_RE.exec(text)
-      if (bareVar !== null) {
-        const end = i + 1 + bareVar[0].length
-        const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars)
-        if (vals !== undefined) {
-          flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `sh:${bareVar[0]}`)
-          litStart = end
-        }
-        i = end - 1
-        continue
-      }
-    } else if (ch === '%') {
-      WIN_VAR_STICKY_RE.lastIndex = i
-      const winVar = WIN_VAR_STICKY_RE.exec(text)
-      if (winVar !== null) {
-        const end = i + winVar[0].length
-        const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
-        if (vals !== undefined) {
-          flushLit(i)
-          appendChoices(resolveChoices(vals, winVar[0], end), end, `cmdenv:${winVar[1]}`)
-          litStart = end
-        }
-        i = end - 1
-        continue
-      }
-    }
-  }
-  flushLit(text.length)
-  return {
+ return {
     values: [...new Set(states.map(s => s.text))],
     indeterminate,
     indeterminateWildcard: indeterminate

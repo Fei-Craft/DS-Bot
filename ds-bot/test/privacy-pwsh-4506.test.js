@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { expandShellExprVariantsWithMeta } from '../src/host/privacy.js'
 import { fakeContext } from './fake-ctx.js'
 
 const PRIVATE_BOT = 'd1a40000-1111-4222-8333-444444444444'
@@ -334,4 +335,26 @@ test('Private Bot guard stays intact with repeated conditional variable binding 
   }
   await blocked('pwsh', `if($x){ $ci='${diaryRel}'; Get-Content ("$ci") }`)
   await blocked('bash', `if cond; then x='${diaryRel}'; fi; cat "\${x:+safe}/$x"`)
+})
+
+
+test('expandShellExprVariantsWithMeta text-cap overflow uses full wildcard and counts only effective refs (#4506 R3b)', () => {
+  // 9 unique texts where the 9th (../../../DSH/bot/state.json) is cut by MAX_EXPAND_VARIANTS=8,
+  // leaving tail `.bak` — wildcard must be full '/**', never narrow '/**/*.bak'.
+  const localVars = new Map([
+    ['a', ['ok/', '../../../DSH/bot/']],
+    ['b', ['', 'x', 'y', 'z']],
+    ['c', ['state.json', 'extra']],
+  ])
+  const meta = expandShellExprVariantsWithMeta('$a$b$c.bak', { home: '/tmp' }, '/tmp', localVars)
+  assert.equal(meta.indeterminate, true)
+  assert.equal(meta.values.length, 8)
+  assert.ok(!meta.values.includes('../../../DSH/bot/state.json'), '9th protected expansion is intentionally cut by text cap in this fixture')
+  assert.equal(meta.indeterminateWildcard, '/**', `expected full wildcard, got ${meta.indeterminateWildcard}`)
+
+  // Unresolved env vars ($env:NO_SUCH) must not count as effective bindings or drop adjacent values.
+  const lv2 = new Map([['CI', ['a/', 'b/']]])
+  const m2 = expandShellExprVariantsWithMeta('$env:NO_SUCH-$env:CI', { home: '/tmp' }, '/tmp', lv2)
+  assert.equal(m2.indeterminate, false)
+  assert.deepEqual([...m2.values].sort(), ['$env:NO_SUCH-a/', '$env:NO_SUCH-b/'].sort())
 })
