@@ -637,7 +637,6 @@ test('read-only host rejects script schedule writes', async (t) => {
   assert.equal(res.error.code, 'bot/read-only')
 })
 
-<<<<<<< HEAD
 test('schedule_script edit requires approval when prompt, when, or active=true changes, while active=false pauses without approval', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   let decision = 'allowed-once'

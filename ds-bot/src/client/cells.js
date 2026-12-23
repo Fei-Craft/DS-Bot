@@ -2315,13 +2315,15 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       return h(EventLine, { prefix: t('Created'), bots: [created], onOpen: bot => actions.openSession(bot.id) })
     }
     case 'delete_bot': {
-      const deleted = { name: arg('bot') ?? '…', color: 'gray' }
       if (!done) return h(CellEmpty)
       const result = contentText(call.content)
-      if (call.isError || !(result.startsWith('Deleted ') && result.includes('memory and history are archived'))) {
-        return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
-      }
-      return h(EventLine, { prefix: t('Deleted'), bots: [deleted], whole: true })
+      // The success sentence is exact, so a Bot whose name mimics it (names allow up to
+      // 40 chars with spaces) can never paint a failed deletion as deleted. The name
+      // comes from the result, not the arguments, so the line shows who was really deleted.
+      const deletedName = call.isError ? undefined
+        : (result.match(/^Deleted (.+)\. Its open work was stopped and its memory and history are archived\.$/) ?? [])[1]
+      if (deletedName === undefined) return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
+      return h(EventLine, { prefix: t('Deleted'), bots: [{ name: deletedName, color: 'gray' }], whole: true })
     }
     case 'update_bot': {
       if (!done) return h(CellEmpty)
