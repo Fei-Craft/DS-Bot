@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import * as ui from './dsh-primitives.js'
-import { fileChunks } from '../shared/file-chunks.js'
+import { downloadPresentedFile } from './file-download.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
@@ -320,16 +320,8 @@ function Attachments({ attachments, renderMessageImages }) {
   }))
 }
 
-async function savePresentedFile(target) {
-  const parts = []
-  let saved
-  for await (const part of fileChunks(call, target)) { parts.push(part.data); saved = part }
-  const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }))
-  const link = Object.assign(document.createElement('a'), { href: url, download: saved.name })
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+function savePresentedFile(target) {
+  return downloadPresentedFile(target)
 }
 
 // The files a Bot presented in a group, rendered via the unified DeepViewFileRows

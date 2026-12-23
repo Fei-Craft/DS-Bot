@@ -66,6 +66,127 @@ test('a message showing the path in code and in a title only rewrites the real d
   assert.equal(normalizeFileLinks(input), expected)
 })
 
+// Mirrors DSH ui-primitives/src/client/markdown/file-link.ts so CI checks the
+// contract without depending on a sibling checkout path.
+function dshIsExplicitFilePath(value) {
+  return /^(?:[\\/]|\.{1,2}[\\/]|[a-z]:[\\/])/i.test(value)
+}
+function dshParseFileLink(value) {
+  const hash = value.indexOf('#')
+  const destination = hash < 0 ? value : value.slice(0, hash)
+  if (destination.includes('?')) return undefined
+  let path
+  try {
+    path = decodeURIComponent(destination)
+  } catch {
+    return undefined
+  }
+  if (path.length === 0 || [...path].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) return undefined
+  if (!dshIsExplicitFilePath(path) && URL.canParse(path)) return undefined
+  const suffix = hash < 0 ? /:(\d+)(?::\d+|-(\d+))?$/.exec(destination) : null
+  if (suffix !== null) path = path.slice(0, -suffix[0].length)
+  if (path.length === 0) return undefined
+  const match = suffix ?? (hash < 0 ? null : /^L(\d+)(?:-L(\d+))?$/.exec(value.slice(hash + 1)))
+  if (match === null) return { path }
+  return { path, line: Number(match[1]) }
+}
+// Extract the Markdown link destination as a parser sees it (angle brackets stripped).
+function linkDestinationOf(markdown) {
+  const match = /\]\((?:<([^>]*)>|([^) \t]+))/.exec(markdown)
+  assert.ok(match, `expected a Markdown link in ${markdown}`)
+  return match[1] ?? match[2]
+}
+
+test('rewrites local file:// destinations to explicit POSIX and Windows paths', () => {
+  assert.equal(
+    normalizeFileLinks('[html](file:///root/.dsh/bot/workspace/pelican_bicycle.html) and [gif](file:///root/.dsh/bot/workspace/pelican_bicycle.gif)'),
+    '[html](/root/.dsh/bot/workspace/pelican_bicycle.html) and [gif](/root/.dsh/bot/workspace/pelican_bicycle.gif)',
+  )
+  assert.equal(
+    normalizeFileLinks('[doc](file://localhost/tmp/a%20b.md#L12-L20)'),
+    '[doc](/tmp/a%20b.md#L12-L20)',
+  )
+  assert.equal(
+    normalizeFileLinks('[unicode](file:///tmp/%E6%8A%A5%E5%91%8A-%23%E4%B8%80%3F.md)'),
+    '[unicode](/tmp/%E6%8A%A5%E5%91%8A-%23%E4%B8%80%3F.md)',
+  )
+  assert.equal(
+    normalizeFileLinks('[win](file:///C:/work/a.js:42) [enc](file:///C%3A/work/a.js) [range](file:///C:/work/a.js:10:2)'),
+    '[win](C:/work/a.js:42) [enc](C:/work/a.js) [range](C:/work/a.js:10:2)',
+  )
+  assert.equal(
+    normalizeFileLinks('[angle](<file:///tmp/a%20b.md#L10>) [upper](FILE://LOCALHOST/tmp/b.md)'),
+    '[angle](</tmp/a%20b.md#L10>) [upper](/tmp/b.md)',
+  )
+  assert.equal(
+    normalizeFileLinks('[t](file:///root/a.md#L7 "title file:///root/b.md")'),
+    '[t](/root/a.md#L7 "title file:///root/b.md")',
+  )
+})
+
+test('rewritten file:// links satisfy DSH parseFileLink without hitting the URL branch', () => {
+  const cases = [
+    ['[f](file:///root/.dsh/bot/workspace/pelican_bicycle.html)', { path: '/root/.dsh/bot/workspace/pelican_bicycle.html' }],
+    ['[f](file://localhost/tmp/a%20b.md#L12-L20)', { path: '/tmp/a b.md', line: 12 }],
+    ['[f](file:///tmp/%E4%B8%AD%23%E6%96%87%3F.md#L3)', { path: '/tmp/中#文?.md', line: 3 }],
+    ['[f](file:///C:/work/a.js:42)', { path: 'C:/work/a.js', line: 42 }],
+    ['[f](file:///C%3A/work/a.js:10:2)', { path: 'C:/work/a.js', line: 10 }],
+  ]
+  for (const [input, expected] of cases) {
+    const dest = linkDestinationOf(normalizeFileLinks(input))
+    assert.ok(dshIsExplicitFilePath(decodeURIComponent(dest.slice(0, dest.indexOf('#') < 0 ? dest.length : dest.indexOf('#')))), dest)
+    assert.deepEqual(dshParseFileLink(dest), expected)
+  }
+})
+
+test('leaves remote authorities, UNC, malformed escapes, controls, queries, and empty file:// paths untouched', () => {
+  const untouched = [
+    '[unc](file://fileserver/share/a.txt)',
+    '[ip](file://192.168.1.1/share/a.txt)',
+    '[dslash](file://localhost//server/share/a.txt)',
+    '[esc](file:///tmp/%ZZ.md)',
+    '[utf](file:///tmp/%FF.md)',
+    '[null](file:///tmp/a%00b.md)',
+    '[raw-ctrl](<file:///tmp/a\u0001b.md>)',
+    '[del](file:///tmp/a%7Fb.md)',
+    '[query](file:///tmp/a.md?download=1)',
+    '[encoded-query-literal](file:///tmp/a.md?x#L2)',
+    '[empty](file://localhost)',
+    '[backslash](file:///C:\\work\\a.md)',
+    '[unclosed](file:///tmp/unclosed.md',
+    '[http](https://example.com/a.md) [mailto](mailto:a@b.c)',
+  ]
+  for (const item of untouched) {
+    assert.equal(normalizeFileLinks(item), item)
+  }
+})
+
+test('skips file:// inside inline code, fenced blocks, indented code, and link titles', () => {
+  const input = [
+    'Inline `[a](file:///tmp/a.md)` stays literal, [real](file:///tmp/real.md) changes.',
+    '',
+    '```',
+    '[f](file:///tmp/f.md)',
+    '```',
+    '',
+    '    [ind](file:///tmp/ind.md)',
+    '',
+    '[t](file:///tmp/t.md "see [x](file:///tmp/in-title.md)")',
+  ].join('\n')
+  const expected = [
+    'Inline `[a](file:///tmp/a.md)` stays literal, [real](/tmp/real.md) changes.',
+    '',
+    '```',
+    '[f](file:///tmp/f.md)',
+    '```',
+    '',
+    '    [ind](file:///tmp/ind.md)',
+    '',
+    '[t](/tmp/t.md "see [x](file:///tmp/in-title.md)")',
+  ].join('\n')
+  assert.equal(normalizeFileLinks(input), expected)
+})
+
 test('skips inline code spans, multi-backtick spans, fenced blocks (``` and ~~~), and indented code blocks', () => {
   const input = [
     'Inline `[a](C:\\work\\.dsh\\a.md)` and multi `` ``` [b](C:\\work\\.dsh\\b.md) `` plus [real](C:\\work\\.dsh\\real.md).',

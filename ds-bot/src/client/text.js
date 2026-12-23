@@ -122,8 +122,58 @@ function skipOptionalTitleAndClose(text, from) {
 // titles, UNC paths (`\\server`), and already-forward-slash destinations (`C:/...`
 // that may contain valid Markdown escapes like `\[`) untouched.
 const WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/
+// Local `file://` destinations go through the same Markdown scanner below so code
+// blocks, code spans, and link titles are excluded identically.
+const FILE_SCHEME_LINK_RE = /file:\/\//i
+const FILE_URL_DRIVE_PREFIX_RE = /^\/([A-Za-z])(?::|%3a)(?=\/)/i
+const hasControlChars = (value, maxCode = 31) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= maxCode || code === 127) return true
+  }
+  return false
+}
+
+// `file:///…` / `file://localhost/…` destinations render as inert web links in DSH's
+// Markdown (globe icon, no action). Rewrite local ones to explicit local paths
+// (`/…` or `C:/…`) so `parseFileLink` / `parseLocalFileHref` treat them as file
+// references. Keep percent escapes encoded (`%20`, `%23`, `%3F`) so spaces, literal
+// `#`/`?`, and non-ASCII names survive Markdown parsing and `parseFileLink`'s
+// fragment/query checks; only the drive colon (`/C%3A/` → `C:/`) is unescaped.
+// Returns null for remote authorities/UNC, malformed escapes, control characters,
+// query strings, or empty paths — those stay untouched and gain no new link target.
+function normalizeFileUrlPath(dest) {
+  if (!FILE_SCHEME_LINK_RE.test(dest) || dest.includes('\\')) return null
+  const rest = dest.slice(7)
+  let pathStart = rest.length
+  for (let k = 0; k < rest.length; k += 1) {
+    const c = rest[k]
+    if (c === '/' || c === '#' || c === '?') { pathStart = k; break }
+  }
+  const authority = rest.slice(0, pathStart).toLowerCase()
+  if (authority !== '' && authority !== 'localhost') return null
+
+  const target = rest.slice(pathStart)
+  const hashIndex = target.indexOf('#')
+  const rawPath = hashIndex === -1 ? target : target.slice(0, hashIndex)
+  const fragment = hashIndex === -1 ? '' : target.slice(hashIndex)
+  if (rawPath === '' || rawPath.startsWith('//') || target.includes('?')) return null
+  if (hasControlChars(fragment, 32) || /%(?![0-9a-fA-F]{2})/.test(fragment)) return null
+  if (/%(?![0-9a-fA-F]{2})/.test(rawPath)) return null
+  let decodedPath
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    return null
+  }
+  if (hasControlChars(decodedPath) || decodedPath.startsWith('//') || decodedPath.startsWith('\\\\')) return null
+
+  return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, '$1:') + fragment
+}
+
 export function normalizeFileLinks(text) {
-  if (typeof text !== 'string' || !text.includes('](') || !WINDOWS_DRIVE_LINK_RE.test(text)) return text
+  if (typeof text !== 'string' || !text.includes('](')) return text
+  if (!WINDOWS_DRIVE_LINK_RE.test(text) && !text.includes('file://') && !FILE_SCHEME_LINK_RE.test(text)) return text
   let out = ''
   let cursor = 0
   let i = 0
@@ -226,8 +276,11 @@ export function normalizeFileLinks(text) {
         const linkEnd = skipOptionalTitleAndClose(text, afterDest)
         if (linkEnd !== -1) {
           const dest = text.slice(destInnerStart, destInnerEnd)
-          if (DRIVE_BACKSLASH_PATH.test(dest)) {
-            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, '/')
+          const normalized = DRIVE_BACKSLASH_PATH.test(dest)
+            ? dest.replace(/\\/g, '/')
+            : normalizeFileUrlPath(dest)
+          if (normalized !== null) {
+            out += text.slice(cursor, destInnerStart) + normalized
             cursor = destInnerEnd
           }
           i = linkEnd

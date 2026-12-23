@@ -28988,8 +28988,38 @@ function skipOptionalTitleAndClose(text, from) {
   }
   return -1;
 }
+function normalizeFileUrlPath(dest) {
+  if (!FILE_SCHEME_LINK_RE.test(dest) || dest.includes("\\")) return null;
+  const rest = dest.slice(7);
+  let pathStart = rest.length;
+  for (let k = 0; k < rest.length; k += 1) {
+    const c = rest[k];
+    if (c === "/" || c === "#" || c === "?") {
+      pathStart = k;
+      break;
+    }
+  }
+  const authority = rest.slice(0, pathStart).toLowerCase();
+  if (authority !== "" && authority !== "localhost") return null;
+  const target = rest.slice(pathStart);
+  const hashIndex = target.indexOf("#");
+  const rawPath = hashIndex === -1 ? target : target.slice(0, hashIndex);
+  const fragment = hashIndex === -1 ? "" : target.slice(hashIndex);
+  if (rawPath === "" || rawPath.startsWith("//") || target.includes("?")) return null;
+  if (hasControlChars(fragment, 32) || /%(?![0-9a-fA-F]{2})/.test(fragment)) return null;
+  if (/%(?![0-9a-fA-F]{2})/.test(rawPath)) return null;
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  if (hasControlChars(decodedPath) || decodedPath.startsWith("//") || decodedPath.startsWith("\\\\")) return null;
+  return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, "$1:") + fragment;
+}
 function normalizeFileLinks(text) {
-  if (typeof text !== "string" || !text.includes("](") || !WINDOWS_DRIVE_LINK_RE.test(text)) return text;
+  if (typeof text !== "string" || !text.includes("](")) return text;
+  if (!WINDOWS_DRIVE_LINK_RE.test(text) && !text.includes("file://") && !FILE_SCHEME_LINK_RE.test(text)) return text;
   let out = "";
   let cursor = 0;
   let i = 0;
@@ -29089,8 +29119,9 @@ function normalizeFileLinks(text) {
         const linkEnd = skipOptionalTitleAndClose(text, afterDest);
         if (linkEnd !== -1) {
           const dest = text.slice(destInnerStart, destInnerEnd);
-          if (DRIVE_BACKSLASH_PATH.test(dest)) {
-            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, "/");
+          const normalized2 = DRIVE_BACKSLASH_PATH.test(dest) ? dest.replace(/\\/g, "/") : normalizeFileUrlPath(dest);
+          if (normalized2 !== null) {
+            out += text.slice(cursor, destInnerStart) + normalized2;
             cursor = destInnerEnd;
           }
           i = linkEnd;
@@ -29330,7 +29361,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, FILE_SCHEME_LINK_RE, FILE_URL_DRIVE_PREFIX_RE, hasControlChars, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29349,6 +29380,15 @@ var init_text = __esm({
     };
     isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
     WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
+    FILE_SCHEME_LINK_RE = /file:\/\//i;
+    FILE_URL_DRIVE_PREFIX_RE = /^\/([A-Za-z])(?::|%3a)(?=\/)/i;
+    hasControlChars = (value, maxCode = 31) => {
+      for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= maxCode || code === 127) return true;
+      }
+      return false;
+    };
     MAX_DATE_MS = 864e13;
     dateFormatters = /* @__PURE__ */ new Map();
     clock = clockTime;
@@ -30509,7 +30549,18 @@ var REFUSALS = /* @__PURE__ */ new Set([
   "bot/session-corrupt"
 ]);
 var GATEWAY_TRANSPORT_CODES = /* @__PURE__ */ new Set(["gateway/internal", "gateway/timeout", "gateway/unavailable"]);
+var customTransport = null;
+function setApiTransport(transport) {
+  customTransport = typeof transport === "function" ? transport : null;
+}
+function hasDirectHttpTransport() {
+  if (customTransport !== null) return false;
+  const protocol = typeof globalThis !== "undefined" ? globalThis.location?.protocol : void 0;
+  if (typeof protocol === "string" && protocol !== "" && protocol !== "http:" && protocol !== "https:") return false;
+  return true;
+}
 var call = async (endpoint, payload, signal) => {
+  if (customTransport !== null) return customTransport(endpoint, payload, signal);
   const offlineBeforeSend = typeof navigator !== "undefined" && navigator.onLine === false;
   let response;
   try {
@@ -30578,6 +30629,7 @@ var call = async (endpoint, payload, signal) => {
   return result.value;
 };
 function callKeepalive(endpoint, payload) {
+  if (customTransport !== null) return;
   try {
     if (typeof fetch !== "function") return;
     void fetch(ROUTE, {
@@ -82632,6 +82684,74 @@ async function* fileChunks(call2, target, options = {}) {
   }
 }
 
+// src/client/file-download.js
+var PRESENTED_TICKET_ENDPOINT = "presented-download-ticket";
+var PRESENTED_DOWNLOAD_ROUTE = "api/bot/presented-download";
+var TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
+function hasDirectHttpOrigin(scope = typeof globalThis !== "undefined" ? globalThis : void 0) {
+  const protocol = scope?.location?.protocol;
+  if (typeof protocol !== "string" || protocol === "") return true;
+  return protocol === "http:" || protocol === "https:";
+}
+function presentedDownloadHref(ticket) {
+  return `${PRESENTED_DOWNLOAD_ROUTE}?ticket=${encodeURIComponent(ticket)}`;
+}
+function shouldFallbackToChunks(error) {
+  if (error?.code === "bot/not-found" && typeof error?.message === "string" && error.message.includes(`Unknown endpoint ${PRESENTED_TICKET_ENDPOINT}`)) return true;
+  if (error?.code === "HTTP_404" || error?.code === "HTTP_405" || error?.code === "HTTP_501") return true;
+  return false;
+}
+function clickDownloadLink({ href, download: download3 }, doc) {
+  const link = Object.assign(doc.createElement("a"), { href, download: download3 });
+  doc.body.append(link);
+  link.click();
+  link.remove();
+}
+async function savePresentedChunks(target, options = {}) {
+  const callImpl = options.callImpl ?? call;
+  const doc = options.doc ?? document;
+  const urlApi = options.urlApi ?? URL;
+  const BlobClass = options.BlobCtor ?? Blob;
+  const schedule = options.setTimeoutFn ?? setTimeout;
+  const parts = [];
+  let saved;
+  for await (const part of fileChunks(callImpl, target)) {
+    parts.push(part.data);
+    saved = part;
+  }
+  if (saved === void 0) throw new Error("This file is no longer available");
+  const url = urlApi.createObjectURL(new BlobClass(parts, { type: saved.mime }));
+  clickDownloadLink({ href: url, download: saved.name }, doc);
+  schedule(() => urlApi.revokeObjectURL(url), 1e4);
+  return { mode: "blob" };
+}
+async function downloadPresentedFile(target, options = {}) {
+  if (target === null || typeof target !== "object" || typeof target.sessionId !== "string" || target.sessionId === "" || !Number.isInteger(target.seq) || !Number.isInteger(target.index)) {
+    throw Object.assign(new Error("This file is no longer available"), { code: "bot/invalid" });
+  }
+  const coordinates = { sessionId: target.sessionId, seq: target.seq, index: target.index };
+  const callImpl = options.callImpl ?? call;
+  const doc = options.doc ?? document;
+  const scope = options.scope ?? (typeof globalThis !== "undefined" ? globalThis : void 0);
+  const fallbackOptions = { callImpl, doc, urlApi: options.urlApi, BlobCtor: options.BlobCtor, setTimeoutFn: options.setTimeoutFn };
+  const transportDirect = typeof hasDirectHttpTransport === "function" ? hasDirectHttpTransport() && hasDirectHttpOrigin(scope) : hasDirectHttpOrigin(scope);
+  if (options.directHttp !== false && (options.directHttp === true || transportDirect)) {
+    let ticketReply;
+    try {
+      ticketReply = await callImpl(PRESENTED_TICKET_ENDPOINT, coordinates);
+    } catch (error) {
+      if (!shouldFallbackToChunks(error)) throw error;
+      return savePresentedChunks(coordinates, fallbackOptions);
+    }
+    const ticket = ticketReply?.ticket;
+    if (typeof ticket === "string" && TICKET_RE.test(ticket)) {
+      clickDownloadLink({ href: presentedDownloadHref(ticket), download: "" }, doc);
+      return { mode: "http" };
+    }
+  }
+  return savePresentedChunks(coordinates, fallbackOptions);
+}
+
 // src/client/user-message.js
 var import_react66 = require("react");
 init_mentions();
@@ -82927,19 +83047,8 @@ function Attachments({ attachments, renderMessageImages }) {
     );
   }));
 }
-async function savePresentedFile(target) {
-  const parts = [];
-  let saved;
-  for await (const part of fileChunks(call, target)) {
-    parts.push(part.data);
-    saved = part;
-  }
-  const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }));
-  const link = Object.assign(document.createElement("a"), { href: url, download: saved.name });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e4);
+function savePresentedFile(target) {
+  return downloadPresentedFile(target);
 }
 function PresentedFiles({ files, openFile, actions }) {
   if (!files?.length) return null;
@@ -122225,20 +122334,7 @@ function SaveFileAction({ actionUrl, pending = false }) {
   const save = () => {
     setBusy(true);
     setError(null);
-    void (async () => {
-      const parts = [];
-      let saved;
-      for await (const part of fileChunks(call, target)) {
-        parts.push(part.data);
-        saved = part;
-      }
-      const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }));
-      const link = Object.assign(document.createElement("a"), { href: url, download: saved.name });
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1e4);
-    })().catch((failure) => setError(failure?.message ?? t("Could not save this file"))).finally(() => setBusy(false));
+    void downloadPresentedFile(target).catch((failure) => setError(failure?.message ?? t("Could not save this file"))).finally(() => setBusy(false));
   };
   return (0, import_react130.createElement)(
     "span",

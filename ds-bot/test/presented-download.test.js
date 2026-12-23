@@ -1,0 +1,558 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import http from 'node:http'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRuntime } from '../index.js'
+import { fakeAttachments, fakeContext } from './fake-ctx.js'
+import {
+  PRESENTED_DOWNLOAD_PATH,
+  PRESENTED_DOWNLOAD_TICKET_RPC,
+  PRESENTED_TICKET_TTL_MS,
+  buildPresentedContentDisposition,
+  createPresentedDownloads,
+  normalizeAuthority,
+} from '../src/host/presented-download.js'
+import { BROWSER_ALLOWED } from '../src/shared/browser-endpoints.js'
+import { isTeamEndpoint } from '../src/shared/remote-endpoints.js'
+import { remoteAccessError } from '../src/host/phone.js'
+
+// Isolated in-memory Bot runtime + a real loopback HTTP server that mirrors DSH's
+// Connection boundary (Host/Origin/Sec-Fetch-Site trust fence + owner cookie auth before
+// any exact Fetch route runs, `http://dsh.internal` bridge URL, abort on disconnect).
+// Uses only a temp `home` directory; never touches ~/.dsh or a live instance.
+async function setupHost(t, { mountPrefix = '' } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-home-'))
+  const ctx = fakeContext({ services: { attachments: fakeAttachments() } })
+  const history = {}
+  const workspaces = new Map()
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'deepseek-v4-flash' }],
+      resolveModelInfo: async () => ({}),
+    },
+    workspaceRegistry: {
+      get: id => workspaces.get(id),
+      resolveByPath: async () => undefined,
+      create: async (path) => {
+        const workspace = { id: `w${workspaces.size + 1}`, path }
+        workspaces.set(workspace.id, workspace)
+        return workspace
+      },
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: 's-created' }),
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: (history[sessionId]?.at(-1)?.seq ?? 0) + 1 } } }),
+      selectModel: async () => {},
+      prompt: async () => ({ accepted: true }),
+      page: async ({ address, beforeSeq, throughSeq, maxMessages }) => {
+        const all = (history[address.sessionId] ?? []).filter(event => (
+          (throughSeq === undefined || event.seq <= throughSeq) && (beforeSeq === undefined || event.seq < beforeSeq)
+        ))
+        const events = maxMessages === undefined ? all : all.slice(-maxMessages)
+        return { records: events.map(event => ({ event })), hasMore: events.length < all.length }
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { get: id => ({ id, seq: (history[id]?.at(-1)?.seq ?? 0) + 1 }), flush: async () => true },
+  })
+  const routes = {}
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    routes[options.path] = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home, github: false })
+
+  const sessionsCookie = new Set(['dsh_sess=alpha', 'dsh_sess=beta'])
+  let baseOrigin = ''
+  const expectedAuthority = () => new URL(baseOrigin).host
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const rawPath = new URL(req.url ?? '/', 'http://dsh.internal').pathname
+      if (!rawPath.startsWith(`${mountPrefix}/api/bot`)) {
+        res.writeHead(404, { 'content-type': 'text/plain' })
+        res.end('not found')
+        return
+      }
+      const pathname = rawPath.slice(mountPrefix.length)
+      // Mirror DSH `isTrustedApiRequest` (Host fence, cross-site and Origin fences).
+      const host = String(req.headers.host ?? '')
+      const origin = req.headers.origin
+      const authorityOk = host.toLowerCase() === expectedAuthority()
+        && req.headers['sec-fetch-site'] !== 'cross-site'
+        && (origin === undefined || (() => { try { return new URL(origin).host.toLowerCase() === expectedAuthority() } catch { return false } })())
+      if (!authorityOk) {
+        res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' })
+        res.end('forbidden')
+        return
+      }
+      // Mirror DSH `auth: 'required'` cookie admission before `connection.fetch` routes.
+      const cookie = String(req.headers.cookie ?? '')
+      if (![...sessionsCookie].some(pair => cookie.split(';').map(s => s.trim()).includes(pair))) {
+        res.writeHead(401, { 'content-type': 'text/plain', 'cache-control': 'no-store' })
+        res.end('unauthorized')
+        return
+      }
+      const route = routes[pathname]
+      if (route === undefined) {
+        res.writeHead(404, { 'content-type': 'text/plain' })
+        res.end('not found')
+        return
+      }
+      const abort = new AbortController()
+      res.on('close', () => { if (!res.writableEnded) abort.abort() })
+      const bridgeUrl = new URL(req.url ?? '/', 'http://dsh.internal')
+      const chunks = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([, v]) => typeof v === 'string'))
+      const response = await route.fetch(new Request(bridgeUrl, {
+        method: req.method,
+        headers,
+        ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),
+        signal: abort.signal,
+      }))
+      res.writeHead(response.status, Object.fromEntries(response.headers.entries()))
+      if (response.body !== null) {
+        for await (const chunk of response.body) {
+          if (abort.signal.aborted) break
+          if (!res.write(Buffer.from(chunk)) && !res.destroyed) {
+            await new Promise((resolve) => {
+              const done = () => { res.off('drain', done); res.off('close', done); resolve() }
+              res.once('drain', done)
+              res.once('close', done)
+            })
+          }
+        }
+      }
+      res.end()
+    } catch {
+      if (!res.headersSent) res.writeHead(500)
+      res.end()
+    }
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  baseOrigin = `http://127.0.0.1:${server.address().port}`
+  const origin = baseOrigin
+
+  t.after(async () => {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const postRpc = async (endpoint, payload, { cookie = 'dsh_sess=alpha', origin: originHeader = origin } = {}) => {
+    const response = await fetch(`${origin}${mountPrefix}/api/bot`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...(originHeader !== undefined ? { origin: originHeader } : {}) },
+      body: JSON.stringify({ endpoint, payload }),
+    })
+    return { status: response.status, body: await response.json().catch(() => undefined), headers: response.headers }
+  }
+  const issueTicket = async (coords, options = {}) => postRpc(PRESENTED_DOWNLOAD_TICKET_RPC, coords, options)
+  const getTicketUrl = ticket => `${origin}${mountPrefix}${PRESENTED_DOWNLOAD_PATH}?ticket=${encodeURIComponent(ticket)}`
+  const getDownload = async (ticket, { cookie = 'dsh_sess=alpha', headers = {} } = {}) => fetch(getTicketUrl(ticket), {
+    headers: { ...(cookie ? { cookie } : {}), ...headers },
+  })
+
+  // Two owned parts for the chief Bot so same-seq disambiguation and cross-part refusal are testable.
+  const chief = (await postRpc('state', {})).body.value.mainBotId
+  const state = (await postRpc('state', {})).body.value
+  const part1 = state.bots.find(bot => bot.id === chief).sessionId
+  const part2 = 's-pdl-part-2'
+  rt.state.bots[chief].segments = [{ sessionId: part1, endedAt: 10 }]
+  rt.state.bots[chief].sessionId = part2
+  rt.chatOwners.set(part2, chief)
+  rt.pastOwners.set(part1, { botId: chief })
+
+  return { ctx, rt, routes, history, origin, mountPrefix, part1, part2, chief, postRpc, issueTicket, getTicketUrl, getDownload }
+}
+
+test('presented-download RPC and GET route register on ctx.connection.fetch and stay off remote/browser allowlists', async (t) => {
+  const h = await setupHost(t)
+  assert.ok(h.routes['/api/bot'])
+  const downloadRoute = h.routes[PRESENTED_DOWNLOAD_PATH]
+  assert.ok(downloadRoute, 'GET presented-download route must be registered via ctx.connection.fetch')
+  assert.deepEqual([...downloadRoute.methods], ['GET'])
+  assert.equal(downloadRoute.requestBody, 'buffered')
+
+  const ticketRpc = h.rt.channelRoutes().find(entry => entry.endpoint === PRESENTED_DOWNLOAD_TICKET_RPC)
+  assert.deepEqual(ticketRpc, { endpoint: PRESENTED_DOWNLOAD_TICKET_RPC, domain: 'presented-download', kind: 'registered', readOnly: true })
+  assert.equal(isTeamEndpoint(PRESENTED_DOWNLOAD_TICKET_RPC), false)
+  assert.equal(BROWSER_ALLOWED.has(PRESENTED_DOWNLOAD_TICKET_RPC), false)
+  assert.equal(remoteAccessError({ deviceId: 'phone-1', kind: 'phone' }, PRESENTED_DOWNLOAD_TICKET_RPC)?.code, 'bot/refused')
+  assert.equal(remoteAccessError({ deviceId: 'browser-1', kind: 'browser' }, PRESENTED_DOWNLOAD_TICKET_RPC)?.code, 'bot/refused')
+  assert.equal((await h.rt.channelCall(PRESENTED_DOWNLOAD_TICKET_RPC, { sessionId: h.part1, seq: 1, index: 0 }, undefined, true)).error.code, 'bot/refused')
+})
+
+test('real HTTP E2E: downloads HTML and GIF with exact bytes, safe attachment headers, and mount prefix', async (t) => {
+  const h = await setupHost(t, { mountPrefix: '/mounted/dsh' })
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-files-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const htmlBytes = Buffer.from('<!doctype html><script>window.top.pwned=1</script><p>hi</p>', 'utf8')
+  const gifBytes = Buffer.from('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b', 'hex')
+  // Include header injection attempts, quotes, and non-ASCII in the presented display name.
+  const displayName = '报告\r\nX-Evil: 1"; drop.html'
+  const htmlPath = join(dir, 'report.html')
+  const gifPath = join(dir, 'pelican.gif')
+  writeFileSync(htmlPath, htmlBytes)
+  writeFileSync(gifPath, gifBytes)
+  h.history[h.part1] = [{
+    seq: 10, type: 'deliverables/presented',
+    data: { turn: 1, files: [{ path: htmlPath, name: displayName }, { path: gifPath }] },
+  }]
+
+  for (const [index, expectedBytes, expectedNamePart] of [[0, htmlBytes, "UTF-8''"], [1, gifBytes, 'pelican.gif']]) {
+    const issued = await h.issueTicket({ sessionId: h.part1, seq: 10, index })
+    assert.equal(issued.status, 200)
+    assert.equal(issued.body.ok, true, JSON.stringify(issued.body))
+    const ticket = issued.body.value.ticket
+    assert.match(ticket, /^[A-Za-z0-9_-]{43}$/)
+    assert.equal(issued.body.value.ticket.includes(h.origin), false)
+
+    // Range requests must be ignored: full 200 attachment, never partial or inline.
+    const res = await h.getDownload(ticket, { headers: { range: 'bytes=0-4' } })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('content-type'), 'application/octet-stream')
+    const disposition = res.headers.get('content-disposition')
+    assert.match(disposition, /^attachment; filename="[^"]+"; filename\*=UTF-8''/)
+    assert.ok(disposition.includes(expectedNamePart))
+    assert.equal(disposition.includes('\r') || disposition.includes('\n'), false, 'no CR/LF header injection')
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer')
+    assert.equal(res.headers.get('accept-ranges'), null)
+    assert.equal(res.headers.get('content-range'), null)
+    assert.equal(Number(res.headers.get('content-length')), expectedBytes.length)
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), expectedBytes)
+  }
+})
+
+test('real HTTP E2E: DSH cookie auth fence runs before route, ticket binds to issuing cookie and authority', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-auth-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const filePath = join(dir, 'data.bin')
+  writeFileSync(filePath, Buffer.from('authenticated bytes'))
+  h.history[h.part1] = [{ seq: 4, type: 'deliverables/presented', data: { turn: 1, files: [{ path: filePath }] } }]
+
+  const { body } = await h.issueTicket({ sessionId: h.part1, seq: 4, index: 0 })
+  const ticket = body.value.ticket
+
+  // 1. No session cookie: rejected by auth fence (401); ticket is NOT consumed by the fence refusal.
+  const noAuth = await h.getDownload(ticket, { cookie: null })
+  assert.equal(noAuth.status, 401)
+  // Cross-site marker and cross-origin Origin are refused (fence or route) before bytes.
+  assert.notEqual((await h.getDownload(ticket, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 200)
+  assert.notEqual((await h.getDownload(ticket, { headers: { origin: 'https://evil.example' } })).status, 200)
+
+  // 2. A different authenticated browser session cookie is refused by ticket binding (403)
+  //    AND consumes the ticket so it cannot be retried.
+  const wrongCookie = await h.getDownload(ticket, { cookie: 'dsh_sess=beta' })
+  assert.equal(wrongCookie.status, 403)
+  assert.equal((await h.getDownload(ticket, { cookie: 'dsh_sess=alpha' })).status, 404)
+
+  // 3. Wrong authority (Host header) is refused even with valid cookie and ticket.
+  const { body: second } = await h.issueTicket({ sessionId: h.part1, seq: 4, index: 0 })
+  const wrongHost = await fetch(`http://localhost:${new URL(h.origin).port}${PRESENTED_DOWNLOAD_PATH}?ticket=${second.value.ticket}`, {
+    headers: { cookie: 'dsh_sess=alpha' },
+  }).catch(() => ({ status: 0 }))
+  // `localhost` authority differs from bound `127.0.0.1` authority (or is DNS-rebound-refused).
+  assert.notEqual(wrongHost.status, 200)
+})
+
+test('tickets are single-use under sequential and concurrent redemption, and expire after TTL or capacity eviction', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-replay-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const filePath = join(dir, 'once.txt')
+  writeFileSync(filePath, 'single use')
+  h.history[h.part1] = [{ seq: 8, type: 'deliverables/presented', data: { turn: 1, files: [{ path: filePath }] } }]
+  const coords = { sessionId: h.part1, seq: 8, index: 0 }
+
+  const { body: issued } = await h.issueTicket(coords)
+  const ticket = issued.value.ticket
+  const [r1, r2] = await Promise.all([h.getDownload(ticket), h.getDownload(ticket)])
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 404])
+  assert.equal((await h.getDownload(ticket)).status, 404)
+
+  // Malformed tickets are refused without touching any session.
+  assert.equal((await h.getDownload('not-a-ticket')).status, 404)
+
+  // Deterministic clock tests on isolated ticket store (60s TTL + capacity bound).
+  let clock = 1_000_000
+  const store = createPresentedDownloads({
+    resolvePresentedFile: async () => ({ path: filePath, name: 'once.txt', size: 10, version: 'v' }),
+  }, { now: () => clock })
+  const head = { host: '127.0.0.1:3000', cookie: 'dsh_sess=alpha' }
+  const ttlOne = await store.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
+  clock += PRESENTED_TICKET_TTL_MS + 1
+  const expired = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${ttlOne.ticket}`, { headers: head }))
+  assert.equal(expired.status, 404)
+
+  const tiny = createPresentedDownloads({
+    resolvePresentedFile: async () => ({ path: filePath, name: 'once.txt', size: 10, version: 'v' }),
+  }, { maxTickets: 2 })
+  const a = await tiny.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
+  await tiny.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
+  await tiny.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh_sess=alpha' })
+  assert.equal(tiny.size(), 2, 'store respects maxTickets bound')
+  assert.equal((await tiny.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${a.ticket}`, { headers: head }))).status, 404)
+})
+
+test('RPC refuses invalid shapes, extra path/attachmentId fields, cross-part/wrong seq/wrong index, remote, and private/data paths', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-scope-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const p1 = join(dir, 'one.txt')
+  const p2 = join(dir, 'two.txt')
+  writeFileSync(p1, 'one')
+  writeFileSync(p2, 'two')
+  h.history[h.part1] = [{ seq: 5, type: 'deliverables/presented', data: { turn: 1, files: [{ path: p1 }] } }]
+  h.history[h.part2] = [{ seq: 5, type: 'deliverables/presented', data: { turn: 1, files: [{ path: p2 }] } }]
+
+  const wrongPart = await h.issueTicket({ sessionId: h.part1, seq: 5, index: 1 })
+  assert.equal(wrongPart.body.ok, false)
+  assert.equal(wrongPart.body.error.code, 'bot/not-found')
+  assert.equal((await h.issueTicket({ sessionId: h.part2, seq: 99, index: 0 })).body.ok, false)
+  assert.equal((await h.issueTicket({ sessionId: h.part1, seq: 6, index: 0 })).body.ok, false)
+  assert.equal((await h.issueTicket({ sessionId: 's-not-owned', seq: 5, index: 0 })).body.ok, false)
+
+  for (const payload of [
+    { sessionId: h.part1, seq: 5 },
+    { sessionId: h.part1, seq: 5, index: -1 },
+    { sessionId: h.part1, seq: 5.5, index: 0 },
+    { sessionId: h.part1, seq: '5', index: 0 },
+    { sessionId: h.part1, seq: 5, index: 0, path: p2 },
+    { sessionId: h.part1, seq: 5, index: 0, attachmentId: 'sha256:x' },
+    null,
+  ]) {
+    const res = await h.issueTicket(payload)
+    assert.equal(res.body.ok, false, JSON.stringify(payload))
+    assert.equal(res.body.error.code, 'bot/invalid')
+  }
+  // Path-like sessionId strings match no owned session and never mint a ticket.
+  const traversalSession = await h.issueTicket({ sessionId: `../${h.part1}`, seq: 5, index: 0 })
+  assert.equal(traversalSession.body.ok, false)
+  assert.equal(traversalSession.body.error.code, 'bot/not-found')
+
+  // Cross-part isolation: same seq in part2 resolves part2's own file, never part1's.
+  const fromPart2 = await h.issueTicket({ sessionId: h.part2, seq: 5, index: 0 })
+  assert.equal(fromPart2.body.ok, true)
+  const res = await h.getDownload(fromPart2.body.value.ticket)
+  assert.equal(await res.text(), 'two')
+
+  // Protected data root and private Bot workDir are refused at ticket issue.
+  const dataFile = join(h.rt.home, 'state.json')
+  const secretDir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-priv-'))
+  t.after(() => rmSync(secretDir, { recursive: true, force: true, maxRetries: 5 }))
+  const privateFile = join(secretDir, 'secret.txt')
+  writeFileSync(privateFile, 'private')
+  const privateBotId = h.chief
+  const prevWork = h.rt.state.bots[privateBotId].workDir
+  const prevPrivate = h.rt.state.bots[privateBotId].private
+  h.rt.state.bots[privateBotId].private = true
+  h.rt.state.bots[privateBotId].workDir = secretDir
+  t.after(() => {
+    h.rt.state.bots[privateBotId].workDir = prevWork
+    h.rt.state.bots[privateBotId].private = prevPrivate
+  })
+  // Use a separate Bot chat session owned by the private Bot (not part1, which has an older part sessionId).
+  const privSession = 's-pdl-priv-bot'
+  h.rt.chatOwners.set(privSession, privateBotId)
+  h.history[privSession] = [{ seq: 3, type: 'deliverables/presented', data: { turn: 1, files: [{ path: privateFile }, { path: dataFile }] } }]
+  assert.equal((await h.issueTicket({ sessionId: privSession, seq: 3, index: 0 })).body.ok, false)
+  assert.equal((await h.issueTicket({ sessionId: privSession, seq: 3, index: 1 })).body.ok, false)
+
+  // Non-regular file (directory) presented by mistake cannot mint a ticket.
+  h.history[h.part1].push({ seq: 12, type: 'deliverables/presented', data: { turn: 2, files: [{ path: dir }] } })
+  assert.equal((await h.issueTicket({ sessionId: h.part1, seq: 12, index: 0 })).body.error.code, 'bot/not-found')
+
+  // History visibility bound (throughSeq) excludes events not yet flushed to the session window.
+  h.ctx.sessions.get = id => ({ id, seq: id === h.part1 ? 10 : 20 })
+  assert.equal((await h.issueTicket({ sessionId: h.part1, seq: 12, index: 0 })).body.ok, false)
+})
+
+test('redeem refuses file mutation, deletion, directory swap, and symlink/junction replacement', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-toctou-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const filePath = join(dir, 'mutable.txt')
+  writeFileSync(filePath, 'original content')
+  h.history[h.part1] = [{ seq: 20, type: 'deliverables/presented', data: { turn: 1, files: [{ path: filePath }] } }]
+  const coords = { sessionId: h.part1, seq: 20, index: 0 }
+
+  // Mutated size/version after issue -> 409 and ticket consumed.
+  const t1 = (await h.issueTicket(coords)).body.value.ticket
+  appendFileSync(filePath, ' more bytes')
+  assert.equal((await h.getDownload(t1)).status, 409)
+  assert.equal((await h.getDownload(t1)).status, 404)
+
+  // Deleted after issue -> 404.
+  writeFileSync(filePath, 'restored')
+  const t2 = (await h.issueTicket(coords)).body.value.ticket
+  rmSync(filePath)
+  assert.equal((await h.getDownload(t2)).status, 404)
+
+  // Replaced with a directory -> 404.
+  mkdirSync(filePath)
+  const t3 = await h.issueTicket(coords)
+  assert.equal(t3.body.ok, false, 'directory cannot be presented')
+  rmSync(filePath, { recursive: true })
+  writeFileSync(filePath, 'file again')
+  assert.equal((await h.getDownload(t3.body?.value?.ticket ?? 'invalid')).status, 404)
+
+  // Directory junction replacement (works without Windows symlink privilege):
+  // ticket is issued for path through junction -> dirA, then junction repointed to dirB.
+  const realA = join(dir, 'realA')
+  const realB = join(dir, 'realB')
+  mkdirSync(realA)
+  mkdirSync(realB)
+  writeFileSync(join(realA, 'page.html'), 'content A')
+  writeFileSync(join(realB, 'page.html'), 'content B secret')
+  const junctionPath = join(dir, 'junc')
+  symlinkSync(realA, junctionPath, 'junction')
+  const viaJunction = join(junctionPath, 'page.html')
+  h.history[h.part1].push({ seq: 21, type: 'deliverables/presented', data: { turn: 1, files: [{ path: viaJunction }] } })
+  const jt = (await h.issueTicket({ sessionId: h.part1, seq: 21, index: 0 })).body.value.ticket
+  unlinkSync(junctionPath)
+  symlinkSync(realB, junctionPath, 'junction')
+  const swapped = await h.getDownload(jt)
+  assert.notEqual(swapped.status, 200)
+  assert.equal((await h.getDownload(jt)).status, 404)
+
+  // Leaf symlink replacement where the OS permits symlink creation.
+  const secret = join(dir, 'secret-target.html')
+  writeFileSync(secret, 'secret target')
+  const leafLink = join(dir, 'leaf-link.html')
+  try {
+    symlinkSync(secret, leafLink, 'file')
+  } catch (error) {
+    t.diagnostic(`leaf file symlink skipped (${error.code}); junction replacement already verified`)
+  }
+  if (existsSync(leafLink)) {
+    writeFileSync(filePath, 'safe leaf')
+    // Present real file then swap it to a symlink pointing to a protected data file.
+    const linkTargetFile = join(dir, 'swap-leaf.html')
+    writeFileSync(linkTargetFile, 'original leaf')
+    h.history[h.part1].push({ seq: 22, type: 'deliverables/presented', data: { turn: 1, files: [{ path: linkTargetFile }] } })
+    const lt = (await h.issueTicket({ sessionId: h.part1, seq: 22, index: 0 })).body.value.ticket
+    unlinkSync(linkTargetFile)
+    symlinkSync(secret, linkTargetFile, 'file')
+    assert.notEqual((await h.getDownload(lt)).status, 200)
+    unlinkSync(leafLink)
+  }
+})
+
+test('streaming download closes its file handle on cancel and on request abort (disconnect)', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-handle-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const downloadAndClose = async (seq, mode) => {
+    const filePath = join(dir, `big-${seq}.bin`)
+    writeFileSync(filePath, Buffer.alloc(3 * 1024 * 1024, seq))
+    h.history[h.part1] = [...(h.history[h.part1] ?? []), { seq, type: 'deliverables/presented', data: { turn: seq, files: [{ path: filePath }] } }]
+    const issued = await h.issueTicket({ sessionId: h.part1, seq, index: 0 })
+    const ticket = issued.body.value.ticket
+    assert.ok(ticket)
+    const res = await h.getDownload(ticket)
+    assert.equal(res.status, 200)
+    const reader = res.body.getReader()
+    const first = await reader.read()
+    assert.equal(first.done, false)
+    assert.ok(first.value.byteLength > 0)
+    if (mode === 'cancel') {
+      await reader.cancel()
+    } else {
+      // Simulate http-bridge disconnect abort without consuming the rest of the stream.
+      await res.body.cancel().catch(() => {})
+    }
+    // On Windows an open FileHandle keeps the file locked against unlink; retry briefly for close I/O.
+    let removed = false
+    for (let attempt = 0; attempt < 50 && !removed; attempt++) {
+      try { rmSync(filePath); removed = true } catch { await new Promise(resolve => setTimeout(resolve, 20)) }
+    }
+    assert.equal(removed && !existsSync(filePath), true, `handle must be released after ${mode}`)
+  }
+  await downloadAndClose(30, 'cancel')
+
+  // Direct abort (mirrors http-bridge's ServerResponse 'close' abort signal).
+  const filePath = join(dir, 'abort.bin')
+  writeFileSync(filePath, Buffer.alloc(2 * 1024 * 1024, 7))
+  h.history[h.part1].push({ seq: 32, type: 'deliverables/presented', data: { turn: 1, files: [{ path: filePath }] } })
+  const issued = await h.issueTicket({ sessionId: h.part1, seq: 32, index: 0 })
+  const ticket = issued.body.value.ticket
+  const route = h.routes[PRESENTED_DOWNLOAD_PATH]
+  assert.ok(ticket)
+  const ac2 = new AbortController()
+  const issued2 = await h.issueTicket({ sessionId: h.part1, seq: 32, index: 0 })
+  const res2 = await route.fetch(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${issued2.body.value.ticket}`, {
+    headers: { host: new URL(h.origin).host, cookie: 'dsh_sess=alpha' },
+    signal: ac2.signal,
+  }))
+  assert.equal(res2.status, 200)
+  const reader2 = res2.body.getReader()
+  await reader2.read()
+  ac2.abort()
+  const tickWait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  let removed = false
+  for (let attempt = 0; attempt < 50 && !removed; attempt++) {
+    try { rmSync(filePath); removed = true } catch { await tickWait(20) }
+  }
+  assert.equal(removed && !existsSync(filePath), true, 'abort signal must close the open handle')
+})
+
+test('presented lookup fails closed when canonical path resolution is missing, empty, or throws', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-real-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const filePath = join(dir, 'real.txt')
+  writeFileSync(filePath, 'real bytes')
+  h.history[h.part1] = [{ seq: 40, type: 'deliverables/presented', data: { turn: 1, files: [{ path: filePath }] } }]
+  const coords = { sessionId: h.part1, seq: 40, index: 0 }
+
+  assert.equal((await h.issueTicket(coords)).body.ok, true, 'normal canonical resolution succeeds')
+  const originalReal = h.rt.real
+  t.after(() => { h.rt.real = originalReal })
+
+  for (const badReal of [
+    async () => undefined,
+    async () => '',
+    async () => { throw new Error('realpath EACCES') },
+    undefined,
+  ]) {
+    h.rt.real = badReal
+    const ticketRes = await h.issueTicket(coords)
+    assert.equal(ticketRes.body.ok, false)
+    assert.equal(ticketRes.body.error.code, 'bot/not-found')
+    assert.equal(ticketRes.body.error.message, 'This file is no longer available')
+    const legacyDl = await h.postRpc('file-download', { ...coords, offset: 0 })
+    assert.equal(legacyDl.body.ok, false)
+    assert.equal(legacyDl.body.error.code, 'bot/not-found')
+  }
+
+  h.rt.real = originalReal
+  assert.equal((await h.issueTicket(coords)).body.ok, true)
+})
+
+test('pure helpers: Content-Disposition RFC 5987 safety and authority normalization', () => {
+  const disposition = buildPresentedContentDisposition('../bad/name\r\nX-Test: "q"; é中\'*().gif')
+  assert.equal(disposition.includes('\r') || disposition.includes('\n'), false)
+  assert.match(disposition, /^attachment; filename="[^"]+"; filename\*=UTF-8''/)
+  assert.ok(!disposition.includes("filename*=UTF-8''../"))
+  const loneSurrogate = buildPresentedContentDisposition(`bad\ud800name.gif`)
+  assert.ok(!loneSurrogate.includes('\ud800'))
+
+  assert.equal(normalizeAuthority('LocalHost:80'), 'localhost')
+  assert.equal(normalizeAuthority('127.0.0.1:3080'), '127.0.0.1:3080')
+  assert.equal(normalizeAuthority('evil.test/path'), undefined)
+  assert.equal(normalizeAuthority('user@evil.test'), undefined)
+  assert.equal(normalizeAuthority(''), undefined)
+})

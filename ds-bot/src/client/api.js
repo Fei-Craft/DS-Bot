@@ -16,7 +16,25 @@ const REFUSALS = new Set([
 ])
 const GATEWAY_TRANSPORT_CODES = new Set(['gateway/internal', 'gateway/timeout', 'gateway/unavailable'])
 
+// Non-null only when an embedder routes channel calls over a non-HTTP transport
+// (such as an encrypted pairing/relay RPC link). Default null is direct same-origin HTTP.
+let customTransport = null
+
+export function setApiTransport(transport) {
+  customTransport = typeof transport === 'function' ? transport : null
+}
+
+// True only when `call` below sends `POST api/bot` to the page's own HTTP(S) origin,
+// where a same-origin `GET api/bot/...` reaches the same authenticated host.
+export function hasDirectHttpTransport() {
+  if (customTransport !== null) return false
+  const protocol = typeof globalThis !== 'undefined' ? globalThis.location?.protocol : undefined
+  if (typeof protocol === 'string' && protocol !== '' && protocol !== 'http:' && protocol !== 'https:') return false
+  return true
+}
+
 export const call = async (endpoint, payload, signal) => {
+  if (customTransport !== null) return customTransport(endpoint, payload, signal)
   // Capture offline state before fetch() starts so a network drop after the request left
   // the browser is never downgraded to `not-delivered`.
   const offlineBeforeSend = typeof navigator !== 'undefined' && navigator.onLine === false
@@ -108,6 +126,7 @@ export const call = async (endpoint, payload, signal) => {
 // Best-effort fire-and-forget call for pagehide/beforeunload cleanup where
 // reading the response or noting client diagnostics is neither useful nor safe.
 export function callKeepalive(endpoint, payload) {
+  if (customTransport !== null) return
   try {
     if (typeof fetch !== 'function') return
     void fetch(ROUTE, {
