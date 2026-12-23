@@ -987,3 +987,146 @@ test('explicit false or null MCP capabilities never advertise http transport', a
   await engine.initializePeer(peerFor({ http: {}, stdio: false }), { overlay: {} })
   assert.equal(engine.caps.mcpMode, 'http')
 })
+
+test('canSteer requires a live peer and requestId, and steer rejects when it cannot land', async () => {
+  const engine = makeEngine()
+  const requests = []
+  let failRequest = false
+  const peer = {
+    closeError: undefined,
+    request: async (method, params, options) => {
+      requests.push({ method, params, options })
+      if (failRequest) throw new Error('steer refused')
+      return {}
+    },
+    notify: () => {},
+  }
+  engine.peer = peer
+  const session = engine.sessionFor('s-steer')
+  session.acpSessionId = 'wb-steer'
+  session._peer = peer
+  session.running = true
+  session.promptTurn = { cancelled: false, settle: () => {} }
+
+  // Before the session/prompt ACK records messageId, canSteer must be false and steer must reject.
+  assert.equal(engine.canSteer(session), false, 'cannot steer before requestId ACK arrives')
+  await assert.rejects(engine.steer(session, 'follow up'), /no live request id/)
+  assert.equal(requests.length, 0)
+
+  // Once requestId is present, canSteer is true and steer sends expectedRequestId and calls beforeDispatch.
+  session.promptTurn.messageId = 'req-42'
+  assert.equal(engine.canSteer(session), true)
+  const dispatchFlags = []
+  await engine.steer(session, 'follow up', { beforeDispatch: flag => dispatchFlags.push(flag) })
+  assert.deepEqual(dispatchFlags, [undefined, true])
+  assert.equal(requests.length, 1)
+  assert.deepEqual(requests[0].params._meta, { 'codebuddy.ai/prompt': { mode: 'steer', expectedRequestId: 'req-42' } })
+
+  // A wire rejection must reject steer() instead of returning false.
+  failRequest = true
+  await assert.rejects(engine.steer(session, 'second'), /steer refused/)
+
+  // A dead peer fails both canSteer and steer.
+  peer.closeError = Object.assign(new Error('exited'), { code: 'LOCAL_AGENT_EXIT' })
+  assert.equal(engine.canSteer(session), false)
+  await assert.rejects(engine.steer(session, 'after exit'), error => error?.code === 'LOCAL_AGENT_EXIT')
+})
+
+test('open updates session.defaultEffort after switching to a pinned model', async () => {
+  const mkEngineWithConfigs = (afterSwitch) => {
+    const engine = makeEngine()
+    const peer = {
+      closeError: undefined,
+      request: async (method, params) => {
+        if (method === 'session/new') {
+          return {
+            sessionId: 'wb-m1',
+            configOptions: [
+              { configId: 'mode', category: 'mode', type: 'select', currentValue: 'acceptEdits', options: [{ value: 'plan', name: 'Plan' }, { value: 'acceptEdits', name: 'Accept Edits' }] },
+              { configId: 'model', category: 'model', type: 'select', currentValue: 'model-a', options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }] },
+              { configId: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+            ],
+          }
+        }
+        if (method === 'session/set_config_option' && params.configId === 'model') {
+          return { configOptions: afterSwitch }
+        }
+        return {}
+      },
+      notify: () => {},
+    }
+    engine.ensure = async () => peer
+    engine.peer = peer
+    return engine
+  }
+
+  const changed = mkEngineWithConfigs([
+    { configId: 'mode', category: 'mode', type: 'select', currentValue: 'acceptEdits', options: [{ value: 'plan', name: 'Plan' }, { value: 'acceptEdits', name: 'Accept Edits' }] },
+    { configId: 'model', category: 'model', type: 'select', currentValue: 'model-b', options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }] },
+    { configId: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
+  ])
+  const s1 = await changed.open('s1', { cwd: tempDir('dsb-wb-cwd-'), preset: 'workspace-write', requiredPreset: () => undefined, model: 'model-b' })
+  assert.equal(s1.liveModel, 'model-b')
+  assert.equal(s1.defaultEffort, 'high', 'defaultEffort refreshes to the switched model default')
+
+  const cleared = mkEngineWithConfigs([
+    { configId: 'mode', category: 'mode', type: 'select', currentValue: 'acceptEdits', options: [{ value: 'plan', name: 'Plan' }, { value: 'acceptEdits', name: 'Accept Edits' }] },
+    { configId: 'model', category: 'model', type: 'select', currentValue: 'model-b', options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }] },
+  ])
+  const s2 = await cleared.open('s2', { cwd: tempDir('dsb-wb-cwd-'), preset: 'workspace-write', requiredPreset: () => undefined, model: 'model-b' })
+  assert.equal(s2.liveModel, 'model-b')
+  assert.equal(s2.defaultEffort, undefined, 'defaultEffort clears when the switched model advertises no thought_level')
+})
+
+test('closeSession({ forget: true }) does not fire a second session/close after a failed close', async () => {
+  const dir = tempDir('dsb-wb-rec-')
+  const logFile = join(dir, 'wire.jsonl')
+  const failing = makeEngine({ fixtureArgs: ['--fail-session-close', `--record=${logFile}`] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await failing.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(await failing.closeSession(session, { forget: true }), false)
+    assert.equal(failing.sessions.has('s1'), false, 'forget still removes the local session entry')
+    await delay(50)
+    const closes = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(frame => frame.method === 'session/close')
+    assert.equal(closes.length, 1, 'must not issue a second unawaited session/close via forget()')
+  } finally {
+    await closeEngine(failing)
+  }
+})
+
+test('open failure does not evict a replacement session from the sessions registry', async () => {
+  const engine = makeEngine()
+  const replacement = { dshSessionId: 's1', acpSessionId: 'wb-replacement' }
+  const peer = {
+    closeError: undefined,
+    request: async (method) => {
+      if (method === 'session/new') {
+        engine.sessions.set('s1', replacement)
+        throw new Error('open failed')
+      }
+      return {}
+    },
+    notify: () => {},
+  }
+  engine.ensure = async () => peer
+  engine.peer = peer
+  await assert.rejects(engine.open('s1', { cwd: tempDir('dsb-wb-cwd-'), preset: 'workspace-write', requiredPreset: () => undefined }), /open failed/)
+  assert.equal(engine.sessions.get('s1'), replacement, 'rejected open must not delete a replacement entry')
+
+  const noIdPeer = {
+    closeError: undefined,
+    request: async (method) => {
+      if (method === 'session/new') {
+        engine.sessions.set('s1', replacement)
+        return {}
+      }
+      return {}
+    },
+    notify: () => {},
+  }
+  engine.ensure = async () => noIdPeer
+  engine.peer = noIdPeer
+  await assert.rejects(engine.open('s1', { cwd: tempDir('dsb-wb-cwd-'), preset: 'workspace-write', requiredPreset: () => undefined }), error => error?.code === 'LOCAL_AGENT_PROTOCOL')
+  assert.equal(engine.sessions.get('s1'), replacement, 'missing sessionId must not delete a replacement entry')
+})

@@ -900,12 +900,12 @@ export class WorkbuddyHarnessEngine {
       }
     } catch (error) {
       session.dead = true
-      this.sessions.delete(String(dshSessionId))
+      if (this.sessions.get(String(dshSessionId)) === session) this.sessions.delete(String(dshSessionId))
       throw error
     }
     if (session.acpSessionId === undefined || session.acpSessionId === null) {
       session.dead = true
-      this.sessions.delete(String(dshSessionId))
+      if (this.sessions.get(String(dshSessionId)) === session) this.sessions.delete(String(dshSessionId))
       throw Object.assign(new Error(`${this.name} did not return a session id`), { code: 'LOCAL_AGENT_PROTOCOL' })
     }
     session.mcpAttached = mcpAttached
@@ -975,6 +975,10 @@ export class WorkbuddyHarnessEngine {
           if (session.liveModel !== model) {
             throw Object.assign(new Error(`${this.name} did not switch to the model ${model}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
           }
+          const afterThought = configEntryOf(session.configOptions ?? [], 'thought_level')
+          session.defaultEffort = afterThought?.type === 'select' && typeof afterThought.currentValue === 'string'
+            ? afterThought.currentValue
+            : undefined
         }
       }
       this.scheduleIdleClose()
@@ -1212,31 +1216,40 @@ export class WorkbuddyHarnessEngine {
   }
 
   canSteer(session) {
+    const peer = session?._peer ?? this.peer
+    const expectedRequestId = session?.promptTurn?.messageId
     return session?.running === true
+      && peer !== undefined && peer.closeError === undefined
+      && typeof expectedRequestId === 'string' && expectedRequestId !== ''
   }
 
   // Steering mid-turn goes out as a second prompt frame in the harness's own
   // steer mode, which must name the running execution it steers through
   // expectedRequestId — the ACK's codebuddy.ai/requestId (lib/protocol/
-  // prompt.d.ts). Without a live execution identity the metadata is invalid
-  // and the agent would reject it, so the honest answer is "cannot steer".
-  async steer(session, input) {
-    if (session?.acpSessionId === undefined) return false
-    const peer = this.peer
-    if (peer === undefined || peer.closeError !== undefined) return false
-    const expectedRequestId = session.promptTurn?.messageId
-    if (typeof expectedRequestId !== 'string' || expectedRequestId === '') return false
-    const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
-    try {
-      await peer.request('session/prompt', {
-        sessionId: session.acpSessionId,
-        prompt: acpPrompt(blocks),
-        _meta: { 'codebuddy.ai/prompt': { mode: 'steer', expectedRequestId } },
-      }, { timeout: 30_000 })
-      return true
-    } catch {
-      return false
+  // prompt.d.ts). Reject whenever steer cannot land so the adapter enters its
+  // steer-failure recovery instead of treating the user input as delivered.
+  async steer(session, input, { signal, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
+    if (session?.acpSessionId === undefined) {
+      throw Object.assign(new Error(`${this.name} session is not open`), { code: 'LOCAL_AGENT_EXIT' })
     }
+    const peer = session._peer ?? this.peer
+    if (peer === undefined || peer.closeError !== undefined) {
+      throw peer?.closeError ?? Object.assign(new Error(`${this.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    const expectedRequestId = session.promptTurn?.messageId
+    if (typeof expectedRequestId !== 'string' || expectedRequestId === '') {
+      throw new Error('the turn this input steers has no live request id')
+    }
+    const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+    signal?.throwIfAborted()
+    beforeDispatch?.(true)
+    await peer.request('session/prompt', {
+      sessionId: session.acpSessionId,
+      prompt: acpPrompt(blocks),
+      _meta: { 'codebuddy.ai/prompt': { mode: 'steer', expectedRequestId } },
+    }, { signal, timeout: 30_000 })
   }
 
   cancel(session) {
@@ -1261,7 +1274,7 @@ export class WorkbuddyHarnessEngine {
     }
   }
 
-  forget(dshSessionId, { expectedSession } = {}) {
+  forget(dshSessionId, { expectedSession, skipRemoteClose = false } = {}) {
     const key = String(dshSessionId)
     const session = this.sessions.get(key)
     if (session !== undefined && (expectedSession === undefined || expectedSession === session)) {
@@ -1274,7 +1287,7 @@ export class WorkbuddyHarnessEngine {
       // the child does not hold a stale attachment whose MCP endpoint is gone,
       // while preserving the durable conversation for resume.
       const peer = session._peer ?? this.peer
-      if (!session.remoteClosed && session.acpSessionId !== undefined && peer !== undefined && peer.closeError === undefined) {
+      if (!skipRemoteClose && !session.remoteClosed && session.acpSessionId !== undefined && peer !== undefined && peer.closeError === undefined) {
         session.remoteClosed = true
         return peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
       }
@@ -1290,7 +1303,7 @@ export class WorkbuddyHarnessEngine {
     const peer = session._peer ?? this.peer
     if (peer === undefined || peer.closeError !== undefined || session.acpSessionId === undefined) {
       session.remoteClosed = true
-      if (forget) this.forget(session.dshSessionId, { expectedSession: session })
+      if (forget) this.forget(session.dshSessionId, { expectedSession: session, skipRemoteClose: true })
       this.rearmIdleClose()
       return true
     }
@@ -1308,7 +1321,7 @@ export class WorkbuddyHarnessEngine {
         if (unloaded) session.remoteClosed = true
       }
     }
-    if (forget) this.forget(session.dshSessionId, { expectedSession: session })
+    if (forget) this.forget(session.dshSessionId, { expectedSession: session, skipRemoteClose: true })
     this.rearmIdleClose()
     return unloaded
   }

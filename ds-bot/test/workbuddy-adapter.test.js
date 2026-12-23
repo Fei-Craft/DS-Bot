@@ -156,3 +156,32 @@ test('a user turn streams through the harness engine into the agent loop', async
   const answer = texts(agent)
   assert.ok(answer.length > 0, 'the fake harness answer must reach the agent loop as assistant text')
 })
+
+test('LOCAL_AGENT_SIGNIN error on a harness route omits generic CLI login hint', async (t) => {
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  const adapter = makeAdapter(ctx, {}, {
+    spawnEngine: (_kind, _route, spec) => ({
+      spec,
+      open: async () => { throw new Error('unauthorized: login required') },
+      close: async () => {},
+    }),
+  })
+  ctx.llm.registerAdapter(['local-workbuddy-desktop'], adapter)
+  t.after(() => finish(ctx, adapter))
+  let caught
+  const chunks = []
+  try {
+    for await (const chunk of adapter.stream({
+      provider: 'local-workbuddy-desktop',
+      model: 'default',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      sessionId: 's-auth',
+    })) chunks.push(chunk)
+  } catch (error) {
+    caught = error
+  }
+  assert.deepEqual(chunks, [])
+  assert.equal(caught?.code, 'LOCAL_AGENT_SIGNIN')
+  assert.equal(caught.message.includes('Sign in with:'), false, `unexpected CLI login hint in: ${caught.message}`)
+})

@@ -6,15 +6,11 @@
 // the child may run on. Nothing here reads tokens, account files or the
 // desktop's prompt assets; the overlay keeps only product identity fields the
 // schema marks as client-facing.
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
-import { cleanEnv, withLoopbackNoProxy } from './discover.js'
-
-const execFileAsync = promisify(execFile)
+import { cleanEnv, PROBE_FORCE_KILL_AFTER_MS, runProbeCommand, withLoopbackNoProxy, withProbeEnv } from './discover.js'
 
 export const WORKBUDDY_PACKAGE = '@tencent-ai/agent-harness'
 export const WORKBUDDY_PACKAGE_PIN = '0.2.0-beta.16'
@@ -79,14 +75,14 @@ function hostRuntimeCandidate({ execPath = process.execPath, versions = process.
 // gets, so no host secret is handed to an arbitrary executable.
 async function defaultVersionOf(file, { signal } = {}) {
   try {
-    const { stdout } = await execFileAsync(file, ['--version'], {
-      encoding: 'utf8',
-      timeout: 10_000,
-      windowsHide: true,
+    const result = await runProbeCommand(file, ['--version'], {
+      timeoutMs: 10_000,
+      forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS,
       signal,
-      env: { ...cleanEnv(), ELECTRON_RUN_AS_NODE: '1' },
+      env: withProbeEnv({ ...cleanEnv(), ELECTRON_RUN_AS_NODE: '1' }),
     })
-    return parseNodeVersionLine(stdout)
+    if (!result.ok) return undefined
+    return parseNodeVersionLine(result.stdout)
   } catch {
     return undefined
   }

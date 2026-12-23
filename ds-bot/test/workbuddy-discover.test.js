@@ -399,3 +399,10 @@ test('the child environment gets its own temp dir, loopback proxy exemption and 
   assert.match(exempt, /::1/)
   assert.equal(workbuddyChildEnv({ PATH: '/usr/bin' }, { configDir: '/profile/config', tempDir: '/profile/tmp', hostVersion: '' }).DSH_VERSION, undefined)
 })
+
+test('resolveNodeRuntime respects an aborted signal in defaultVersionOf', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  const result = await resolveNodeRuntime({ override: process.execPath, env: {}, signal: controller.signal })
+  assert.match(result.error ?? '', /did not report a version/)
+})
