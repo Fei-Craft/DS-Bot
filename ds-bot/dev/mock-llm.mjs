@@ -20,6 +20,7 @@
 //   看群 名 (read_group_chat) · 转告 名: 消息, also over several lines (message_bot) · 搜索：查询1 | 查询2 (web_search)
 //   进目录 路径 (working_directory with cd)
 //   代码模式烟测 (run_code prints CODE_MODE_OK through bash, if offered)
+// Tools that Code Mode keeps for scripts are called through run_code in every scenario.
 //   插话 名: 消息 (message_bot when "now") · 排队 名: 消息 (message_bot when "queue") · 叫停 名: 原因 (stop_bot)
 //   In a message from a Bot: 转告 名: 消息 (hands it on with message_bot) · 慢慢做 N (answers after N seconds)
 //   长文 N / long N (N×1000 characters) · 长任务 N [K] (N steps of K×1000, default 4)
@@ -147,8 +148,40 @@ function planSettings(content) {
   return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
 }
 
+const systemOf = body => systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+
+// With Code Mode on, a request offers few tools; the prompt describes the others as functions
+// for a `run_code` script. The scenarios below know nothing of that: a call to such a tool
+// leaves here as a one-line script, and on the next request reads as the plain call again.
+const SCRIPTED_CALL = /^return await tools\.(\w+)\((.*)\)$/s
 function decide(body) {
-  const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  const offered = new Set((body.tools ?? []).map(entry => entry.name))
+  if (!offered.has('run_code')) return decideCalls(body)
+  const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
+  const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  const unwrapped = new Set()
+  const plain = block => {
+    const call = block.type === 'tool_use' && block.name === 'run_code' ? SCRIPTED_CALL.exec(block.input?.code ?? '') : null
+    if (call !== null) {
+      unwrapped.add(block.id)
+      return { ...block, name: call[1], input: JSON.parse(call[2]) }
+    }
+    if (block.type !== 'tool_result' || !unwrapped.has(block.tool_use_id)) return block
+    return { ...block, content: textOf(block.content).replace(/\n*\[Script completed · [^\n]*\]\s*$/, '') }
+  }
+  const messages = (body.messages ?? []).map(message => (Array.isArray(message.content) ? { ...message, content: message.content.map(plain) } : message))
+  const out = decideCalls({ ...body, messages, tools: [...body.tools, ...[...scripted].map(name => ({ name }))] })
+  // In place: the list can carry a delay or a stop reason of its own.
+  if (Array.isArray(out)) {
+    out.forEach((block, index) => {
+      if (block.type === 'tool_use' && scripted.has(block.name)) out[index] = tool('run_code', { code: `return await tools.${block.name}(${JSON.stringify(block.input)})`, description: block.name })
+    })
+  }
+  return out
+}
+
+function decideCalls(body) {
+  const system = systemOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
