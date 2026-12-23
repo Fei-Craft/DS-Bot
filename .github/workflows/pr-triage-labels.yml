@@ -719,11 +719,21 @@ jobs:
                 );
                 if (postRetargetMarkers.length === 0) return null;
 
+                const lastMarker = postRetargetMarkers[postRetargetMarkers.length - 1];
+                if (lastMarker.status === 'review/re-review') {
+                  return { targetStatus: 'review/re-review', targetReviewedBy: new Set() };
+                }
+
                 let latest = null;
                 let latestIdx = -1;
                 for (let i = postRetargetMarkers.length - 1; i >= 0; i -= 1) {
                   const m = postRetargetMarkers[i];
-                  if (m.status === 'review/re-review' || markerMatchesHeadSha(m, liveHeadSha)) {
+                  if (m.status === 'review/re-review') {
+                    // Never resurrect a historical re-review superseded by newer markers,
+                    // and do not cross a re-review reset boundary to an older verdict.
+                    break;
+                  }
+                  if (markerMatchesHeadSha(m, liveHeadSha)) {
                     latest = m;
                     latestIdx = i;
                     break;
@@ -733,20 +743,18 @@ jobs:
 
                 const targetStatus = latest.status;
                 const targetReviewedBy = new Set();
-                if (targetStatus !== 'review/re-review') {
-                  // Collect all trusted reviewers for the current head since the last re-review reset.
-                  let startIdx = 0;
-                  for (let i = latestIdx; i >= 0; i -= 1) {
-                    if (postRetargetMarkers[i].status === 'review/re-review') {
-                      startIdx = i + 1;
-                      break;
-                    }
+                // Collect all trusted reviewers for the current head since the last re-review reset.
+                let startIdx = 0;
+                for (let i = latestIdx; i >= 0; i -= 1) {
+                  if (postRetargetMarkers[i].status === 'review/re-review') {
+                    startIdx = i + 1;
+                    break;
                   }
-                  for (let i = startIdx; i <= latestIdx; i += 1) {
-                    const m = postRetargetMarkers[i];
-                    if (m.reviewedBy && markerMatchesHeadSha(m, liveHeadSha)) {
-                      targetReviewedBy.add(m.reviewedBy);
-                    }
+                }
+                for (let i = startIdx; i <= latestIdx; i += 1) {
+                  const m = postRetargetMarkers[i];
+                  if (m.reviewedBy && markerMatchesHeadSha(m, liveHeadSha)) {
+                    targetReviewedBy.add(m.reviewedBy);
                   }
                 }
                 return { targetStatus, targetReviewedBy };

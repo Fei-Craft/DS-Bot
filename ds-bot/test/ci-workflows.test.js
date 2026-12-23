@@ -2222,6 +2222,180 @@ describe('CI workflow separation and path classification', () => {
     )
     assert.deepEqual([...commentMarkerRace.labels.get(301)], [])
     assert.deepEqual(commentMarkerRace.writeCalls, [], 'concurrent issue_comment marker landing before label write must skip stale reconciliation writes')
+
+    // 6. Pure base sync after historical Review: re-review + old-SHA Review: approved must NOT
+    // revert existing review/approved back to review/re-review when head advances.
+    const pureSyncHistoryLabels = new Map([[401, new Set(['review/approved', 'reviewed-by/codex'])]])
+    const pureSyncHistoryWrites = []
+    const pureSyncHistoryPr = {
+      number: 401,
+      state: 'open',
+      updated_at: recentIso,
+      head: { sha: headNew },
+      base: { ref: 'dev', sha: baseSha2 },
+      labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }],
+    }
+    const pureSyncHistoryGithub = {
+      paginate: async (fn, params) => (await fn(params)).data,
+      rest: {
+        pulls: {
+          list: async ({ page = 1 }) => ({ data: page === 1 ? [pureSyncHistoryPr] : [] }),
+          get: async () => ({ data: pureSyncHistoryPr }),
+          listReviews: async () => ({
+            data: [{
+              id: 41,
+              state: 'APPROVED',
+              submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+              commit_id: headOld,
+              author_association: 'COLLABORATOR',
+              user: { login: 'maintainer', type: 'User' },
+              body: `Review: approved\nReviewer: codex @ ${headOld.slice(0, 7)}`,
+            }],
+          }),
+        },
+        issues: {
+          listComments: async () => ({
+            data: [{
+              id: 40,
+              created_at: new Date(nowMs - 15 * 60 * 1000).toISOString(),
+              author_association: 'OWNER',
+              user: { login: 'owner', type: 'User' },
+              body: 'Review: re-review',
+            }],
+          }),
+          listEventsForTimeline: async () => ({ data: [] }),
+          listLabelsOnIssue: async ({ issue_number }) => ({
+            data: [...(pureSyncHistoryLabels.get(issue_number) || [])].map((name) => ({ name })),
+          }),
+          addLabels: async ({ issue_number, labels: added }) => {
+            pureSyncHistoryWrites.push({ op: 'add', issue_number, labels: added })
+            const set = pureSyncHistoryLabels.get(issue_number) || new Set()
+            for (const l of added) set.add(l)
+            pureSyncHistoryLabels.set(issue_number, set)
+          },
+          removeLabel: async ({ issue_number, name }) => {
+            pureSyncHistoryWrites.push({ op: 'remove', issue_number, name })
+            pureSyncHistoryLabels.get(issue_number)?.delete(name)
+          },
+        },
+      },
+    }
+    await runTriageScript(
+      pureSyncHistoryGithub,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...pureSyncHistoryLabels.get(401)].sort(), ['review/approved', 'reviewed-by/codex'])
+    assert.deepEqual(pureSyncHistoryWrites, [], 'historical re-review superseded by old-SHA approval must not clobber pure-base-sync review/approved')
+
+    // 7. Unsuperseded latest Review: re-review still reconciles to review/re-review and clears
+    // reviewed-by/* labels, while a stale older-commit review after Review: re-review must not
+    // cross the re-review reset boundary to resurrect an earlier approval.
+    const reReviewLabels = new Map([
+      [402, new Set(['review/approved', 'reviewed-by/codex'])],
+      [403, new Set(['review/re-review'])],
+    ])
+    const reReviewWrites = []
+    const reReviewPrs = [
+      {
+        number: 402,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headNew },
+        base: { ref: 'dev', sha: baseSha1 },
+        labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }],
+      },
+      {
+        number: 403,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headNew },
+        base: { ref: 'dev', sha: baseSha1 },
+        labels: [{ name: 'review/re-review' }],
+      },
+    ]
+    const reReviewGithub = {
+      paginate: async (fn, params) => (await fn(params)).data,
+      rest: {
+        pulls: {
+          list: async ({ page = 1 }) => ({ data: page === 1 ? reReviewPrs : [] }),
+          get: async ({ pull_number }) => ({ data: reReviewPrs.find((p) => p.number === pull_number) }),
+          listReviews: async ({ pull_number }) => {
+            if (pull_number === 402) {
+              return {
+                data: [{
+                  id: 42,
+                  state: 'APPROVED',
+                  submitted_at: new Date(nowMs - 15 * 60 * 1000).toISOString(),
+                  commit_id: headNew,
+                  author_association: 'COLLABORATOR',
+                  user: { login: 'maintainer', type: 'User' },
+                  body: `Review: approved\nReviewer: codex @ ${headNew.slice(0, 7)}`,
+                }],
+              }
+            }
+            return {
+              data: [
+                {
+                  id: 43,
+                  state: 'APPROVED',
+                  submitted_at: new Date(nowMs - 15 * 60 * 1000).toISOString(),
+                  commit_id: headNew,
+                  author_association: 'COLLABORATOR',
+                  user: { login: 'maintainer', type: 'User' },
+                  body: `Review: approved\nReviewer: codex @ ${headNew.slice(0, 7)}`,
+                },
+                {
+                  id: 44,
+                  state: 'CHANGES_REQUESTED',
+                  submitted_at: new Date(nowMs - 2 * 60 * 1000).toISOString(),
+                  commit_id: headOld,
+                  author_association: 'COLLABORATOR',
+                  user: { login: 'other-maintainer', type: 'User' },
+                  body: `Review: changes-requested\nReviewer: claude-code @ ${headOld.slice(0, 7)}`,
+                },
+              ],
+            }
+          },
+        },
+        issues: {
+          listComments: async ({ issue_number }) => ({
+            data: [{
+              id: issue_number === 402 ? 45 : 46,
+              created_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+              author_association: 'OWNER',
+              user: { login: 'owner', type: 'User' },
+              body: 'Review: re-review',
+            }],
+          }),
+          listEventsForTimeline: async () => ({ data: [] }),
+          listLabelsOnIssue: async ({ issue_number }) => ({
+            data: [...(reReviewLabels.get(issue_number) || [])].map((name) => ({ name })),
+          }),
+          addLabels: async ({ issue_number, labels: added }) => {
+            reReviewWrites.push({ op: 'add', issue_number, labels: added })
+            const set = reReviewLabels.get(issue_number) || new Set()
+            for (const l of added) set.add(l)
+            reReviewLabels.set(issue_number, set)
+          },
+          removeLabel: async ({ issue_number, name }) => {
+            reReviewWrites.push({ op: 'remove', issue_number, name })
+            reReviewLabels.get(issue_number)?.delete(name)
+          },
+        },
+      },
+    }
+    await runTriageScript(
+      reReviewGithub,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...reReviewLabels.get(402)], ['review/re-review'])
+    assert.deepEqual([...reReviewLabels.get(403)], ['review/re-review'])
+    assert.ok(
+      reReviewWrites.every((w) => w.issue_number === 402),
+      `expected label writes only on PR #402, got: ${JSON.stringify(reReviewWrites)}`,
+    )
   })
 })
 
