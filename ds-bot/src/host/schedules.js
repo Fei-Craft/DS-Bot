@@ -203,19 +203,18 @@ export function install(rt) {
     for (const resolve of [...attachWaiters]) resolve(attached)
     attachWaiters.clear()
   }
-  const canInjectSchedule = typeof ctx.inject === 'function'
   const waitForAttach = (ms = ENABLE_ATTACH_WAIT_MS) => {
     if (service !== null) return Promise.resolve(true)
-    if (disposed || !canInjectSchedule) return Promise.resolve(false)
+    if (disposed) return Promise.resolve(false)
     return new Promise((resolve) => {
       const done = (attached) => {
         clearTimeout(timer)
         attachWaiters.delete(done)
         resolve(attached)
       }
-      // Keep the bounded wait timer ref'd while schedule-enable awaits attach so in-process
-      // callers without another active handle do not exit the event loop early; attach() and
-      // ctx disposal both clear the timer via settleAttachWaiters().
+      // Keep the bounded RPC wait timer ref'd so Node 22 does not drain the event
+      // loop while an active `schedule-enable` call is awaiting it; `done()` clears
+      // it on attach, timeout, and `ctx.dispose()` via `settleAttachWaiters(false)`.
       const timer = setTimeout(() => done(service !== null), ms)
       attachWaiters.add(done)
     })
@@ -271,12 +270,12 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
-  if (canInjectSchedule) {
-    ctx.effect(() => () => {
-      disposed = true
-      clearGraceTimer()
-      settleAttachWaiters(false)
-    }, 'ds-bot: schedule attach grace')
+  ctx.effect?.(() => () => {
+    disposed = true
+    clearGraceTimer()
+    settleAttachWaiters(false)
+  }, 'ds-bot: schedule attach grace')
+  if (typeof ctx.inject === 'function') {
     ctx.inject(['schedule'], attach)
   } else if (ctx.get?.('schedule') !== undefined) attach({ schedule: ctx.get('schedule'), effect: (execute, label) => ctx.effect(execute, label) })
 
