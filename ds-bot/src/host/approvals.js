@@ -768,6 +768,7 @@ export function install(rt) {
       }
       return new Promise((resolve, reject) => {
       let manualStarted = false
+      let opened = false
       let timer
       // The terminal audit record for the automatic path. Decided in memory
       // exactly once, then persisted; the write cannot resurrect or rewrite
@@ -798,7 +799,9 @@ export function install(rt) {
         // The signal can reach us before the teardown does, so its reason counts as well.
         if (!shuttingDown && !hostShutdownSignal(original?.reason)) settleCoordWait(entry.coordWait, entry, outcome, reviewed)
         const settledTaskId = entry.taskId ?? rt.taskOwners?.get(owner.sessionId)?.taskId ?? rt.taskOwners?.get(owner.ownerSessionId)?.taskId
-        emit('settled', { id, outcome, ...(entry.roomId !== undefined ? { roomId: entry.roomId } : {}), ...(settledTaskId ? { taskId: settledTaskId } : {}) })
+        if (opened) {
+          emit('settled', { id, outcome, ...(entry.roomId !== undefined ? { roomId: entry.roomId } : {}), ...(settledTaskId ? { taskId: settledTaskId } : {}) })
+        }
         return true
       }
       const complete = (outcome, reviewed = false) => {
@@ -857,10 +860,12 @@ export function install(rt) {
           }
         }
         entry.isAborted = () => original?.aborted === true
-        pending.set(id, entry)
         original?.addEventListener('abort', abort, { once: true })
         pauseLocalWait()
-        emit('open', view(entry))
+        const openedView = view(entry)
+        pending.set(id, entry)
+        opened = true
+        emit('open', openedView)
         // "Always allow" is offered only for direct (non-subagent) Bot/group file-tool sandbox
         // escalations (`extraDirs`), where DS Bot has a visible, revocable folder-grant store and
         // matching auto-allow escalation handler. Browser write prompts stay one-time (preauthorization
