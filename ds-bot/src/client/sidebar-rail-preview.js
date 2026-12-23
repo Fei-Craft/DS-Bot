@@ -45,8 +45,8 @@ export function SidebarRailPreview({ columnRef }) {
       observer.disconnect()
       const data = visible?.getAttribute('data-rail-preview')
       if (data) {
-        const { name, title = name } = JSON.parse(data)
-        visible.title = title
+        const [name, , , , , title] = JSON.parse(data)
+        visible.title = title ?? name
       }
     }
     const hide = () => {
@@ -178,7 +178,7 @@ export function SidebarRailPreview({ columnRef }) {
   }, [shown, columnRef])
 
   if (!shown) return null
-  const { name, detail, engine, text, tone, labelled } = JSON.parse(shown.data)
+  const [name, detail, text, tone, labelled, , engine] = JSON.parse(shown.data)
   const h = React.createElement
   return ReactDOM.createPortal(h('div', {
     ref: card, id, role: 'tooltip', className: 'bt-rail-preview', 'data-tone': tone,

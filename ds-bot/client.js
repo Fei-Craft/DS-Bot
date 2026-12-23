@@ -31305,8 +31305,8 @@ function SidebarRailPreview({ columnRef }) {
       observer2.disconnect();
       const data = visible?.getAttribute("data-rail-preview");
       if (data) {
-        const { name: name2, title = name2 } = JSON.parse(data);
-        visible.title = title;
+        const [name2, , , , , title] = JSON.parse(data);
+        visible.title = title ?? name2;
       }
     };
     const hide = () => {
@@ -31438,7 +31438,7 @@ function SidebarRailPreview({ columnRef }) {
     surface.style.top = `${Math.max(EDGE, Math.min(top, viewBottom() - height - EDGE))}px`;
   }, [shown, columnRef]);
   if (!shown) return null;
-  const { name, detail, engine, text, tone, labelled } = JSON.parse(shown.data);
+  const [name, detail, text, tone, labelled, , engine] = JSON.parse(shown.data);
   const h130 = React2.createElement;
   return ReactDOM.createPortal(h130(
     "div",
@@ -85863,13 +85863,35 @@ var useGroupWork = (useWork, pick2) => {
 var doingOf = ({ tool, said, note, target, switching, since }) => ({ tool, said, note, target, switching, since });
 var workLine = (lead, doing, more) => `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ""}`;
 var doingLine = (doing) => `${workPhrase(doing)}…`;
-var rowPreview = (text, tone) => text ? (0, import_react71.createElement)(
-  "span",
-  { className: tone === "wait" ? "bt-row-preview bt-row-preview-wait" : "bt-row-preview" },
-  tone === "working" ? (0, import_react71.createElement)(Shimmer, null, text) : text
-) : null;
-var previewLine = (className, content, time) => (0, import_react71.createElement)("span", { className: `${className} bt-row-line` }, (0, import_react71.createElement)("span", { className: "bt-row-text" }, content), time ? (0, import_react71.createElement)("span", { className: "bt-row-time" }, time) : null);
+var rowPreview = (text, tone, time) => {
+  if (!text) return null;
+  const content = tone === "working" ? (0, import_react71.createElement)(Shimmer, null, text) : text;
+  const cls = "bt-row-preview" + (tone === "wait" ? " bt-row-preview-wait" : "");
+  return time === void 0 ? (0, import_react71.createElement)("span", { className: cls }, content) : (0, import_react71.createElement)("span", { className: cls + " bt-row-line" }, (0, import_react71.createElement)("span", { className: "bt-row-text" }, content), time ? (0, import_react71.createElement)("span", { className: "bt-row-time" }, time) : null);
+};
 var withTime = (text, time) => time ? `${text} · ${time}` : text;
+var railData = (name, detail, text, tone, labelled, title = name, engine) => ({ title, "data-rail-preview": JSON.stringify([name, detail, text, tone, labelled, title, engine]) });
+var rowMenu = (actions, kind, id) => (event) => {
+  event.preventDefault();
+  actions.openMenu({ kind, id, x: event.clientX, y: event.clientY });
+};
+function rowInteractions(id, actions, label, active, wide, dragging, dropPos, draggable, canDropPin, onDragStart, onDragOverRow, onDropRow, onKeyDownRow) {
+  return {
+    type: "button",
+    className: "bt-row",
+    "aria-label": label,
+    "aria-current": active ? "page" : void 0,
+    "data-dragging": dragging ? "true" : void 0,
+    "data-drop-pos": dropPos || void 0,
+    draggable: draggable ? true : void 0,
+    onDragStart: draggable ? (event) => onDragStart(event, id) : void 0,
+    onDragOver: canDropPin ? (event) => onDragOverRow(event, id) : void 0,
+    onDrop: canDropPin ? (event) => onDropRow(event, id) : void 0,
+    onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, id) : void 0,
+    onMouseEnter: wide ? nameIfCut : void 0,
+    onClick: () => actions.openSession(id)
+  };
+}
 function dropHalf(event) {
   const rect = event.currentTarget?.getBoundingClientRect?.();
   if (!rect || rect.height <= 0 || typeof event.clientY !== "number") return "before";
@@ -85894,8 +85916,8 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const alert = asks.any;
   const doing = useActivity((map) => map[id]);
   const useReadPrep = useWork ?? useEmptyString;
-  const dmPrepRaw = useReadPrep((work) => {
-    const entry = dmPreparingOf(work, id);
+  const dmPrepRaw = useReadPrep((work2) => {
+    const entry = dmPreparingOf(work2, id);
     if (!entry) return "";
     return typeof entry.note === "string" && entry.note !== "" ? `note:${entry.note}` : "1";
   });
@@ -85917,7 +85939,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const runningLine = activeRun && !asks.blocking ? doingLine(runningDoing) : null;
   const awayLine = away ? awayText(roster, groups[0], groups.length - 1) : "";
   const useReadWaits = useWork ?? useNullJson;
-  const waitsRaw = useReadWaits((work) => JSON.stringify(work.waiting?.[id] ?? null));
+  const waitsRaw = useReadWaits((work2) => JSON.stringify(work2.waiting?.[id] ?? null));
   const waits = (0, import_react71.useMemo)(() => JSON.parse(waitsRaw), [waitsRaw]);
   const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running: activeRun }).filter((fact) => fact.kind === "wait");
   const waitsFor = waitText(waitFacts.map((fact) => fact.name));
@@ -85926,17 +85948,13 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const askTime = minutesLabel((asks.blocking ?? asks.deferred)?.at, now3);
   const awayTime = away ? minutesLabel(groups[0].since, now3) : "";
   const waitsTime = minutesLabel(waitsAt, now3);
-  const statusLines = [
-    waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : "",
-    runningLine,
-    awayLine ? withTime(awayLine, awayTime) : "",
-    waitsFor ? withTime(waitsFor, waitsTime) : ""
-  ].filter(Boolean);
+  const ask = [waitLine || deferredWaitLine, "wait", askTime];
+  const work = [runningLine, "working"];
+  const group = [awayLine, "working", awayTime];
+  const waiting = [waitsFor, void 0, waitsTime];
+  const statusLines = [ask, work, group, waiting].map(([text2, , time2]) => text2 && withTime(text2, time2)).filter(Boolean);
   if (bot.hidden && !active && !main) return null;
-  const onContextMenu = (event) => {
-    event.preventDefault();
-    actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
-  };
+  const onContextMenu = rowMenu(actions, "bot", id);
   const pinned = bot.pinned === true && !tile;
   const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
@@ -85958,31 +85976,16 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       bot.role ? (0, import_react71.createElement)("span", { className: "bt-chip" }, bot.role) : null
     ));
   }
-  const text = waitLine ? withTime(waitLine, askTime) : runningLine || (awayLine ? withTime(awayLine, awayTime) : deferredWaitLine ? withTime(deferredWaitLine, askTime) : waitsFor ? withTime(waitsFor, waitsTime) : preview);
-  const tone = waitLine ? "wait" : runningLine || awayLine ? "working" : deferredWaitLine ? "wait" : void 0;
-  const railTitle = wide ? void 0 : [bot.name, ...statusLines].join("\n");
+  const [text, tone, time] = (waitLine ? ask : [work, group, ask, waiting].find(([text2]) => text2)) || [preview];
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react71.createElement)(
     "button",
     {
-      type: "button",
-      className: "bt-row",
-      "aria-label": label,
-      "aria-current": active ? "page" : void 0,
       "data-bot-id": id,
-      title: railTitle,
       "data-status": wide && statusLines.length > 0 ? statusLines.join("\n") : void 0,
-      "data-rail-preview": wide ? void 0 : JSON.stringify({ name: bot.name, title: railTitle, detail: bot.role, engine: bot.engine, text, tone, labelled: tone === "wait" || tone !== "working" && Boolean(waitsFor) }),
-      "data-dragging": dragging ? "true" : void 0,
-      "data-drop-pos": dropPos || void 0,
-      draggable: draggable ? true : void 0,
-      onDragStart: draggable ? (event) => onDragStart(event, id) : void 0,
-      onDragOver: canDropPin ? (event) => onDragOverRow(event, id) : void 0,
-      onDrop: canDropPin ? (event) => onDropRow(event, id) : void 0,
-      onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, id) : void 0,
-      onMouseEnter: wide ? nameIfCut : void 0,
-      onClick: () => actions.openSession(id),
+      ...!wide && railData(bot.name, bot.role, text && withTime(text, time), tone, tone === "wait" || !tone && Boolean(waitsFor), [bot.name, ...statusLines].join("\n"), bot.engine),
+      ...rowInteractions(id, actions, label, active, wide, dragging, dropPos, draggable, canDropPin, onDragStart, onDragOverRow, onDropRow, onKeyDownRow),
       onContextMenu
     },
     (0, import_react71.createElement)(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
@@ -85990,7 +85993,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       "span",
       { className: "bt-row-body" },
       (0, import_react71.createElement)("span", { className: "bt-row-name" }, (0, import_react71.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react71.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.role ? (0, import_react71.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react71.createElement)(PinMark) : null),
-      waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? rowPreview(runningLine, "working") : awayLine ? previewLine("bt-row-preview", (0, import_react71.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react71.createElement)("span", { className: "bt-row-preview" }, preview) : null
+      rowPreview(text, tone, time)
     ) : null,
     wide && alert && !active ? (0, import_react71.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react71.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react71.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
@@ -86020,26 +86023,10 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
   return (0, import_react71.createElement)(
     "button",
     {
-      type: "button",
-      className: "bt-row",
-      "aria-label": label,
-      "aria-current": active ? "page" : void 0,
       "data-room-id": id,
-      title: wide ? void 0 : room2.name,
-      "data-rail-preview": wide ? void 0 : JSON.stringify({ name: room2.name, detail: t("{count} members", { count: room2.members?.length ?? 0 }), text, tone, labelled: Boolean(waitLine) }),
-      "data-dragging": dragging ? "true" : void 0,
-      "data-drop-pos": dropPos || void 0,
-      draggable: draggable ? true : void 0,
-      onDragStart: draggable ? (event) => onDragStart(event, id) : void 0,
-      onDragOver: canDropPin ? (event) => onDragOverRow(event, id) : void 0,
-      onDrop: canDropPin ? (event) => onDropRow(event, id) : void 0,
-      onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, id) : void 0,
-      onMouseEnter: wide ? nameIfCut : void 0,
-      onClick: () => actions.openSession(id),
-      onContextMenu: (event) => {
-        event.preventDefault();
-        actions.openMenu({ kind: "room", id, x: event.clientX, y: event.clientY });
-      }
+      ...!wide && railData(room2.name, t("{count} members", { count: room2.members?.length ?? 0 }), text, tone, Boolean(waitLine)),
+      ...rowInteractions(id, actions, label, active, wide, dragging, dropPos, draggable, canDropPin, onDragStart, onDragOverRow, onDropRow, onKeyDownRow),
+      onContextMenu: rowMenu(actions, "room", id)
     },
     (0, import_react71.createElement)(RoomAvatar, { room: room2, roster, size: wide ? 36 : 44 }),
     wide ? (0, import_react71.createElement)(
