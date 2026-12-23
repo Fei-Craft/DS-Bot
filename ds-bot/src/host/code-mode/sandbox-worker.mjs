@@ -1228,9 +1228,11 @@ ${SEARCH_TOOLS_SOURCE}
 ${DESCRIBE_TOOL_SOURCE}
   function dryLoad() { return makeTainted() }
   const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
+  // The saved keys are known exactly until the script stores or removes one itself.
+  let dryStoreChanged = false
+  function dryStore() { dryStoreChanged = true }
   function dryStoreKeys() {
-    // With nothing saved yet the script can still list keys it stores itself, so the answer is unknown.
-    if (dryKnownStoreKeys && dryKnownStoreKeys.length > 0) {
+    if (dryKnownStoreKeys && !dryStoreChanged) {
       return dryKnownStoreKeys.map(item => ({
         key: String(item && item.key !== undefined ? item.key : ''),
         bytes: typeof item?.bytes === 'number' ? item.bytes : 0,
@@ -1265,7 +1267,7 @@ ${DESCRIBE_TOOL_SOURCE}
     searchTools,
     describeTool,
     tool_search,
-    store: noop,
+    store: dryStore,
     load: dryLoad,
     storeKeys: dryStoreKeys,
   }
@@ -2613,7 +2615,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
       inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
       catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
       toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
-      storeKeysMeta: Array.isArray(frame.storeKeysMeta) ? frame.storeKeysMeta : [],
+      storeKeysMeta: Array.isArray(frame.storeKeysMeta) ? frame.storeKeysMeta : undefined,
       taintSentinelJson: JSON.stringify(TAINT_SENTINEL),
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
