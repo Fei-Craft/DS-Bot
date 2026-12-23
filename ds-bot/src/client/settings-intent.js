@@ -246,7 +246,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // The button that opened the pages is gone, and the keyboard with it, unless a first
   // walkthrough has taken it.
   useEffect(() => {
-    if (!paged || leaving || (document.activeElement !== document.body && document.activeElement !== null)) return
+    const active = document.activeElement
+    if (!paged || leaving || (active !== document.body && active !== null && active !== dialog.current)) return
     if (hasKeyboard()) toInput()
     else dialog.current?.focus({ preventScroll: true })
   }, [paged])

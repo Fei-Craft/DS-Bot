@@ -20,6 +20,7 @@ const { outputFiles } = await build({
       export { Dialog, DIALOG_VARIANTS } from './src/client/ui/dialog.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { registerPopupOwner } from './src/client/popup-ownership.js'
+      export { QuotaHoverRow } from './src/client/quota-strip.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
@@ -1059,5 +1060,196 @@ test('useModalFocusTrap yields Tab to owned popup menus so window bubble handler
     act(() => { root.unmount() })
     dom.window.close()
     Object.assign(globalThis, prev)
+  }
+})
+
+test('QuotaHoverRow inside a trapped console Dialog stays non-inert when portaled to body', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="bg-btn" type="button">Bg</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.MouseEvent = dom.window.MouseEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog, QuotaHoverRow } = loadSettingsModule()
+  const bg = dom.window.document.getElementById('bg')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  let refreshes = 0
+  const quota = {
+    status: 'ok',
+    fetchedAt: Date.now(),
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0.75, resetAt: Date.now() + 3_600_000 }] }],
+  }
+
+  try {
+    act(() => {
+      root.render(React.createElement(Dialog, { variant: 'console', label: 'Settings console' },
+        React.createElement(QuotaHoverRow, {
+          route: 'claude',
+          quota,
+          loading: false,
+          onRefresh: () => { refreshes += 1 },
+        }, React.createElement('span', { className: 'row-label' }, 'Claude'))))
+    })
+
+    const row = dom.window.document.querySelector('.bt-la-hover-quota')
+    assert.ok(row, 'QuotaHoverRow rendered inside console Dialog')
+    assert.equal(Boolean(bg.inert), true, 'background is inert while console Dialog is open')
+
+    // Click row to pin the body-portaled quota popover.
+    act(() => { row.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await Promise.resolve() })
+
+    const pop = dom.window.document.querySelector('.bt-la-q-pop')
+    const refreshBtn = pop?.querySelector('.bt-la-q-refresh')
+    assert.ok(pop && refreshBtn, 'quota popover and refresh button mounted in document.body')
+    assert.equal(pop.parentElement, dom.window.document.body, 'quota popover is portaled to document.body')
+    assert.equal(Boolean(pop.inert), false, 'owned quota popover must not be marked inert by console Dialog focus trap')
+    assert.equal(refreshBtn.closest('[inert]'), null, 'refresh button inside quota popover is interactive')
+
+    act(() => { refreshBtn.click() })
+    assert.equal(refreshes, 1, 'refresh button inside portaled quota popover triggers onRefresh')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('SettingsDialog moves focus to search input when clicking All settings on keyboard devices, and keeps container focus on touch', async () => {
+  for (const coarse of [false, true]) {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app-bg"><button id="open-settings" type="button">Settings</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+    const prev = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+      HTMLElement: globalThis.HTMLElement,
+      Element: globalThis.Element,
+      Node: globalThis.Node,
+      MutationObserver: globalThis.MutationObserver,
+      ResizeObserver: globalThis.ResizeObserver,
+      KeyboardEvent: globalThis.KeyboardEvent,
+      MouseEvent: globalThis.MouseEvent,
+      Event: globalThis.Event,
+      localStorage: globalThis.localStorage,
+      getComputedStyle: globalThis.getComputedStyle,
+      requestAnimationFrame: globalThis.requestAnimationFrame,
+      cancelAnimationFrame: globalThis.cancelAnimationFrame,
+      IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+    }
+
+    dom.window.matchMedia = (query) => ({
+      matches: coarse && query === '(pointer: coarse)',
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })
+    globalThis.window = dom.window
+    globalThis.document = dom.window.document
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { platform: coarse ? 'iPad' : 'MacIntel', userAgent: coarse ? 'Mozilla/5.0 (iPad)' : 'Mozilla/5.0 (Macintosh)' },
+    })
+    globalThis.HTMLElement = dom.window.HTMLElement
+    globalThis.Element = dom.window.Element
+    globalThis.Node = dom.window.Node
+    globalThis.MutationObserver = dom.window.MutationObserver
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+    globalThis.KeyboardEvent = dom.window.KeyboardEvent
+    globalThis.MouseEvent = dom.window.MouseEvent
+    globalThis.Event = dom.window.Event
+    globalThis.localStorage = dom.window.localStorage
+    globalThis.getComputedStyle = dom.window.getComputedStyle
+    globalThis.requestAnimationFrame = cb => setTimeout(cb, 0)
+    globalThis.cancelAnimationFrame = id => clearTimeout(id)
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    dom.window.localStorage.setItem('ds-bot:settings-tour-v1', '1')
+
+    const { createRoot } = await import('react-dom/client')
+    const { SettingsDialog } = loadSettingsModule()
+    const root = createRoot(dom.window.document.getElementById('root'))
+
+    const actions = {
+      openSettings() {},
+      closeSettings() {},
+      providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      folders: () => Promise.resolve({ team: '/work' }),
+      setPrefs: () => Promise.resolve(),
+    }
+
+    try {
+      act(() => {
+        root.render(React.createElement(SettingsDialog, {
+          page: 'overview',
+          id: null,
+          roster: baseRoster,
+          actions,
+          useUpdate: sel => sel({}),
+        }))
+      })
+
+      const allBtn = dom.window.document.querySelector('.bt-intent-go')
+      assert.ok(allBtn, 'All settings button is visible in input mode')
+      // Simulate real user click: button receives focus, then unmounts when paged flips to true.
+      act(() => {
+        allBtn.focus()
+        allBtn.click()
+      })
+      await act(async () => { await Promise.resolve() })
+
+      const dialogEl = dom.window.document.querySelector('[data-shortcut-modal="settings"]')
+      const inputEl = dom.window.document.querySelector('.bt-intent-input')
+      assert.ok(dialogEl && inputEl)
+      assert.equal(dialogEl.hasAttribute('data-pages'), true, 'clicking All settings switches to paged mode')
+      if (coarse) {
+        assert.equal(dom.window.document.activeElement, dialogEl, 'on touch, focus stays on dialog container after clicking All settings')
+      } else {
+        assert.equal(dom.window.document.activeElement, inputEl, 'with a keyboard, focus moves to search input after clicking All settings')
+      }
+    } finally {
+      act(() => { root.unmount() })
+      dom.window.close()
+      if (prev.navigator) Object.defineProperty(globalThis, 'navigator', prev.navigator)
+      else delete globalThis.navigator
+      globalThis.window = prev.window
+      globalThis.document = prev.document
+      globalThis.HTMLElement = prev.HTMLElement
+      globalThis.Element = prev.Element
+      globalThis.Node = prev.Node
+      globalThis.MutationObserver = prev.MutationObserver
+      globalThis.ResizeObserver = prev.ResizeObserver
+      globalThis.KeyboardEvent = prev.KeyboardEvent
+      globalThis.MouseEvent = prev.MouseEvent
+      globalThis.Event = prev.Event
+      globalThis.localStorage = prev.localStorage
+      globalThis.getComputedStyle = prev.getComputedStyle
+      globalThis.requestAnimationFrame = prev.requestAnimationFrame
+      globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
+      globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+    }
   }
 })

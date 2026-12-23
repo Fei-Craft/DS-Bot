@@ -89331,6 +89331,7 @@ function QuotaHoverRow({
   const anchorRef = (0, import_react75.useRef)(null);
   const popRef = (0, import_react75.useRef)(null);
   const popBodyRef = (0, import_react75.useRef)(null);
+  (0, import_react75.useLayoutEffect)(() => registerPopupOwner(anchorRef, popRef), []);
   const mounted2 = (0, import_react75.useRef)(true);
   const seededInitial = (0, import_react75.useRef)(null);
   const [place, setPlace] = (0, import_react75.useState)(null);
@@ -111779,7 +111780,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     asked.current.abort?.abort();
   }, []);
   (0, import_react111.useEffect)(() => {
-    if (!paged || leaving || document.activeElement !== document.body && document.activeElement !== null) return;
+    const active = document.activeElement;
+    if (!paged || leaving || active !== document.body && active !== null && active !== dialog.current) return;
     if (hasKeyboard()) toInput();
     else dialog.current?.focus({ preventScroll: true });
   }, [paged]);

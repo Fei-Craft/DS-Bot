@@ -6,13 +6,14 @@
 // - Focus/visibility-gated periodic refresh while open, zero polling when hidden/closed.
 // - Keep-last-good presentation during refreshes and transient failures (no jarring clears).
 // - Compact progress bar + tabular remaining % + relative reset countdown (exact time on hover).
-import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AgentLogo } from './agent-cards.js'
 import { call } from './api.js'
 import { dateLocale, t } from './i18n.js'
 import { ResetIcon } from './icons.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { registerPopupOwner } from './popup-ownership.js'
 import { HOVER_TIMING, createHoverGroup, useHoverIntent } from './ui/hover.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 
@@ -542,6 +543,7 @@ export function QuotaHoverRow({
   const anchorRef = useRef(null)
   const popRef = useRef(null)
   const popBodyRef = useRef(null)
+  useLayoutEffect(() => registerPopupOwner(anchorRef, popRef), [])
   const mounted = useRef(true)
   const seededInitial = useRef(null)
   const [place, setPlace] = useState(null)
