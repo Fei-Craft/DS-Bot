@@ -5062,7 +5062,7 @@ export function createEventRouter(rt, eventLedger, {
         config: {
           fastPath: { maxPerHour: 100, coalesceMs: 0 },
           mandate: {
-            ...(srcMandate || {}),
+            ...srcMandate,
             scope: typeof srcMandate?.scope === 'string' ? srcMandate.scope : '',
             createdBy: srcMandate?.createdBy ?? createdBy,
           },

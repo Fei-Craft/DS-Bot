@@ -542,7 +542,7 @@ test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bo
   ]
   const summary = summarizeEventGroup(selfUpdateWithUnknownId, { roster, sessionId: 'self' })
   assert.equal(summary.headline, 'Updated 2 Bots')
-  assert.deepEqual([...summary.batchChips.map(c => c.bot.id)], ['self', 'b2'], 'update_bot without bot must attribute to self even if an unsupported id is present')
+  assert.deepEqual(Array.from(summary.batchChips, c => c.bot.id), ['self', 'b2'], 'update_bot without bot must attribute to self even if an unsupported id is present')
   assert.match(summary.batchChips[0].title, /Lead/)
 
   const unresolvedBatch = [
