@@ -972,6 +972,12 @@ export function install(rt, {
             rt.notifyLive?.()
             return
           }
+          if (info.httpsEnabled === false) {
+            transportStatus = 'offline'
+            transportError = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
+            rt.notifyLive?.()
+            return
+          }
         } else if (!info.ip) {
           transportStatus = 'offline'
           transportError = 'No Tailscale IPv4 address detected on this computer'
