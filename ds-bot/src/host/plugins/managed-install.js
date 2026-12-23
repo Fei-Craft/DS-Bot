@@ -229,7 +229,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       const component = record.components.find(c => c.key === key)
       if (!component || component.conflict) continue
       const directory = await verify(record, signal)
-      if ((await occupied()).some(entry => entry.id.toLowerCase() === component.shortName)) return null
+      if ((await occupied('runtime')).some(entry => entry.id.toLowerCase() === component.shortName)) return null
       return { directory, component, revision: record.fingerprint, generation: record.generation }
     }
     return null

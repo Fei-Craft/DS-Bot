@@ -477,6 +477,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.files?.length ? { files: options.files } : {}),
+        ...(options.liveContext?.active === true ? { liveContext: options.liveContext } : {}),
       }
       const dispatch = async body => {
         const result = await call('send', body)
@@ -598,6 +599,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
+    // Live Realtime front-end availability & ephemeral token minting (keys stay on host).
+    liveRealtimeStatus: () => call('live-realtime-status', {}),
+    createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
     phoneSet: settings => after(call('phone-set', settings)),
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
@@ -744,7 +748,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     noteLive: (sessionId, id, entry) => {
       if (sessionId === undefined) return
-      live.set((state) => {
+      const update = live.setBatched ?? live.set
+      update((state) => {
         const own = state[sessionId] ?? {}
         const prev = own[id]
         if (entry === null ? prev === undefined : prev !== undefined && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state
@@ -755,10 +760,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       })
     },
     noteCards: (sessionId, callIds, delta) => {
-      if (sessionId !== undefined) cards.set(state => countCards(state, sessionId, callIds, delta))
+      if (sessionId === undefined) return
+      const update = cards.setBatched ?? cards.set
+      update(state => countCards(state, sessionId, callIds, delta))
     },
     noteHeldCard: (sessionId, kind, requestId, delta) => {
-      if (sessionId !== undefined) heldCards.set(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
+      if (sessionId === undefined) return
+      const update = heldCards.setBatched ?? heldCards.set
+      update(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
     },
     readQuestionDraft: (kind, id, subId) => questionDrafts?.readDraft(kind, id, subId) ?? '',
     noteQuestionDraft: (entry) => {
@@ -1686,6 +1695,7 @@ export function assembleTeamActions({
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
+    watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 
     draftFiles: ids => host.drafts?.draftFiles?.(ids) ?? [],
     restoreDraftFiles: (sessionId, files) => host.drafts?.restoreDraftFiles?.(sessionId, files) ?? [],

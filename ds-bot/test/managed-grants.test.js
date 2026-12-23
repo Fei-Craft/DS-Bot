@@ -296,7 +296,9 @@ for (const action of ['revoke-managed', 'disable-managed']) {
       assert.equal(allowed('reader'), false)
       assert.equal(allowed('other'), action === 'revoke-managed')
       await assert.rejects(endpoint('grant-managed', body), /Stale/)
-      await assert.rejects(endpoint('revoke-managed', { ...body, botId: 'other' }), /Stale/)
+      if (action === 'disable-managed') {
+        await assert.rejects(endpoint('revoke-managed', { ...body, botId: 'other' }), /Stale/)
+      }
       await assert.rejects(endpoint(action, { ...body, expectedGeneration: 1 }), /Stale/)
     }
     const retry = endpoint(action, body)
@@ -339,4 +341,159 @@ test('package disable supersedes a failed revoke without reopening either Bot or
   await retry
   assert.deepEqual(events.at(-1), [false, false])
   assert.equal(managed.pending('kit'), false)
+})
+
+test('pending single-Bot revocation widens for sibling Bots and retries with a fresh lease after rotation', async t => {
+  const record = { sourceId: 'kit', generation: 2, fingerprint: 'rev', components: [{ key: 'notes' }],
+    grants: ['reader', 'other', 'third'].map(id => ({ component: 'notes', subject: { kind: 'bot', id }, generation: 2 })) }
+  let currentLease = { id: 1 }
+  let failOnce = true
+  let disk = structuredClone(record)
+  const usedLeases = []
+  const factory = lease => ({
+    list: async () => [disk],
+    async setGrants(input) {
+      usedLeases.push(lease)
+      if (failOnce) {
+        failOnce = false
+        currentLease = { id: 2 } // Simulate write-lease rotation before the retry timer fires.
+        throw new Error('transient disk error')
+      }
+      if (lease !== currentLease) throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+      disk = { ...disk, generation: input.expectedGeneration + 1, grants: input.grants }
+      return disk
+    },
+  })
+  const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => currentLease, assertTeamWriteLease() {} }
+  const { endpoint, managed, dispose } = createManagedGrants(rt, factory, { load() {}, evaluate() {} })
+  t.after(dispose)
+  await managed.refresh()
+
+  // First revoke fails transiently and schedules the 1s timer; lease rotates before timer fires.
+  const done = Promise.withResolvers()
+  managed.subscribe(() => {
+    if (managed.records()[0].generation === 3) done.resolve()
+  })
+  await assert.rejects(endpoint('revoke-managed', { sourceId: 'kit', expectedGeneration: 2, component: 'notes', botId: 'reader' }), /has not been saved/)
+  assert.equal(managed.enabled(disk, 'notes', 'reader'), false)
+  assert.equal(managed.enabled(disk, 'notes', 'other'), true)
+
+  // Retry timer must re-read rt.teamWriteLease() (lease 2) instead of reusing stale lease 1.
+  const timer = setTimeout(() => done.reject(new Error('retry timed out')), 5000)
+  t.after(() => clearTimeout(timer))
+  await done.promise
+  assert.equal(usedLeases.at(-1), currentLease)
+  assert.deepEqual(disk.grants.map(g => g.subject.id), ['other', 'third'])
+
+  // Now fail revoking 'other' with ELOCKLOST, then widen with sibling revoke for 'third'.
+  const gate = Promise.withResolvers()
+  let mode = 'fail'
+  const rt2 = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => currentLease, assertTeamWriteLease() {} }
+  const factory2 = () => ({
+    list: async () => [disk],
+    async setGrants(input) {
+      if (mode === 'fail') {
+        mode = 'ok'
+        throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+      }
+      if (mode === 'hold') await gate.promise
+      disk = { ...disk, generation: input.expectedGeneration + 1, grants: input.grants }
+      return disk
+    },
+  })
+  const g2 = createManagedGrants(rt2, factory2, { load() {}, evaluate() {} })
+  t.after(g2.dispose)
+  await g2.managed.refresh()
+  await assert.rejects(g2.endpoint('revoke-managed', { sourceId: 'kit', expectedGeneration: 3, component: 'notes', botId: 'other' }), /has not been saved/)
+  assert.equal(g2.managed.enabled(disk, 'notes', 'other'), false)
+  assert.equal(g2.managed.enabled(disk, 'notes', 'third'), true)
+
+  // Sibling revoke widens the failed denial and persists removal of BOTH 'other' and 'third'.
+  await g2.endpoint('revoke-managed', { sourceId: 'kit', expectedGeneration: 3, component: 'notes', botId: 'third' })
+  assert.equal(g2.managed.pending('kit'), false)
+  assert.deepEqual(disk.grants, [])
+})
+
+test('failed grant-managed removes newly created managed plugin data directory', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-grant-orphan-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  rt.state.bots.reader = { id: 'reader' }
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  const url = 'https://example.org/rpc'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+    mcpServers: { demo: { type: 'streamable-http', url } } }))
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  const component = record.components[0].key
+  const dir = rt.plugins.managed.dataDirectory(record, 'reader')
+
+  await assert.rejects(rt.pluginEndpoint('grant-managed', {
+    sourceId: record.sourceId, expectedGeneration: record.generation, component, botId: 'reader', target: 'https://wrong.example/rpc',
+  }))
+  await assert.rejects(stat(dir), { code: 'ENOENT' })
+})
+
+test('catalog refresh and custom MCP save do not silently shadow installed managed components', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-shadow-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  let catalogPayload = { version: 1, plugins: [] }
+  const rt = createRuntime(ctx, {
+    home,
+    github: false,
+    pluginFetch: async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify(catalogPayload) }),
+  })
+  await rt.load()
+  rt.state.bots.reader = { id: 'reader' }
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+    mcpServers: { 'dsbp-foo': { type: 'streamable-http', url: 'https://example.org/rpc' } } }))
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  assert.equal(record.components[0].shortName, 'dsbp-foo')
+  const key = record.components[0].key
+
+  // A remote catalog refresh introducing an uninstalled MCP entry `mcp:foo` (`dsbp-foo`) must not break resolveComponent.
+  catalogPayload = {
+    version: 1,
+    plugins: [{
+      id: 'mcp:foo', name: 'Foo', kind: 'mcp', category: 'tools',
+      install: { mcp: { transport: 'streamable-http', url: 'https://other.example/mcp' } },
+    }],
+  }
+  await rt.pluginEndpoint('catalog-refresh', {})
+  assert.ok(await rt.plugins.managed.store.resolveComponent(key))
+
+  // Saving a custom MCP with name/slug `foo` must avoid colliding with `dsbp-foo` (auto-suffixes new ID).
+  const saved = await rt.pluginEndpoint('custom-save', {
+    kind: 'mcp', name: 'foo', slug: 'foo', mcp: { transport: 'streamable-http', url: 'https://custom.example/mcp' },
+  })
+  assert.notEqual(saved.entry.id, 'mcp:foo')
+  assert.ok(await rt.plugins.managed.store.resolveComponent(key))
+
+  // Explicit colliding edit ID must be refused.
+  await assert.rejects(rt.pluginEndpoint('custom-save', {
+    kind: 'mcp', id: 'mcp:foo', name: 'foo', mcp: { transport: 'streamable-http', url: 'https://custom.example/mcp' },
+  }), { code: 'bot/refused' })
+
+  // A runtime collision in manual capabilities surfaces as a conflict in plugins view.
+  rt.state.capabilities.items['dsbp-foo'] = { kind: 'skill', name: 'dsbp-foo', content: 'manual' }
+  const listed = await rt.pluginEndpoint('list', {})
+  assert.equal(listed.managed[0].components[0].conflict, 'manual')
+  assert.equal(listed.managed[0].components[0].reason, 'conflict')
 })

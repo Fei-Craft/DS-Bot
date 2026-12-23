@@ -580,3 +580,35 @@ for (const conflict of [false, true]) test(`all-unavailable catalog pack after $
   assert.equal((await rt.changeCapabilityAttachment('detach', { name: 'lost' }, 'alice')).changed, true)
   assert.deepEqual(rt.state.capabilities.items.lost.items, [notes])
 })
+
+test('live managed MCP subprocess is torn down on Bot privacy escalation or read-only downgrade', async t => {
+  const { rt, alice, bots, demo, echo, closed, data } = await setup(t)
+  bots.alice.capabilities = [demo]
+  bots.alice.packs = []
+  await rt.ensureCapabilities('alice')
+  const tool = alice.tools.get(echo)
+  assert.ok(tool)
+  assert.equal(closed.length, 0)
+
+  // Escalate Bot to private: capabilitiesStateSaved triggers reconcile and tears down the live mount.
+  bots.alice.private = true
+  rt.capabilitiesStateSaved()
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(alice.tools.has(echo), false)
+  assert.deepEqual(closed, [data('alice')])
+  await assert.rejects(tool.execute({ message: 'blocked' }, { agent: alice }))
+
+  // Restore non-private, remount, then downgrade Bot to read-only.
+  bots.alice.private = false
+  rt.capabilitiesStateSaved()
+  await rt.scheduleCapabilitiesReconcile()
+  const remounted = alice.tools.get(echo)
+  assert.ok(remounted)
+
+  bots.alice.permission = 'read-only'
+  rt.capabilitiesStateSaved()
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(alice.tools.has(echo), false)
+  assert.deepEqual(closed, [data('alice'), data('alice')])
+  await assert.rejects(remounted.execute({ message: 'blocked' }, { agent: alice }))
+})

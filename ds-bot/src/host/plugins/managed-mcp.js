@@ -71,13 +71,14 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     const registry = privateRegistry()
     signal.throwIfAborted()
     let gateway, fiber, closing, value, boundFields
-    let boundKey = binding?.field
+    let boundKeys = []
     const invalidated = denied()
     function release() {
       if (!closing) {
         signal.removeEventListener('abort', release)
         controller.abort()
-        if (boundFields) delete boundFields[boundKey]
+        if (boundFields) for (const key of boundKeys) delete boundFields[key]
+        boundKeys = []
         value = undefined
         closing = Promise.allSettled([
           Promise.resolve().then(() => gateway?.close()),
@@ -188,6 +189,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         if (binding) {
           validateHeaderValue(binding.field, value)
           boundFields = initial.headers
+          boundKeys = [binding.field]
           boundFields[binding.field] = value
         }
         config.url = gateway.urlFor(serverName)
@@ -196,10 +198,12 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         if (binding) {
           boundFields = config.env
           // Windows spawn keeps the first spelling when the SDK merges the parent environment.
-          if (process.platform === 'win32') {
-            boundKey = Object.keys(boundFields).sort().find(key => key.toUpperCase() === binding.field.toUpperCase()) ?? binding.field
-          }
-          boundFields[boundKey] = value
+          // Populate every case-insensitive alias present in config.env so no scrubbed sibling wins.
+          boundKeys = process.platform === 'win32'
+            ? Object.keys(boundFields).filter(key => key.toUpperCase() === binding.field.toUpperCase())
+            : []
+          if (!boundKeys.length) boundKeys = [binding.field]
+          for (const key of boundKeys) boundFields[key] = value
         }
         const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
         delete config.declared

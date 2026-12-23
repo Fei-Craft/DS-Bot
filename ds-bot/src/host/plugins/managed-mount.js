@@ -73,6 +73,13 @@ function managedSession(rt, agent, botId, kind) {
   }
 }
 
+export function managedMountPolicy(rt, agent, botId, item) {
+  const session = managedSession(rt, agent, botId, item.kind)
+  const eligible = session.hardAllowed && session.privacy === 'allowed'
+  const fullAccess = item.kind === 'skill' && rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
+  return { eligible, readOnly: session.readOnly, privacy: session.privacy, fullAccess }
+}
+
 // One lifetime per leaf in the Agent's existing mount map, shared by all pack paths.
 export function startManagedMount(rt, agent, botId, item, load, currentMount, onFatal) {
   const managed = rt.plugins.managed
