@@ -9,6 +9,7 @@ import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
+import { buildThemeSnapshotState, getDesktopTheme, observeThemeDocument, readDomMode, readDomPreference, subscribeDesktopTheme, themeSnapshotEqual } from './desktop-theme-bus.js'
 import * as OwnPrimitives from './primitives.js'
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
@@ -343,48 +344,42 @@ export function createDshRemote(rpc) {
   })
 }
 
-const BUILTIN_THEMES = Object.freeze([
-  Object.freeze({ id: 'light', colorScheme: 'light', tokens: Object.freeze({}) }),
-  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: Object.freeze({}) }),
-])
-const DEFAULT_FONT_SIZES = Object.freeze({ text: 14, code: 11, terminal: 13 })
-const DEFAULT_FONT_FAMILIES = Object.freeze({ text: '', code: '', terminal: '' })
+function createThemeBridge(doc = undefined, onChange = null, appearanceSource = undefined) {
+  const globalDoc = typeof document !== 'undefined' ? document : null
+  const targetDoc = doc === undefined ? globalDoc : doc
+  const bus = appearanceSource !== undefined
+    ? appearanceSource
+    : (targetDoc === globalDoc ? { get: getDesktopTheme, subscribe: subscribeDesktopTheme } : null)
 
-function createThemeBridge(doc = typeof document !== 'undefined' ? document : null, onChange = null) {
-  const readMode = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
-  const readPreference = (currentMode) => {
-    const raw = doc?.documentElement?.dataset?.dsThemeSource
-      ?? doc?.documentElement?.getAttribute?.('data-ds-theme-source')
-    return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : currentMode
-  }
-
-  let currentMode = readMode()
-  let currentPreference = readPreference(currentMode)
+  let currentMode = readDomMode(targetDoc)
+  let currentPreference = readDomPreference(targetDoc, currentMode)
+  let lastMode = currentMode
+  let lastPref = currentPreference
+  let lastHost = bus?.get?.() ?? null
   let revision = 0
   let disposed = false
-  const buildSnapshot = () => Object.freeze({
-    preference: currentPreference,
-    fontSizes: DEFAULT_FONT_SIZES,
-    fontFamilies: DEFAULT_FONT_FAMILIES,
-    active: BUILTIN_THEMES[currentMode === 'dark' ? 1 : 0],
-    themes: BUILTIN_THEMES,
-    revision,
-  })
+  const buildSnapshot = (state) => Object.freeze({ ...state, revision })
 
-  // Keep a referentially stable snapshot between theme mutations so React
+  // Keep a referentially stable snapshot between theme/appearance changes so React
   // `useSyncExternalStore` consumers (e.g. `() => ctx.theme.getTheme()`) do not loop.
-  let snapshot = buildSnapshot()
+  let snapshot = buildSnapshot(buildThemeSnapshotState(currentMode, currentPreference, lastHost))
   let notifiedRevision = revision
   const mode = createStaticObservable(currentMode)
 
   const refresh = () => {
-    const nextMode = readMode()
-    const nextPreference = readPreference(nextMode)
-    if (nextMode === currentMode && nextPreference === currentPreference) return false
+    const nextMode = readDomMode(targetDoc)
+    const nextPref = readDomPreference(targetDoc, nextMode)
+    const nextHost = bus?.get?.() ?? null
+    if (nextMode === lastMode && nextPref === lastPref && Object.is(nextHost, lastHost)) return false
+    lastMode = nextMode
+    lastPref = nextPref
+    lastHost = nextHost
+    const nextState = buildThemeSnapshotState(nextMode, nextPref, nextHost)
+    if (themeSnapshotEqual(snapshot, nextState)) return false
     currentMode = nextMode
-    currentPreference = nextPreference
+    currentPreference = nextPref
     revision += 1
-    snapshot = buildSnapshot()
+    snapshot = buildSnapshot(nextState)
     return true
   }
 
@@ -407,25 +402,14 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
     return snapshot
   }
 
-  let observer = null
-  if (typeof globalThis.MutationObserver === 'function' && (doc?.body || doc?.documentElement)) {
-    observer = new globalThis.MutationObserver(sync)
-    if (doc?.body && doc.body === doc.documentElement) {
-      observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-theme-source'] })
-    } else {
-      if (doc?.body) {
-        observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-      }
-      if (doc?.documentElement) {
-        observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
-      }
-    }
-  }
+  let observer = observeThemeDocument(targetDoc, sync)
+  let unsubscribeBus = bus?.subscribe ? bus.subscribe(sync) : null
 
   const hasObserver = observer !== null
-  // Without MutationObserver there is no sync() push path, so keep polling getters
-  // consistent lazily without invoking subscriber callbacks during a getter read.
-  // Reactive subscribe / theme/change notifications still require MutationObserver.
+  // Without MutationObserver DOM mutations have no sync() push path, so keep polling
+  // getters consistent lazily without invoking subscriber callbacks during a getter read.
+  // Reactive DOM subscribe / theme/change notifications still require MutationObserver;
+  // host appearance bus updates continue to push through sync().
   const modeService = hasObserver
     ? mode
     : {
@@ -445,6 +429,8 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
     },
     dispose() {
       disposed = true
+      unsubscribeBus?.()
+      unsubscribeBus = null
       observer?.disconnect()
       observer = null
       mode.dispose()
