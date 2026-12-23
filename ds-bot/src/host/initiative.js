@@ -132,6 +132,8 @@ export function install(rt) {
     if (!pace.begun?.includes(jobId)) pace.begun = [...pace.begun ?? [], jobId]
   }
 
+  // Commands are all a Bot can leave running here: it starts no subagents (`DELEGATION_REFUSAL`
+  // in tools.js), and what it asks of teammates carries its own mark (`tellsOfOwnWork`).
   const commandOf = message => (message?.source?.kind === 'tool-jobs' ? rt.toolJobIdOf?.(message.source, message.content) : undefined)
 
   // Once a turn is over, only commands that still run, or whose end still waits to be read,

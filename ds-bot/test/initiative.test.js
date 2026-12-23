@@ -582,6 +582,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     assert.match(await post(), /^Not posted: the user has not asked for this/)
     assert.match(guard(), /come_back/)
     assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
+    assert.match(guard('subagent'), /do not start subagents/, 'nothing it could leave running unmarked')
     // A goal under way keeps the members at work by itself. Looking and drafting do not.
     host.rt.isMain = () => true
     const goal = action => host.call('group_goal', { group: host.rt.roomOf('g').name, action, objective: 'Ship it', brief: 'Ship it' })
