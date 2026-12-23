@@ -196,6 +196,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     // mcp-calls.js: the MCP call log. It runs outside the secrets wrapper, so it
     // measures what the model is given, not what the tool returned before redaction.
     'on tools/execute',
+    // mcp-lazy.js: on-demand MCP tool discovery/execution session latch cleanup.
+    'on agent/disposed',
+    'effect ds-bot: lazy mcp tools',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
