@@ -3209,7 +3209,7 @@ export function install(rt) {
   // A stop call is asynchronous cancellation, not a settled turn. Wait for the
   // exact target session to become idle before rotating, with a bounded
   // confirmation window so a wedged turn fails closed instead of tearing state.
-  async function waitForSessionIdle(sessionId, { timeoutMs = 5_000 } = {}) {
+  async function waitForSessionIdle(sessionId, { timeoutMs = 5_000, isLost } = {}) {
     if (sessionId === undefined) return true
     const waitDeadline = Date.now() + timeoutMs
     while (Date.now() < waitDeadline) {
@@ -3228,11 +3228,25 @@ export function install(rt) {
         } else {
           await new Promise(resolve => setTimeout(resolve, 50))
         }
-      } catch {
+      } catch (error) {
+        if (typeof isLost === 'function' && isLost(error)) return 'lost'
         await new Promise(resolve => setTimeout(resolve, 50))
       }
     }
     return false
+  }
+
+  async function waitForLostSessionCleared(sessionId, roomId, botId, { timeoutMs = 5_000 } = {}) {
+    const isCleared = () => rt.live?.get(sessionId)?.turn === undefined
+      && rt.hasSubagents?.(sessionId) !== true
+      && rt.isRoomMemberSelfActive?.(roomId, botId) !== true
+    if (isCleared()) return true
+    const waitDeadline = Date.now() + timeoutMs
+    while (Date.now() < waitDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+      if (isCleared()) return true
+    }
+    return isCleared()
   }
 
   // Collects per-message transfer identities already pending in the target inbox,
@@ -7781,7 +7795,7 @@ export function install(rt) {
       }
     } else if (index < parts.length - 1) {
       for (const item of items) {
-        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post'
+        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post' || item.kind === 'relay'
           || item.view !== undefined || item.views !== undefined
           || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
           item.sessionId = part.sessionId
@@ -9852,11 +9866,13 @@ export function install(rt) {
         // mid-turn or carry live jobs/approvals, and skipping the stop would misreport
         // that as stop-unconfirmed.
         let forceStopAgent
+        let forceTargetLost = false
         if (force && targetSid !== undefined) {
           try {
             forceStopAgent = await rt.resolveAgent(targetSid)
-          } catch {
+          } catch (error) {
             forceStopAgent = undefined
+            if (isLostGroupSessionError(error)) forceTargetLost = true
           }
         }
         const needsForceStop = force && (
@@ -9877,14 +9893,27 @@ export function install(rt) {
             }
             throw error
           }
-          if (!await waitForSessionIdle(targetSid)) {
+          const idleState = forceTargetLost
+            ? 'lost'
+            : await waitForSessionIdle(targetSid, { isLost: isLostGroupSessionError })
+          if (idleState === 'lost') {
+            // A lost/corrupt DSH session cannot be resolved by waitForSessionIdle;
+            // confirm live/subagent/member activity cleared so the recovery branch below runs.
+            if (!await waitForLostSessionCleared(targetSid, room.id, botId)) {
+              skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
+              continue
+            }
+          } else if (idleState !== true) {
             skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
             continue
           }
-          // Re-check after stopping: the member must now be idle, and the room
-          // must still be free of coordination barriers.
-          if (rt.isRoomBusy?.(room.id) === true || rt.isRoomMemberSelfActive?.(room.id, botId) === true) {
-            skipped.push({ botId, name: bot.name, reason: 'busy' })
+          // Re-check after stopping: room-level coordination rejects with bot/room-busy,
+          // and lingering member self-activity reports stop-unconfirmed.
+          if (rt.isRoomBusy?.(room.id) === true) {
+            throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+          }
+          if (rt.isRoomMemberSelfActive?.(room.id, botId) === true) {
+            skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
             continue
           }
         }
@@ -10180,7 +10209,7 @@ export function install(rt) {
         const nextId = rt.roomOf(room.id)?.sessions?.[botId] ?? null
         switched.push({ botId, name: bot.name, previousSessionId: targetSid, sessionId: nextId })
       } catch (error) {
-        if (error?.code === 'bot/read-only') throw error
+        if (error?.code === 'bot/read-only' || error?.code === 'bot/room-busy') throw error
         rt.warn('ds-bot: group /new-part for %s in %s failed: %s', bot.name, room.name, error)
         skipped.push({ botId, name: bot.name, reason: 'failed' })
       } finally {

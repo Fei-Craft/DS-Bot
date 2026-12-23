@@ -198,7 +198,46 @@ test('GroupReplies keeps failure recovery after another member closes the round'
   }))
   render()
   await tick()
+  render()
   const tree = render()
   assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'a closed relay range must still offer Start a new part while the member stays failed')
   assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1, 'a closed relay range must still offer Force a new part while the member stays failed')
+})
+
+test('GroupReplies restricts recovery buttons to the latest round when the same failure code repeats across rounds', async () => {
+  harness.unmount()
+  const roster = rosterWith()
+  const actions = {
+    groupNewPart: async () => ({ switched: [] }),
+    groupRows: async (_sid, from) => ({
+      rows: [{ kind: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'LOCAL_AGENT_ERROR', text: 'boom', time: from }],
+      open: from === 501,
+    }),
+    roomProgress: async () => [],
+    groupRelayReplies: async () => [],
+  }
+  const parts = {
+    GroupMessage: () => null,
+    EarlierUser: () => null,
+    Shimmer: ({ children }) => children,
+    workPhrase: () => '',
+  }
+  const render = () => harness.render(harness.React.createElement(harness.React.Fragment, null,
+    harness.React.createElement('div', { 'data-round': '1' }, harness.React.createElement(GroupReplies, {
+      sessionId: 'r1', callId: 'c-round-1', done: true, content: [{ type: 'text', text: '{"from":401,"to":409}' }], roster, actions, parts,
+    })),
+    harness.React.createElement('div', { 'data-round': '2' }, harness.React.createElement(GroupReplies, {
+      sessionId: 'r1', callId: 'c-round-2', done: true, content: [{ type: 'text', text: '{"from":501,"to":509}' }], roster, actions, parts,
+    })),
+  ))
+  render()
+  await tick()
+  render()
+  const tree = render()
+  const round1 = findAll(tree, n => n.props?.['data-round'] === '1')[0]
+  const round2 = findAll(tree, n => n.props?.['data-round'] === '2')[0]
+  assert.equal(findAll(round1, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'older round must not render active Start button')
+  assert.equal(findAll(round1, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 0, 'older round must not render active Force button')
+  assert.equal(findAll(round2, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'latest round renders Start button')
+  assert.equal(findAll(round2, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1, 'latest round renders Force button')
 })

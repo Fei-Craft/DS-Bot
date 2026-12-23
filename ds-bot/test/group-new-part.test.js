@@ -1283,9 +1283,8 @@ test('force refuses when a room-level barrier appears while the member is stoppi
   })
 
   const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
-  assert.equal(forced.ok, true)
-  assert.deepEqual(forced.value.switched, [])
-  assert.deepEqual(forced.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'busy' }])
+  assert.equal(forced.ok, false)
+  assert.equal(forced.error.code, 'bot/room-busy')
   assert.equal(host.rt.roomOf('r1').sessions.b2, 'g-b2-1', 'a late room post must not be rotated over')
 })
 
@@ -1456,4 +1455,76 @@ test('group-new-part enforces read-only window and input validation, and recover
   const ro = await rt.channelCall('group-new-part', { roomId: 'r1' })
   assert.equal(ro.ok, false)
   assert.equal(ro.error.code, 'bot/read-only')
+})
+
+test('force new-part recovers a lost or corrupt group member session even when member self-activity was active', async (t) => {
+  const { ctx, rt, archived } = openGroupHost(t)
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'g-b2-1') {
+      const err = new Error('corrupt session log')
+      err.name = 'SessionFormatError'
+      err.code = 'session/log_unreadable'
+      throw err
+    }
+    return origResolve(id)
+  }
+  let selfActive = true
+  const origSelfActive = rt.isRoomMemberSelfActive
+  rt.isRoomMemberSelfActive = (roomId, botId) => (roomId === 'r1' && botId === 'b2' ? selfActive : origSelfActive(roomId, botId))
+  const origStop = rt.stopMemberWork
+  let stopCalls = 0
+  rt.stopMemberWork = async (roomId, botId, opts) => {
+    stopCalls += 1
+    assert.deepEqual(opts, { parkGoal: false })
+    if (roomId === 'r1' && botId === 'b2') {
+      selfActive = false
+      return true
+    }
+    return origStop(roomId, botId, opts)
+  }
+  t.after(() => {
+    rt.isRoomMemberSelfActive = origSelfActive
+    rt.stopMemberWork = origStop
+  })
+
+  const res = await rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(res.ok, true)
+  assert.equal(stopCalls, 1)
+  assert.equal(res.value.switched.length, 1)
+  assert.equal(res.value.switched[0].botId, 'b2')
+  assert.equal(res.value.switched[0].recovered, true)
+  assert.deepEqual(res.value.skipped, [])
+  assert.equal(rt.roomOf('r1').sessions.b2, undefined)
+  assert.ok(rt.roomOf('r1').segments.b2.some(seg => seg.sessionId === 'g-b2-1' && seg.corrupt === true))
+  assert.ok(archived.includes('g-b2-1'))
+})
+
+test('force group-new-part post-stop recheck reports bot/room-busy and stop-unconfirmed accurately', async (t) => {
+  const host1 = openGroupHost(t)
+  const restore1 = mockResolveInMemory(host1)
+  t.after(restore1)
+  let roomBusy = false
+  let selfActive1 = true
+  host1.rt.isRoomBusy = () => roomBusy
+  host1.rt.isRoomMemberSelfActive = (_roomId, botId) => botId === 'b2' && selfActive1
+  host1.rt.stopMemberWork = async () => {
+    selfActive1 = false
+    roomBusy = true
+    return true
+  }
+  const busyRoomRes = await host1.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(busyRoomRes.ok, false)
+  assert.equal(busyRoomRes.error.code, 'bot/room-busy')
+
+  const host2 = openGroupHost(t)
+  const restore2 = mockResolveInMemory(host2)
+  t.after(restore2)
+  host2.rt.isRoomBusy = () => false
+  host2.rt.isRoomMemberSelfActive = (_roomId, botId) => botId === 'b2'
+  host2.rt.stopMemberWork = async () => true
+  const unconfirmedRes = await host2.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(unconfirmedRes.ok, true)
+  assert.deepEqual(unconfirmedRes.value.switched, [])
+  assert.deepEqual(unconfirmedRes.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-unconfirmed' }])
 })

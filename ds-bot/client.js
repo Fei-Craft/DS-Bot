@@ -80805,8 +80805,46 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused 
 }
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
+var nextGroupReplyInstance = 0;
+var groupFailureRounds = /* @__PURE__ */ new Map();
+var groupFailureListeners = /* @__PURE__ */ new Map();
+function compareFailureRank(a, b2) {
+  if (a.roomSeq !== void 0 && b2.roomSeq !== void 0 && a.roomSeq !== b2.roomSeq) return a.roomSeq - b2.roomSeq;
+  if (a.rangeTo !== void 0 && b2.rangeTo !== void 0 && a.rangeTo !== b2.rangeTo) return a.rangeTo - b2.rangeTo;
+  if (a.rangeFrom !== void 0 && b2.rangeFrom !== void 0 && a.rangeFrom !== b2.rangeFrom) return a.rangeFrom - b2.rangeFrom;
+  if (a.time !== void 0 && b2.time !== void 0 && a.time !== b2.time) return a.time - b2.time;
+  if (a.order !== b2.order) return a.order - b2.order;
+  return a.at - b2.at;
+}
+function winningFailureInstance(sessionId, botId) {
+  const byInstance = groupFailureRounds.get(sessionId);
+  if (!byInstance) return void 0;
+  let bestId;
+  let bestRank;
+  for (const [id, bots] of byInstance) {
+    const rank = bots.get(botId);
+    if (rank === void 0) continue;
+    if (bestRank === void 0 || compareFailureRank(rank, bestRank) > 0) {
+      bestId = id;
+      bestRank = rank;
+    }
+  }
+  return bestId;
+}
+function snapshotWinners(sessionId, botIds) {
+  const winners = /* @__PURE__ */ new Map();
+  for (const botId of botIds) winners.set(botId, winningFailureInstance(sessionId, botId));
+  return winners;
+}
+function notifyFailureListeners(sessionId) {
+  const listeners6 = groupFailureListeners.get(sessionId);
+  if (!listeners6) return;
+  for (const fn2 of [...listeners6]) fn2();
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
+  const [instanceId] = (0, import_react64.useState)(() => ++nextGroupReplyInstance);
+  const [, setFailureRev] = (0, import_react64.useState)(0);
   const [live2, setLive] = (0, import_react64.useState)({ replies: [], speaking: [] });
   (0, import_react64.useEffect)(() => {
     if (done) return void 0;
@@ -80917,12 +80955,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
     return entry ? [entry.tool, entry.tool ? workPhrase2(entry) : "", entry.since, entry.switching === true] : [];
   }))) ?? "[]");
-  if (replies.length === 0 && pending.length === 0) {
-    return broken ? (0, import_react64.createElement)("div", { className: "bt-group-replies" }, (0, import_react64.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react64.createElement)(CellEmpty);
-  }
   const room2 = roster.roomsById[sessionId];
-  const stacked = stackReplies(replies);
-  const compacted = compactGroupReplies(stacked);
+  const stacked = replies.length > 0 ? stackReplies(replies) : [];
+  const compacted = stacked.length > 0 ? compactGroupReplies(stacked) : [];
   const latestRound = range === void 0 || view?.open === true;
   let lastPausedIndex = -1;
   if (latestRound) {
@@ -80934,10 +80969,86 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     }
   }
   const lastFailureByBot = /* @__PURE__ */ new Map();
+  const failureRanks = /* @__PURE__ */ new Map();
+  const rangeFrom = Number.isInteger(range?.from) ? range.from : void 0;
+  const rangeTo = Number.isInteger(range?.to) ? range.to : void 0;
   for (let at3 = 0; at3 < compacted.length; at3 += 1) {
     const reply = compacted[at3].reply;
-    if (reply?.kind === "failed" && reply.botId) lastFailureByBot.set(reply.botId, at3);
+    if (reply?.kind === "failed" && reply.botId) {
+      lastFailureByBot.set(reply.botId, at3);
+      failureRanks.set(reply.botId, {
+        roomSeq: Number.isInteger(reply.roomSeq) ? reply.roomSeq : void 0,
+        rangeFrom,
+        rangeTo,
+        time: Number.isFinite(reply.time) ? reply.time : void 0,
+        order: instanceId,
+        at: at3
+      });
+    }
   }
+  const failureKey = [...failureRanks.entries()].map(([botId, r]) => `${botId}:${r.roomSeq ?? ""}:${r.rangeFrom ?? ""}:${r.rangeTo ?? ""}:${r.time ?? ""}:${r.at}`).join("|");
+  (0, import_react64.useEffect)(() => {
+    let listeners6 = groupFailureListeners.get(sessionId);
+    if (!listeners6) {
+      listeners6 = /* @__PURE__ */ new Set();
+      groupFailureListeners.set(sessionId, listeners6);
+    }
+    const bump = () => setFailureRev((v) => v + 1);
+    listeners6.add(bump);
+    return () => {
+      listeners6.delete(bump);
+      if (listeners6.size === 0) groupFailureListeners.delete(sessionId);
+    };
+  }, [sessionId]);
+  (0, import_react64.useEffect)(() => {
+    let byInstance = groupFailureRounds.get(sessionId);
+    const previous = byInstance?.get(instanceId);
+    const affected = /* @__PURE__ */ new Set([...previous?.keys() ?? [], ...failureRanks.keys()]);
+    const before = snapshotWinners(sessionId, affected);
+    if (failureRanks.size > 0) {
+      if (!byInstance) {
+        byInstance = /* @__PURE__ */ new Map();
+        groupFailureRounds.set(sessionId, byInstance);
+      }
+      byInstance.set(instanceId, failureRanks);
+    } else if (byInstance) {
+      byInstance.delete(instanceId);
+      if (byInstance.size === 0) groupFailureRounds.delete(sessionId);
+    }
+    let changed = false;
+    for (const botId of affected) {
+      if (winningFailureInstance(sessionId, botId) !== before.get(botId)) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) notifyFailureListeners(sessionId);
+  }, [sessionId, instanceId, failureKey]);
+  (0, import_react64.useEffect)(() => () => {
+    const byInstance = groupFailureRounds.get(sessionId);
+    const previous = byInstance?.get(instanceId);
+    if (!previous) return;
+    const affected = new Set(previous.keys());
+    const before = snapshotWinners(sessionId, affected);
+    byInstance.delete(instanceId);
+    if (byInstance.size === 0) groupFailureRounds.delete(sessionId);
+    let changed = false;
+    for (const botId of affected) {
+      if (winningFailureInstance(sessionId, botId) !== before.get(botId)) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) notifyFailureListeners(sessionId);
+  }, [sessionId, instanceId]);
+  if (replies.length === 0 && pending.length === 0) {
+    return broken ? (0, import_react64.createElement)("div", { className: "bt-group-replies" }, (0, import_react64.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react64.createElement)(CellEmpty);
+  }
+  const isLatestTranscriptFailure = (botId, at3) => {
+    if (at3 < 0 || !botId || lastFailureByBot.get(botId) !== at3) return false;
+    const winner = winningFailureInstance(sessionId, botId);
+    return winner === void 0 || winner === instanceId;
+  };
   const renderRelayEntry = (entry, at3) => {
     const { reply, index } = entry;
     const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? "gray" };
@@ -80949,7 +81060,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         goalEventText(reply)
       );
     }
-    return (0, import_react64.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, actions, latestPaused: at3 === lastPausedIndex, latestFailure: at3 >= 0 && lastFailureByBot.get(reply.botId) === at3 });
+    return (0, import_react64.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, actions, latestPaused: at3 === lastPausedIndex, latestFailure: isLatestTranscriptFailure(reply.botId, at3) });
   };
   return (0, import_react64.createElement)(
     "div",
