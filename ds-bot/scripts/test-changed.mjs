@@ -354,7 +354,10 @@ function alwaysFullReason(repoPath) {
 }
 
 function isRelevantSource(pluginRelPath) {
-  return pluginRelPath.startsWith('src/') || pluginRelPath.startsWith('scripts/') || (!pluginRelPath.includes('/') && pluginRelPath.endsWith('.js'))
+  return pluginRelPath.startsWith('src/')
+    || pluginRelPath.startsWith('scripts/')
+    || pluginRelPath.startsWith('bin/')
+    || (!pluginRelPath.includes('/') && CODE_EXTENSIONS.some((ext) => pluginRelPath.endsWith(ext)))
 }
 
 export function stripComments(source) {
@@ -407,8 +410,17 @@ function stripCommentsFallback(source) {
 
 function hasNonLiteralDynamicImport(pluginRoot, pluginRelPath) {
   try {
-    const source = stripComments(readFileSync(join(pluginRoot, pluginRelPath), 'utf8'))
-    return /\bimport\s*\((?!\s*['"])/u.test(source)
+    const raw = readFileSync(join(pluginRoot, pluginRelPath), 'utf8')
+    try {
+      for (const _token of tokenizer(raw, { ecmaVersion: 'latest', sourceType: 'module' })) {
+        // Only validate parseability so JSX/TS files fall back conservatively below.
+      }
+      return /\bimport\s*\((?!\s*['"])/u.test(stripComments(raw))
+    } catch {
+      // Unparseable JS/JSX/TS/TSX: skip fallible regex/apostrophe comment stripping so a
+      // computed `import(expr)` after `/https?:\/\//` or JSX `don't` is never hidden.
+      return /\bimport\s*\((?!\s*['"])/u.test(raw)
+    }
   } catch {
     return false
   }
