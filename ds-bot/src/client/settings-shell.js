@@ -657,9 +657,28 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
     }),
   ]
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject('sidebar.toggle.badge', () => slots.register({
-      name: 'sidebar.toggle.badge', inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } }),
-    }, DesktopUpdateBadge)))
+    disposers.push(slots.inject('sidebar.toggle.badge', () => {
+      // Single slot (`lowest renders`, throws on duplicate priority): register at a free
+      // positive fallback priority so DSH Desktop's built-in badge (priority 0) keeps
+      // precedence regardless of plugin load order, while DS Bot still supplies the badge
+      // when DSH's settings shell is disabled (#4537).
+      try {
+        const rawEntries = typeof slots.entries === 'function' ? slots.entries('sidebar.toggle.badge') : []
+        const existing = Array.isArray(rawEntries) ? rawEntries : []
+        const priority = Math.max(
+          100,
+          ...existing.map(entry => (Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)),
+        )
+        return slots.register({
+          name: 'sidebar.toggle.badge',
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } }),
+        }, DesktopUpdateBadge)
+      } catch (error) {
+        console.warn('[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge', error)
+        return () => {}
+      }
+    }))
   }
   const fibers = [
     ctx.inject(['shortcuts'], (scope) => {

@@ -313,6 +313,9 @@ export function selectRetainedRange(session, measurement, retainTokens) {
     bodyTokens += tokens
     if (index < keepFromIdx) prefixTokens += tokens
   }
+  // DSH wraps every checkpoint in ~112 tokens of framing metadata, so compacting a
+  // tiny leading stub (e.g. a 38-token memory/time snapshot) cannot shrink it.
+  if (prefixTokens < 200) return null
   if (bodyTokens >= 4_000 && (prefixTokens < 1_500 || prefixTokens < bodyTokens * 0.25)) return null
   return { start: surfaceNodes[firstIdx], end: surfaceNodes[keepFromIdx - 1] }
 }
