@@ -4,7 +4,7 @@
 // and secrets.json (unless explicitly opted in with an archive encryption passphrase).
 // Uses SQLite VACUUM INTO for consistent WAL-safe snapshots and streaming file-backed ZIP I/O.
 import { createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -727,6 +727,74 @@ async function collectChunksToBuffer(chunks) {
   return Buffer.concat(parts)
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Validate structural invariants of an archive's `bot-home/state.json` before staging/merging.
+ */
+function validateIncomingState(state) {
+  if (!isPlainObject(state)) {
+    throw new Error('Invalid backup archive: bot-home/state.json must be a JSON object')
+  }
+  if (state.version !== 1) {
+    throw new Error(`Invalid backup archive: unsupported state.json version "${String(state.version)}" (expected 1)`)
+  }
+  if (!isPlainObject(state.bots)) {
+    throw new Error('Invalid backup archive: bot-home/state.json "bots" must be an object')
+  }
+  if (state.rooms !== undefined && !isPlainObject(state.rooms)) {
+    throw new Error('Invalid backup archive: bot-home/state.json "rooms" must be an object')
+  }
+  for (const arrayField of ['mainBotIds', 'sections', 'privateArchives']) {
+    if (state[arrayField] !== undefined && !Array.isArray(state[arrayField])) {
+      throw new Error(`Invalid backup archive: bot-home/state.json "${arrayField}" must be an array`)
+    }
+  }
+}
+
+/**
+ * Merge decrypted archive secrets into existing local secrets without overwriting existing keys.
+ */
+function mergeSecretsPayloads(localPayload, incomingPayload) {
+  const localList = Array.isArray(localPayload?.secrets) ? localPayload.secrets : []
+  const incomingList = Array.isArray(incomingPayload?.secrets) ? incomingPayload.secrets : []
+  const mergedSecrets = localList.map(entry => structuredClone(entry))
+  const existingNames = new Set(mergedSecrets.map(entry => entry?.name).filter(Boolean))
+  const addedSecrets = []
+  const skippedSecrets = []
+  for (const entry of incomingList) {
+    if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string' || entry.name === '') continue
+    if (existingNames.has(entry.name)) {
+      skippedSecrets.push(entry.name)
+    } else {
+      mergedSecrets.push(structuredClone(entry))
+      existingNames.add(entry.name)
+      addedSecrets.push(entry.name)
+    }
+  }
+
+  const localTombstones = Array.isArray(localPayload?.groupTombstones) ? localPayload.groupTombstones : []
+  const incomingTombstones = Array.isArray(incomingPayload?.groupTombstones) ? incomingPayload.groupTombstones : []
+  const mergedTombstones = localTombstones.map(entry => structuredClone(entry))
+  const seenTombstones = new Set(mergedTombstones.map(entry => JSON.stringify(entry)))
+  for (const entry of incomingTombstones) {
+    const key = JSON.stringify(entry)
+    if (!seenTombstones.has(key)) {
+      mergedTombstones.push(structuredClone(entry))
+      seenTombstones.add(key)
+    }
+  }
+
+  const payload = {
+    version: Number.isInteger(localPayload?.version) ? localPayload.version : 1,
+    secrets: mergedSecrets,
+    ...(mergedTombstones.length > 0 ? { groupTombstones: mergedTombstones } : {}),
+  }
+  return { payload, addedSecrets, skippedSecrets }
+}
+
 /**
  * Atomically restore a `.zip` backup archive into `<home>` and `<dshHome>`.
  * Streams entries directly from disk into a sibling staging directory (`.<basename>.restore-<ts>`),
@@ -918,10 +986,12 @@ async function restoreBackupArchiveUnlocked({
     if (!incomingState) {
       throw new Error('Invalid backup archive: missing bot-home/state.json')
     }
+    validateIncomingState(incomingState)
     // Always strip any machine-local workspaceId from the archive snapshot.
     delete incomingState.workspaceId
 
-    // Validate secrets.json if present in the archive.
+    // Validate and stage secrets.json if present in the archive.
+    const mergeOverwriteFiles = new Set(['state.json'])
     if (restoredSecretsBuf) {
       let parsedSecrets
       try {
@@ -929,15 +999,56 @@ async function restoreBackupArchiveUnlocked({
       } catch {
         throw new Error('Invalid backup archive: bot-home/secrets.json is not valid JSON')
       }
+      let archiveSecretsPayload
       if (isEncryptedSecretsFile(parsedSecrets)) {
         if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
           throw new Error('This backup archive contains encrypted secrets.json. Provide the archive passphrase to verify and restore it.')
         }
         // Verify passphrase unlocks the archive secrets before staging anything.
-        decryptSecrets(parsedSecrets, passphrase)
+        archiveSecretsPayload = decryptSecrets(parsedSecrets, passphrase)
+      } else {
+        if (!isPlainObject(parsedSecrets) || !Array.isArray(parsedSecrets.secrets)) {
+          throw new Error('Invalid backup archive: bot-home/secrets.json has an unsupported format')
+        }
+        archiveSecretsPayload = parsedSecrets
       }
+
       const secretsDest = join(stageBotDir, 'secrets.json')
-      await writeFileFlushed(secretsDest, restoredSecretsBuf, { mode: 0o600 })
+      const existingSecretsPath = join(resolvedHome, 'secrets.json')
+      if (mode === 'merge' && existsSync(existingSecretsPath)) {
+        let existingSecretsParsed
+        try {
+          existingSecretsParsed = JSON.parse(await readFile(existingSecretsPath, 'utf8'))
+        } catch (err) {
+          throw new Error(`Cannot merge secrets because existing secrets.json could not be read or parsed: ${err?.message ?? err}`)
+        }
+        const existingEncrypted = isEncryptedSecretsFile(existingSecretsParsed)
+        let existingSecretsPayload
+        if (existingEncrypted) {
+          if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
+            throw new Error('Cannot merge archive secrets into encrypted local secrets.json without the matching vault passphrase.')
+          }
+          try {
+            existingSecretsPayload = decryptSecrets(existingSecretsParsed, passphrase)
+          } catch {
+            throw new Error('Cannot merge archive secrets into encrypted local secrets.json: passphrase did not unlock the local vault.')
+          }
+        } else {
+          if (!isPlainObject(existingSecretsParsed) || !Array.isArray(existingSecretsParsed.secrets)) {
+            throw new Error('Cannot merge secrets because existing secrets.json has an unsupported format')
+          }
+          existingSecretsPayload = existingSecretsParsed
+        }
+
+        const { payload: mergedSecrets } = mergeSecretsPayloads(existingSecretsPayload, archiveSecretsPayload)
+        const serializedSecrets = existingEncrypted
+          ? encryptSecrets(mergedSecrets, passphrase)
+          : mergedSecrets
+        await writeFileFlushed(secretsDest, `${JSON.stringify(serializedSecrets, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+        mergeOverwriteFiles.add('secrets.json')
+      } else {
+        await writeFileFlushed(secretsDest, restoredSecretsBuf, { mode: 0o600 })
+      }
       report.restoredFiles += 1
       report.secretsRestored = true
     }
@@ -1015,7 +1126,7 @@ async function restoreBackupArchiveUnlocked({
       await mkdir(rollbackBackupDir, { recursive: true })
       try {
         await copyStagedMerge(stageBotDir, resolvedHome, {
-          overwriteFiles: new Set(['state.json']),
+          overwriteFiles: mergeOverwriteFiles,
           rollbackLog,
           rollbackBackupDir,
         })
@@ -1057,9 +1168,9 @@ async function restoreBackupArchiveUnlocked({
     await rm(stageDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
   }
 
-  // Reload live host state and automatically re-bind workspaceId via ensureWorkspace().
+  // Reload live host state (and secrets vault when restored) and re-bind workspaceId via ensureWorkspace().
   if (typeof reloadHost === 'function') {
-    await reloadHost()
+    await reloadHost({ secretsRestored: report.secretsRestored, passphrase })
   }
   if (typeof ensureWorkspace === 'function') {
     const boundWorkspaceId = await ensureWorkspace()
@@ -1074,7 +1185,7 @@ async function restoreBackupArchiveUnlocked({
             const tmp = `${liveStatePath}.ws-${process.pid}-${Date.now()}.tmp`
             await writeFileFlushed(tmp, `${JSON.stringify(liveState, null, 2)}\n`, 'utf8')
             await replaceFile(tmp, liveStatePath)
-            if (typeof reloadHost === 'function') await reloadHost()
+            if (typeof reloadHost === 'function') await reloadHost({ secretsRestored: false })
           }
         } catch { /* ignore */ }
       }
@@ -1171,6 +1282,9 @@ async function copyStagedMerge(srcDir, dstDir, {
       const st = await stat(srcPath)
       const tempPath = `${dstPath}.restore-${process.pid}-${Date.now()}.tmp`
       await copyFile(srcPath, tempPath)
+      if (relPath === 'secrets.json') {
+        await chmod(tempPath, 0o600).catch(() => {})
+      }
       try {
         await replaceFile(tempPath, dstPath)
       } catch (err) {

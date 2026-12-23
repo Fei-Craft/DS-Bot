@@ -1494,6 +1494,8 @@ export interface HostRuntime {
   releaseNotesView: any
   /** @owner src/host/session-lifecycle.js */
   releaseSession: any
+  /** @owner src/host/secrets.js */
+  reloadSecretsFromDisk: any
   /** @owner src/host/store.js */
   reloadStateFromDisk: any
   /** @owner src/host/handoffs.js */

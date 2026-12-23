@@ -878,6 +878,30 @@ export function install(rt) {
     readSecretsSync({ declare: true })
     await ensureRestoredSecretFiles()
   }
+  const reloadSecretsFromDisk = async ({ passphrase = '' } = {}) => {
+    await writing.catch(() => {})
+    loaded = null
+    readSecretsSync({ declare: true })
+    if (store.mode === 'encrypted' && store.locked && typeof passphrase === 'string' && passphrase.trim() !== '') {
+      try {
+        const clean = cleanPassphrase(passphrase)
+        const payload = decryptSecrets(readEnvelope(), clean)
+        store.mode = 'encrypted'
+        store.locked = false
+        store.reason = null
+        store.source = 'user'
+        store.passphrase = clean
+        blocked = undefined
+        fillSecrets(payload)
+        notify({ declare: true })
+      } catch (error) {
+        rt.warn('ds-bot: restored secrets file could not be unlocked with the provided passphrase: %s', error?.message ?? error)
+      }
+    }
+    await ensureRestoredSecretFiles()
+    loaded = Promise.resolve()
+    return secretStoreStatus()
+  }
 
   // Resolves once secrets.json holds the current map; rejects when the write failed.
   // `durable: true` turns the write into a durability barrier: the rename's
@@ -2739,6 +2763,7 @@ export function install(rt) {
     cancelGroupSecretRequests,
     forgetBotSecrets,
     loadSecrets,
+    reloadSecretsFromDisk,
     secretsChanged,
     onSecretsChanged,
     resolveExternalForBot,

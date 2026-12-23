@@ -547,8 +547,11 @@ export function install(rt) {
     },
     ownLockToken: () => null,
     ensureWorkspace: () => rt.ensureWorkspace?.(),
-    reloadHost: async () => {
+    reloadHost: async ({ secretsRestored = false, passphrase = '' } = {}) => {
       if (typeof rt.reloadStateFromDisk === 'function') await rt.reloadStateFromDisk()
+      if (secretsRestored && typeof rt.reloadSecretsFromDisk === 'function') {
+        await rt.reloadSecretsFromDisk({ passphrase })
+      }
     },
     liveHost: true,
     warn: (...args) => rt.warn?.(...args),

@@ -6,7 +6,9 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile } from '../src/host/zip.js'
-import { decryptSecrets, encryptSecrets } from '../src/host/secrets-crypto.js'
+import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
   createBackupArchive,
@@ -528,21 +530,46 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
   assert.ok(ids.includes('dsbot-dsh-home'))
   assert.ok(ids.includes('dsbot-desktop-home'))
 
-  const dshEntry = pkg.dsh.dataDirs.find(d => d.id === 'dsbot-dsh-home')
-  const botChild = dshEntry.children.find(c => c.path === 'bot')
-  assert.ok(botChild && Array.isArray(botChild.exclude), 'dsh.dataDirs bot child must declare exclude list')
-  const excluded = new Set(botChild.exclude)
-  // Sensitive / lock / rebuildable entries must be excluded
-  for (const mustExclude of ['state.lock', 'secrets.json', 'logs', 'usage.sqlite*', 'chat-index.sqlite*', '.env', 'backups']) {
-    assert.ok(excluded.has(mustExclude), `dsh.dataDirs exclude missing "${mustExclude}"`)
-  }
-  // Core non-secret portable entries must NOT be excluded
-  const secretOrLocalFiles = new Set(['secrets.json', '.env', 'api-tokens.json', 'api-token-usage.json', 'browser-profiles/*/cookies.json'])
-  const manifestPortable = STORAGE_MANIFEST
-    .filter(e => e.scope === 'bot-home' && e.moveWithData && !e.rebuildable && !secretOrLocalFiles.has(e.name))
-    .map(e => e.name)
-  for (const name of manifestPortable) {
-    assert.ok(!excluded.has(name), `dsh.dataDirs must not exclude portable entry "${name}"`)
+  for (const id of ['dsbot-dsh-home', 'dsbot-desktop-home']) {
+    const entry = pkg.dsh.dataDirs.find(d => d.id === id)
+    const botChild = entry.children.find(c => c.path === 'bot')
+    assert.ok(botChild && Array.isArray(botChild.exclude), `${id} bot child must declare exclude list`)
+    const excluded = new Set(botChild.exclude)
+    // Sensitive / lock / rebuildable entries must be excluded
+    for (const mustExclude of [
+      'state.lock',
+      'secrets.json',
+      'logs',
+      'usage.sqlite*',
+      'chat-index.sqlite*',
+      '.env',
+      'api-tokens.json',
+      'mcp.json',
+      'phone.json',
+      'connectors',
+      'secret-refs',
+      'secret-files',
+      'backups',
+    ]) {
+      assert.ok(excluded.has(mustExclude), `${id} dsh.dataDirs exclude missing "${mustExclude}"`)
+    }
+    // Core non-secret portable entries must NOT be excluded
+    const secretOrLocalFiles = new Set([
+      'secrets.json',
+      '.env',
+      'api-tokens.json',
+      'api-token-usage.json',
+      'mcp.json',
+      'phone.json',
+      'connectors',
+      'browser-profiles/*/cookies.json',
+    ])
+    const manifestPortable = STORAGE_MANIFEST
+      .filter(e => e.scope === 'bot-home' && e.moveWithData && !e.rebuildable && !secretOrLocalFiles.has(e.name))
+      .map(e => e.name)
+    for (const name of manifestPortable) {
+      assert.ok(!excluded.has(name), `${id} dsh.dataDirs must not exclude portable entry "${name}"`)
+    }
   }
 })
 
@@ -1371,5 +1398,167 @@ test('orphan restore stage cleanup falls back to mtime when meta.startedAt is nu
     rmSync(dstParent, { recursive: true, force: true })
   }
 })
+
+test('restoreBackupArchive validates incomingState structure before mutating disk state', async () => {
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-validate-state-'))
+  try {
+    const manifest = JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 })
+    const badStates = [
+      { label: 'array', data: '[]', pattern: /must be a JSON object/i },
+      { label: 'bad version', data: JSON.stringify({ version: 2, bots: {}, rooms: {} }), pattern: /unsupported state\.json version/i },
+      { label: 'missing version', data: JSON.stringify({ bots: {}, rooms: {} }), pattern: /unsupported state\.json version/i },
+      { label: 'bots array', data: JSON.stringify({ version: 1, bots: [], rooms: {} }), pattern: /"bots" must be an object/i },
+      { label: 'rooms string', data: JSON.stringify({ version: 1, bots: {}, rooms: 'bad' }), pattern: /"rooms" must be an object/i },
+      { label: 'mainBotIds object', data: JSON.stringify({ version: 1, bots: {}, rooms: {}, mainBotIds: {} }), pattern: /"mainBotIds" must be an array/i },
+    ]
+    for (const tc of badStates) {
+      const zip = createZipBuffer([
+        { name: 'manifest.json', data: manifest },
+        { name: 'bot-home/state.json', data: tc.data },
+      ])
+      await assert.rejects(
+        () => restoreBackupArchive({ home: targetHome, archiveBuffer: zip, mode: 'merge' }),
+        tc.pattern,
+        `expected restore to reject invalid incomingState (${tc.label})`,
+      )
+    }
+    assert.equal(existsSync(join(targetHome, 'state.json')), false, 'invalid incomingState must not write state.json')
+  } finally {
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('merge restore merges encrypted secrets.json into plaintext or matching encrypted local vaults', async () => {
+  const sourceHome = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-merge-secrets-'))
+  const passphrase = 'merge-secrets-passphrase'
+  try {
+    writeFileSync(join(sourceHome, 'secrets.json'), JSON.stringify({
+      version: 1,
+      secrets: [
+        { name: 'SHARED_KEY', value: 'archive-shared-val', scope: 'all' },
+        { name: 'ARCHIVE_ONLY', value: 'archive-only-val', scope: 'all' },
+      ],
+    }))
+    const archive = await createBackupArchive({
+      home: sourceHome,
+      includeSecrets: true,
+      passphrase,
+      skipDeferralCheck: true,
+    })
+
+    // 1. Merge into existing plaintext local secrets.json preserves local values & plaintext mode.
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(targetHome, 'secrets.json'), JSON.stringify({
+      version: 1,
+      secrets: [
+        { name: 'SHARED_KEY', value: 'local-shared-val', scope: 'all' },
+        { name: 'LOCAL_ONLY', value: 'local-only-val', scope: 'all' },
+      ],
+    }))
+
+    let reloadArgs = null
+    const mergedPlain = await restoreBackupArchive({
+      home: targetHome,
+      archiveBuffer: archive.buffer,
+      mode: 'merge',
+      passphrase,
+      reloadHost: async (args) => { reloadArgs = args },
+    })
+    assert.equal(mergedPlain.ok, true)
+    assert.equal(mergedPlain.report.secretsRestored, true)
+    assert.deepEqual(reloadArgs, { secretsRestored: true, passphrase })
+
+    const diskPlain = JSON.parse(readFileSync(join(targetHome, 'secrets.json'), 'utf8'))
+    assert.equal(isEncryptedSecretsFile(diskPlain), false, 'plaintext local vault must stay plaintext after merge')
+    const byName = new Map(diskPlain.secrets.map(s => [s.name, s.value]))
+    assert.equal(byName.get('SHARED_KEY'), 'local-shared-val', 'existing local secret must not be overwritten')
+    assert.equal(byName.get('LOCAL_ONLY'), 'local-only-val')
+    assert.equal(byName.get('ARCHIVE_ONLY'), 'archive-only-val', 'non-colliding archive secret must be merged')
+
+    // 2. Merge into existing encrypted local secrets.json with matching passphrase stays encrypted.
+    const encryptedLocal = encryptSecrets({
+      version: 1,
+      secrets: [{ name: 'LOCAL_ENC', value: 'enc-local-val', scope: 'all' }],
+    }, passphrase)
+    writeFileSync(join(targetHome, 'secrets.json'), JSON.stringify(encryptedLocal))
+    const mergedEnc = await restoreBackupArchive({
+      home: targetHome,
+      archiveBuffer: archive.buffer,
+      mode: 'merge',
+      passphrase,
+    })
+    assert.equal(mergedEnc.ok, true)
+    const diskEnc = JSON.parse(readFileSync(join(targetHome, 'secrets.json'), 'utf8'))
+    assert.equal(isEncryptedSecretsFile(diskEnc), true, 'encrypted local vault must remain encrypted after merge')
+    const decryptedMerged = decryptSecrets(diskEnc, passphrase)
+    const encByName = new Map(decryptedMerged.secrets.map(s => [s.name, s.value]))
+    assert.equal(encByName.get('LOCAL_ENC'), 'enc-local-val')
+    assert.equal(encByName.get('ARCHIVE_ONLY'), 'archive-only-val')
+
+    // 3. Merge into encrypted local secrets.json with mismatched passphrase fails cleanly without overwriting.
+    const otherEncrypted = encryptSecrets({
+      version: 1,
+      secrets: [{ name: 'OTHER_ENC', value: 'keep-me', scope: 'all' }],
+    }, 'different-local-passphrase')
+    const rawOther = JSON.stringify(otherEncrypted)
+    writeFileSync(join(targetHome, 'secrets.json'), rawOther)
+    await assert.rejects(
+      () => restoreBackupArchive({
+        home: targetHome,
+        archiveBuffer: archive.buffer,
+        mode: 'merge',
+        passphrase,
+      }),
+      /did not unlock the local vault/i,
+    )
+    assert.equal(readFileSync(join(targetHome, 'secrets.json'), 'utf8'), rawOther, 'mismatched encrypted local secrets.json must stay untouched')
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('live host backup-restore reloads encrypted secrets.json into secrets vault via reloadSecretsFromDisk', async (t) => {
+  const sourceHome = makeTempHome()
+  const liveHome = mkdtempSync(join(tmpdir(), 'ds-bot-live-secrets-restore-'))
+  const passphrase = 'live-restore-passphrase'
+  t.after(() => {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(liveHome, { recursive: true, force: true })
+  })
+
+  writeFileSync(join(sourceHome, 'secrets.json'), JSON.stringify({
+    version: 1,
+    secrets: [{ name: 'RESTORED_API_KEY', value: 'super-secret-restored-value', scope: 'all' }],
+  }))
+  const archive = await createBackupArchive({
+    home: sourceHome,
+    includeSecrets: true,
+    passphrase,
+    skipDeferralCheck: true,
+  })
+
+  const ctx = fakeContext()
+  ctx.workspaceRegistry = { resolveByPath: async () => ({ id: 'ws-live-test' }) }
+  t.after(async () => { await ctx.dispose?.() })
+  const rt = createRuntime(ctx, { home: liveHome })
+  await rt.load()
+  await rt.loadSecrets()
+  assert.equal(rt.secretValue('RESTORED_API_KEY'), undefined)
+
+  // Restore archive (with encrypted secrets.json) into live host without prior secrets.json.
+  const res = await rt.backupEndpoint('backup-restore', {
+    archiveBase64: archive.buffer.toString('base64'),
+    mode: 'merge',
+    passphrase,
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.report.secretsRestored, true)
+  assert.equal(rt.secretStoreStatus().mode, 'encrypted')
+  assert.equal(rt.secretStoreStatus().locked, false, 'restored encrypted vault must be unlocked with provided passphrase')
+  assert.equal(rt.secretValue('RESTORED_API_KEY'), 'super-secret-restored-value', 'restored secret must be live in memory after reload')
+})
+
 
 
