@@ -5931,6 +5931,30 @@ export function install(rt) {
         if (bot) throw closed(bot, 'memory')
         return
       }
+      case 'watch': {
+        let cfg = {}
+        if (args?.config && typeof args.config === 'object' && !Array.isArray(args.config)) {
+          cfg = args.config
+        } else if (typeof args?.config === 'string' && args.config.trim() !== '') {
+          try {
+            const parsed = JSON.parse(args.config)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = parsed
+          } catch {}
+        }
+        const watchedBot = target(cfg.botId ?? cfg.bot ?? cfg.botName)
+        if (watchedBot) throw closed(watchedBot, 'watch')
+        const watchedWorkRef = String(cfg.workRef ?? cfg.workId ?? '').trim()
+        if (watchedWorkRef !== '') {
+          const workRec = coordWorkFor(watchedWorkRef)
+          const workBot = workRec?.botId ? target(workRec.botId) : undefined
+          if (workBot) throw closed(workBot, 'watch')
+        }
+        if (args?.target?.kind === 'bot') {
+          const targetBot = target(args.target.botId)
+          if (targetBot) throw closed(targetBot, 'watch')
+        }
+        return
+      }
       default:
     }
   }
