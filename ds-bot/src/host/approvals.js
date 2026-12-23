@@ -568,7 +568,7 @@ export function install(rt) {
     if (parent && agent.session.header.origin === 'subagent') return followParent
     return undefined
   }
-  const settlementOwner = (agent) => {
+  const settlementOwner = (agent, resolvedOwner) => {
     const immediate = ownerNow(agent)
     if (immediate !== followParent) return immediate
     const sessionId = sessionOf(agent)
@@ -582,6 +582,14 @@ export function install(rt) {
       if (owner) return owner
       const session = ctx.get?.('sessions')?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
       header = session?.id === id ? session.header : undefined
+    }
+    // If an intermediate subagent session was evicted from memory, its parent
+    // chain in `resolvedOwner.lineageSessionIds` is immutable; re-verify the
+    // root session id directly against live ownership indexes.
+    if (resolvedOwner?.ownerSessionId && Array.isArray(resolvedOwner.lineageSessionIds)
+      && resolvedOwner.lineageSessionIds[0] === sessionId
+      && resolvedOwner.lineageSessionIds.at(-1) === resolvedOwner.ownerSessionId) {
+      return ownerAt(sessionId, resolvedOwner.ownerSessionId, new Set(resolvedOwner.lineageSessionIds))
     }
     return undefined
   }
@@ -972,7 +980,7 @@ export function install(rt) {
           const admin = entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf(entry.roomId), grant.grantor) === true
           const currentRole = main ? 'main' : admin ? 'group-admin' : undefined
           if (currentRole !== grant.role) throw reviewError('grant-expired', 'The grantor no longer holds the role verified by the grant')
-          const currentOwner = settlementOwner(request.agent)
+          const currentOwner = settlementOwner(request.agent, owner)
           if (ownerFingerprint(reviewedOwner) !== ownerFingerprint(owner) || ownerFingerprint(currentOwner) !== ownerFingerprint(owner)) {
             throw reviewError('grant-expired', 'The executor or its session and group ownership changed')
           }
@@ -1081,8 +1089,12 @@ export function install(rt) {
           if (decision.reasonCode === 'authorization-insufficient' && decision.escalation !== undefined
             && request.privacy !== true && rt.botOf(owner.botId)?.private !== true
             && grantEscalationEnabled() && readOnlyChild()) {
+            const ownerStillLive = () => {
+              const liveOwner = settlementOwner(request.agent, owner)
+              return liveOwner !== undefined && ownerFingerprint(liveOwner) === ownerFingerprint(owner) && enabled(liveOwner)
+            }
             entry.escalation = decision.escalation
-            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => enabled(owner) && grantEscalationEnabled() && readOnlyChild() }
+            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => ownerStillLive() && grantEscalationEnabled() && readOnlyChild() }
             manual(decision.reasonCode)
             return
           }

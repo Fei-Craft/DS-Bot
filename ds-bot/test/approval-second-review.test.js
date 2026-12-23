@@ -1348,3 +1348,38 @@ test('sandboxEscalationOf: only a workspace-write sandbox-reason native tool esc
   const full = { kind: 'tool', tool: 'edit', execution: { tool: 'edit', cwd: process.cwd(), targets: [{ path: process.cwd() + '/fixture.txt' }], arguments: { sandbox_permissions: 'danger-full-access' } } }
   assert.equal(sandboxEscalationOf(full, { reason: escalation('danger-full-access') }), undefined, 'a bound full-access file action still stays with the user')
 })
+
+test('lifecycle: canGrant rejects an awaiting-grant escalation once the owner session rotates to pastOwners or switching', async t => {
+  const { rt, ask, waitManual, calls } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  assert.equal(calls.length, 1)
+
+  // Rotate owner session `b` into pastOwners while awaiting a grant.
+  rt.chatOwners.delete('b')
+  rt.pastOwners.set('b', { botId: 'b' })
+  assert.equal(rt.authorizePendingEscalation('m', {}).ok, false, 'archived segment is no longer discoverable')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false, 'archived segment is rejected before invoking the review model')
+  assert.equal(calls.length, 1, 'no wasted second-review LLM call on archived segment')
+
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('lifecycle: nested subagent settlement succeeds when an intermediate parent session is evicted from memory', async t => {
+  const { rt, ask, waitManual, outcome, agents, ctx } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const midHeader = { id: 'mid-sub', origin: 'subagent', parentSession: 'b' }
+  agents['grand-child'] = { id: 'grand-child', session: { id: 'grand-child', header: { id: 'grand-child', origin: 'subagent', parentSession: 'mid-sub' }, sandboxMode: 'read-only' } }
+  const origReadHeader = rt.readSessionHeader
+  rt.readSessionHeader = async id => (id === 'mid-sub' ? midHeader : origReadHeader?.(id))
+  // Intermediate `mid-sub` is NOT in ctx.get('sessions') / ctx.get('agents') (evicted from memory).
+  assert.equal(ctx.get?.('sessions')?.get?.('mid-sub'), undefined)
+
+  const result = ask({ sessionId: 'grand-child', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(result), 'allowed-once', 'evicted intermediate parent must not spuriously expire the grant')
+})

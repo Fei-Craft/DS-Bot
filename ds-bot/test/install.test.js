@@ -350,7 +350,9 @@ test('the grant tool cancels its in-flight review without settling the original 
   const grant = tool.execute({ approval_id: entry.id, scope: 'the exact build' }, { agent: { id: 'm' }, signal: controller.signal })
   await approval.waitForCalls(2)
   controller.abort()
-  assert.match(await grant, /superseded/)
+  const out = await grant
+  assert.match(out, /superseded/)
+  assert.match(out, /remains pending/)
   assert.equal(approval.calls[1].signal.aborted, true)
   assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'manual')
   assert.equal(approval.rt.approvalReviewsView()[0].outcome, 'superseded')

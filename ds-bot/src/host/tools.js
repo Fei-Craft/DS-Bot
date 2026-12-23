@@ -1442,6 +1442,12 @@ export function install(rt) {
         if (terminal?.outcome === 'manual') {
           return `The grant did not authorize execution (${terminal.reasonCode ?? 'manual'}). The original manual approval remains the fallback.`
         }
+        if (terminal?.outcome === 'superseded') {
+          return 'The authorization chain stopped (superseded). The original manual approval remains pending for the user.'
+        }
+        if (terminal?.outcome === 'rejected' && terminal.reviewed === true) {
+          return `The review rejected the action (${terminal.reasonCode ?? 'rejected'}).`
+        }
         return `The approval was settled separately with ${terminal?.outcome ?? 'an unknown outcome'}; no grant result was replayed.`
       }
       return result.message
