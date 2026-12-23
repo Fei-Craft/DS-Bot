@@ -1131,6 +1131,7 @@ var init_zh = __esm({
       "Show thinking": "显示思考过程",
       "Launch at login": "开机自启动",
       "Available in the installed desktop app.": "仅在已安装的桌面应用中可用。",
+      "Launch at login is not supported on this platform.": "当前系统不支持开机自启动。",
       "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
       "Enter sends message": "回车发送消息",
       "Background work": "后台工作",
@@ -5531,6 +5532,7 @@ var init_ja = __esm({
       "Show thinking": "思考プロセスを表示",
       "Launch at login": "ログイン時に起動",
       "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
+      "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
       "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
       "Enter sends message": "Enter キーでメッセージを送信",
       "Bring up related memory": "関連するメモリを自動的に参照",
@@ -10257,6 +10259,7 @@ var init_ko = __esm({
       "Show thinking": "사고 과정 표시",
       "Launch at login": "로그인 시 자동 실행",
       "Available in the installed desktop app.": "설치된 데스크톱 앱에서 사용할 수 있습니다.",
+      "Launch at login is not supported on this platform.": "이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.",
       "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
       "Enter sends message": "Enter 키로 메시지 전송",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
@@ -15009,6 +15012,7 @@ var init_es = __esm({
       "Show thinking": "Mostrar razonamiento",
       "Launch at login": "Iniciar al iniciar sesión",
       "Available in the installed desktop app.": "Disponible en la aplicación de escritorio instalada.",
+      "Launch at login is not supported on this platform.": "El inicio al iniciar sesión no es compatible con esta plataforma.",
       "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
       "Enter sends message": "Enter envía el mensaje",
       "Bring up related memory": "Traer memoria relacionada",
@@ -19742,6 +19746,7 @@ var init_fr = __esm({
       "Show thinking": "Afficher la réflexion",
       "Launch at login": "Lancer à la connexion",
       "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
+      "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
       "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
       "Enter sends message": "Entrée envoie le message",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
@@ -24468,6 +24473,7 @@ var init_de = __esm({
       "Show thinking": "Denkprozess anzeigen",
       "Launch at login": "Bei Anmeldung starten",
       "Available in the installed desktop app.": "In der installierten Desktop-App verfügbar.",
+      "Launch at login is not supported on this platform.": "Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.",
       "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
       "Enter sends message": "Enter sendet Nachricht",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
@@ -108221,7 +108227,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       SettingSection,
       { key: "basics", title: t("Basics") },
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
-      (0, import_react107.createElement)(LaunchAtLoginRow, { readOnly }),
+      (0, import_react107.createElement)(LaunchAtLoginRow, { key: `launch-at-login:${deviceSaves}`, readOnly }),
       (0, import_react107.createElement)(
         SettingRow,
         { label: t("Enter sends message"), settingId: "enter-send" },
@@ -108341,6 +108347,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     )
   ];
 }
+var loginItemListeners = /* @__PURE__ */ new Set();
 function LaunchAtLoginRow({ readOnly = false }) {
   const loginItemApi = globalThis.dsBotApp?.loginItem;
   const [enabled, setEnabled] = (0, import_react107.useState)(false);
@@ -108351,10 +108358,24 @@ function LaunchAtLoginRow({ readOnly = false }) {
   const [error, setError] = (0, import_react107.useState)("");
   const epochRef = (0, import_react107.useRef)(0);
   const mountedRef = (0, import_react107.useRef)(true);
+  const syncListenerRef = (0, import_react107.useRef)(null);
   (0, import_react107.useEffect)(() => {
     mountedRef.current = true;
+    const onSync = (state) => {
+      if (!mountedRef.current) return;
+      epochRef.current++;
+      setEnabled(state.enabled === true);
+      setSupported(state.supported !== false);
+      setReason(typeof state.reason === "string" ? state.reason : null);
+      setLoaded(true);
+      setError("");
+    };
+    syncListenerRef.current = onSync;
+    loginItemListeners.add(onSync);
     return () => {
       mountedRef.current = false;
+      loginItemListeners.delete(onSync);
+      syncListenerRef.current = null;
     };
   }, []);
   (0, import_react107.useEffect)(() => {
@@ -108386,9 +108407,17 @@ function LaunchAtLoginRow({ readOnly = false }) {
     setError("");
     void Promise.resolve(loginItemApi.set(next)).then((result) => {
       if (!mountedRef.current || seq !== epochRef.current) return;
-      setEnabled(result?.enabled === true);
-      setSupported(result?.supported !== false);
-      setReason(typeof result?.reason === "string" ? result.reason : null);
+      const nextState = {
+        enabled: result?.enabled === true,
+        supported: result?.supported !== false,
+        reason: typeof result?.reason === "string" ? result.reason : null
+      };
+      setEnabled(nextState.enabled);
+      setSupported(nextState.supported);
+      setReason(nextState.reason);
+      for (const listener of loginItemListeners) {
+        if (listener !== syncListenerRef.current) listener(nextState);
+      }
     }, () => {
       if (!mountedRef.current || seq !== epochRef.current) return;
       setEnabled(prev);
@@ -108397,29 +108426,22 @@ function LaunchAtLoginRow({ readOnly = false }) {
       if (mountedRef.current && seq === epochRef.current) setBusy(false);
     });
   };
-  const hint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Not supported on this platform.") : void 0;
-  return [
-    (0, import_react107.createElement)(
-      SettingRow,
-      {
-        key: "launch-at-login",
-        label: t("Launch at login"),
-        hint,
-        settingId: "launch-at-login"
-      },
-      (0, import_react107.createElement)(Switch, {
-        label: t("Launch at login"),
-        on: enabled,
-        disabled: readOnly || busy || !loaded || !supported,
-        onChange: toggle
-      })
-    ),
-    error ? (0, import_react107.createElement)(
-      "div",
-      { key: "launch-at-login-error", className: "bt-set-row", role: "alert" },
-      (0, import_react107.createElement)("span", { className: "bt-set-hint bt-danger" }, error)
-    ) : null
-  ];
+  const unsupportedHint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Launch at login is not supported on this platform.") : void 0;
+  const hint = error ? (0, import_react107.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, error) : unsupportedHint;
+  return (0, import_react107.createElement)(
+    SettingRow,
+    {
+      label: t("Launch at login"),
+      hint,
+      settingId: "launch-at-login"
+    },
+    (0, import_react107.createElement)(Switch, {
+      label: t("Launch at login"),
+      on: enabled,
+      disabled: readOnly || busy || !loaded || !supported,
+      onChange: toggle
+    })
+  );
 }
 function LocationsSection({ actions, run: run2, readOnly = false }) {
   const app = globalThis.dsBotApp;
@@ -111146,7 +111168,7 @@ function prefsSaver({ prefs, themes, mode, actions }) {
   };
 }
 function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
-  const { proxy = null, notify: notify2 = null, telemetry = null, updates = null } = device;
+  const { proxy = null, loginItem = null, notify: notify2 = null, telemetry = null, updates = null } = device;
   const ownWindow = dsh?.ownWindow ?? dsh === void 0;
   const prefs = roster.prefs ?? {};
   const look = readAppearance(prefs.appearance);
@@ -111188,6 +111210,9 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   pref("bot-animation", "Bot animation", "Appearance", { kind: "choice", value: prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal", options: [["quiet", t("Quiet")], ["normal", t("Normal")], ["lively", t("Lively")]] }, (motion) => ({ motion }));
   if (dsh?.language) {
     add("language", "Language", "General", { kind: "choice", value: dsh.language.value, options: dsh.language.options, part: (value) => value, batch: { key: "language", save: ([value]) => dsh.language.save(value) } });
+  }
+  if (loginItem) {
+    add("launch-at-login", "Launch at login", "General", { kind: "switch", value: loginItem.value, part: (value) => value, batch: { key: "login-item", save: async ([on2]) => loginItem.save(on2) } });
   }
   pref("enter-send", "Enter sends message", "General", { kind: "switch", value: prefs.enterToSend !== false }, (enterToSend) => ({ enterToSend }));
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
@@ -111446,6 +111471,7 @@ var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "syst
 function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
   const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), [bridge3, asking]);
+  const [loginItem, setLoginItem] = useHeld(() => bridge3?.loginItem?.get(), [bridge3, asking]);
   const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), [actions.telemetryStatus, asking]);
   const [plugins] = useHeld(() => asking ? actions.pluginsList?.(false) : void 0, [actions.pluginsList, asking]);
   const notify2 = useNotifyPrefs();
@@ -111456,6 +111482,14 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
       setProxy(proxyOf(await bridge3.proxy.set(next), next));
       onSaved();
     } } : null,
+    loginItem: bridge3?.loginItem && loginItem && loginItem.supported !== false ? {
+      value: loginItem.enabled === true,
+      save: async (enabled) => {
+        const next = await bridge3.loginItem.set(enabled);
+        setLoginItem(next);
+        onSaved();
+      }
+    } : null,
     telemetry: telemetry && typeof actions.telemetryUpdate === "function" ? { value: telemetry, save: async (patch) => {
       setTelemetry(await actions.telemetryUpdate(patch));
       onSaved();
@@ -111463,7 +111497,7 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
     notify: ownWindow ? { on: notify2.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
     updates: update?.source === "app" ? update.ownApp : null,
     plugins
-  }), [bridge3, proxy, telemetry, plugins, notify2, update, ownWindow, actions, onSaved]);
+  }), [bridge3, proxy, loginItem, telemetry, plugins, notify2, update, ownWindow, actions, onSaved]);
 }
 function ColorWell({ value, label, disabled, set, delay }) {
   const [shown, pick2] = useResting(value, set, delay);

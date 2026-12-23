@@ -1175,6 +1175,7 @@ export const JA = {
   "Show thinking": "思考プロセスを表示",
   "Launch at login": "ログイン時に起動",
   "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
+  "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
   "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
   "Enter sends message": "Enter キーでメッセージを送信",
   "Bring up related memory": "関連するメモリを自動的に参照",

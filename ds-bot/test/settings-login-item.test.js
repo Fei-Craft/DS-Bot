@@ -144,6 +144,7 @@ function runInSandbox(code, React) {
 const bundleCode = await loadBundle(`
   export { GeneralPage } from './src/client/settings.js'
   export { searchHits } from './src/client/settings-palette.js'
+  export { settingControls, saveChanges } from './src/client/settings-intent-model.js'
 `)
 
 const baseRoster = {
@@ -379,6 +380,100 @@ test('Launch at login skips state updates if unmounted before loginItem.set() re
     resolveSet({ enabled: true, supported: true, reason: null })
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(getSetStateAfterUnmount(), 0)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('Launch at login syncs across multiple mounted instances and registers in settingControls', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: false, supported: true, reason: null }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        current = { enabled: next, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage, settingControls, saveChanges } = runInSandbox(bundleCode, React)
+
+    // Render two GeneralPage instances simultaneously (simulating GeneralPage + LiveSettings overlay).
+    const renderBoth = () => {
+      const tree = expand(React.createElement(React.Fragment, null,
+        React.createElement(GeneralPage, { key: 'page', roster: baseRoster, actions: baseActions, run: p => p, dsh: null }),
+        React.createElement(GeneralPage, { key: 'overlay', roster: baseRoster, actions: baseActions, run: p => p, dsh: null })))
+      flushEffects()
+      return tree
+    }
+
+    renderBoth()
+    await new Promise(resolve => setImmediate(resolve))
+    let tree = renderBoth()
+
+    const rowsBefore = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+    assert.equal(rowsBefore.length, 2)
+    const switchesBefore = rowsBefore.map(r => collectNodes(r, n => n.props?.role === 'switch')[0])
+    assert.equal(switchesBefore[0].props['aria-checked'], false)
+    assert.equal(switchesBefore[1].props['aria-checked'], false)
+
+    // Toggle the second (overlay) instance; the first (page) instance syncs immediately.
+    switchesBefore[1].props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = renderBoth()
+    const switchesAfter = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+      .map(r => collectNodes(r, n => n.props?.role === 'switch')[0])
+    assert.equal(switchesAfter[0].props['aria-checked'], true)
+    assert.equal(switchesAfter[1].props['aria-checked'], true)
+    assert.equal(switchesAfter[1].props.disabled, false, 'originating switch is no longer busy after set resolves')
+
+    // settingControls exposes launch-at-login only when device.loginItem is available.
+    assert.equal(settingControls({ roster: baseRoster, actions: baseActions, device: {} }).has('launch-at-login'), false)
+    const saved = []
+    const control = settingControls({
+      roster: baseRoster,
+      actions: baseActions,
+      device: { loginItem: { value: false, save: async (on) => { saved.push(on) } } },
+    }).get('launch-at-login')
+    assert.ok(control, 'launch-at-login registered in settingControls')
+    assert.equal(control.kind, 'switch')
+    await saveChanges([{ control, value: true }])
+    assert.deepEqual(saved, [true])
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('Launch at login renders dedicated unsupported platform hint and keeps error alert inside data-setting row', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: false, reason: 'unsupported' }),
+      set: async () => ({ enabled: false, supported: false, reason: 'unsupported' }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = render()
+    const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    assert.match(textOf(launchRow), /Launch at login is not supported on this platform\./)
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

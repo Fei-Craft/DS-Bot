@@ -104,8 +104,13 @@ test('Windows packaged app uses process.execPath and PORTABLE_EXECUTABLE_FILE wh
     assert.equal(fakeApp.calls.slice(callsBeforeDisabledReconcile).some(c => c.method === 'set'), false)
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
 
-    // Re-enable before testing upgrade/relocation to a portable executable path.
-    assert.deepEqual(standard.set(true), { enabled: true, supported: true, reason: null })
+    // External OS re-enable syncs prefs back to enabled + currentExecPath so future upgrades reconcile.
+    fakeApp.setExternalState(true)
+    assert.deepEqual(standard.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: true,
+      lastExecPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+    })
 
     // Portable executable path takes precedence on Windows and re-registers when path changes.
     const portableApp = makeFakeApp({ packaged: true })
@@ -256,8 +261,21 @@ test('Linux writes and removes XDG autostart dsbot.desktop with APPIMAGE, quotin
       env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/home/user/My Apps/DS Bot v2.AppImage' },
       homeDir: join(dir, 'home'),
     })
+    // Before reconcile updates dsbot.desktop, get() reports disabled because Exec= points to the old path.
+    assert.deepEqual(upgraded.get(), { enabled: false, supported: true, reason: null })
     assert.deepEqual(upgraded.reconcile(), { enabled: true, supported: true, reason: null })
     assert.match(readFileSync(desktopPath, 'utf8'), /^Exec="\/home\/user\/My Apps\/DS Bot v2\.AppImage"$/mu)
+    assert.deepEqual(upgraded.get(), { enabled: true, supported: true, reason: null })
+
+    // External deletion of dsbot.desktop (e.g. KDE/GNOME autostart manager removal) is respected by reconcile().
+    rmSync(desktopPath)
+    assert.deepEqual(upgraded.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), false)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+
+    // Re-enable before testing set(false).
+    assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
 
     // Disabling removes the .desktop file.
     assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
@@ -278,11 +296,16 @@ test('Linux writes and removes XDG autostart dsbot.desktop with APPIMAGE, quotin
       join(fallbackHome, '.config', 'autostart', LINUX_DESKTOP_FILE),
     )
 
-    // formatDesktopExec leaves simple paths unquoted and escapes %, quotes, backslashes, and spaces.
+    // formatDesktopExec leaves simple paths unquoted and applies FreeDesktop Exec + keyfile escaping.
     assert.equal(formatDesktopExec('/usr/bin/dsbot'), '/usr/bin/dsbot')
     assert.equal(formatDesktopExec('/opt/100%/dsbot'), '/opt/100%%/dsbot')
     assert.equal(formatDesktopExec('/opt/DS Bot 100%/dsbot'), '"/opt/DS Bot 100%%/dsbot"')
     assert.equal(formatDesktopExec('/opt/DS Bot/dsbot'), '"/opt/DS Bot/dsbot"')
+    assert.equal(formatDesktopExec('/opt/a$b/dsbot'), '"/opt/a\\\\$b/dsbot"')
+    assert.equal(formatDesktopExec('/opt/a"b/dsbot'), '"/opt/a\\\\"b/dsbot"')
+    assert.equal(formatDesktopExec('/opt/a`b/dsbot'), '"/opt/a\\\\`b/dsbot"')
+    assert.equal(formatDesktopExec('/opt/a\\b/dsbot'), '"/opt/a\\\\\\\\b/dsbot"')
+    assert.equal(formatDesktopExec('/opt/a\\\\b/DS Bot.AppImage'), '"/opt/a\\\\\\\\\\\\\\\\b/DS Bot.AppImage"')
     assert.match(buildLinuxDesktopEntry('/usr/bin/dsbot'), /^Exec=\/usr\/bin\/dsbot$/mu)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -342,6 +365,30 @@ test('OS registration failure throws without overwriting persisted prefs and rej
     assert.throws(() => manager.set(true), /registry access denied/)
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
     assert.throws(() => manager.set('yes'), /must be a boolean/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('set() rolls back OS registration when persisting login-item-prefs.json fails', () => {
+  const dir = makeTempDir()
+  try {
+    // Point prefsFile at an existing directory so renameSync(tmp, prefsFile) fails with EISDIR/EPERM.
+    const badPrefsPath = join(dir, 'prefs-is-a-directory')
+    mkdirSync(badPrefsPath, { recursive: true })
+    const fakeApp = makeFakeApp({ packaged: true, initialOpenAtLogin: false })
+    const manager = createLoginItemManager({
+      app: fakeApp,
+      prefsFile: badPrefsPath,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+
+    assert.throws(() => manager.set(true))
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    const setCalls = fakeApp.calls.filter(c => c.method === 'set').map(c => c.settings.openAtLogin)
+    assert.deepEqual(setCalls, [true, false])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

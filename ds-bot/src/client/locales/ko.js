@@ -1170,6 +1170,7 @@ export const KO = {
   'Show thinking': '사고 과정 표시',
   'Launch at login': '로그인 시 자동 실행',
   'Available in the installed desktop app.': '설치된 데스크톱 앱에서 사용할 수 있습니다.',
+  'Launch at login is not supported on this platform.': '이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.',
   'Could not update launch at login. Try again.': '로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.',
   'Enter sends message': 'Enter 키로 메시지 전송',
   'Bring up related memory': '관련 메모리 자동으로 불러오기',

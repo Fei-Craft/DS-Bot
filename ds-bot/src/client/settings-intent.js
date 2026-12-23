@@ -90,6 +90,7 @@ const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'sy
 function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const bridge = globalThis.dsBotApp
   const [proxy, setProxy] = useHeld(() => bridge?.proxy?.get().then(proxyOf), [bridge, asking])
+  const [loginItem, setLoginItem] = useHeld(() => bridge?.loginItem?.get(), [bridge, asking])
   const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), [actions.telemetryStatus, asking])
   const [plugins] = useHeld(() => (asking ? actions.pluginsList?.(false) : undefined), [actions.pluginsList, asking])
   const notify = useNotifyPrefs()
@@ -101,11 +102,19 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
       setProxy(proxyOf(await bridge.proxy.set(next), next))
       onSaved()
     } } : null,
+    loginItem: bridge?.loginItem && loginItem && loginItem.supported !== false ? {
+      value: loginItem.enabled === true,
+      save: async (enabled) => {
+        const next = await bridge.loginItem.set(enabled)
+        setLoginItem(next)
+        onSaved()
+      },
+    } : null,
     telemetry: telemetry && typeof actions.telemetryUpdate === 'function' ? { value: telemetry, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
     notify: ownWindow ? { on: notify.enabled === true, save: enabled => changeNotify({ enabled }) } : null,
     updates: update?.source === 'app' ? update.ownApp : null,
     plugins,
-  }), [bridge, proxy, telemetry, plugins, notify, update, ownWindow, actions, onSaved])
+  }), [bridge, proxy, loginItem, telemetry, plugins, notify, update, ownWindow, actions, onSaved])
 }
 
 // The system's color picker reports every color the pointer passes; only the one it rests on

@@ -1170,6 +1170,7 @@ export const ES = {
   'Show thinking': 'Mostrar razonamiento',
   'Launch at login': 'Iniciar al iniciar sesión',
   'Available in the installed desktop app.': 'Disponible en la aplicación de escritorio instalada.',
+  'Launch at login is not supported on this platform.': 'El inicio al iniciar sesión no es compatible con esta plataforma.',
   'Could not update launch at login. Try again.': 'No se pudo actualizar el inicio automático. Inténtalo de nuevo.',
   'Enter sends message': 'Enter envía el mensaje',
   'Bring up related memory': 'Traer memoria relacionada',

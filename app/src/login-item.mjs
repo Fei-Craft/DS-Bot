@@ -69,8 +69,12 @@ export function formatDesktopExec(execPath) {
   // Per FreeDesktop Desktop Entry spec, literal '%' in Exec= must be escaped as '%%'.
   const value = String(execPath ?? '').replace(/%/gu, '%%')
   if (!DESKTOP_EXEC_NEEDS_QUOTE.test(value)) return value
-  const escaped = value.replace(/([\\"$`])/gu, '\\$1')
-  return `"${escaped}"`
+  // 1. Exec-level quoting escapes \, ", $, and ` with a leading backslash.
+  // 2. Desktop Entry string-value escaping doubles every backslash so the keyfile
+  //    parser preserves the Exec-level escapes (e.g. literal '\' -> '\\\\', '$' -> '\\$').
+  const execEscaped = value.replace(/([\\"$`])/gu, '\\$1')
+  const keyfileEscaped = execEscaped.replace(/\\/gu, '\\\\')
+  return `"${keyfileEscaped}"`
 }
 
 /** Build the XDG autostart .desktop entry contents for DS Bot on Linux. */
@@ -102,10 +106,20 @@ function hasLinuxDesktopDisableFlag(content) {
     || /^\s*X-GNOME-Autostart-enabled\s*=\s*false\s*$/imu.test(content)
 }
 
-function isLinuxDesktopEntryEnabled(file) {
+function parseLinuxDesktopExec(content) {
+  const match = /^\s*Exec\s*=\s*(.+?)\s*$/imu.exec(content)
+  return match ? match[1] : null
+}
+
+function isLinuxDesktopEntryEnabled(file, expectedExecPath = null) {
   if (!existsSync(file)) return false
   try {
-    return !hasLinuxDesktopDisableFlag(readFileSync(file, 'utf8'))
+    const content = readFileSync(file, 'utf8')
+    if (hasLinuxDesktopDisableFlag(content)) return false
+    if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
+      if (parseLinuxDesktopExec(content) !== formatDesktopExec(expectedExecPath)) return false
+    }
+    return true
   } catch {
     return false
   }
@@ -170,7 +184,8 @@ export function createLoginItemManager({
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
     if (platform === 'linux') {
-      return { enabled: isLinuxDesktopEntryEnabled(linuxAutostartFile({ env, homeDir })), supported: true, reason: null }
+      const targetPath = resolveExecutablePath({ platform, execPath, env })
+      return { enabled: isLinuxDesktopEntryEnabled(linuxAutostartFile({ env, homeDir }), targetPath), supported: true, reason: null }
     }
     if (platform === 'win32') {
       const targetPath = resolveExecutablePath({ platform, execPath, env })
@@ -187,9 +202,17 @@ export function createLoginItemManager({
     }
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
+    const previous = get()
     applyOs(enabled)
     const targetPath = enabled ? resolveExecutablePath({ platform, execPath, env }) : null
-    writeLoginItemPrefs(resolvePrefsFile(), enabled, targetPath)
+    try {
+      writeLoginItemPrefs(resolvePrefsFile(), enabled, targetPath)
+    } catch (error) {
+      if (previous.enabled !== enabled) {
+        try { applyOs(previous.enabled) } catch { /* best-effort rollback */ }
+      }
+      throw error
+    }
     return { enabled, supported: true, reason: null }
   }
 
@@ -198,20 +221,33 @@ export function createLoginItemManager({
     if (blocked !== null) return blocked
     const prefsPath = resolvePrefsFile()
     const saved = readLoginItemPrefs(prefsPath)
-    if (!saved.openAtLogin) return get()
-
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
+
+    // If prefs say disabled but the user re-enabled launch at login in OS settings,
+    // sync prefs back to enabled + currentExecPath so future upgrades still reconcile.
+    if (!saved.openAtLogin) {
+      const current = get()
+      if (current.enabled) {
+        writeLoginItemPrefs(prefsPath, true, currentExecPath)
+      }
+      return current
+    }
+
     const hasRecordedPath = typeof saved.lastExecPath === 'string'
     const pathChanged = hasRecordedPath && saved.lastExecPath !== currentExecPath
 
     if (platform === 'linux') {
       const desktopFile = linuxAutostartFile({ env, homeDir })
-      // Respect explicit external disable markers in the Linux .desktop entry.
-      if (isLinuxDesktopEntryDisabled(desktopFile)) {
+      // Respect explicit external disable markers or external deletion of dsbot.desktop
+      // when the executable path has not changed (consistent with Windows/macOS).
+      if (isLinuxDesktopEntryDisabled(desktopFile) || (!existsSync(desktopFile) && hasRecordedPath && !pathChanged)) {
         writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
-      applyOs(true)
+      const current = get()
+      if (!current.enabled || pathChanged) {
+        applyOs(true)
+      }
       if (!hasRecordedPath || pathChanged) {
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
       }

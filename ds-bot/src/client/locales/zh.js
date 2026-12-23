@@ -1058,6 +1058,7 @@ export const ZH = {
   'Show thinking': '显示思考过程',
   'Launch at login': '开机自启动',
   'Available in the installed desktop app.': '仅在已安装的桌面应用中可用。',
+  'Launch at login is not supported on this platform.': '当前系统不支持开机自启动。',
   'Could not update launch at login. Try again.': '无法更新开机自启动设置，请重试。',
   'Enter sends message': '回车发送消息',
   'Background work': '后台工作',

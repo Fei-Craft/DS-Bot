@@ -118,7 +118,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
-      h(LaunchAtLoginRow, { readOnly }),
+      h(LaunchAtLoginRow, { key: `launch-at-login:${deviceSaves}`, readOnly }),
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
       !basicDsh.includes('composer-enter')
@@ -183,6 +183,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   ]
 }
 
+// Keep multiple mounted LaunchAtLoginRow instances (e.g. GeneralPage + LiveSettings overlay) in sync.
+const loginItemListeners = new Set()
+
 // Desktop-only launch-at-login toggle in General → Basics; hidden in browser or standalone DSH sessions.
 function LaunchAtLoginRow({ readOnly = false }) {
   const loginItemApi = globalThis.dsBotApp?.loginItem
@@ -194,10 +197,26 @@ function LaunchAtLoginRow({ readOnly = false }) {
   const [error, setError] = useState('')
   const epochRef = useRef(0)
   const mountedRef = useRef(true)
+  const syncListenerRef = useRef(null)
 
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    const onSync = (state) => {
+      if (!mountedRef.current) return
+      epochRef.current++
+      setEnabled(state.enabled === true)
+      setSupported(state.supported !== false)
+      setReason(typeof state.reason === 'string' ? state.reason : null)
+      setLoaded(true)
+      setError('')
+    }
+    syncListenerRef.current = onSync
+    loginItemListeners.add(onSync)
+    return () => {
+      mountedRef.current = false
+      loginItemListeners.delete(onSync)
+      syncListenerRef.current = null
+    }
   }, [])
 
   useEffect(() => {
@@ -229,9 +248,17 @@ function LaunchAtLoginRow({ readOnly = false }) {
     setError('')
     void Promise.resolve(loginItemApi.set(next)).then((result) => {
       if (!mountedRef.current || seq !== epochRef.current) return
-      setEnabled(result?.enabled === true)
-      setSupported(result?.supported !== false)
-      setReason(typeof result?.reason === 'string' ? result.reason : null)
+      const nextState = {
+        enabled: result?.enabled === true,
+        supported: result?.supported !== false,
+        reason: typeof result?.reason === 'string' ? result.reason : null,
+      }
+      setEnabled(nextState.enabled)
+      setSupported(nextState.supported)
+      setReason(nextState.reason)
+      for (const listener of loginItemListeners) {
+        if (listener !== syncListenerRef.current) listener(nextState)
+      }
     }, () => {
       if (!mountedRef.current || seq !== epochRef.current) return
       setEnabled(prev)
@@ -241,30 +268,27 @@ function LaunchAtLoginRow({ readOnly = false }) {
     })
   }
 
-  const hint = !supported
+  const unsupportedHint = !supported
     ? (reason === 'unpackaged'
       ? t('Available in the installed desktop app.')
-      : t('Not supported on this platform.'))
+      : t('Launch at login is not supported on this platform.'))
     : undefined
 
-  return [
-    h(SetRow, {
-      key: 'launch-at-login',
-      label: t('Launch at login'),
-      hint,
-      settingId: 'launch-at-login',
-    },
-    h(Switch, {
-      label: t('Launch at login'),
-      on: enabled,
-      disabled: readOnly || busy || !loaded || !supported,
-      onChange: toggle,
-    })),
-    error
-      ? h('div', { key: 'launch-at-login-error', className: 'bt-set-row', role: 'alert' },
-        h('span', { className: 'bt-set-hint bt-danger' }, error))
-      : null,
-  ]
+  const hint = error
+    ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, error)
+    : unsupportedHint
+
+  return h(SetRow, {
+    label: t('Launch at login'),
+    hint,
+    settingId: 'launch-at-login',
+  },
+  h(Switch, {
+    label: t('Launch at login'),
+    on: enabled,
+    disabled: readOnly || busy || !loaded || !supported,
+    onChange: toggle,
+  }))
 }
 
 // The desktop app's preload hands its window `dsBotApp` so data can be moved; in browser
