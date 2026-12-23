@@ -3514,10 +3514,11 @@ export function install(rt) {
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
-    // A schedule runs as something the user set up, and is theirs to change or delete. These
-    // are all the tools for it in a Bot's own chat: group_schedule_create works in groups only.
-    if (['schedule_create', 'schedule_script', 'schedule_edit'].includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
-      return 'The user has not asked for this, so it cannot become a schedule or change one. To look again later, use come_back; for a fixed rhythm, ask the user with ask_user.'
+    // A schedule or a watch wakes the Bot as something the user set up, and is theirs to change
+    // or remove. These are all the tools for it in a Bot's own chat: group_schedule_create
+    // works in groups only.
+    if (['schedule_create', 'schedule_script', 'schedule_edit', 'watch', 'unwatch'].includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
+      return 'The user has not asked for this, so it cannot set up, change or remove a schedule or a watch. To look again later, use come_back; for something that stays, ask the user with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

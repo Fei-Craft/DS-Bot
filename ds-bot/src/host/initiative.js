@@ -408,7 +408,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'come_back',
-    description: 'Come back to this chat by yourself later. When it is time you are woken here with your note and the whole conversation, and go on. Use it when the next step has to wait for something that will not wake you (a build or a check on some service, a review, an answer, a better moment), instead of leaving it to the user to remind you. You have one return: calling this again replaces it. The user sees it and can call it off. Background commands and delegated work already bring you back when they finish, and a fixed rhythm the user asks for is a scheduled task.',
+    description: 'Come back to this chat by yourself later. When it is time you are woken here with your note and the whole conversation, and go on. Use it when the next step has to wait for something that will not wake you (a build or a check on some service, a review, an answer, a better moment), instead of leaving it to the user to remind you. Where watch can see it happen, that wakes you at the right moment. You have one return: calling this again replaces it. The user sees it and can call it off. Background commands and delegated work already bring you back when they finish, and a fixed rhythm the user asks for is a scheduled task.',
     parameters: {
       in_minutes: { type: 'number', required: true, description: 'How many minutes from now, 1 or more. 0 calls off the return you set.' },
       for: { type: 'string', description: 'What you will do then, in the user\'s language, one short line.' },

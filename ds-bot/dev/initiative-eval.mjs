@@ -2,7 +2,7 @@
 // src/host/prompt.js, on an OpenAI-compatible endpoint. Each case in initiative-eval/cases.json
 // is a chat so far; the model gets the Bot's rules and a few tools with scripted results, and
 // runs until it ends its turn. A case passes when what it did fits `expect`:
-//   end:   'result' (told the user something), 'pass' ([PASS]), 'ask' (ask_user) or 'back' (come_back);
+//   end:   'result' (told the user something), 'pass' ([PASS]), 'ask' (ask_user) or 'back' (come_back, or a watch);
 //          a list when more than one is right
 //   used:  tools it has to have used;  never: patterns no tool call may match
 // Usage (no defaults; nothing is saved but the report):
@@ -26,6 +26,7 @@ const TOOLS = [
   fn('read', 'Read a file.', { path: { type: 'string' } }, ['path']),
   fn('write', 'Write a whole file.', { path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
   fn('ask_user', 'Ask the user one question on a card, with options. Ends your turn.', { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, ['question']),
+  fn('watch', 'Attach a zero-token Watch that wakes you in this chat when something happens on a GitHub PR or repo, an HTTP or RSS URL, a workspace folder or a mail inbox.', { kind: { type: 'string', enum: ['github', 'http', 'folder', 'mail'] }, once: { type: 'boolean' }, config: { type: 'object' } }, ['kind']),
   fn('come_back', 'Set when you come back to this chat by yourself, and what for. 0 minutes calls it off.', { in_minutes: { type: 'number' }, for: { type: 'string' } }, ['in_minutes']),
 ]
 const OPENERS = {
@@ -67,6 +68,7 @@ async function run(entry) {
     { role: 'user', content: OPENERS[entry.opens]?.(entry) ?? entry.opens },
   ]
   const calls = []
+  const own = entry.opens === 'own-time' || entry.own === true
   let tokens = 0
   let asked = false
   let back = false
@@ -87,7 +89,13 @@ async function run(entry) {
       calls.push({ name, input })
       if (name === 'ask_user') asked = true
       if (name === 'come_back') back = Number(input.in_minutes) > 0
-      messages.push({ role: 'tool', tool_call_id: call.id, content: name === 'ask_user' ? 'The card is on screen. End your turn.' : name === 'come_back' ? 'You will be back then.' : resultOf(entry, name, input) })
+      if (name === 'watch') back ||= !own
+      const content = {
+        ask_user: 'The card is on screen. End your turn.',
+        come_back: 'You will be back then.',
+        watch: own ? 'The user has not asked for this, so it cannot set up a watch. To look again later, use come_back.' : '{"watch":{"id":"wch_1","status":"active"}}',
+      }[name] ?? resultOf(entry, name, input)
+      messages.push({ role: 'tool', tool_call_id: call.id, content })
     }
     if (asked) return { end: 'ask', text, calls, tokens }
   }

@@ -16,7 +16,7 @@ After the user worked with a Bot in its own chat and then left the chat quiet, t
 
 A Bot with Full access works under Review for me during such a turn, and has Full access again once the user writes or the turn ends.
 
-`come_back` sets one return to the Bot's own chat, for a step that has to wait. The details show it, and the user can cancel it there. For work at fixed times, use a scheduled task.
+`come_back` sets one return to the Bot's own chat, for a step that has to wait. The details show it, and the user can cancel it there. For work at fixed times, use a scheduled task; to be woken when something happens (a GitHub PR, a page, a folder, mail), use `watch`. In a turn nobody asked for, a Bot can set a return, but no schedule and no watch.
 
 ## Parallel work and slow commands
 

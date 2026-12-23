@@ -302,6 +302,10 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET,HEAD /api/bot/workspace-media',
     'route POST /api/bot',
     'effect ds-bot: load state',
+    'on session/event',
+    'on agent/status',
+    'on agent/assistant-stream',
+    'effect ds-bot: events',
     'effect ds-bot: local agents',
   ])
 })

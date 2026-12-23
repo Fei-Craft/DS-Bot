@@ -421,9 +421,11 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.open('b', report)
     assert.equal(host.permission(), 'danger-full-access')
     host.end('b')
-    await host.open('b', { content: textBlock('Back'), source: { kind: SOURCE_KIND, role: 'come-back', exchangeId: 'x' } })
-    assert.equal(host.permission(), 'danger-full-access')
-    host.end('b')
+    for (const role of ['come-back', 'event']) {
+      await host.open('b', { content: textBlock('Back'), source: { kind: SOURCE_KIND, role, exchangeId: role } })
+      assert.equal(host.permission(), 'danger-full-access', role)
+      host.end('b')
+    }
     await host.open('b', server)
     assert.equal(host.permission(), 'review')
   })
@@ -582,6 +584,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     assert.match(await post(), /^Not posted: the user has not asked for this/)
     assert.match(guard(), /come_back/)
     assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
+    for (const name of ['watch', 'unwatch']) assert.match(guard(name, { kind: 'github' }), /come_back/, `${name} would wake it as if the user had asked`)
     assert.match(guard('subagent'), /do not start subagents/, 'nothing it could leave running unmarked')
     // A goal under way keeps the members at work by itself. Looking and drafting do not.
     host.rt.isMain = () => true
@@ -599,6 +602,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     host.rt.roomOf('g').permission = 'danger-full-access'
     assert.match(await post(), /^Posted in /)
     assert.equal(guard(), undefined)
+    assert.equal(guard('watch', { kind: 'github' }), undefined)
   })
 })
 
