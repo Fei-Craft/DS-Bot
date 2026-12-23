@@ -124,7 +124,11 @@ test('managed install is local, lease-bound and separate from native consent and
   const forbidden = () => { throw new Error('Unexpected execution during install') }
   const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
     t.mock.method(globalThis, 'fetch', forbidden)]
+  rt.state.plugins.custom['mcp:corrupt-null'] = null
+  rt.state.plugins.snapshots['mcp:corrupt-scalar'] = 'bad'
   const result = await call(endpoint, payload)
+  delete rt.state.plugins.custom['mcp:corrupt-null']
+  delete rt.state.plugins.snapshots['mcp:corrupt-scalar']
   assert.equal(result.ok, true, result.error?.message)
   for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
   t.mock.restoreAll()

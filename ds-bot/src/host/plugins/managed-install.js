@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
+import { nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
@@ -215,7 +216,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
           const components = componentsFor(preview, sourceId, records, await occupied())
           if (components.some((item, i) => item.conflict !== prior.components[i].conflict)) {
             prior.components = components
-            prior.generation++
+            prior.generation = nextPluginGeneration(prior.generation)
             const available = new Set(components.filter(item => !item.conflict).map(item => item.key))
             prior.grants = prior.grants.filter(grant => available.has(grant.component))
               .map(grant => ({ ...grant, generation: prior.generation }))
@@ -245,7 +246,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       const tombstones = prior ? [...prior.tombstones, ...prior.components].filter(item => !live.has(item.key)) : []
       record = {
         sourceId, sourcePath, packageId: staged.name, version: staged.version, fingerprint,
-        generation: (prior?.generation ?? 0) + 1, snapshot: relative(root, dir), components, tombstones, grants: [],
+        generation: nextPluginGeneration(prior?.generation ?? 0), snapshot: relative(root, dir), components, tombstones, grants: [],
       }
       if (prior) records[records.indexOf(prior)] = record
       else records.push(record)
@@ -266,7 +267,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     checkGeneration(record, expectedGeneration)
     if (grants.length) await verify(root, record, signal)
     record.grants = grants
-    record.generation++
+    record.generation = nextPluginGeneration(record.generation)
     await commit(root, records, signal)
     return syncPublished(root, record)
   }

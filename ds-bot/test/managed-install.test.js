@@ -370,3 +370,17 @@ test('snapshot verification rejects executable-bit changes and permits explicit 
   assert.equal(repaired.components[0].key, first.components[0].key)
   assert.deepEqual(await store.recover(), [repaired])
 })
+
+test('generation overflow is rejected via nextPluginGeneration', async t => {
+  const { store, candidate, root } = await fixture(t)
+  const input = await candidate('a')
+  const first = await store.install(input)
+  const index = join(root, 'index.json')
+  const parsed = JSON.parse(await readFile(index, 'utf8'))
+  parsed.records[0].generation = Number.MAX_SAFE_INTEGER
+  await writeFile(index, JSON.stringify(parsed))
+  await assert.rejects(
+    store.setGrants({ sourceId: first.sourceId, expectedGeneration: Number.MAX_SAFE_INTEGER, grants: [] }),
+    /Invalid or exhausted plugin generation/,
+  )
+})

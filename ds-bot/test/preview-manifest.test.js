@@ -103,3 +103,9 @@ test('unsafe and unknown servers are skipped individually', () => {
   assert.equal(result.diagnostics.length, invalid.length)
   assert.doesNotMatch(JSON.stringify(result), /private/u)
 })
+
+test('MCP server IDs with leading or trailing whitespace are skipped', () => {
+  const result = preview('1.1.0', {}, { review: local, 'review ': local, ' review': local })
+  assert.deepEqual(result.components.map(item => item.id), ['review'])
+  assert.equal(result.diagnostics.length, 2)
+})

@@ -312,7 +312,8 @@ export function install(rt) {
         }
         const store = pluginStore()
         for (const entries of [store.custom, store.snapshots, catalog.entries]) {
-          for (const entry of Object.values(entries)) {
+          for (const entry of Object.values(entries ?? {})) {
+            if (!entry || typeof entry !== 'object') continue
             if (entry.install?.mcp ?? entry.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
           }
         }

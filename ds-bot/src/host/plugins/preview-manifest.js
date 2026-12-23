@@ -170,7 +170,7 @@ export function parsePluginPreview(files, directories) {
     } else {
       for (const [id, server] of Object.entries(config.mcpServers)) {
         const summary = serverPreview(server, root.schemaVersion, files, directories)
-        if (summary && id.trim() && !/\p{Cc}/u.test(id)) components.push({ type: 'mcp', id, transport: server.type, ...summary })
+        if (summary && id && id === id.trim() && !/\p{Cc}/u.test(id)) components.push({ type: 'mcp', id, transport: server.type, ...summary })
         else diagnostics.push((server?.type === 'sse' ? 'Skipped unsupported SSE server' : 'Skipped invalid MCP server') + label(id))
       }
     }
