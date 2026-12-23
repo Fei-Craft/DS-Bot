@@ -13,14 +13,15 @@ export function cleanPace(value) {
     : undefined)
   const next = returnOf(value.next)
   const ids = list => (Array.isArray(list) ? list.filter(id => typeof id === 'string' && id !== '') : [])
-  const [begun, held] = [ids(value.begun), ids(value.held)]
+  const begun = ids(value.begun)
+  const held = Object.entries(value.held ?? {}).filter(([, policy]) => policy === 'ask' || policy === 'never')
   const turn = value.turn !== null && typeof value.turn === 'object' && [OWN_TIME, COME_BACK].includes(value.turn.kind) ? value.turn : undefined
   return {
     ...(time(value.userAt) ? { userAt: value.userAt } : {}),
     ...(value.owed === true ? { owed: true } : {}),
     ...(value.alone === true ? { alone: true } : {}),
     ...(begun.length > 0 ? { begun } : {}),
-    ...(held.length > 0 ? { held } : {}),
+    ...(held.length > 0 ? { held: Object.fromEntries(held) } : {}),
     ...(value.imOrigin ? { imOrigin: value.imOrigin } : {}),
     ...(next ? { next } : {}),
     ...(turn ? { turn } : {}),

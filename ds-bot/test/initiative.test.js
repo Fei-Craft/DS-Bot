@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { comeBackText, INITIATIVE, ownTimeText, shortestWait } from '../src/host/initiative.js'
-import { SOURCE_KIND } from '../src/host/constants.js'
+import { REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
 import { cleanPace } from '../src/host/pace.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -27,14 +27,21 @@ const seedTeam = (bot = {}, prefs = {}) => ({
 async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
   const home = at ?? mkdtempSync(join(tmpdir(), 'ds-bot-initiative-'))
   if (at === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(seedTeam(bot, prefs)))
+  // What each Session runs on, as DSH keeps it, and every change to it.
   const presets = []
+  const modes = new Map()
+  const policies = new Map()
   const steps = []
   const gate = {}
   const service = {
     catalog: () => ({ options: ['workspace-write', 'danger-full-access'].map(value => ({ value, name: value })), defaultPreset: 'workspace-write' }),
     resolve: name => ({ sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }),
     current: () => 'workspace-write',
-    set: (session, name) => { presets.push(`${session.id}=${name}`) },
+    set: (session, name) => {
+      presets.push(`${session.id}=${name}`)
+      modes.set(session.id, name)
+      policies.set(session.id, service.resolve(name).approval)
+    },
   }
   const agents = new Map()
   const agentOf = (sessionId) => {
@@ -42,7 +49,7 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
       agents.set(sessionId, {
         id: sessionId,
         status: 'idle',
-        session: { id: sessionId, header: {}, append() {}, emit() {}, requestHeader: () => undefined, deriveMessages: () => [] },
+        session: { id: sessionId, header: {}, append(type, data) { if (type === 'sandbox/mode') { modes.set(sessionId, data.mode); presets.push(`${sessionId}/${data.mode}`) } }, emit() {}, requestHeader: () => undefined, deriveMessages: () => [] },
         followup(message) { if (refuse) throw new Error('refused'); steps.push({ sessionId, message }) },
         steer() {}, inject() {}, cancel() {},
         async whenIdle() {},
@@ -63,8 +70,8 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {}, messageProjections: [], get: id => agentOf(id).session },
   })
-  const approval = { request: async () => 'denied', setPolicy: (agent, policy) => { presets.push(`${agent.id}:${policy}`) }, overrideOf: () => undefined }
-  const sandboxPolicy = { resolve: () => ({ mode: 'workspace-write' }) }
+  const approval = { request: async () => 'denied', setPolicy: (agent, policy) => { policies.set(agent.id, policy); presets.push(`${agent.id}:${policy}`) }, overrideOf: session => policies.get(session.id) ?? 'never' }
+  const sandboxPolicy = { resolve: ({ session }) => ({ mode: modes.get(session.id) ?? 'danger-full-access' }) }
   ctx.get = key => ({ agents, permissionPresets: service, approval, sandboxPolicy })[key]
   const rt = createRuntime(ctx, { home, initiativeTimes: { quietMs: 40, tickMs: 5, lostMs: 400, ...times } })
   let closed = false
@@ -136,7 +143,7 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     await step(id)
     return message
   }
-  return { ctx, job, running, guards: ctx.guards, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, say, end: finish, userWrites, worked, comeBack, emit, agentOf, close, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
+  return { ctx, modes, policies, job, running, guards: ctx.guards, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, say, end: finish, userWrites, worked, comeBack, emit, agentOf, close, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
 }
 
 test('a Bot gets one turn of its own after the user worked with it and left', async (t) => {
@@ -221,16 +228,16 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     host.worked()
     await host.until(() => host.started('own-time').length === 1, 'own time')
     host.open('b', host.started('own-time')[0].message)
-    assert.deepEqual(host.presets.splice(0), ['b:ask'], 'the model is told before its first step')
+    assert.deepEqual(host.presets.splice(0), ['b/workspace-write', 'b:ask'], 'the model is told before its first step')
     await host.step('b')
     assert.equal(host.permission(), 'review')
     assert.deepEqual(host.presets, [], 'written once')
     host.say('b', 'Done.', 'bash'); host.end('b')
     await host.open('b', host.userWrites('b', 'Thanks, now ship it'))
-    assert.deepEqual(host.presets, ['b=danger-full-access'], 'and again before the user is answered')
+    assert.deepEqual(host.presets, ['b/danger-full-access', 'b:never'], 'and again before the user is answered')
     await host.step('b')
     assert.equal(host.permission(), 'danger-full-access')
-    assert.equal(host.presets.length, 1)
+    assert.equal(host.presets.length, 2)
     assert.equal(host.bot().pace.held, undefined)
   })
   await t.test('and from the next tool call when the user joins', async (t) => {
@@ -240,17 +247,19 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     host.emit('b', 'user/message', { ...host.userWrites('b', 'Go ahead'), id: 'joined' })
     assert.equal(host.permission(), 'danger-full-access')
     await host.beforeTool('b')
-    assert.deepEqual(host.presets, ['b=danger-full-access'])
+    assert.deepEqual(host.presets, ['b/danger-full-access', 'b:never'])
   })
   await t.test('also after a restart', async (t) => {
     const first = await start(t, { bot: FULL })
     await first.ownTurn()
-    await first.until(() => first.view().bots.b.pace?.held?.includes('b'), 'saved')
+    await first.until(() => first.view().bots.b.pace?.held?.b === 'never', 'saved')
     await first.close()
     const host = await start(t, { home: first.home, times: { quietMs: 60_000 } })
+    host.modes.set('b', 'workspace-write')
+    host.policies.set('b', 'ask')
     host.open('b', host.userWrites('b', 'Morning'))
     await host.step('b')
-    assert.deepEqual(host.presets, ['b=danger-full-access'])
+    assert.deepEqual(host.presets, ['b/danger-full-access', 'b:never'])
   })
   await t.test('in its own chat only', async (t) => {
     const host = await start(t, { bot: FULL })
@@ -292,7 +301,53 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     host.presets.length = 0
     await host.rt.setPermission(host.bot(), 'danger-full-access')
     await host.step('b')
-    assert.deepEqual(host.presets.filter(item => item.startsWith('b')), ['b=danger-full-access', 'b:ask'])
+    assert.deepEqual(host.presets.filter(item => item.startsWith('b')), ['b=danger-full-access', 'b/workspace-write', 'b:ask'])
+  })
+  await t.test('what the user made stricter by hand stays so', async (t) => {
+    const host = await start(t, { bot: FULL })
+    const now = () => [host.modes.get('b'), host.policies.get('b')]
+    // Before: nothing is written, and its requests still go to the user.
+    host.modes.set('b', 'read-only')
+    host.policies.set('b', 'ask')
+    await host.ownTurn()
+    await host.beforeTool('b')
+    assert.deepEqual(now(), ['read-only', 'ask'])
+    assert.equal(host.rt.reviewedByModel(host.bot(), undefined, 'b'), false)
+    host.end('b')
+    await host.open('b', host.userWrites('b'))
+    await host.beforeTool('b')
+    assert.deepEqual(now(), ['read-only', 'ask'])
+    host.end('b')
+    // Full access that asks first comes back as just that.
+    host.modes.set('b', 'danger-full-access')
+    const open = async (own) => {
+      await host.open('b', own ? { content: textBlock('x'), source: { kind: SOURCE_KIND, role: 'own-time', own: true, exchangeId: 'x' } } : host.userWrites('b'))
+      await host.beforeTool('b')
+    }
+    await open(true)
+    assert.deepEqual(now(), ['workspace-write', 'ask'])
+    assert.equal(host.rt.reviewedByModel(host.bot(), undefined, 'b'), true)
+    host.end('b')
+    await open(false)
+    assert.deepEqual(now(), ['danger-full-access', 'ask'])
+    host.end('b')
+    // Meanwhile.
+    await open(true)
+    host.modes.set('b', 'read-only')
+    await host.beforeTool('b')
+    host.end('b')
+    await open(false)
+    assert.deepEqual(now(), ['read-only', 'ask'])
+    assert.equal(host.bot().pace.held, undefined)
+  })
+  await t.test('and the host goes on when it cannot be held, but the turn does not', async (t) => {
+    const host = await start(t, { bot: FULL })
+    const get = host.ctx.get
+    host.ctx.get = key => (key === 'sandboxPolicy' ? undefined : get(key))
+    await host.open('b', { content: textBlock('x'), source: { kind: SOURCE_KIND, role: 'request', own: true, exchangeId: 'x' } })
+    assert.equal(host.permission(), 'review')
+    await assert.rejects(host.step('b'), /review is unavailable/)
+    await assert.rejects(host.beforeTool('b'), /review is unavailable/)
   })
   await t.test('other presets stay as they are', async (t) => {
     const host = await start(t, { bot: { permission: 'workspace-write' } })
@@ -324,13 +379,17 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     host.end('b')
     assert.equal(host.bot().pace.begun, undefined, 'it is over')
   })
-  await t.test('not once the user has written', async (t) => {
+  await t.test('also when the user has written since, but not what the user then has it do', async (t) => {
     const host = await start(t, { bot: FULL })
     await host.ownTurn()
-    const ends = host.job('j1')
+    const before = host.job('before')
+    host.emit('b', 'user/message', { ...host.userWrites('b', 'And build it'), id: 'joined' })
+    const after = host.job('after')
     host.end('b')
-    host.open('b', host.userWrites('b')); host.end('b')
-    await host.open('b', ends)
+    await host.open('b', before)
+    assert.equal(host.permission(), 'review')
+    host.end('b')
+    await host.open('b', after)
     assert.equal(host.permission(), 'danger-full-access')
     await host.comeBack({ in_minutes: 5, for: 'See the build' })
     assert.equal(host.bot().pace.next.own, undefined)
@@ -415,9 +474,9 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     }
     const work = { kind: 'foreground', botId: 'b', workId: 'fg:b' }
     assert.deepEqual(results.map(message => host.rt.tellsOfOwnWork(work, message)), [true, false])
-    // What the user has seen and answered is theirs by now.
-    host.bot().pace.userAt = Date.now() + 1
-    assert.equal(host.rt.tellsOfOwnWork(work, results[0]), false)
+    // What the user writes later is about something else, for all the host can tell.
+    host.open('b', host.userWrites('b'))
+    assert.equal(host.rt.tellsOfOwnWork(work, results[0]), true)
   })
   await t.test('a group it asked reports back', async (t) => {
     const host = await start(t, { bot: FULL })
@@ -456,14 +515,24 @@ test('work the Bot began by itself stays its own when it goes on later', async (
   await t.test('what moves to a new part of the chat goes on as what it is by then', async (t) => {
     for (const joined of [false, true]) {
       const host = await start(t, { bot: FULL })
-      await host.ownTurn()
+      const message = await host.ownTurn()
       if (joined) host.emit('b', 'user/message', { ...host.userWrites('b', 'Go ahead'), id: 'joined' })
       host.rt.isSwitchingPart = () => true
       host.end('b')
       host.rt.isSwitchingPart = () => false
-      await host.open('b', { content: textBlock('Go on'), source: { kind: SOURCE_KIND, role: 'own-time', own: true, exchangeId: 'x', handoff: true, resume: true } })
+      await host.open('b', { content: textBlock('Go on'), source: { ...message.source, handoff: true, resume: true } })
       assert.equal(host.permission(), joined ? 'danger-full-access' : 'review')
+      host.end('b')
+      assert.equal(host.bot().pace.turn, undefined, 'over there')
     }
+  })
+  await t.test('what the user answers on a card counts as what they write', async (t) => {
+    const host = await start(t, { bot: FULL })
+    const answer = { content: textBlock('Yes'), source: { kind: REPLY_KIND, callId: 'c' } }
+    const own = { content: textBlock('x'), source: { kind: SOURCE_KIND, role: 'reply', own: true, exchangeId: 'x' } }
+    for (const listener of host.ctx.listeners.get('agent/inbox/claimed')) for (const message of [own, answer]) listener({ agent: host.agentOf('b'), turn: 1, message })
+    await delay(0)
+    assert.equal(host.permission(), 'danger-full-access')
   })
   await t.test('a message DSH names no turn for', async (t) => {
     const host = await start(t, { bot: FULL })
@@ -498,6 +567,11 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     host.rt.roomOf('g').permission = 'danger-full-access'
     assert.match(await post(), /^Not posted: the user has not asked for this/)
     assert.match(guard(), /come_back/)
+    // A goal under way keeps the members at work by itself. Looking and drafting do not.
+    host.rt.isMain = () => true
+    const goal = action => host.call('group_goal', { group: host.rt.roomOf('g').name, action, objective: 'Ship it', brief: 'Ship it' })
+    for (const action of ['start', 'revise', 'task', 'pass', 'rework', 'resume']) assert.match(await goal(action), /^Not changed: the user has not asked for this/, action)
+    for (const action of ['show', 'draft']) assert.doesNotMatch(await goal(action), /^Not changed/, action)
     host.rt.roomOf('g').permission = 'workspace-write'
     assert.match(await post(), /^Posted in /)
     host.end('b')
@@ -610,7 +684,7 @@ test('when the user last wrote, and from where, is kept for the next start', asy
 test('what the user writes into a turn of the Bot\'s own is brought forward', async (t) => {
   const host = await start(t)
   const steered = []
-  host.rt.steerQueued = (id) => { steered.push(id); return { steered: 1 } }
+  host.rt.steerQueued = (id, _ids, { kinds }) => { steered.push(id); assert.deepEqual([...kinds], ['user', REPLY_KIND]); return { steered: 1 } }
   const queue = () => host.emit('b', 'agent/inbox/spliced', { inserted: [{ id: 'q', ...host.userWrites('b') }], removedCount: 0 })
   host.open('b', host.userWrites('b')); queue(); host.say('b', 'Done.', 'write'); host.end('b')
   await delay(10)
@@ -626,6 +700,8 @@ test('what the user writes into a turn of the Bot\'s own is brought forward', as
   host.open('b', ends)
   queue()
   await host.until(() => steered.length === 2, 'the later message brought forward')
+  host.emit('b', 'agent/inbox/spliced', { inserted: [{ id: 'a', content: textBlock('Yes'), source: { kind: REPLY_KIND, callId: 'c' } }], removedCount: 0 })
+  await host.until(() => steered.length === 3, 'an answer on a card, too')
 })
 
 test('stopping work nobody asked for calls off its own return, not one it had before', async (t) => {
@@ -842,8 +918,8 @@ test('a saved pace is read back, and what cannot be read is dropped', () => {
   assert.equal(cleanPace('x'), undefined)
   assert.equal(cleanPace([]), undefined)
   assert.deepEqual(cleanPace({ userAt: 'x', owed: 'yes', next: { at: 1 }, turn: { kind: 'other' } }), {})
-  assert.deepEqual(cleanPace({ alone: 1, begun: ['j', 3], held: ['b', 2, ''] }), { begun: ['j'], held: ['b'] })
-  const pace = { userAt: 1, owed: true, alone: true, begun: ['j1'], held: ['b'], next: { at: 9, for: 'x', setAt: 2, own: true }, turn: { kind: 'own-time', at: 3 } }
+  assert.deepEqual(cleanPace({ alone: 1, begun: ['j', 3], held: { b: 'never', c: 2 } }), { begun: ['j'], held: { b: 'never' } })
+  const pace = { userAt: 1, owed: true, alone: true, begun: ['j1'], held: { b: 'ask' }, next: { at: 9, for: 'x', setAt: 2, own: true }, turn: { kind: 'own-time', at: 3 } }
   assert.deepEqual(cleanPace(pace), pace)
 })
 

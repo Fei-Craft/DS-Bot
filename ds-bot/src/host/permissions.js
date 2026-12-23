@@ -15,6 +15,7 @@ export function install(rt) {
   const FULL_ACCESS = 'danger-full-access'
 
   const presets = () => ctx.get?.('permissionPresets')
+  const sandboxModeOf = session => ctx.get?.('sandboxPolicy')?.resolve({ session }).mode
   const reviewAvailable = () => Boolean(ctx.get?.('approval')?.setPolicy && ctx.get?.('sandboxPolicy'))
 
   // The presets DSH offers, or undefined when the profile has none.
@@ -59,9 +60,9 @@ export function install(rt) {
   // What is written for another reason replaces the hold: `syncOwnWork` looks at it anew.
   function forgetHold(sessionId) {
     const pace = rt.botOf?.(rt.chatOwners?.get(sessionId))?.pace
-    if (pace?.held?.includes(sessionId) !== true) return
-    pace.held = pace.held.filter(id => id !== sessionId)
-    if (pace.held.length === 0) delete pace.held
+    if (pace?.held?.[sessionId] === undefined) return
+    delete pace.held[sessionId]
+    if (Object.keys(pace.held).length === 0) delete pace.held
   }
 
   function writePreset(agent, sessionId, wanted, clearPolicy) {
@@ -347,7 +348,9 @@ export function install(rt) {
     const saved = rt.state.approvalPolicies ??= {}
     if (wanted === 'review') {
       if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
-      const mode = ctx.get('sandboxPolicy').resolve({ session: agent.session }).mode
+      const mode = sandboxModeOf(agent.session)
+      // Work nobody asked for, not a preset the user chose: `syncOwnWork` has seen to it.
+      if (owner.id === sessionId && wanted !== (owner.room?.permission ?? owner.bot.permission) && mode !== FULL_ACCESS) return
       // Child Sessions keep a narrower sandbox; a full-access child is capped at workspace.
       if (mode !== 'workspace-write' && (owner.id === sessionId || mode !== 'read-only')) setSandboxMode(agent.session, 'workspace-write')
       if (owner.id !== sessionId && !Object.hasOwn(saved, sessionId)) {
@@ -376,8 +379,9 @@ export function install(rt) {
   // DSH reads the permission from the Session itself, so it is written there when the Bot's
   // own chat goes over to work nobody asked for, and when it comes back from it. Checked
   // before every tool call, so it holds whoever started the turn; the earlier calls are for
-  // what DSH tells the model about it. `bot.pace.held` lists the Sessions written to, so that
-  // one the user made stricter by hand in DSH is never loosened here. A CLI needs nothing: it
+  // what DSH tells the model about it. Only a Session that has full access is written to, and
+  // `bot.pace.held` keeps its approval policy, to give back just that: one the user made
+  // stricter by hand in DSH, before or meanwhile, is left as it is. A CLI needs nothing: it
   // compares its mode with `presetFor` whenever a turn starts.
   function syncOwnWork(agent) {
     const sessionId = agent?.session?.id ?? agent?.id
@@ -386,13 +390,26 @@ export function install(rt) {
     if (bot === undefined || presets() === undefined) return
     const wanted = presetFor(bot, undefined, sessionId)
     const hold = wanted !== bot.permission
-    const held = bot.pace?.held ?? []
-    if (hold === held.includes(sessionId)) return
-    writePreset(agent, sessionId, wanted ?? defaultPreset())
-    const pace = bot.pace ??= {}
-    // Parts of the chat that are over are never written to again.
-    pace.held = [...held.filter(id => id !== sessionId && rt.chatOwners.get(id) === bot.id), ...(hold ? [sessionId] : [])]
-    if (pace.held.length === 0) delete pace.held
+    const before = bot.pace?.held?.[sessionId]
+    if (hold === (before !== undefined)) return
+    const mode = sandboxModeOf(agent.session)
+    if (hold) {
+      if (reviewAvailable() && mode !== FULL_ACCESS) return
+      const approval = ctx.get('approval')
+      const policy = approval?.overrideOf?.(agent.session) ?? approval?.config?.policy ?? 'ask'
+      writePreset(agent, sessionId, wanted)
+      const pace = bot.pace ??= {}
+      // Parts of the chat that are over are never written to again.
+      pace.held = { ...Object.fromEntries(Object.entries(pace.held ?? {}).filter(([id]) => rt.chatOwners.get(id) === bot.id)), [sessionId]: policy }
+    } else {
+      const back = wanted ?? defaultPreset()
+      if (back !== FULL_ACCESS) writePreset(agent, sessionId, back)
+      else if (mode === 'workspace-write') {
+        setSandboxMode(agent.session, FULL_ACCESS)
+        ctx.get('approval').setPolicy(agent, before)
+      }
+      forgetHold(sessionId)
+    }
     void rt.save().catch(error => rt.warn('ds-bot: saving the permission of %s failed: %s', bot.name, error?.message ?? error))
   }
 
@@ -400,6 +417,11 @@ export function install(rt) {
   function checkOwnWork(bot) {
     if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
   }
+
+  // Whether a model answers this Session's approval requests. A Session the user made stricter
+  // by hand still asks the user, also for work nobody asked for.
+  const reviewedByModel = (bot, room, sessionId) => presetFor(bot, room, sessionId) === 'review'
+    && ((room?.permission ?? bot?.permission) === 'review' || presets() === undefined || bot?.pace?.held?.[sessionId] !== undefined)
 
   // Whether what is asked in this group is done without asking anyone.
   const roomHasFullAccess = room => room.members.some(id => (room.permission ?? rt.botOf(id)?.permission ?? defaultPreset()) === FULL_ACCESS)
@@ -546,5 +568,5 @@ export function install(rt) {
   const forgetBotPermissions = botId => requests.delete(botId)
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
-  Object.assign(rt, { permissionCatalog, presetFor, checkOwnWork, syncOwnWork, roomHasFullAccess, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
+  Object.assign(rt, { permissionCatalog, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, roomHasFullAccess, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
 }

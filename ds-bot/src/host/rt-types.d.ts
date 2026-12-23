@@ -1580,6 +1580,8 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/permissions.js */
+  reviewedByModel: any
   /** @owner src/host/groups.js */
   roomActive: any
   /** @owner src/host/groups.js */

@@ -3499,7 +3499,7 @@ export function install(rt) {
       case 'agent/inbox/spliced': {
         if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
         const insertedList = event.data?.inserted ?? []
-        if (insertedList.some(message => message?.source?.kind === 'user')) rt.initiativeUserQueued?.(id)
+        if (insertedList.some(message => message?.source?.kind === 'user' || message?.source?.kind === REPLY_KIND)) rt.initiativeUserQueued?.(id)
         if (insertedList.some(message => isWakingWorkSource(message?.source))) {
           stoppedSubagentParents.delete(id)
           clearToolJobSuppression(id)

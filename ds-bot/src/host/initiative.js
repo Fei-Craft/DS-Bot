@@ -14,14 +14,16 @@
 //   turn     the turn this module started: { kind, own, exchangeId, at, joined, … }
 //   alone    nobody asked for the turn that runs in its chat now
 //   begun    background commands that such turns left running, by id
-//   held     Sessions put on "Review for me" for that (permissions.js)
+//   held     Sessions put on "Review for me" for that: { [id]: approval policy before } (permissions.js)
 // `own` marks work nobody asked for. It is on the message that starts the work, so it goes
 // where the work goes: a turn tried again, a return set during it, a teammate it is handed to.
+// What the user writes makes the turn theirs, and what is started in it from then on. What the
+// Bot had started before stays its own.
 // A request keeps it with its call in the coordination database, so what comes back of it has
 // it too. Only a command says no more than its id when it ends: that is looked up in `begun`.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { SOURCE_KIND } from './constants.js'
+import { REPLY_KIND, SOURCE_KIND } from './constants.js'
 import { COME_BACK, OWN_TIME } from './pace.js'
 import { output } from './tools.js'
 
@@ -114,7 +116,13 @@ export function install(rt) {
 
   const syncPermission = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
-    if (agent !== undefined) rt.syncOwnWork?.(agent)
+    if (agent === undefined) return
+    try {
+      rt.syncOwnWork?.(agent)
+    } catch (error) {
+      // It is tried again before the first step, which does not run when that fails too.
+      rt.warn('ds-bot: the permission of %s was not changed: %s', id, error?.message ?? error)
+    }
   }
 
   // A command was started here. It may outlast the turn and wake the Bot when it ends.
@@ -143,16 +151,14 @@ export function install(rt) {
   }
 
   // Whether what this message of the coordination database is about was asked for by nobody:
-  // it says so itself, or the request it belongs to does. For a Bot that made the request, what
-  // it did before the user last wrote is theirs by now.
+  // it says so itself, or the request it belongs to does.
   function tellsOfOwnWork(work, message) {
     if (message.payload?.source?.own === true) return true
     const callsFor = childWorkId => (childWorkId === undefined ? [] : rt.coordDb.listCalls({ childWorkId, limit: null }))
-    const own = call => call?.meta?.own === true
-    if (work.kind !== 'foreground' && callsFor(work.workId).some(own)) return true
-    const made = message.callId ? [rt.coordDb.getCall(message.callId)] : callsFor(message.payload?.askWork)
-    const userAt = rt.botOf(work.botId)?.pace?.userAt ?? 0
-    return made.some(call => own(call) && call.createdAt >= userAt)
+    return [
+      ...(work.kind === 'foreground' ? [] : callsFor(work.workId)),
+      ...(message.callId ? [rt.coordDb.getCall(message.callId)] : callsFor(message.payload?.askWork)),
+    ].some(call => call?.meta?.own === true)
   }
 
   // Who asked is settled anew each time a turn takes in the messages that open it, before
@@ -178,7 +184,7 @@ export function install(rt) {
     // A turn that a restart cut off, or that moved to a new part of the chat, goes on as what
     // it was by then. Its first message no longer tells: the user may have joined since.
     const goesOn = ours && (source.handoff === true || source.resume === true || source.resumed === true)
-    opening.user ||= source.kind === 'user'
+    opening.user ||= source.kind === 'user' || source.kind === REPLY_KIND
     opening.own ||= goesOn ? bot.pace?.alone === true : source.own === true || bot.pace?.begun?.includes(commandOf(message)) === true
     if (opening.own && !opening.user) setAlone(bot, id, true)
   }
@@ -201,7 +207,6 @@ export function install(rt) {
     const pace = bot.pace ??= {}
     pace.userAt = now
     delete pace.alone
-    delete pace.begun
     if (pace.turn === undefined) return
     pace.turn.joined = true
     delete pace.turn.own
@@ -217,7 +222,7 @@ export function install(rt) {
     setTimeout(() => {
       if (stopped) return
       try {
-        rt.steerQueued?.(id)
+        rt.steerQueued?.(id, undefined, { kinds: new Set(['user', REPLY_KIND]) })
       } catch (error) {
         rt.warn('ds-bot: a message into %s was not brought forward: %s', id, error?.message ?? error)
       }
