@@ -27,7 +27,7 @@ async function fakeSlack() {
       const params = JSON.parse(body || '{}')
       calls.push({ method, params, auth: req.headers.authorization })
       let answer = replies[method]
-      if (answer === undefined && method === 'auth.test') answer = { result: { ok: true, user_id: 'U81', user: 'fakebot' } }
+      if (answer === undefined && method === 'auth.test') answer = { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
       if (answer === undefined && method === 'apps.connections.open') answer = { result: { ok: true, url: wss.url } }
       if (typeof answer === 'function') answer = answer(params)
       if (answer === undefined) answer = { result: { ok: true, ts: '1700.1' } }
@@ -97,6 +97,13 @@ test('check validates the bot token with auth.test', async () => {
   const { account } = await slack.check(FIELDS, env(fake))
   assert.deepEqual(account, { id: 'U81', name: '@fakebot' })
   assert.ok(fake.calls.some(call => call.method === 'auth.test' && call.auth === 'Bearer xoxb-b'))
+  await fake.close()
+})
+
+test('check rejects credentials whose auth.test does not name the bot (#3928)', async () => {
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { result: { ok: true, user_id: 'U81', user: 'fakebot' } }
+  await assert.rejects(() => slack.check(FIELDS, env(fake)), /do not belong to a Slack bot/)
   await fake.close()
 })
 
@@ -230,6 +237,34 @@ test('a bot mention is dropped while our own identity is unknown (#3928)', async
   assert.equal(messages[0].sender.id, 'U11', 'only the person is inbound while the identity is unknown')
 })
 
+test('a partial identity keeps every bot mention fail-closed until bot_id arrives (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  let calls = 0
+  fake.replies['auth.test'] = () => {
+    calls += 1
+    return calls === 1
+      ? { result: { ok: true, user_id: 'U81', user: 'fakebot' } }
+      : { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
+  }
+  const messages = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  // user_id is known but bot_id is not: our own webhook echo cannot be recognized, so no bot
+  // mention is trusted, including another app's.
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C13', text: '<@U81> own webhook', bot_id: 'B0', ts: '45.0' }))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C13', text: '<@U81> other app', bot_id: 'B8', ts: '46.0' }))
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(messages.length, 0, 'a partial identity drops bot mentions instead of trusting bot_id')
+  // The retry receives the full identity: another app is inbound while our own bot id stays out.
+  await until(() => calls >= 2)
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C13', text: '<@U81> our own echo', bot_id: 'B0', ts: '47.0' }))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C13', text: '<@U81> another app', bot_id: 'B8', ts: '48.0' }))
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].sender.id, 'B8', 'only the other app is inbound once both ids are known')
+})
+
 test('a slow bot ping-pong is capped by the long window (#3928)', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] })
   const fake = await fakeSlack()
@@ -253,7 +288,10 @@ test('a slow bot ping-pong is capped by the long window (#3928)', async (t) => {
   assert.ok(warnings.some(line => line.includes('loop guard')), 'the drop is reported ' + JSON.stringify(warnings))
 })
 
-test('a redelivery after a failed hand-off is processed again (#3928)', async (t) => {
+// Socket Mode ACKs each envelope before the hand-off, so a failed hand-off is not retried
+// locally. This covers only an externally redelivered copy of the same event (for example a
+// lost ACK): the failed attempt must not consume the dedupe slot and hide the redelivery.
+test('an externally redelivered event after a failed hand-off is processed again (#3928)', async (t) => {
   const fake = await fakeSlack()
   let attempts = 0
   const handle = slack.connect(FIELDS, env(fake), {
@@ -272,9 +310,10 @@ test('a redelivery after a failed hand-off is processed again (#3928)', async (t
   await until(() => attempts === 1)
   fake.push(ws, envelope(event, 'Ev-retry'))
   await until(() => attempts === 2)
-  assert.equal(attempts, 2, 'the failed attempt did not consume the dedupe slot')
+  assert.equal(attempts, 2, 'the failed attempt did not consume the dedupe slot for the redelivery')
 })
-test('a failed bot mention hand-off gives its rate-limit slot back (#3928)', async (t) => {
+// Same scope as above: an external redelivery of the failed event, not a local retry after ACK.
+test('a failed bot mention hand-off releases its rate-limit slot for an external redelivery (#3928)', async (t) => {
   const fake = await fakeSlack()
   const messages = []
   const warnings = []
@@ -303,8 +342,8 @@ test('a failed bot mention hand-off gives its rate-limit slot back (#3928)', asy
   const third = { type: 'app_mention', channel: 'C20', user: 'U20', text: '<@U81> retry me', bot_id: 'B20', ts: '95.0' }
   fake.push(ws, envelope(third, 'Ev-third'))
   await until(() => attempts === 3)
-  // The core could not take it, so the same event is redelivered. The failed attempt must not
-  // count as a fourth mention in the window.
+  // An external redelivery of the same event arrives. The failed attempt must not count as a
+  // fourth mention in the window.
   fake.push(ws, envelope(third, 'Ev-third'))
   await until(() => messages.length === 3)
   assert.equal(messages.length, 3, 'the redelivery reached the core instead of being dropped as a loop')
@@ -1050,7 +1089,7 @@ async function stalledSlack(respond) {
         return
       }
       const fallback = method === 'auth.test'
-        ? { ok: true, user_id: 'U81', user: 'fakebot' }
+        ? { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' }
         : method === 'apps.connections.open'
           ? { ok: true, url: wss.url }
           : { ok: true, ts: '1700.1' }
@@ -1327,7 +1366,7 @@ test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and 
     const method = req.url?.slice(1) ?? ''
     if (method === 'auth.test') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'fakebot' }))
+      res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' }))
       return
     }
     if (method === 'apps.connections.open') {
@@ -1397,7 +1436,7 @@ test('saving settings (im-update) while Slack send stalls on a 503 body preserve
       const method = req.url?.slice(1) ?? ''
       if (method === 'auth.test') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'fakebot' }))
+        res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' }))
         return
       }
       if (method === 'apps.connections.open') {

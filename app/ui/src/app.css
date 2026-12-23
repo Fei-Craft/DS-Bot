@@ -1261,6 +1261,7 @@ body[data-ds-dark-theme] .dsb-dsh-asst .md_markdown{color:color-mix(in srgb,var(
 .dsb-dsh-msg-time{font-size:12px;line-height:20px;color:var(--bt-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .dsb-dsh-act-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
 .dsb-dsh-act-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.dsb-dsh-act-btn[data-reading]{color:var(--bt-accent);background:var(--bt-accent-soft)}
 .dsb-dsh-act-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-dsh-act-btn svg{width:15px;height:15px}
 @media (hover:none){.dsb-dsh-user-actions,.dsb-dsh-asst-time{opacity:1}}

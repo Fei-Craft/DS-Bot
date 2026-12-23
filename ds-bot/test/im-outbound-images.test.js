@@ -411,6 +411,43 @@ test('prepareOutboundReply deduplicates repeated paths and surfaces unavailable/
   assert.ok(!out.text.includes('./a.png'))
 })
 
+test('prepareOutboundReply preserves code fence blank lines, indentation, and two-space hard breaks', async () => {
+  const md = [
+    '![Shot](./a.png)',
+    '',
+    '    indented lead',
+    'Hard break line  ',
+    'Next line',
+    '',
+    '```python',
+    'def first():',
+    '    return 1  ',
+    '',
+    '',
+    'def second():',
+    '    return 2',
+    '```',
+  ].join('\n')
+  const out = await prepareOutboundReply(md, {
+    resolveImage: async () => ({ mime: 'image/png', bytes: PNG.toString('base64') }),
+  })
+  assert.equal(out.images.length, 1)
+  assert.equal(out.text, [
+    '    indented lead',
+    'Hard break line  ',
+    'Next line',
+    '',
+    '```python',
+    'def first():',
+    '    return 1  ',
+    '',
+    '',
+    'def second():',
+    '    return 2',
+    '```',
+  ].join('\n'))
+})
+
 test('IM outbound delivers private and group workspace images, blocks traversal/mixed-source, and retries partial failures without duplicates (#1761)', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dsb-im-outimg-'))
   const home = join(root, 'data')
@@ -993,7 +1030,7 @@ test('Telegram, Discord, Slack, and DingTalk sendImage hit their native upload/s
       if (req.url.endsWith('/sendPhoto')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, result: { message_id: 77 } })); return }
       if (req.url === '/gateway/bot') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ url: wss.url })); return }
       if (req.url === '/channels/ch1/messages') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id: 'dc-1' })); return }
-      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U1' })); return }
+      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U1', bot_id: 'B1' })); return }
       if (req.url === '/apps.connections.open') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, url: wss.url })); return }
       if (req.url === '/files.getUploadURLExternal') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -1065,7 +1102,7 @@ test('WeChat and Slack reject untrusted upload URLs and Telegram falls back to s
       }
       if (req.url.endsWith('/getMe')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, result: { id: 1, username: 'tg' } })); return }
       if (req.url.endsWith('/getUpdates')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, result: [] })); return }
-      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U1' })); return }
+      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U1', bot_id: 'B1' })); return }
       if (req.url === '/apps.connections.open') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, url: wss.url })); return }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ret: 0, msgs: [], get_updates_buf: 'c1' }))
@@ -1094,7 +1131,7 @@ test('Discord and Slack final image-delivery timeouts mark errors unknown so ret
     req.resume()
     req.on('end', () => {
       if (req.url === '/gateway/bot') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ url: wss.url })); return }
-      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U1' })); return }
+      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U1', bot_id: 'B1' })); return }
       if (req.url === '/apps.connections.open') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, url: wss.url })); return }
       if (req.url === '/files.getUploadURLExternal') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -1231,4 +1268,14 @@ test('an image-only reply over the QQ upload cap leaves an unavailable notice in
   emitEvent('assistant/message', { message: { content: [{ type: 'text', text: 'Pass' }, { type: 'text', text: '(done)' }] } })
   await until(() => events.length === 1)
   assert.deepEqual(events, [['text', 'Pass\n\n(done)']])
+})
+
+test('prepareOutboundReply cleanRewrittenText stays linear on repeated blockquote prefixes', async () => {
+  const started = Date.now()
+  const md = `${'> '.repeat(120)}\`\n\n![ok](./ok.png)`
+  const res = await prepareOutboundReply(md, {
+    resolveImage: async () => ({ mime: 'image/png', bytes: 'iVBORw0KGgo=' }),
+  })
+  assert.equal(res.images.length, 1)
+  assert.ok(Date.now() - started < 500, `cleanRewrittenText must stay linear (took ${Date.now() - started}ms)`)
 })

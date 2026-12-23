@@ -127,8 +127,13 @@ export default {
 
   async check(fields, env) {
     const me = await call(env, fields, 'auth.test', {})
-    if (me?.user_id === undefined) throw new Error('These credentials do not belong to a Slack bot')
-    return { account: { id: String(me.user_id), name: me.user ? `@${me.user}` : String(me.user_id) } }
+    const userId = String(me?.user_id ?? '').trim()
+    const botId = String(me?.bot_id ?? '').trim()
+    // Both ids are needed to recognize every form of our own messages: `user_id` for a person's
+    // token and `bot_id` for a webhook or app mention. A partial identity cannot tell our own
+    // bot echoes apart, so such credentials are refused here instead of failing open later.
+    if (userId === '' || botId === '') throw new Error('These credentials do not belong to a Slack bot')
+    return { account: { id: userId, name: me.user ? `@${me.user}` : userId } }
   },
 
   connect(fields, env, handlers) {
@@ -277,9 +282,10 @@ export default {
       // `bot_id` early return covered this by accident.
       if (selfId !== '' && event.user === selfId) return
       if (selfBotId !== '' && event.bot_id === selfBotId) return
-      // An incoming webhook posts as our own app with no `user`. When we cannot name ourselves
-      // yet, a bot mention cannot be told apart from our own echo, so it is dropped.
-      if (fromBot && selfId === '' && selfBotId === '') return
+      // An incoming webhook posts as our own app with no `user`. Both ids are needed to recognize
+      // every form of our own bot: with either one unknown, a bot mention cannot be told apart
+      // from our own echo, so any bot event stays fail-closed until both are known.
+      if (fromBot && (selfId === '' || selfBotId === '')) return
       if (mentioned) {
         // A bot mentioning us arrives with `bot_id` and usually `subtype: 'bot_message'`; a person
         // attaching a file and mentioning us arrives with `subtype: 'file_share'`. Every other
@@ -290,8 +296,9 @@ export default {
         return
       }
       if (!direct && !mentioned) return
-      // Only the events that become messages take a dedupe slot. A message that is abandoned
-      // before it reaches the core gives the slot back, so a redelivery can still be retried.
+      // Only the events that become messages take a dedupe slot. The envelope has already been
+      // ACKed, so this is not a local retry path: if Slack redelivers the same event externally,
+      // a hand-off that failed before reaching the core must not have consumed the slot.
       if (!noteEventId(eventId)) return
       let mentionSlot
       const abandon = () => {
@@ -349,8 +356,8 @@ export default {
           messageId: String(event.ts ?? ''),
         })
       } catch (error) {
-        // The core keeps a redelivery for a message it could not land; the dedupe slot must not
-        // swallow that retry.
+        // The dedupe slot must not swallow an externally redelivered copy of an event whose
+        // hand-off failed. This does not retry locally: Slack already received the ACK.
         abandon()
         throw error
       }
@@ -461,7 +468,8 @@ export default {
           handlers.onStatus({ state: 'ready' })
           return
         }
-        // Every envelope is ACKed by echoing its id.
+        // Every envelope is ACKed by echoing its id before the event is handed to the core, so
+        // Slack will not redeliver just because a local hand-off fails.
         if (packet.envelope_id !== undefined && next.readyState === 1) {
           try { next.send(JSON.stringify({ envelope_id: packet.envelope_id })) } catch { /* closing */ }
         }
@@ -515,8 +523,14 @@ export default {
       identityRetryAt = Date.now() + 30_000
       try {
         const me = await api('auth.test', {})
-        selfId = String(me?.user_id ?? '')
-        selfBotId = String(me?.bot_id ?? '')
+        const userId = String(me?.user_id ?? '').trim()
+        const botId = String(me?.bot_id ?? '').trim()
+        // Keep whatever the answer named so the guard can still drop our own `user_id` echo, but
+        // a partial answer is an inconclusive attempt: bot mentions stay fail-closed until both
+        // ids are known and the retry backoff runs.
+        selfId = userId
+        selfBotId = botId
+        if (userId === '' || botId === '') throw new Error('Slack auth.test did not return the app identity')
         identityAttempt = 0
       } catch (error) {
         // A stopped connection must not arm a timer after stop() cleared it, and a permanent

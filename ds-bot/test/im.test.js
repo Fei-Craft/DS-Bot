@@ -399,6 +399,42 @@ test('legacy pairing requests with an empty or untrimmed sender id can be resolv
   assert.deepEqual(one.requests.map(request => request.id), ['u3'])
   assert.deepEqual(one.paired.map(peer => peer.id), ['u4', 'u1'])
 })
+test('a legacy untrimmed paired sender keeps its Weixin durable route across restart (#3928)', async (t) => {
+  const seed = TEAM()
+  seed.im = { connections: { im_wx: {
+    id: 'im_wx', platform: 'weixin', botId: 'a', enabled: true, secrets: {},
+    paired: [{ id: ' u1 ', at: 1 }], chats: { u1: { kind: 'direct', at: 1 } },
+  } } }
+  const opts = { platform: 'weixin' }
+  const first = await start({ ...opts, seed })
+  let current = first
+  t.after(() => current.stop())
+  await first.rt.imEndpoint('im-retry', { id: 'im_wx' })
+  const inbound = (s, text) => s.fake.handlers.onMessage({
+    chat: { key: 'u1', kind: 'direct' }, sender: { id: ' u1 ' }, text,
+  })
+  const admit = (s, prompt, sessionId = 'a') =>
+    s.emitEvent(sessionId, 'user/message', { source: { kind: 'user', rpcId: prompt.requestId }, content: prompt.content })
+  const reply = (s, text, sessionId = 'a') =>
+    s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  await inbound(first, 'hello from a legacy pairing')
+  const queued = first.prompts.at(-1)
+  assert.ok(queued, 'the trimmed legacy pairing admits the raw sender id')
+  const snapshot = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
+  const entry = snapshot.im.connections.im_wx.weixinRequests?.[queued.requestId]
+  assert.ok(entry, 'the durable route is committed before the prompt')
+  assert.equal(entry.senderId, 'u1', 'the route stores the canonical sender id')
+  assert.equal(entry.pairedAt, 1, 'the paired entry is found after trimming')
+  await first.close()
+
+  const restarted = current = await start({ ...opts, home: first.home, seed: snapshot })
+  await restarted.rt.imEndpoint('im-retry', { id: 'im_wx' })
+  restarted.emitEvent('a', 'turn/start', {})
+  admit(restarted, queued)
+  reply(restarted, 'reply after restart')
+  await restarted.flush()
+  assert.deepEqual(restarted.fake.sent.map(item => [item.chat.key, item.text]), [['u1', 'reply after restart']])
+})
 test('group pairing uses the group title, and legacy sender IDs cannot become model-visible group names', async (t) => {
   const s = await start({ platform: 'qq' })
   t.after(s.stop)
@@ -1818,7 +1854,7 @@ test('pending legacy code cards receive the new reply instructions once with the
     const path = join(s.home, 'im', `${one.id}.json`)
     const data = JSON.parse(readFileSync(path, 'utf8'))
     const delivery = data.cards[`v:${id}`][0]
-    assert.equal(delivery.replyVersion, 2)
+    assert.equal(delivery.replyVersion, 3)
     assert.equal(delivery.delivered, true)
     if (mode === 'interrupted') {
       assert.ok(delivery.messageId)
@@ -1842,7 +1878,7 @@ test('pending legacy code cards receive the new reply instructions once with the
     assert.equal(s.rt.state.views[sessionId].id, id)
     await s.close()
     const migrated = JSON.parse(readFileSync(path, 'utf8'))
-    assert.equal(migrated.cards[`v:${id}`][0].replyVersion, 2)
+    assert.equal(migrated.cards[`v:${id}`][0].replyVersion, 3)
     assert.equal(migrated.cards[`v:${id}`][0].delivered, true)
     assert.equal(migrated.viewCodeSeq, data.viewCodeSeq)
     s = await start({ home: s.home })

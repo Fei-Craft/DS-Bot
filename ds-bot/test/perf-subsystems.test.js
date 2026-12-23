@@ -896,7 +896,7 @@ test('slack backs off on HTTP 429 without Retry-After header instead of 0ms spin
   const env = {
     fetch: async (url) => {
       if (String(url).endsWith('auth.test')) {
-        return new Response(JSON.stringify({ ok: true, user_id: 'U1' }), { status: 200 })
+        return new Response(JSON.stringify({ ok: true, user_id: 'U1', bot_id: 'B1' }), { status: 200 })
       }
       openCalls += 1
       return new Response(JSON.stringify({ ok: false, error: 'rate_limited' }), {
