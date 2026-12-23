@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -758,12 +758,9 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     assert.ok(tokenMeter, 'TokenMeter service should be ready')
     t.after(async () => ctx.fiber.dispose())
 
-    const session = ctx.sessions.create(SessionId('cold-cache-real-1'), {
+    const session = await createLiveSession(ctx, {
       id: SessionId('cold-cache-real-1'),
-      cwd: '/repo',
       meta: { cwd: '/repo' },
-      provider: 'deepseek',
-      model: 'deepseek-chat',
     })
     session.append('system/message', {
       message: { role: 'system', content: [{ type: 'text', text: 'You are a helpful Bot.' }] },

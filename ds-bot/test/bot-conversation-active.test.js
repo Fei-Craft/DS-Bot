@@ -37,11 +37,35 @@ const dshBundle = await build({
   plugins: [{
     name: 'dsh-test-shims',
     setup(bundler) {
-      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({ path: 'store', namespace: 'dsh-store' }))
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-client-store(\/client)?$/ }, () => ({ path: 'store', namespace: 'dsh-store' }))
       bundler.onLoad({ filter: /.*/, namespace: 'dsh-store' }, () => ({
         contents: `
           export function notifySubscribers(listeners) {
             for (const fn of [...listeners]) fn()
+          }
+          export function defineStore(spec) {
+            return {
+              create: () => {
+                let snapshot = spec.init()
+                const listeners = new Set()
+                const instance = {
+                  getSnapshot: () => snapshot,
+                  subscribe: (fn) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+                  actions: {},
+                }
+                for (const [name, mutate] of Object.entries(spec.actions ?? {})) {
+                  instance.actions[name] = (...args) => {
+                    const draft = { ...snapshot }
+                    mutate(draft, ...args)
+                    if (Object.keys(draft).some(key => draft[key] !== snapshot[key])) {
+                      snapshot = draft
+                      notifySubscribers(listeners)
+                    }
+                  }
+                }
+                return instance
+              },
+            }
           }
           export function createSnapshotStore(initial) {
             let value = initial
@@ -70,7 +94,7 @@ const dshBundle = await build({
         contents: 'export default (...args) => args.filter(Boolean).join(" ")',
         loader: 'js',
       }))
-      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'dsh-primitives' }))
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(\/client)?$/ }, () => ({ path: 'primitives', namespace: 'dsh-primitives' }))
       bundler.onLoad({ filter: /.*/, namespace: 'dsh-primitives' }, () => ({
         contents: `
           import { createElement as h } from 'react'
@@ -79,6 +103,7 @@ const dshBundle = await build({
           export const IconChevronDownOutlineRegular = () => h('svg')
           export const IconFolderCloseRegular = () => h('svg')
           export const IconFolderOpenRegular = () => h('svg')
+          export const formatQuoteText = (text) => String(text ?? '')
         `,
         loader: 'js',
       }))
@@ -129,6 +154,7 @@ function renderDshComposerPosture({ sessionId, session, conversation, summaryBla
   const useComposerBlock = sel => sel(undefined)
   const useConversationViews = sel => sel([{ id: 'chat', label: 'Chat' }])
   const useInspectCall = sel => sel(undefined)
+  const useInspectRequest = sel => sel(undefined)
   const useStore = sel => sel({ view: 'chat', viewRequest: null })
 
   let capturedContentProps = null
@@ -155,6 +181,7 @@ function renderDshComposerPosture({ sessionId, session, conversation, summaryBla
         bindDraftPersistence: () => () => {},
         openView: () => {},
         useInspectCall,
+        useInspectRequest,
         renderSlot: (childName, _props, childOpts) => {
           if (childName === 'conversation.view' && childOpts?.only === 'chat') {
             chatViewRendered = true
@@ -217,6 +244,15 @@ function renderDshComposerPosture({ sessionId, session, conversation, summaryBla
 function makeFakeSessions(rootCtx) {
   const list = createSource({ ids: [], byId: {}, phase: 'ready' })
   const bindings = new Map()
+  const retainInfos = new Map()
+  const ensureRetainInfo = (sessionId, retained = false) => {
+    let info = retainInfos.get(sessionId)
+    if (!info) {
+      info = createSource({ retainedFacets: retained ? { conversation: 1 } : {} })
+      retainInfos.set(sessionId, info)
+    }
+    return info
+  }
 
   const addSession = (sessionId, {
     blank = true,
@@ -251,6 +287,7 @@ function makeFakeSessions(rootCtx) {
       }
       bindings.set(sessionId, binding)
     }
+    ensureRetainInfo(sessionId, retain).set({ retainedFacets: retain ? { conversation: 1 } : {} })
     list.set(prev => ({
       ...prev,
       ids: prev.ids.includes(sessionId) ? prev.ids : [...prev.ids, sessionId],
@@ -269,6 +306,7 @@ function makeFakeSessions(rootCtx) {
 
   const dropBinding = (sessionId) => {
     bindings.delete(sessionId)
+    ensureRetainInfo(sessionId, false).set({ retainedFacets: {} })
     list.set(prev => ({
       ...prev,
       byId: prev.byId[sessionId]
@@ -280,6 +318,7 @@ function makeFakeSessions(rootCtx) {
   const sessions = {
     list,
     binding: id => bindings.get(id),
+    retainInfo: id => ensureRetainInfo(id, bindings.has(id)),
   }
   return { sessions, addSession, dropBinding, bindings }
 }
