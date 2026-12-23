@@ -1887,9 +1887,19 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
       [agentSessionId]: { 'c-ca': 'dismissed' },
     },
   }))
-  const { ctx, call } = open(home)
+  const { ctx, rt, call } = open(home)
   ctx.workspaceRegistry.archiveSession = async () => {}
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const mixedActivity = {
+    m1: 'working',
+    r1: 'thinking',
+    [agentSessionId]: 'working',
+    'agent-1': 'working',
+    'classic-sub-1': 'working',
+    [standaloneId]: 'working',
+  }
+  rt.activityView = () => ({ ...mixedActivity })
 
   await call('phone-set', { server: server.url, on: true })
   await until(() => call('state', {}), state => state.value.phone.status === 'online')
@@ -1903,6 +1913,34 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
   const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
   const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
   await phoneLink.client.connect()
+
+  // 0. Full `state` response and `live` feed frame (without bots/rooms arrays) both filter
+  //    top-level `activity` for paired browsers while preserving full `activity` for paired phones.
+  const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(
+    browserState.value.activity,
+    { m1: 'working', r1: 'thinking' },
+    'paired browser state.activity must keep only known Bot and Room keys',
+  )
+  const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(phoneState.ok, true)
+  assert.deepEqual(phoneState.value.activity, mixedActivity, 'paired phone state.activity stays unfiltered')
+
+  const browserLive = []
+  const phoneLive = []
+  const offB = browserLink.client.onEvent(e => { if (e.event === 'live') browserLive.push(e.data) })
+  const offP = phoneLink.client.onEvent(e => { if (e.event === 'live') phoneLive.push(e.data) })
+  rt.publishFeed('live', { revision: rt.state.revision, activity: { ...mixedActivity } })
+  await until(() => browserLive.length > 0 && phoneLive.length > 0, Boolean)
+  offB()
+  offP()
+  assert.deepEqual(
+    browserLive.at(-1).activity,
+    { m1: 'working', r1: 'thinking' },
+    'paired browser live feed activity (without bots/rooms) must keep only known Bot and Room keys',
+  )
+  assert.deepEqual(phoneLive.at(-1).activity, mixedActivity, 'paired phone live feed activity stays unfiltered')
 
   // Keep an active pairing offer in local state to prove `phone.pairing` is also stripped on mutation views.
   const activePairing = await call('phone-pair', {})
@@ -1939,7 +1977,7 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
   assert.equal(browserDeleteBot.ok, true)
   assertSanitizedBrowserView(browserDeleteBot.value, 'browser delete-bot')
 
-  // 2. Paired phone calling set-main keeps agents but still strips REMOTE_LOCAL_FIELDS and phone.pairing.
+  // 2. Paired phone calling set-main and pin-order keeps agents but still strips REMOTE_LOCAL_FIELDS and phone.pairing.
   const phoneSetMain = await phoneLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'm1', main: true } })
   assert.equal(phoneSetMain.ok, true)
   assert.equal(phoneSetMain.value.agents.length, 1, 'phone set-main keeps agents')
@@ -1947,6 +1985,14 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
     assert.equal(Object.hasOwn(phoneSetMain.value, localField), false, `phone set-main must strip ${localField}`)
   }
   assert.equal(Object.hasOwn(phoneSetMain.value.phone ?? {}, 'pairing'), false, 'phone set-main must strip phone.pairing')
+
+  const phonePinOrder = await phoneLink.client.rpc('bot', { endpoint: 'pin-order', payload: { ids: ['m1'], sectionId: null } })
+  assert.equal(phonePinOrder.ok, true)
+  assert.equal(phonePinOrder.value.agents.length, 1, 'phone pin-order keeps agents')
+  for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+    assert.equal(Object.hasOwn(phonePinOrder.value, localField), false, `phone pin-order must strip ${localField}`)
+  }
+  assert.equal(Object.hasOwn(phonePinOrder.value.phone ?? {}, 'pairing'), false, 'phone pin-order must strip phone.pairing')
 
   // 3. `file-text` blocks Classic Agent and unadopted standalone `file.ownerSessionId` while allowing
   //    legitimate `{ file: { attachmentId, name } }` payloads without sessionId/ownerSessionId.
@@ -1977,14 +2023,24 @@ test('every channel.js endpoint that returns view() is listed in STATE_VIEW_ENDP
   const channelSrc = readFileSync(new URL('../src/host/channel.js', import.meta.url), 'utf8')
   const discovered = new Set()
   let currentCase = null
+  let currentRoute = null
   for (const line of channelSrc.split('\n')) {
     const caseMatch = line.match(/^\s*case\s+'([^']+)'\s*:/)
-    if (caseMatch) currentCase = caseMatch[1]
+    if (caseMatch) {
+      currentCase = caseMatch[1]
+      currentRoute = null
+    }
+    const routeMatch = line.match(/^\s*'([^']+)'\s*:\s*\{/)
+    if (routeMatch && currentCase === null) {
+      currentRoute = routeMatch[1]
+    }
     if (currentCase !== null && (/\bok\(\s*view\(\s*\)\s*\)/.test(line) || /\.\.\.\s*view\(\s*\)/.test(line))) {
       discovered.add(currentCase)
+    } else if (currentRoute !== null && /\breturn\s+view\(\s*\)/.test(line)) {
+      discovered.add(currentRoute)
     }
   }
-  assert.ok(discovered.size >= 12, `expected at least 12 view()-returning endpoints, found ${discovered.size}`)
+  assert.ok(discovered.size >= 13, `expected at least 13 view()-returning endpoints, found ${discovered.size}`)
   const missing = [...discovered].filter(endpoint => !STATE_VIEW_ENDPOINTS.has(endpoint))
   assert.deepEqual(missing, [], `STATE_VIEW_ENDPOINTS missed channel.js view() endpoints: ${missing.join(', ')}`)
 })

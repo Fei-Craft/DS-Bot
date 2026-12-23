@@ -902,7 +902,7 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   }
   const rt = {
     async channelCall(endpoint) {
-      if (['state', 'set-main', 'delete-bot', 'delete-room'].includes(endpoint)) {
+      if (['state', 'set-main', 'delete-bot', 'delete-room', 'pin-order'].includes(endpoint)) {
         return { ok: true, value: structuredClone(livePayload) }
       }
       return { ok: true, value: true }
@@ -936,9 +936,9 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
     }
   }
 
-  // 1. `dsBot/call('state')` and view-returning mutations (`set-main`, `delete-bot`, `delete-room`)
+  // 1. `dsBot/call('state')` and view-returning mutations (`set-main`, `delete-bot`, `delete-room`, `pin-order`)
   //    all strip sensitive cloudAuth and phone transport fields.
-  for (const endpoint of ['state', 'set-main', 'delete-bot', 'delete-room']) {
+  for (const endpoint of ['state', 'set-main', 'delete-bot', 'delete-room', 'pin-order']) {
     const viewReply = await gateway.dispatchRpc(
       `${RPC_NAMESPACE}/call`,
       { args: { endpoint, payload: {} } },

@@ -254,6 +254,7 @@ const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 't
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
+  'pin-order',
   'delete-bot',
   'private-release',
   'set-main',
@@ -353,6 +354,16 @@ function collectStateBotIds(state) {
   return ids
 }
 
+function collectStateRoomIds(state) {
+  const ids = new Set()
+  if (Array.isArray(state?.rooms)) {
+    for (const room of state.rooms) {
+      if (typeof room?.id === 'string' && room.id !== '') ids.add(room.id)
+    }
+  }
+  return ids
+}
+
 function isBrowserApprovalAllowed(entry, { isAgent, isAllowedTeamSession, isKnownBot }) {
   if (!entry || typeof entry !== 'object') return false
   const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
@@ -390,7 +401,7 @@ function omitKeys(record, predicate) {
   return { changed, value: changed ? out : record }
 }
 
-export function remoteState(state, { browser = false, isAgentSession, isTeamSession, isKnownBot } = {}) {
+export function remoteState(state, { browser = false, isAgentSession, isAgentId, isTeamSession, isKnownBot, isKnownRoom } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
   const ensureCopy = () => {
@@ -417,8 +428,10 @@ export function remoteState(state, { browser = false, isAgentSession, isTeamSess
     }
   }
   const agentSessionIds = new Set()
+  const agentIds = new Set()
   if (browser && Array.isArray(next.agents)) {
     for (const agent of next.agents) {
+      if (typeof agent?.id === 'string' && agent.id !== '') agentIds.add(agent.id)
       if (Array.isArray(agent?.sessions)) {
         for (const sid of agent.sessions) {
           if (typeof sid === 'string' && sid !== '') agentSessionIds.add(sid)
@@ -433,11 +446,20 @@ export function remoteState(state, { browser = false, isAgentSession, isTeamSess
   const isAgent = browser
     ? (id) => typeof id === 'string' && id !== '' && (agentSessionIds.has(id) || isAgentSession?.(id) === true)
     : () => false
-  const stateTeamIds = browser && typeof isTeamSession !== 'function' && Array.isArray(next.bots)
+  const isBlockedAgentKey = browser
+    ? (id) => typeof id === 'string' && id !== '' && (
+        agentSessionIds.has(id) || isAgentSession?.(id) === true
+        || agentIds.has(id) || isAgentId?.(id) === true
+      )
+    : () => false
+  const stateTeamIds = browser && typeof isTeamSession !== 'function' && (Array.isArray(next.bots) || Array.isArray(next.rooms))
     ? collectStateTeamIds(next)
     : undefined
   const stateBotIds = browser && typeof isKnownBot !== 'function' && Array.isArray(next.bots)
     ? collectStateBotIds(next)
+    : undefined
+  const stateRoomIds = browser && typeof isKnownRoom !== 'function' && Array.isArray(next.rooms)
+    ? collectStateRoomIds(next)
     : undefined
   const isAllowedTeamSession = browser
     ? (typeof isTeamSession === 'function'
@@ -449,9 +471,29 @@ export function remoteState(state, { browser = false, isAgentSession, isTeamSess
         ? isKnownBot
         : (stateBotIds !== undefined ? (id) => stateBotIds.has(id) : undefined))
     : undefined
+  const isKnownTeamRoom = browser
+    ? (typeof isKnownRoom === 'function'
+        ? isKnownRoom
+        : (stateRoomIds !== undefined ? (id) => stateRoomIds.has(id) : undefined))
+    : undefined
   const omitForBrowser = browser
     ? (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true)
     : () => false
+  const hasTeamOwnership = isKnownTeamBot !== undefined || isKnownTeamRoom !== undefined || isAllowedTeamSession !== undefined
+  if (browser && isPlainObject(next.activity)) {
+    const filteredActivity = omitKeys(next.activity, (key) => (
+      isBlockedAgentKey(key)
+      || (hasTeamOwnership && !(
+        isKnownTeamBot?.(key) === true
+        || isKnownTeamRoom?.(key) === true
+        || isAllowedTeamSession?.(key) === true
+      ))
+    ))
+    if (filteredActivity.changed) {
+      ensureCopy()
+      next.activity = filteredActivity.value
+    }
+  }
   if (browser) {
     for (const mapKey of BROWSER_SESSION_CARD_MAPS) {
       const filtered = omitKeys(next[mapKey], omitForBrowser)
@@ -742,6 +784,19 @@ export function install(rt, {
     const id = typeof raw === 'string' ? raw.trim() : ''
     return id !== '' && !isAgentTarget(raw) && rt.botOf?.(id) !== undefined
   }
+  const isKnownRoom = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    return id !== '' && !isAgentTarget(raw) && rt.roomOf?.(id) !== undefined
+  }
+  const isAgentId = (raw) => {
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '') return false
+    return rt.agentById?.(raw) !== undefined
+      || (trimmed !== raw && rt.agentById?.(trimmed) !== undefined)
+      || rt.state?.agents?.[raw] !== undefined
+      || (trimmed !== raw && rt.state?.agents?.[trimmed] !== undefined)
+  }
   const isNonTeamSession = (raw) => {
     if (isAgentTarget(raw)) return true
     if (!hasTeamOwnershipIndex()) return false
@@ -755,7 +810,8 @@ export function install(rt, {
   const remoteStateOpts = (browser) => ({
     browser,
     isAgentSession: isAgentTarget,
-    ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot } : {}),
+    isAgentId,
+    ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot, isKnownRoom } : {}),
   })
 
   // Per-device visibility gate for every feed event sent to a non-phone (browser) device.
