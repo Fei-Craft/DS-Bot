@@ -2019,6 +2019,167 @@ test('newer full scan listing is not dropped when an earlier sessionUsage listin
   await host.ctx.dispose()
 })
 
+test('earlier-started listing finishing second merges newly observed live subagent parent mappings', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-listmerge-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 10_000), now - 60_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    config: { usageViewWaitMs: 50, usageRescanAfterMs: 60_000 },
+  })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+
+  const origPersistence = host.ctx.get('sessionPersistence')
+  const origLiveSessions = host.ctx.get('sessions')
+  const origGet = host.ctx.get.bind(host.ctx)
+  const liveList = []
+  let listCall = 0
+  let releaseScanList
+  const scanListGate = new Promise((resolve) => { releaseScanList = resolve })
+  let scanListEntered
+  const scanListEnteredPromise = new Promise((resolve) => { scanListEntered = resolve })
+
+  const wrappedPersistence = {
+    ...origPersistence,
+    list: async (options) => {
+      const callIndex = ++listCall
+      if (callIndex === 1) {
+        // 1st call: `scan()` starts listing first and pauses on `persistence.list()`
+        const snaps = await origPersistence.list(options)
+        scanListEntered()
+        await scanListGate
+        return snaps
+      }
+      return await origPersistence.list(options)
+    },
+  }
+  const wrappedLiveSessions = {
+    ...origLiveSessions,
+    list: () => [...liveList],
+    get: id => liveList.find(item => item.id === id),
+  }
+  host.ctx.get = (name) => {
+    if (name === 'sessionPersistence') return wrappedPersistence
+    if (name === 'sessions') return wrappedLiveSessions
+    return origGet(name)
+  }
+
+  // 1. `usageView` starts `scan()` first; `scan()` blocks inside `persistence.list()`.
+  const firstViewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await scanListEnteredPromise
+
+  // 2. While `scan()` is blocked past `viewWaitMs`, `sessionUsage` starts second,
+  //    completes its listing BEFORE `bot-1-sub` exists, and publishes an empty parent list.
+  const earlySummary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(earlySummary.calls, 1)
+
+  // 3. `bot-1-sub` now appears in `liveSessions.list()` and produces usage.
+  sessions['bot-1-sub'] = {
+    revision: '1:2:100:1000:1000',
+    updatedAt: now - 10_000,
+    parentSessionId: 'bot-1',
+    origin: 'subagent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(200_000, 20_000), now - 10_000),
+    ],
+  }
+  liveList.push({
+    id: 'bot-1-sub',
+    seq: 2,
+    header: { id: 'bot-1-sub', parentSession: 'bot-1', origin: 'subagent', createdAt: now - 10_000 },
+  })
+
+  // 4. Earlier-started `scan()` resumes, merges `liveSessions.list()` (seeing `bot-1-sub`),
+  //    and finishes AFTER `sessionUsage`. Its newly observed parent mapping must be merged.
+  releaseScanList()
+  await firstViewPromise
+  // Wait for the background `scan()` to settle before reading `usageView`.
+  let settled = false
+  for (let i = 0; i < 40; i += 1) {
+    const check = await host.rt.usageView({ timeZone: 'UTC' })
+    if (!check.scanning) {
+      settled = true
+      const otherOwner = check.owners.find(o => o.id === 'other')
+      const opsIndex = check.owners.findIndex(o => o.id === 'bot-1')
+      assert.equal(otherOwner, undefined, 'live subagent from earlier-started scan must not fall into other')
+      assert.ok(opsIndex >= 0, 'bot-1 owner must exist')
+      assert.ok(check.rows.every(r => r[1] === opsIndex), 'all rows must belong to bot-1')
+      assert.equal(check.rows.reduce((sum, r) => sum + r[4], 0), 300_000)
+      assert.equal(check.rows.reduce((sum, r) => sum + r[8], 0), 2)
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(settled, 'background scan must settle within timeout')
+
+  // 5. Symmetric case: earlier-started `sessionUsage` finishes after a later-started listing
+  //    and observes another newly appeared live subagent `bot-1-sub-2`.
+  let releaseSessionList
+  const sessionListGate = new Promise((resolve) => { releaseSessionList = resolve })
+  let sessionListEntered
+  const sessionListEnteredPromise = new Promise((resolve) => { sessionListEntered = resolve })
+  let phase2Calls = 0
+  wrappedPersistence.list = async (options) => {
+    const idx = ++phase2Calls
+    if (idx === 1) {
+      const snaps = await origPersistence.list(options)
+      sessionListEntered()
+      await sessionListGate
+      return snaps
+    }
+    return await origPersistence.list(options)
+  }
+
+  const slowSessionUsage = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  await sessionListEnteredPromise
+  // A second `sessionUsage` starts later and finishes first before `bot-1-sub-2` appears.
+  const fastSessionUsage = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(fastSessionUsage.calls, 2)
+
+  // `bot-1-sub-2` enters `liveSessions.list()` before the earlier-started `sessionUsage` resumes.
+  sessions['bot-1-sub-2'] = {
+    revision: '1:3:100:1000:1000',
+    updatedAt: now - 5_000,
+    parentSessionId: 'bot-1',
+    origin: 'subagent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(50_000, 5_000), now - 5_000),
+    ],
+  }
+  liveList.push({
+    id: 'bot-1-sub-2',
+    seq: 2,
+    header: { id: 'bot-1-sub-2', parentSession: 'bot-1', origin: 'subagent', createdAt: now - 5_000 },
+  })
+
+  releaseSessionList()
+  const finalSummary = await slowSessionUsage
+  assert.equal(finalSummary.calls, 3, 'earlier-started sessionUsage must include newly observed live subagent')
+  assert.equal(finalSummary.totalTokens, 385_000)
+
+  await host.ctx.dispose()
+})
+
 test('daily budget alert emits once per local day when threshold is crossed and resets on budget update', async () => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-'))
   const host = startWithPersistence(home, { sessions: {} })
