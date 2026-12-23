@@ -198,18 +198,28 @@ export function installSkillCatalogDiff(rt) {
       // `skill-catalog` is already being injected in this same step, the `skill`
       // tool is currently unavailable/restricted, or no listed skills remain invocable.
       if (!hasAnyCatalog && state.orphanedCompactDiffEntries !== undefined && state.orphanedCompactDiffEntries.length > 0) {
-        if (typeof ctx.tools?.get === 'function' && ctx.tools.get('skill', agent) === undefined) {
+        const serviceOf = (name) => {
+          try {
+            const viaGet = typeof ctx?.get === 'function' ? ctx.get(name) : undefined
+            if (viaGet !== undefined) return viaGet
+          } catch {}
+          try { return ctx?.[name] } catch { return undefined }
+        }
+        const toolsSvc = serviceOf('tools')
+        if (typeof toolsSvc?.get === 'function' && toolsSvc.get('skill', agent) === undefined) {
           return decision
         }
         let entriesToRestore = state.orphanedCompactDiffEntries
-        if (typeof ctx.skills?.snapshot === 'function') {
+        const skillsSvc = serviceOf('skills')
+        if (typeof skillsSvc?.snapshot === 'function') {
           try {
-            const cwd = typeof ctx.workingDirectory?.ensure === 'function'
-              ? await ctx.workingDirectory.ensure(agent, signal)
-              : (typeof ctx.workingDirectory?.get === 'function'
-                  ? ctx.workingDirectory.get(agent?.session)
+            const wdSvc = serviceOf('workingDirectory')
+            const cwd = typeof wdSvc?.ensure === 'function'
+              ? await wdSvc.ensure(agent, signal)
+              : (typeof wdSvc?.get === 'function'
+                  ? wdSvc.get(agent?.session)
                   : agent?.session?.header?.cwd)
-            const snap = await ctx.skills.snapshot({ cwd, signal, scope: agent })
+            const snap = await skillsSvc.snapshot({ cwd, signal, scope: agent })
             if (signal?.aborted) return decision
             if (snap?.complete !== true || !Array.isArray(snap.skills)) return decision
             const orphanedByName = new Map(state.orphanedCompactDiffEntries.map(entry => [entry.name, entry.description]))

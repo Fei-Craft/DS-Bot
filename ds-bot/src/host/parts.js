@@ -6491,22 +6491,32 @@ export function install(rt) {
           // was idle are never replaced with a stale or uncallable `skill("...")` stub.
           const candidateSkillNames = collectCandidateSkillNames(agent.session, { beforeSeq: cutoff })
           const liveSkillContents = new Map()
-          const skillTool = typeof ctx.tools?.get === 'function' ? ctx.tools.get('skill', agent) : undefined
-          const skillToolAvailable = typeof ctx.tools?.get !== 'function' || skillTool !== undefined
+          const serviceOf = (name) => {
+            try {
+              const viaGet = typeof ctx.get === 'function' ? ctx.get(name) : undefined
+              if (viaGet !== undefined) return viaGet
+            } catch {}
+            try { return ctx[name] } catch { return undefined }
+          }
+          const toolsSvc = serviceOf('tools')
+          const skillsSvc = serviceOf('skills')
+          const wdSvc = serviceOf('workingDirectory')
+          const skillTool = typeof toolsSvc?.get === 'function' ? toolsSvc.get('skill', agent) : undefined
+          const skillToolAvailable = typeof toolsSvc?.get !== 'function' || skillTool !== undefined
           if (
             candidateSkillNames.size > 0
             && skillToolAvailable
-            && typeof ctx.skills?.snapshot === 'function'
-            && typeof ctx.skills?.get === 'function'
+            && typeof skillsSvc?.snapshot === 'function'
+            && typeof skillsSvc?.get === 'function'
           ) {
             try {
-              const cwd = typeof ctx.workingDirectory?.ensure === 'function'
-                ? await ctx.workingDirectory.ensure(agent, payload.signal)
-                : (typeof ctx.workingDirectory?.get === 'function'
-                    ? ctx.workingDirectory.get(agent.session)
+              const cwd = typeof wdSvc?.ensure === 'function'
+                ? await wdSvc.ensure(agent, payload.signal)
+                : (typeof wdSvc?.get === 'function'
+                    ? wdSvc.get(agent.session)
                     : agent.session.header?.cwd)
               const lookup = { cwd, signal: payload.signal, scope: agent }
-              const snap = await ctx.skills.snapshot(lookup)
+              const snap = await skillsSvc.snapshot(lookup)
               if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
               if (snap?.complete === true && Array.isArray(snap.skills)) {
                 const reloadableNames = snap.skills
@@ -6514,17 +6524,18 @@ export function install(rt) {
                   .map(s => s.name)
                 for (const skillName of reloadableNames) {
                   try {
-                    const def = await ctx.skills.get(skillName, lookup)
+                    const def = await skillsSvc.get(skillName, lookup)
                     if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
                     if (def === undefined || def.name !== skillName || def.invocation?.modelInvocable !== true || typeof def.content !== 'string') {
                       continue
                     }
                     let rendered
                     if (typeof skillTool?.output?.render === 'function') {
+                      const hasResourceBase = def.resourceBase !== null && typeof def.resourceBase === 'object'
                       const value = {
                         name: def.name,
                         provider: def.provider,
-                        ...(def.resourceBase !== undefined ? { resourceBase: { ...def.resourceBase } } : {}),
+                        ...(hasResourceBase ? { resourceBase: { ...def.resourceBase } } : {}),
                         content: def.content,
                       }
                       const blocks = skillTool.output.render({ name: def.name }, value)
