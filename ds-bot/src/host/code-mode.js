@@ -142,7 +142,7 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
             .map(tool => [tool.name, tool]),
         )
       }
-      let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script')
+      let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script' && toolName !== 'browser_exec')
       if (mode === 'hybrid' || mode === 'script') {
         entries = entries.filter(([, tool]) => isProgramTool(tool, mode))
       }
@@ -181,6 +181,7 @@ export class CodeModeExecutor {
     this.filterConnectorTools = typeof options.filterConnectorTools === 'function' ? options.filterConnectorTools : undefined
     this.redactSecrets = typeof options.redactSecrets === 'function' ? options.redactSecrets : (s => s)
     this.getUnloadedPacks = typeof options.getUnloadedPacks === 'function' ? options.getUnloadedPacks : (() => [])
+    this.canYieldOnSteer = typeof options.canYieldOnSteer === 'function' ? options.canYieldOnSteer : undefined
     this.logDir = options.logDir ?? join(tmpdir(), 'ds-bot-script-logs')
     this.native = new NativeToolExecutor(ctx)
     this.workerPool = options.workerPool ?? new ScriptWorkerPool({ idleTtlMs: 30_000 })
@@ -208,7 +209,7 @@ export class CodeModeExecutor {
       },
       reject: (toolName, nested) => {
         if (nested) {
-          if (toolName === 'run_code' || toolName === 'wait_for_script') {
+          if (toolName === 'run_code' || toolName === 'wait_for_script' || toolName === 'browser_exec') {
             return {
               code: 'CODE_MODE_RECURSION',
               message: `${toolName} cannot be called inside a running script.`,
@@ -218,6 +219,12 @@ export class CodeModeExecutor {
         }
         if (toolName === 'run_code' || toolName === 'wait_for_script') return undefined
         if (this.config.mode === 'code-only') {
+          if (toolName === 'browser_exec') {
+            return {
+              code: 'UNKNOWN_TOOL',
+              message: 'Tool "browser_exec" is not available in code-only mode. Batch browser actions inside run_code using the bound browser_* tools (e.g. tools.browser_open, tools.browser_snapshot, tools.browser_click).',
+            }
+          }
           return {
             code: 'UNKNOWN_TOOL',
             message: `Tool "${toolName}" is not directly callable in code-only mode. Call it inside run_code via tools.${toolName}(args).`,
@@ -594,13 +601,19 @@ export class CodeModeExecutor {
           redactSecrets: self.redactSecrets,
         })
 
-        // 5. Execute via ScriptRunManager (handles foreground wait, startInBackground, approval pause, wait_for_script).
-        const snapshot = await self.manager.startRun({
+        // 5. Execute via ScriptRunManager (handles foreground wait, startInBackground, approval pause, steer yield, wait_for_script).
+        const steerYield = parsed.control?.startInBackground === true
+          ? { signal: undefined, dispose: () => {} }
+          : self.#createSteerYieldController(exec, sessionId)
+        let snapshot
+        try {
+        snapshot = await self.manager.startRun({
           sessionId,
           toolCallId: exec.callId,
           startInBackground: parsed.control?.startInBackground === true,
           ledger,
           signal: exec.signal,
+          yieldSignal: steerYield.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
             const hook = { pause: pauseTimer, resume: resumeTimer, sessionId, toolCallId: exec.callId }
@@ -692,10 +705,53 @@ export class CodeModeExecutor {
             }
           },
         })
+        } finally {
+          steerYield.dispose()
+        }
 
         return self.#formatSnapshotResult(snapshot)
       },
     })
+  }
+
+  #createSteerYieldController(exec, sessionId) {
+    const agent = exec?.agent
+    if (agent === undefined || agent === null) return { signal: undefined, dispose: () => {} }
+    const allowed = () => this.canYieldOnSteer === undefined || this.canYieldOnSteer(sessionId, agent) === true
+    const hasPendingUserSteer = () => (agent.inbox?.nextStep ?? []).some(message => message?.source?.kind === 'user')
+    const controller = new AbortController()
+    const triggerIfSteered = () => {
+      if (controller.signal.aborted) return
+      if (!allowed() || !hasPendingUserSteer()) return
+      controller.abort('user_steer')
+    }
+    const disposers = []
+    if (typeof this.ctx?.on === 'function') {
+      const offInserted = this.ctx.on('agent/inbox/inserted', ({ agent: subject } = {}) => {
+        if (subject === agent || (subject?.id !== undefined && subject.id === sessionId)) {
+          triggerIfSteered()
+        }
+      })
+      if (typeof offInserted === 'function') disposers.push(offInserted)
+      const offEvent = this.ctx.on('session/event', (session, event) => {
+        if (session?.id !== sessionId) return
+        if (event?.type === 'agent/inbox/spliced'
+          && event.data?.target === 'next-step'
+          && (event.data.inserted ?? []).some(message => message?.source?.kind === 'user')) {
+          triggerIfSteered()
+        }
+      })
+      if (typeof offEvent === 'function') disposers.push(offEvent)
+    }
+    triggerIfSteered()
+    return {
+      signal: controller.signal,
+      dispose: () => {
+        for (const off of disposers.splice(0)) {
+          try { off() } catch {}
+        }
+      },
+    }
   }
 
   #createWaitForScriptTool() {
@@ -716,13 +772,22 @@ export class CodeModeExecutor {
       },
       async execute(args, exec) {
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
-        const snapshot = await self.manager.waitForScript({
-          sessionId,
-          toolCallId: args.toolCallId,
-          action: args.action ?? 'wait',
-          signal: exec.signal,
-        })
-        return self.#formatSnapshotResult(snapshot)
+        const action = args.action ?? 'wait'
+        const steerYield = action === 'wait'
+          ? self.#createSteerYieldController(exec, sessionId)
+          : { signal: undefined, dispose: () => {} }
+        try {
+          const snapshot = await self.manager.waitForScript({
+            sessionId,
+            toolCallId: args.toolCallId,
+            action,
+            signal: exec.signal,
+            yieldSignal: steerYield.signal,
+          })
+          return self.#formatSnapshotResult(snapshot)
+        } finally {
+          steerYield.dispose()
+        }
       },
     })
   }
@@ -733,11 +798,20 @@ export class CodeModeExecutor {
       const summary = JSON.stringify({
         toolCallId: snapshot.toolCallId,
         status: 'running',
+        ...(snapshot.yieldedBy ? { yieldedBy: snapshot.yieldedBy } : {}),
         ...(snapshot.logPath ? { logPath: snapshot.logPath } : {}),
       })
-      const trailing = snapshot.progressLine ? `${snapshot.progressLine}\n${summary}` : summary
+      const note = snapshot.yieldedBy === 'user_steer'
+        ? 'Yielded foreground wait so you can read the user’s new message right away; the script continues in the background and will notify you when it finishes.'
+        : ''
+      const trailing = [snapshot.progressLine, note, summary].filter(Boolean).join('\n')
       blocks.push({ type: 'text', text: trailing })
-      return { status: 'running', toolCallId: snapshot.toolCallId, blocks }
+      return {
+        status: 'running',
+        toolCallId: snapshot.toolCallId,
+        ...(snapshot.yieldedBy ? { yieldedBy: snapshot.yieldedBy } : {}),
+        blocks,
+      }
     }
     if (snapshot.closingLine) {
       blocks.push({ type: 'text', text: snapshot.closingLine })

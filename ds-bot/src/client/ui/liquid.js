@@ -151,8 +151,9 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
     if (!content || typeof ResizeObserver !== 'function') return undefined
     const observer = new ResizeObserver(() => pour())
     observer.observe(content)
-    return () => { observer.disconnect(); springs.current.stop() }
+    return () => observer.disconnect()
   }, [])
+  useEffect(() => () => springs.current.stop(), [])
   return h('div', {
     ...rest,
     ref: pane,

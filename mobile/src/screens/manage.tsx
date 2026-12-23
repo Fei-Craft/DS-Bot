@@ -25,6 +25,7 @@ import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
 import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
 import { isLocalRoute } from '../team/model-picker.ts'
 
@@ -182,7 +183,7 @@ function useWrite(navigation: any) {
     catch (failure) {
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return
-      setError((failure as Error)?.message ?? String(failure))
+      setError(t((failure as Error)?.message ?? String(failure)))
     }
   }
   // For a write that leaves the screen when it lands: a second tap while the first is
@@ -215,8 +216,8 @@ function useOpenWhenListed(navigation: any) {
 
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
-  const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { team, refresh } = useTeam()
+  const { run, once, error, busy } = useWrite(navigation)
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -260,6 +261,13 @@ export function BotDetails({ route, navigation }: any) {
           <View style={[styles.tab, { backgroundColor: p.card }]}><Text style={[typeScale.small, { color: p.ink, fontWeight: '500' }]}>{t('Details')}</Text></View>
           <Pressable accessibilityRole="tab" onPress={() => navigation.navigate('BotBrowser', { bot })} style={styles.tab}><Text style={[typeScale.small, { color: p.ink2 }]}>{t('Browser')}</Text></Pressable>
         </View>
+        {canCallEndpoint('new-part', Platform.OS) ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy}
+            onPress={() => void once('new-part', { botId: bot.id, ...(bot.sessionId ? { sessionId: bot.sessionId } : {}), manual: true, clean: true }, () => { refresh?.(); navigation.goBack() })}
+            style={[styles.dropdown, { backgroundColor: p.card, borderColor: p.line, marginTop: 14, opacity: busy ? 0.6 : 1 }]}>
+            <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} numberOfLines={1}>{t('Start a new part')}</Text>
+          </Pressable>
+        ) : null}
         {error ? <Text style={[typeScale.small, { color: p.danger, marginTop: 10 }]}>{error}</Text> : null}
         <DetailTitle text={t('Model')} />
         <ModelMenu bot={bot} inlineEffort onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />

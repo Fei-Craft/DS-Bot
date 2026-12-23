@@ -464,6 +464,7 @@ export function ToolImageThumb({
   label,
   compact = false,
   showMeta = true,
+  sessionId = '',
 }) {
   const attachmentId = attachment?.attachmentId
   const direct = typeof attachment?.previewUrl === 'string' && attachment.previewUrl !== '' ? attachment.previewUrl : null
@@ -474,7 +475,7 @@ export function ToolImageThumb({
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
   const imgRef = useRef(null)
-  const dimKey = attachmentId ? `tool-img:${attachmentId}` : null
+  const dimKey = attachmentId ? `tool-img:${sessionId || ''}:${attachmentId}` : null
   const src = direct ?? (srcState.id === attachmentId ? srcState.url : null)
 
   useEffect(() => {

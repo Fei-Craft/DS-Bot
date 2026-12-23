@@ -189,6 +189,7 @@ if (startPage !== undefined) {
       const req = workspaceTargetOf(target)
       if (req.path || req.sessionId) ipcRenderer.send('ds-bot:start-drag', req)
     },
+    copyText: (text) => ipcRenderer.invoke('ds-bot:copy-text', String(text ?? '')),
     copyImage: (base64, mime) => ipcRenderer.invoke('ds-bot:copy-image', String(base64 ?? ''), typeof mime === 'string' ? mime : ''),
     saveImage: (base64, name) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png'),
     systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),

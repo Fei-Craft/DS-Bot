@@ -2047,3 +2047,36 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
 })
+
+test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
+  const origSetTimeout = globalThis.setTimeout
+  const scheduledMs: number[] = []
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 1000) scheduledMs.push(ms)
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+  assert.deepEqual(scheduledMs, [], 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
+  assert.match(String(h.render().error), /wss:\/\//)
+
+  // Foreground wake must not retry a deterministic TLS configuration error either.
+  h.appState('background')
+  const timersAfterBg = scheduledMs.length
+  h.appState('active')
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
+  assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
+})
