@@ -9,7 +9,7 @@
 
 - 现在 DS Bot 只能以桌面应用或 DSH 插件的形式运行。`ds-bot` CLI 只是一个连本机回环 API 的客户端；Docker 跑的是 `dsh --profile web` 插件版，用的是 DSH 网页前端，也没有 Bot 浏览器。桌面应用的引擎进程（`app/src/host.mjs`）依赖 Electron 父进程的 IPC，离开 Electron 跑不起来。
 - 用户需要在 VPS、NAS、公司电脑等多台机器上各跑一个 Bot 团队，并在同一个终端里管理所有机器的 Bot。
-- 现有的远程链路（配对、Noise IK 端到端加密、四种传输方式）只服务手机和浏览器，不能连另一个 DS Bot。对外 API 只监听回环地址、只用 Bearer Token，而且设计上不开放团队管理，不适合做跨机器管理。
+- 现有的远程链路（配对、Noise IK 端到端加密、四种传输方式）只服务手机和浏览器，不能连另一个 DS Bot。对外 API 默认仅监听回环地址（非回环绑定需在设置页二次确认）、只用 Bearer Token，且刻意不开放删 Bot、改隐私开关、读写 Secrets 明文和远程管理 Token 等完整团队管理能力，不适合做跨机器管理。
 
 核心取舍：
 - 一份引擎启动代码，供桌面应用、`serve` 和 Docker 三种形态共用。
@@ -32,9 +32,9 @@
 
 - 把 `app/src/host.mjs` 的 `bootHost` 和 `app/src/profile.mjs` 的启动部分拆成一个和 Electron 无关的模块，由 Electron 外壳、`serve` 和 Docker 共用。引擎仍然只通过 `@deepseek-ai/dsh/profile-boot` 启动，不修改 DSH。
 - 共享引擎启动，保留两种宿主生命周期。桌面应用仍只绑定 `127.0.0.1`，通过 IPC 发送现有的 `ready`（含已认证的回环 URL 和注入项），并通过 IPC 关闭；不读取无界面宿主的监听参数。
-- 仅无界面宿主接受 `--host`、`--port` 和 `--ui`。默认绑定 `127.0.0.1`；`--ui none` 不提供网页界面，仍在回环地址保留引擎服务和连接，`--port` 指定引擎端口；`--host` 只适用于 `--ui web`。无 IPC 时用 SIGINT/SIGTERM 正常关闭，用退出码报告结果，写 pidfile，日志输出到 stdout，也可以写到 `<bot-home>/logs/host.log`。
+- 仅无界面宿主接受 `--bind`、`--port` 和 `--ui`（`ds-bot serve` 只启动本机宿主，不接受机器选择参数 `--host <path>`）。默认绑定 `127.0.0.1`；`--ui none` 不提供网页界面，仍在回环地址保留引擎服务和连接，`--port` 指定引擎端口；`--bind` 只适用于 `--ui web`，与桌面 profile 硬编码的 `127.0.0.1` 和空 `trustedHosts` 分离，由无界面启动参数按需注入绑定地址、`trustedHosts`（`DSH_TRUSTED_HOST`）并交付一次性 `?token=` 登录 URL（不经桌面打码日志或 IPC）。无 IPC 时用 SIGINT/SIGTERM 正常关闭，用退出码报告结果，写 pidfile，日志输出到 stdout，也可以写到 `<bot-home>/logs/host.log`。
 - 命令：
-  - `ds-bot serve [--home <dir>] [--host <addr>] [--port <n>] [--ui none|web] [--link-listen <addr>]`
+  - `ds-bot serve [--home <dir>] [--bind <addr>] [--port <n>] [--ui none|web] [--link-listen <addr>]`
   - `ds-bot serve status|stop`
   - `ds-bot init`：首次配置，模型 Key 从交互输入或环境变量读取；可选从 `~/.dsh` 只读导入团队，导入规则和桌面应用相同。
 - 仓库附 systemd 和 launchd 的配置示例。加密 Secrets 的解锁沿用 `DS_BOT_SECRETS_PASSPHRASE(_FILE)`。
@@ -52,7 +52,7 @@
 
 ### 4. Docker
 
-- 镜像入口改为 `ds-bot serve --ui web`，profile 用 `ds-bot`，界面和桌面应用一致。
+- 镜像入口改为 `ds-bot serve --ui web`，复用 `ds-bot` 界面，并通过无界面宿主的监听参数（`--bind` / `DSH_HOST`）、`trustedHosts` 注入（`DSH_TRUSTED_HOST`）和一次性 `?token=` 登录 URL 交付维持现有访问与登录方式，不直接沿用桌面 profile 钉死的 `127.0.0.1` 与 IPC 令牌通道。
 - 现有的 `/data/profiles/web` 在首次启动时迁移一次，迁移前留下备份。`PUID/PGID`、`/workspace`、`DSH_TRUSTED_HOST` 和监听地址的约定保持不变。
 - 插件版（装在 DSH Desktop 或 DSH Web 里）继续支持，但不再是 Docker 的默认形态。
 
@@ -124,9 +124,9 @@
 ### 10. 统一终端
 
 - 只有根上的终端会把整棵树展示成"机器 → Bot / 群"；节点上的终端只显示本机。
-- 客户端加 `HostRegistry`，每台机器对应一种传输（本地走回环地址，远程走树链路）。`app/ui/src/api.js` 里直接请求 `api/bot` 的地方抽成传输接口；`mobile/` 已经在用同一批接口走远程链路。
+- 客户端加 `HostRegistry`，每台机器对应一种传输（本地走回环地址，远程走树链路）。把 `app/ui/src/api.js` 中的 SSE 流通道（`api/bot/feed`、`api/bot/session`）和附件上传导出，以及 Bot 视图侧调用 `POST api/bot` 的通道统一抽成传输接口；`mobile/` 已经在用同一批接口走远程链路。
 - Bot 和群的 ID 写成 `<hostPath>:<id>`。侧栏顶层按机器分组，显示在线状态，以及当前走直连还是中继。
-- CLI：`ds-bot tree invite|join|list|remove|leave`，所有命令加 `--host <path>`。
+- CLI：`ds-bot tree invite|join|list|remove|leave`，操作命令加 `--host <path>` 指定目标机器（`ds-bot serve` 只服务本机宿主，不接受 `--host <path>`）。
 
 ## 不做什么
 
@@ -135,7 +135,7 @@
 - 不让节点管理其他机器上的 Bot，也不让节点看到子树内容。
 - 暂不做跨机器 Bot 之间直接发消息（以后单独设计）。
 - 不把团队数据、聊天记录或明文存到云端或中继上。
-- 不改变对外 API 的监听范围、权限或用途：它仍然只用于本机自动化，不承担树管理。跨机器管理只走独立树链路。
+- 不改变对外 API 的监听范围、权限或用途：它仍然只服务既有自动化与集成场景，不承担树管理。跨机器管理只走独立树链路。
 
 ## 已知限制
 
@@ -151,7 +151,7 @@
 3. Docker 合并：改入口，迁移 profile，可选安装无窗口 Chromium，更新 `docker/test.mjs`。
 4. 身份与入网（待维护者确认）：根密钥、邀请、成员证书，树的 `root` 角色和白名单。
 5. 树传输：独立监听和宿主拨号、上行和下行接入、与现有手机链路并行、路由 ID 寻址、心跳、撤销。
-6. 统一终端：`HostRegistry`、侧栏按机器分组、CLI 加 `--host`。
+6. 统一终端：`HostRegistry`、侧栏按机器分组、操作命令加 `--host <path>`。
 7. 直连升级和第三方 Relay 兜底。
 
 ## 变更
