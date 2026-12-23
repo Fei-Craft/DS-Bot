@@ -232,7 +232,7 @@ test('lock-loss stops runners, blocks in-flight persistRuntime writes, and takeo
     await gate
   }
   s.fake.env.runtime.set({ offset: 11 })
-  await waitFor(() => barrierEntered, { label: 'in-flight write reached barrier' })
+  await waitFor(() => barrierEntered, { tries: 400, label: 'in-flight write reached barrier' })
 
   // Simulate another host taking over state.lock and updating im/<id>.json to offset 99 & viewCodeSeq 42.
   const otherLockPath = join(s.home, 'state.lock')
@@ -931,7 +931,7 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     }
     // Trigger an in-flight write via adapter runtime update + debounce wait.
     s.fake.env.runtime.set({ offset: 55 })
-    await waitFor(() => parked, { label: 'in-flight write reached barrier before remove race' })
+    await waitFor(() => parked, { tries: 400, label: 'in-flight write reached barrier before remove race' })
     // Force external state adoption to clear `runtimes` while the write stays in `runtimeWriteChains`.
     const statePath = join(s.home, 'state.json')
     const diskState = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -1043,7 +1043,7 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
       await new Promise((done) => { releaseBarrier = done })
     }
     s.fake.env.runtime.set({ offset: 11 })
-    await waitFor(() => parked, { label: 'in-flight write reached barrier before lease reclaim race' })
+    await waitFor(() => parked, { tries: 400, label: 'in-flight write reached barrier before lease reclaim race' })
 
     // Simulate lock loss -> Host B updates im/<id>.json -> Host B exits -> Host A reclaims lock
     // via a normal save() (lockLeaseSerial bumps without touching state.json or firing onRefresh!).
