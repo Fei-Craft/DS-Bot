@@ -844,7 +844,7 @@ export function install(rt) {
     return [...owned]
   }
 
-  function recordDiscoveredBundleTools(pkgName, beforeTools) {
+  function recordDiscoveredBundleTools(pkgName, beforeTools, { reapply = true } = {}) {
     if (!pkgName) return false
     const protectedCore = coreToolsSnapshot()
     const metaOwned = extractOwnedToolsFromHostMetadata(pkgName, cachedBundles.get(pkgName) ?? null)
@@ -865,7 +865,10 @@ export function install(rt) {
     const prev = Array.isArray(store.bundleTools[pkgName]) ? store.bundleTools[pkgName] : []
     const merged = [...new Set([...prev, ...added])]
     const changed = merged.length !== prev.length || merged.some((v, i) => v !== prev[i])
-    if (changed) store.bundleTools[pkgName] = merged
+    if (changed) {
+      store.bundleTools[pkgName] = merged
+      if (reapply) rt.reapplyToolMasks?.()
+    }
     return changed
   }
 
@@ -904,6 +907,7 @@ export function install(rt) {
         if (merged.length !== existing.length || merged.some((name, idx) => name !== existing[idx])) {
           store.bundleTools[pkg] = merged
           pruned = true
+          maskPruned = true
         }
       }
       // Prune knownPrefixes/knownTools for packages that are gone after restart, are now
@@ -2693,11 +2697,18 @@ function oversizedConsentMessage(hashError) {
     if (nativeDesc) {
       const backing = nativeBackingBundleState(nativeDesc)
       if (backing?.kind === 'missing') {
-        await activateFallback({
-          status: 'unavailable',
-          desiredId: targetId,
-          error: `Plugin "${backing.pkgName}" is not installed in this profile.`,
-        })
+        const pending = pendingRestartPackages.get(backing.pkgName)
+        await activateFallback(pending
+          ? {
+              status: 'restart-required',
+              desiredId: targetId,
+              restartReason: pending.reason,
+            }
+          : {
+              status: 'unavailable',
+              desiredId: targetId,
+              error: `Plugin "${backing.pkgName}" is not installed in this profile.`,
+            })
         return
       }
       if (backing?.kind === 'unsupported') {
@@ -2718,11 +2729,18 @@ function oversizedConsentMessage(hashError) {
       if (backing?.kind === 'disabled') {
         if (stopped || isReadOnly() || slotsSuspended()) return
         if (!enforcementDisabled.has(backing.pkgName) || typeof pluginManager()?.setBundleEnabled !== 'function') {
-          await activateFallback({
-            status: 'unavailable',
-            desiredId: targetId,
-            error: `Plugin "${backing.pkgName}" is disabled in Engine plugins.`,
-          })
+          const pending = pendingRestartPackages.get(backing.pkgName)
+          await activateFallback(pending
+            ? {
+                status: 'restart-required',
+                desiredId: targetId,
+                restartReason: pending.reason,
+              }
+            : {
+                status: 'unavailable',
+                desiredId: targetId,
+                error: `Plugin "${backing.pkgName}" is disabled in Engine plugins.`,
+              })
           return
         }
         const providerSpec = { activationKind: 'provider', descriptor: nativeDesc, entry, slot }
@@ -3561,17 +3579,23 @@ function oversizedConsentMessage(hashError) {
       store,
       extraPrefixes,
     )
-    const hasKnownSurface = prefixes.length > 0 || tools.length > 0
+    const existingPrefixes = Array.isArray(store.knownPrefixes[pkgName]) ? store.knownPrefixes[pkgName] : []
+    const mergedPrefixes = cleanPrefixes([...existingPrefixes, ...prefixes])
+    const existingTools = Array.isArray(store.knownTools[pkgName])
+      ? store.knownTools[pkgName].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
+      : []
+    const mergedTools = [...new Set([...existingTools, ...tools])]
+    const hasKnownSurface = mergedPrefixes.length > 0 || mergedTools.length > 0
     pendingRestartPackages.set(pkgName, {
       action,
       reason: reason ?? 'no-hmr',
     })
-    if (prefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(prefixes)) {
-      store.knownPrefixes[pkgName] = prefixes
+    if (mergedPrefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(mergedPrefixes)) {
+      store.knownPrefixes[pkgName] = mergedPrefixes
       storeMutated = true
     }
-    if (tools.length > 0 && JSON.stringify(store.knownTools[pkgName] ?? null) !== JSON.stringify(tools)) {
-      store.knownTools[pkgName] = tools
+    if (mergedTools.length > 0 && JSON.stringify(store.knownTools[pkgName] ?? null) !== JSON.stringify(mergedTools)) {
+      store.knownTools[pkgName] = mergedTools
       storeMutated = true
     }
     return { storeMutated, hasKnownSurface }
@@ -7750,7 +7774,10 @@ function oversizedConsentMessage(hashError) {
               enforcementDisabled.delete(cleanPkg)
               maskCleared = clearLiveEnableMaskState(cleanPkg)
               if (maskCleared) storeMutated = true
-              if (recordDiscoveredBundleTools(cleanPkg, beforeTools)) storeMutated = true
+              if (recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })) {
+                storeMutated = true
+                maskCleared = true
+              }
             }
           }
           if (!hostTrusted && manage === true) {
@@ -7965,8 +7992,8 @@ function oversizedConsentMessage(hashError) {
               if (!current || current.enabled === true) {
                 enforcementDisabled.delete(pkgName)
                 const maskCleared = clearLiveEnableMaskState(pkgName)
-                const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools)
-                if (maskCleared) rt.reapplyToolMasks?.()
+                const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
+                if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
                 if (maskCleared || discoveredChanged) {
                   const store = pluginStore()
                   lastSyncSignature = fingerprint(store)
@@ -8001,8 +8028,8 @@ function oversizedConsentMessage(hashError) {
           if (current?.enabled === true) {
             enforcementDisabled.delete(cleanPkg)
             const maskCleared = clearLiveEnableMaskState(cleanPkg)
-            const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools)
-            if (maskCleared) rt.reapplyToolMasks?.()
+            const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
+            if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
             if (maskCleared || discoveredChanged) {
               lastSyncSignature = fingerprint(store)
               await rt.save()

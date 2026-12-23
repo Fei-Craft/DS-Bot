@@ -1766,3 +1766,153 @@ test('R5-meta: refreshBundles syncs explicit DSH per-bundle metadata into bundle
 
   assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['meta_sync_tool'], 'refreshBundles must record explicit DSH bundle.tools metadata into bundleTools')
 })
+
+test('R6-P1-1: recordRestartRequiredDisableMaskState union-merges knownPrefixes and knownTools without shrinking persisted masks', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r6-union-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'union-mask-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [{ ...makeBundle(pkg, dir, true), removable: true, tools: ['tool_meta_only'] }]
+  const calls = []
+  const pm = makePluginManager(bundles, calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.removeBundle = async (name) => {
+    calls.push(['remove', name])
+    const b = pm._bundles.get(name)
+    if (b) {
+      b.enabled = false
+      // Simulate disabled bundle no longer reporting live bundle.tools metadata.
+      delete b.tools
+    }
+    return { application: 'restart-required', restartReason: 'no-hmr' }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      custom: {
+        [id]: {
+          id,
+          name: 'Union Mask Custom',
+          kind: 'dsh',
+          toolPrefixes: ['custom_pfx_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Union Mask Snapshot',
+          kind: 'dsh',
+          toolPrefixes: ['snap_pfx_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['tool_captured'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Tamper bytes so enforceBundleGateAlignment will re-enter recordRestartRequiredDisableMaskState
+  // during reconcileAll() after removePluginInternal deletes custom/snapshot entries.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  const rmRes = await h.call('plugins-remove', { id })
+  assert.equal(rmRes.ok, true)
+
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'custom_pfx_run'), true, 'custom prefix must not be shrunk on re-entry')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'snap_pfx_run'), true, 'snapshot prefix must not be shrunk on re-entry')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'tool_captured'), true, 'captured tool must remain masked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'tool_meta_only'), true, 'metadata tool must remain masked even after bundle.tools disappears')
+})
+
+test('R6-P1-2: newly discovered bundleTools ownership replays tool masks for Bots with plugin offFor even without prior pending masks', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r6-reapply-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'offfor-reapply-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [{ ...makeBundle(pkg, dir, false) }]
+  const calls = []
+  const pm = makePluginManager(bundles, calls, {
+    enableApplication: 'applied',
+    onEnable: (name) => {
+      const b = pm._bundles.get(name)
+      if (b) b.tools = ['community_workflow_run']
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({
+      offFor: { [id]: ['bot-1'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Before live enable, bundleTools is empty and there are no pending restart masks.
+  assert.equal(h.rt.state.plugins.bundleTools[pkg], undefined)
+  let reapplySawOwnership = false
+  const origReapply = h.rt.reapplyToolMasks
+  h.rt.reapplyToolMasks = (...args) => {
+    if (h.rt.state.plugins.bundleTools[pkg]?.includes('community_workflow_run')) {
+      reapplySawOwnership = true
+    }
+    return origReapply?.(...args)
+  }
+
+  const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(res.ok, true)
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['community_workflow_run'])
+  assert.equal(reapplySawOwnership, true, 'reapplyToolMasks must run after bundleTools ownership is recorded so active offFor Bots get masked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'community_workflow_run'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-2', 'community_workflow_run'), false)
+})
+
+test('R6-P2-1: reconcileSlotInner reports restart-required for provider-backed slot when backing bundle is disabled with restart-required', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r6-slot-pending-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'provider-slot-pending-pkg'
+  const nativeId = 'ext:provider-slot-pending-browser'
+  const bundles = [makeBundle(pkg, dir, true)]
+  const calls = []
+  const pm = makePluginManager(bundles, calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({ slots: { browser: `provider:${nativeId}` } }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+
+  h.rt.plugins.registerNative(defineBrowserProvider({
+    id: nativeId,
+    name: 'Pending Provider Browser',
+    packageName: pkg,
+    toolPrefixes: ['pendprov_'],
+    mount(host) {
+      host.registerTool({
+        name: 'pendprov_open',
+        description: 'Provider browser tool',
+        input: { type: 'object', properties: {} },
+        async execute() { return 'ok' },
+      })
+      return { dispose() {} }
+    },
+  }))
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+
+  // User disables the backing bundle via Engine Settings with restart-required
+  // (clears enforcementDisabled, sets pendingRestartPackages).
+  const disableRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })
+  assert.equal(disableRes.ok, true)
+
+  const summary = await h.rt.plugins.summaryView()
+  assert.equal(summary.slots?.browser?.status, 'restart-required', 'provider-backed slot with pendingRestartPackages must report restart-required instead of unavailable')
+  assert.equal(summary.slots?.browser?.restartReason, 'no-hmr')
+})
