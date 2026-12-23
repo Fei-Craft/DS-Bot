@@ -843,7 +843,16 @@ test('Memory.ask defers view update while a concurrent reload is still in flight
     assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should render')
     assert.equal(container.textContent.includes('Prefers green tea'), false, 'should not prematurely apply ask view while concurrent reload is in flight')
 
-    // In-flight memory-view #2 resolves with pre-ask snapshot [Initial entry, Launch note], then reconciling #3 fails.
+    // Reconciling memory-view #3 fails FIRST -> Retry error banner appears.
+    await React.act(async () => {
+      rejectReconcileView(new Error('Reconcile failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    let alertBanner = container.querySelector('[role="alert"]')
+    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'error banner should surface reconcile failure')
+
+    // Older in-flight memory-view #2 then resolves with a pre-ask snapshot [Initial entry, Launch note].
+    // It must NOT overwrite the list or dismiss #3's Retry banner.
     await React.act(async () => {
       resolveConcurrentView({
         entries: [
@@ -853,17 +862,11 @@ test('Memory.ask defers view update while a concurrent reload is still in flight
       })
       await new Promise(resolve => setImmediate(resolve))
     })
-    assert.ok(container.textContent.includes('Launch note'), 'concurrent save reload should apply Launch note')
+    assert.equal(container.textContent.includes('Launch note'), false, 'older pre-ask memory-view #2 must not overwrite the list after reconciling load #3 was issued')
+    alertBanner = container.querySelector('[role="alert"]')
+    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'older memory-view #2 succeeding must not dismiss reconciling #3 Retry banner')
 
-    await React.act(async () => {
-      rejectReconcileView(new Error('Reconcile failed'))
-      await new Promise(resolve => setImmediate(resolve))
-    })
-    assert.ok(container.textContent.includes('Launch note'), 'saved entry stays visible when reconciling load fails')
-    const alertBanner = container.querySelector('[role="alert"]')
-    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'error banner should surface reconcile failure')
-
-    // Tapping Retry fetches the merged list (#4).
+    // Tapping Retry fetches the merged list (#4) and dismisses the banner.
     const retryBtn = [...alertBanner.querySelectorAll('button')].find(b => b.textContent === 'Retry')
     assert.ok(retryBtn)
     await React.act(async () => {
@@ -873,10 +876,73 @@ test('Memory.ask defers view update while a concurrent reload is still in flight
     assert.equal(viewCalls, 4)
     assert.ok(container.textContent.includes('Launch note'), 'retry should preserve Launch note')
     assert.ok(container.textContent.includes('Prefers green tea'), 'retry should include ask entry')
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful Retry should dismiss the error banner')
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
   }
+})
+
+test('createAsyncActionController preserves newer dedupe:false failure and ignores stale older failures', async () => {
+  const feedback = createFeedbackStore()
+  const controller = createAsyncActionController({ ownerId: 'load-1', feedback })
+
+  let resolveOld!: (v: string) => void
+  let rejectNew!: (e: Error) => void
+  let retryAttempts = 0
+
+  const oldRun = controller.execute(
+    () => new Promise<string>((resolve) => { resolveOld = resolve }),
+    { dedupe: false },
+  )
+  const newRun = controller.execute(
+    () => {
+      retryAttempts += 1
+      if (retryAttempts === 1) {
+        return new Promise<string>((_resolve, reject) => { rejectNew = reject })
+      }
+      return Promise.resolve('reconciled')
+    },
+    { dedupe: false },
+  )
+
+  // Newer run fails first -> error + Retry banner shown.
+  rejectNew(new Error('Reconcile failed'))
+  const newRes = await newRun
+  assert.equal(newRes.ok, false)
+  assert.equal(controller.getState().error, 'Reconcile failed')
+  assert.equal(controller.getState().canRetry, true)
+  assert.equal(feedback.getSnapshot()?.message, 'Reconcile failed')
+
+  // Older run then succeeds -> must NOT clear newer failure or dismiss Retry banner.
+  resolveOld('stale')
+  const oldRes = await oldRun
+  assert.equal(oldRes.ok, true)
+  assert.equal(controller.getState().error, 'Reconcile failed')
+  assert.equal(controller.getState().canRetry, true)
+  assert.equal(feedback.getSnapshot()?.message, 'Reconcile failed')
+
+  // Retry executes a newer run that succeeds and clears the error banner.
+  const retryRes = await controller.retry()
+  assert.equal(retryRes.ok, true)
+  assert.equal(retryRes.value, 'reconciled')
+  assert.equal(controller.getState().error, null)
+  assert.equal(controller.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot(), null)
+
+  // Stale older failure after a newer success must not show a stale error banner.
+  let rejectStale!: (e: Error) => void
+  const staleRun = controller.execute(
+    () => new Promise<string>((_resolve, reject) => { rejectStale = reject }),
+    { dedupe: false },
+  )
+  const freshRes = await controller.execute(() => Promise.resolve('fresh'), { dedupe: false })
+  assert.equal(freshRes.ok, true)
+  rejectStale(new Error('Stale error'))
+  const staleRes = await staleRun
+  assert.equal(staleRes.ok, false)
+  assert.equal(controller.getState().error, null)
+  assert.equal(feedback.getSnapshot(), null)
 })
 
 test('Memory.ask ignores stale response after switching botId/roomId owner', async () => {

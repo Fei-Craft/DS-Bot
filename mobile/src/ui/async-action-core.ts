@@ -106,6 +106,9 @@ export function createAsyncActionController(options: {
 }): AsyncActionController {
   const { ownerId, feedback = null, defaultFallback } = options
   let inflight = 0
+  let nextSeq = 0
+  let failedSeq = 0
+  let succeededSeq = 0
   let error: string | null = null
   let lastTask: (() => Promise<unknown>) | null = null
   let lastOptions: AsyncActionRunOptions | undefined
@@ -129,14 +132,19 @@ export function createAsyncActionController(options: {
   ): Promise<AsyncActionResult<T>> => {
     const dedupe = runOptions.dedupe !== false
     if (dedupe && inflight > 0) return { ok: false, skipped: true }
+    const runSeq = ++nextSeq
     inflight += 1
     publish()
     try {
       const value = await task()
-      error = null
-      lastTask = null
-      lastOptions = undefined
-      feedback?.dismissByOwner(ownerId)
+      if (runSeq > succeededSeq) succeededSeq = runSeq
+      if (runSeq >= failedSeq) {
+        error = null
+        lastTask = null
+        lastOptions = undefined
+        failedSeq = 0
+        feedback?.dismissByOwner(ownerId)
+      }
       return { ok: true, value }
     } catch (failure) {
       const fallback = runOptions.fallback ?? defaultFallback?.() ?? 'Something went wrong'
@@ -144,17 +152,20 @@ export function createAsyncActionController(options: {
       if (normalized === null) {
         return { ok: false, canceled: true }
       }
-      error = normalized
-      const allowRetry = runOptions.retryable !== false
-      lastTask = allowRetry ? task : null
-      lastOptions = allowRetry ? runOptions : undefined
-      if (runOptions.showFeedback !== false) {
-        feedback?.show({
-          tone: 'error',
-          message: normalized,
-          ownerId,
-          ...(allowRetry ? { onRetry: () => { void retry() } } : {}),
-        })
+      if (runSeq > succeededSeq && runSeq >= failedSeq) {
+        failedSeq = runSeq
+        error = normalized
+        const allowRetry = runOptions.retryable !== false
+        lastTask = allowRetry ? task : null
+        lastOptions = allowRetry ? runOptions : undefined
+        if (runOptions.showFeedback !== false) {
+          feedback?.show({
+            tone: 'error',
+            message: normalized,
+            ownerId,
+            ...(allowRetry ? { onRetry: () => { void retry() } } : {}),
+          })
+        }
       }
       return { ok: false, error: normalized }
     } finally {
@@ -172,6 +183,7 @@ export function createAsyncActionController(options: {
     error = null
     lastTask = null
     lastOptions = undefined
+    failedSeq = 0
     feedback?.dismissByOwner(ownerId)
     publish()
   }
