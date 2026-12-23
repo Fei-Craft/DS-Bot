@@ -569,8 +569,13 @@ export function install(rt) {
         // caller wakes through the normal required-wait path instead of hanging forever.
         // Whether it fired is read from the work itself, never from its return value (a
         // parentless work settles just the same while returning undefined).
-        rt.closeWork?.(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
-          resultMeta === undefined ? {} : { resultMeta })
+        if (typeof rt.closeWorkAsync === 'function') {
+          await rt.closeWorkAsync(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
+            resultMeta === undefined ? {} : { resultMeta })
+        } else {
+          rt.closeWork?.(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
+            resultMeta === undefined ? {} : { resultMeta })
+        }
         settled = isTerminal(work.workId)
         if (!settled) {
           const res = coordDb.settleWork({
@@ -980,7 +985,8 @@ export function install(rt) {
           const current = coordDb.getWork(work.workId)
           if (!current || current.status !== work.status
             || current.claimToken !== work.claimToken
-            || current.activeDeliveryKey !== work.activeDeliveryKey) {
+            || current.activeDeliveryKey !== work.activeDeliveryKey
+            || rt.isPendingAttachWork?.(work.workId) === true) {
             return { action: 'stale_snapshot', work: current ?? work }
           }
           let reconcileResultMeta

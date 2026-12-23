@@ -15,7 +15,7 @@ import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, clockTime, messageClock } from './text.js'
+import { clockLabel, clockTime, messageClock, stripLiveVoiceHeader } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
 import { HoverTip } from './ui/hover.js'
@@ -74,7 +74,7 @@ export function contentParts(content) {
     else rest.push(block)
   }
   // Joined as the group host joins them, so a mention never spans two blocks here only.
-  return { text: texts.join('\n'), attachments, rest }
+  return { text: stripLiveVoiceHeader(texts.join('\n')), attachments, rest }
 }
 
 // The contents as DSH's own user row prepares them for its content factory: its text
@@ -90,7 +90,7 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else extraBlocks.push(block)
   }
   return {
-    text: texts.join(''),
+    text: stripLiveVoiceHeader(texts.join('')),
     attachments,
     extraBlocks,
     facts: {
@@ -543,14 +543,14 @@ export const USER_MESSAGE_CSS = `
 .bt-umention[data-static]:hover{text-decoration:none}
 .bt-umention>:first-child{flex:none}
 .bt-uattach{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;max-width:100%}
-.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
+.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;max-width:100%;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
 .bt-ufile-icon{flex:none;width:28px;height:28px}
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
+.bt-uimg-btn{box-sizing:border-box;padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:min(240px,100%);max-height:220px;line-height:0}
 .bt-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
+.bt-uimg{display:block;max-width:min(240px,100%);max-height:220px;width:auto;height:auto;object-fit:cover}
 .bt-lightbox{display:grid;place-items:center}
 .bt-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .bt-lightbox-close:hover{background:var(--bt-hover)}

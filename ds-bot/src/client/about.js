@@ -9,7 +9,7 @@ import { SPRING_POP } from './motion.js'
 import { SelectMenu } from './select-menu.js'
 import { useStableBusyWidth } from './ui/controls.js'
 import { BotMark } from './mark.js'
-import { MAIN_LOOK } from './characters.js'
+import { MAIN_LOOK } from '../shared/characters.js'
 import { showsDshRow } from './dsh-offer.js'
 
 // The length of the mark's `done` hop (bt-done in styles.js).
