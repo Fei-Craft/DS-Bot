@@ -50,6 +50,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'schedule_script',
   'schedule_create',
   'schedule_edit',
+  'watch',
   'todo_write',
   'create_goal',
   'update_goal',
@@ -229,6 +230,7 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'open_canvas',
   'open_reader',
   'approve_agent_action',
+  'prepare_ds_bot_issue',
   'team_task_create',
   'team_task_get',
   'team_task_list',
@@ -247,6 +249,7 @@ const NAMESPACE_CONNECTOR_TOOLS = new Set([
 ])
 const NAMESPACE_BROWSER_EXTRAS = new Set(['read_browser', 'open_browser'])
 const NAMESPACE_OFFICE_EXTRAS = new Set(['read_document'])
+const NAMESPACE_WATCH_TOOLS = new Set(['watch', 'unwatch', 'list_watches', 'read_event'])
 
 export function classifyToolNamespace(toolName) {
   const name = String(toolName ?? '')
@@ -264,6 +267,7 @@ export function classifyToolNamespace(toolName) {
   if (name.startsWith('terminal_') || name.startsWith('user_terminal_')) return 'terminal'
   if (name.startsWith('session_')) return 'session'
   if (name.startsWith('schedule_') || name === 'group_schedule_create') return 'schedule'
+  if (NAMESPACE_WATCH_TOOLS.has(name)) return 'watches'
   if (name.startsWith('job_')) return 'jobs'
   if (name.startsWith('plugin_')) return 'plugins'
   if (name.startsWith('cordis_')) return 'cordis'

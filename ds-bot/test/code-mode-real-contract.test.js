@@ -20,7 +20,7 @@ import {
   buildBindings,
   renderScriptSdk,
 } from '../src/host/code-mode/sdk-gen.js'
-import { buildToolCatalog, searchToolCatalog } from '../src/host/code-mode/discovery.js'
+import { buildToolCatalog, classifyToolNamespace, searchToolCatalog } from '../src/host/code-mode/discovery.js'
 import { compactStructuredValue } from '../src/host/code-mode/structured-truncate.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 import { ScriptOutputLedger } from '../src/host/code-mode/output.js'
@@ -93,6 +93,7 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
     'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
     'list_connectors', 'retry_connector', 'list_secrets',
     'group_schedule_create', 'schedule_script', 'prepare_ds_bot_issue',
+    'unwatch', 'list_watches', 'read_event',
     // Never shown with Code Mode on: `tool_search` and `tools.mcp.*` take their place.
     'mcp_search', 'mcp_call',
   ])
@@ -104,6 +105,9 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
     [],
     `Real DS-Bot TEAM_TOOLS fell into long-tail/other unexpectedly: ${unclassifiedTeamTools.join(', ')}`,
   )
+  // The prompt lists long-tail tools by namespace, and `other` is for tools that a plugin added.
+  const indexed = TEAM_TOOLS.filter(name => classifyToolTier(name) === 'long-tail' && !['mcp_search', 'mcp_call'].includes(name))
+  assert.deepEqual(indexed.filter(name => classifyToolNamespace(name) === 'other'), [])
 })
 
 test('contract: layered prompt never recommends nonexistent tools and exposes real dispatch tools at top level', () => {
