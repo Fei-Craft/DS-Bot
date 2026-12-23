@@ -608,6 +608,37 @@ export function install(rt) {
     } : undefined
     const id = randomUUID()
     const original = request.signal
+    // Freeze Code Mode's foreground timer the moment this direct-local approval wait begins,
+    // not only once its card opens: all bookkeeping between here and the card (evidence
+    // capture, entry construction, coord-wait opening) is time the calling script already
+    // spends waiting on the approval. Emitting the pause only at card-open left that preamble
+    // inside the foreground budget, so a congested runner could exhaust the budget before the
+    // pause ever engaged and background the script even though the approval was already
+    // pending (ubuntu-latest Node 24 flake #4194). The card-open `pauseLocalWait()` below
+    // stays as a belt-and-braces no-op via `localWaitPaused`, and settlement resumes exactly
+    // once regardless of which emission engaged. Scoping needs nothing but the request's own
+    // callId/signal lineage, both known here.
+    const localWaitContext = directLocal
+      ? {
+          sessionId: owner.sessionId,
+          ownerSessionId: owner.ownerSessionId,
+          sessionIds: [...new Set([owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])].filter(Boolean))],
+          ...(typeof request.callId === 'string' && request.callId !== '' ? { callId: request.callId } : {}),
+          ...(original !== undefined ? { signal: original } : {}),
+        }
+      : undefined
+    let localWaitPaused = false
+    const pauseLocalWait = () => {
+      if (!directLocal || localWaitPaused) return
+      localWaitPaused = true
+      notifyLocalApprovalWait('pause', id, localWaitContext)
+    }
+    const resumeLocalWait = () => {
+      if (!localWaitPaused) return
+      localWaitPaused = false
+      notifyLocalApprovalWait('resume', id, localWaitContext)
+    }
+    pauseLocalWait()
     const linked = new AbortController()
     const reviewer = new AbortController()
     const vaultShell = owner.roomId !== undefined && request.toolName === VAULT_SHELL_TOOL
@@ -644,29 +675,13 @@ export function install(rt) {
     else if (forcedManualReason !== undefined) {
       entry.review = { status: 'manual', reason: copyFor(forcedManualReason), reasonCode: forcedManualReason }
     }
-    return new Promise((resolve, reject) => {
+    // The early pause above must never wedge a script's timer: if constructing the wait
+    // throws synchronously, resume before propagating — a settled wait resumes via
+    // `settle()` as before, and both paths pair with the one pause exactly once.
+    try {
+      return new Promise((resolve, reject) => {
       let manualStarted = false
       let timer
-      const localWaitContext = directLocal
-        ? {
-            sessionId: owner.sessionId,
-            ownerSessionId: owner.ownerSessionId,
-            sessionIds: [...new Set([owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])].filter(Boolean))],
-            ...(callId !== undefined ? { callId } : {}),
-            ...(original !== undefined ? { signal: original } : {}),
-          }
-        : undefined
-      let localWaitPaused = false
-      const pauseLocalWait = () => {
-        if (!directLocal || localWaitPaused) return
-        localWaitPaused = true
-        notifyLocalApprovalWait('pause', id, localWaitContext)
-      }
-      const resumeLocalWait = () => {
-        if (!localWaitPaused) return
-        localWaitPaused = false
-        notifyLocalApprovalWait('resume', id, localWaitContext)
-      }
       // The terminal audit record for the automatic path. Decided in memory
       // exactly once, then persisted; the write cannot resurrect or rewrite
       // what a later cancellation or answer has already closed. Card and audit
@@ -868,7 +883,11 @@ export function install(rt) {
         manual(reasonCode)
         auditFinal({ decision: 'manual', reasonCode })
       }).finally(() => clearTimeout(timer))
-    })
+      })
+    } catch (error) {
+      resumeLocalWait()
+      throw error
+    }
   }
 
   const readOnlyCoordApprovals = () => {
