@@ -3031,3 +3031,46 @@ test('a Session whose creation fails mid-way is archived, never orphaned', async
   assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
   assert.equal(Object.keys(rt.state.rooms).length, 0)
 })
+
+test('per-Bot context rotation fields validate, clear to inherit, copy on duplicate, and stay user-only', async (t) => {
+  const { call, stop, rt } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  await rt.load()
+  await rt.bootstrap()
+  let team = (await call('state', {})).value
+  const main = team.bots.find(bot => bot.id === team.mainBotId)
+  assert.ok(main, 'bootstrap creates the Main Bot')
+
+  assert.equal((await call('update-bot', { id: main.id, checkTokens: '256000', checkRatio: '0.5' })).ok, true)
+  team = (await call('state', {})).value
+  let bot = team.bots.find(entry => entry.id === main.id)
+  assert.equal(bot.checkTokens, 256_000)
+  assert.equal(bot.checkRatio, 0.5)
+  assert.deepEqual(team.contextDefaults, { checkRatio: 0.8, checkTokens: null })
+
+  for (const [field, value] of [
+    ['checkTokens', '0'], ['checkTokens', '-5'], ['checkTokens', '1.5'], ['checkTokens', 'abc'],
+    ['checkRatio', '0'], ['checkRatio', '1'], ['checkRatio', '-0.1'], ['checkRatio', '1.2'], ['checkRatio', 'abc'],
+  ]) {
+    assert.equal((await call('update-bot', { id: main.id, [field]: value })).ok, false, `${field}=${value} is rejected`)
+  }
+  bot = (await call('state', {})).value.bots.find(entry => entry.id === main.id)
+  assert.equal(bot.checkTokens, 256_000)
+  assert.equal(bot.checkRatio, 0.5)
+
+  // An empty string or null removes the Bot override, so it inherits the global config again.
+  assert.equal((await call('update-bot', { id: main.id, checkTokens: null, checkRatio: '' })).ok, true)
+  bot = (await call('state', {})).value.bots.find(entry => entry.id === main.id)
+  assert.equal(bot.checkTokens, undefined)
+  assert.equal(bot.checkRatio, undefined)
+
+  // Duplicating the Bot keeps its rotation thresholds.
+  assert.equal((await call('update-bot', { id: main.id, checkTokens: 100_000, checkRatio: 0.25 })).ok, true)
+  const copy = await rt.duplicateBot(main.id)
+  assert.equal(copy.checkTokens, 100_000)
+  assert.equal(copy.checkRatio, 0.25)
+
+  // Another Bot (or the Bot itself) may not change these settings; only the user can.
+  await assert.rejects(rt.updateBot(main.id, { checkTokens: 50_000 }, main.id), /Only the user can change context rotation/)
+  await assert.rejects(rt.createBot({ name: 'Bad Limit', checkTokens: 0 }, null), /Context check limit must be a whole number above zero/)
+})

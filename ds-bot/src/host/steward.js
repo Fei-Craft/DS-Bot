@@ -28,6 +28,18 @@ export function linesFor({ window, reserve, checkRatio, checkTokens }) {
   return { window: declared, usable, hard, check: cap === undefined ? check : Math.min(check, cap) }
 }
 
+// A binding token cap lowers the mid-turn soft line to 1.5x the check line so a
+// long turn condenses in place before it reaches the hard line. Without a binding
+// cap the hard line is the only mid-turn trigger.
+export function midTurnSoftFor({ lines, checkRatio, checkTokens }) {
+  const ratio = typeof checkRatio === 'number' && checkRatio > 0 && checkRatio < 1 ? checkRatio : DEFAULT_CHECK_RATIO
+  const cap = Number.isInteger(checkTokens) && checkTokens > 0 ? checkTokens : undefined
+  const binding = cap !== undefined && lines !== undefined
+    && lines.check === cap
+    && cap < Math.min(Math.floor(lines.usable * ratio), lines.hard)
+  return binding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
+}
+
 export const STEWARD_SYSTEM = [
   'You are the context steward of an AI assistant\'s long-running conversation. The conversation has grown long, and room has to be made now in one of two ways. You choose which.',
   '',

@@ -636,11 +636,7 @@ export function install(rt) {
         ? rt.contextRuntime.measure(session, routeOpt)?.workingTokens
         : rt.sessionTokens?.(session)
       if (!Number.isFinite(tokens)) return false
-      const lines = await rt.contextRuntime.linesForSession(session, {
-        ...(routeOpt ?? {}),
-        checkRatio: config.checkRatio,
-        checkTokens: config.checkTokens,
-      })
+      const lines = await rt.contextRuntime.linesForSession(session, { ...(routeOpt ?? {}) })
       const effectiveRatio = warm && !explicitPressureRatio
         ? Math.max(pressureRatio, DEFAULT_WARM_OFFLOAD_PRESSURE_RATIO)
         : pressureRatio

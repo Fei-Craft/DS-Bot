@@ -5,6 +5,7 @@ import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
+import { DEFAULT_CHECK_RATIO } from './steward.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
@@ -636,6 +637,11 @@ export function install(rt) {
     profileDefaultModel: rt.defaultRef() ?? null,
     permissions: rt.permissionCatalog?.() ?? null,
     modelsKey: modelsKey(),
+    // The global defaults a Bot inherits when its own context rotation fields are unset.
+    contextDefaults: {
+      checkRatio: typeof rt.config?.checkRatio === 'number' && rt.config.checkRatio > 0 && rt.config.checkRatio < 1 ? rt.config.checkRatio : DEFAULT_CHECK_RATIO,
+      checkTokens: Number.isSafeInteger(rt.config?.checkTokens) && rt.config.checkTokens > 0 ? rt.config.checkTokens : null,
+    },
     prefs: state.prefs,
     imageLimits: (() => {
       const hostLimits = ctx.get?.('attachments')?.imageLimits
@@ -1302,7 +1308,7 @@ export function install(rt) {
         }
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId, checkTokens: body.checkTokens, checkRatio: body.checkRatio })
           return ok(bot)
         }
         case 'update-bot':

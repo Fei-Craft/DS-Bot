@@ -46,7 +46,7 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, midTurnSoftFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
 import { serviceOf } from './services.js'
@@ -663,11 +663,7 @@ export function install(rt) {
       ? explicitRoute
       : session?.requestHeader?.()?.config
     if (!route?.provider || !route?.model) return undefined
-    return contextRuntime.linesForSession(session, {
-      route,
-      checkRatio: config.checkRatio,
-      checkTokens: config.checkTokens,
-    })
+    return contextRuntime.linesForSession(session, { route })
   }
 
   // Resolves the target model's context window (preferring the Bot's newly selected
@@ -1767,7 +1763,7 @@ export function install(rt) {
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
           const currentLines = !compactInput
-            ? await contextRuntime.linesForSession?.(session, { route, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+            ? await contextRuntime.linesForSession?.(session, { route }).catch(() => undefined)
             : undefined
           contextRuntime.learnWindowCeiling?.(route, {
             error,
@@ -2217,7 +2213,7 @@ export function install(rt) {
           const sizeFailure = isSizeError(failure)
           if (sizeFailure && one?.provider && one?.model) {
             const currentLines = !compacted
-              ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+              ? await contextRuntime.linesForSession?.(session, { route: one }).catch(() => undefined)
               : undefined
             contextRuntime.learnWindowCeiling?.(one, {
               error: failure,
@@ -6626,11 +6622,10 @@ export function install(rt) {
         if (tokens >= lines.check) midTurnCondensed.add(agent.id)
       }
     }
-    const effectiveRatio = typeof config.checkRatio === 'number' && config.checkRatio > 0 && config.checkRatio < 1 ? config.checkRatio : DEFAULT_CHECK_RATIO
-    const capIsBinding = Number.isInteger(config.checkTokens) && config.checkTokens > 0 && lines !== undefined
-      && lines.check === config.checkTokens
-      && config.checkTokens < Math.min(Math.floor(lines.usable * effectiveRatio), lines.hard)
-    const midTurnSoft = capIsBinding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
+    const effectiveCheck = typeof contextRuntime.checkSettingsFor === 'function'
+      ? contextRuntime.checkSettingsFor(agent.session)
+      : { checkRatio: config.checkRatio, checkTokens: config.checkTokens }
+    const midTurnSoft = midTurnSoftFor({ lines, checkRatio: effectiveCheck.checkRatio, checkTokens: effectiveCheck.checkTokens })
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense

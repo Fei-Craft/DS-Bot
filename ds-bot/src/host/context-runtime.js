@@ -6,7 +6,7 @@
 // are read and managed through this module so parts.js, memory.js, groups.js,
 // channel.js, tools.js, and local-agents/ share one source of truth.
 import { isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
-import { DEFAULT_WINDOW, linesFor } from './steward.js'
+import { DEFAULT_CHECK_RATIO, DEFAULT_WINDOW, linesFor } from './steward.js'
 import { splitRef } from './text.js'
 import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
@@ -779,14 +779,27 @@ export function install(rt) {
     return applyLearned({ window: DEFAULT_WINDOW, reserve: validReserve, source: 'default', reported: false }, validDeclared)
   }
 
-  async function linesForSession(session, { route, info, checkRatio = config.checkRatio, checkTokens = config.checkTokens, cacheMs = DEFAULT_CACHE_MS } = {}) {
+  const validCheckRatio = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1 ? value : undefined)
+  const validCheckTokens = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
+  // Per-Bot rotation thresholds override the global config field by field. A Bot's
+  // own sessions (own chat, its group-member sessions and earlier parts) resolve to
+  // that Bot; sessions with no Bot owner (group orchestrator, subagents) use global.
+  const checkSettingsFor = (target, { checkRatio, checkTokens } = {}) => {
+    const sid = sessionIdOf(target)
+    const bot = sid === undefined ? undefined : rt.botOf?.(rt.selfOf?.(sid))
+    return {
+      checkRatio: validCheckRatio(bot?.checkRatio) ?? validCheckRatio(checkRatio) ?? validCheckRatio(config.checkRatio) ?? DEFAULT_CHECK_RATIO,
+      checkTokens: validCheckTokens(bot?.checkTokens) ?? validCheckTokens(checkTokens) ?? validCheckTokens(config.checkTokens),
+    }
+  }
+
+  async function linesForSession(session, { route, info, checkRatio, checkTokens, cacheMs = DEFAULT_CACHE_MS } = {}) {
     const resolved = await resolveWindow(session, { route, info, cacheMs })
     if (resolved === undefined) return undefined
     const lines = linesFor({
       window: resolved.window,
       reserve: resolved.reserve,
-      checkRatio,
-      checkTokens,
+      ...checkSettingsFor(session, { checkRatio, checkTokens }),
     })
     return { ...lines, source: resolved.source, reported: resolved.reported, localContext: resolved.localContext }
   }
@@ -980,6 +993,7 @@ export function install(rt) {
     isLocal,
     resolveWindow,
     linesForSession,
+    checkSettingsFor,
     routeGeneration,
     captureRouteEpoch,
     learnedCeilingOf,

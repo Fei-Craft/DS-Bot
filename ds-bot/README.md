@@ -60,8 +60,10 @@ All options are optional and live under the `bot` entry in the profile's `cordis
     home: /path/to/bot-data           # team data directory; default $DSH_HOME/bot
     mainName: Chief                   # initial Main Bot name (first run only)
     mainRole: Main Bot                # initial Main Bot role (first run only)
-    checkRatio: 0.8                   # fraction of usable context window triggering context steward
-    # checkTokens: 380000             # optional absolute token cap on the check line
+    checkRatio: 0.8                   # global default share of usable context triggering context steward
+    # checkTokens: 380000             # optional global absolute token cap on the check line
+    # A Bot's own `checkTokens` / `checkRatio` (Bot details → Context rotation) override these
+    # field by field; leaving both unset inherits the global values above.
     browser: true                     # force Bot browser panel on/off (default on in Desktop only)
     browserPlugin: bot-browser        # bot-browser (default) | readonly
     browserHeadless: false            # headless mode for Bot Browser
@@ -93,7 +95,7 @@ Model Bots run on DSH's agent loop and model service; local-agent Bots delegate 
 
 - Provider settings live in `cordis.patch.yml` (`llm-pi-ai`) and keys in `.credentials.yaml` or env vars, managed via **Settings → Models → Providers**.
 - **Subscription plans (standalone desktop app)**: **ChatGPT Plan** (`openai-chatgpt`) and **SpaceXSI Plan** (`xai-plan`) sign in via OAuth and store credentials separately using OS-backed secure storage / `0600` token files.
-- **Context window & check line**: Give every custom model an explicit `contextWindow`. Usable window = `contextWindow - maxTokens`; hard line = `95%` of usable window; steward check line = `checkRatio` (`0.8` default, optionally capped by `checkTokens`). If a model omits `contextWindow`, `llm-pi-ai` defaults to `128,000` (its `1,000,000` synthetic fallback is treated as unset), and the steward falls back to `DEFAULT_WINDOW = 128,000`.
+- **Context window & check line**: Give every custom model an explicit `contextWindow`. Usable window = `contextWindow - maxTokens`; hard line = `95%` of usable window; steward check line = `checkRatio` (`0.8` default, optionally capped by `checkTokens`). Each Bot can override `checkRatio` and `checkTokens` in its **Context rotation** settings (Bot > global config > default, field by field; empty inherits the global value), and the mid-turn soft line follows that Bot's effective cap. If a model omits `contextWindow`, `llm-pi-ai` defaults to `128,000` (its `1,000,000` synthetic fallback is treated as unset), and the steward falls back to `DEFAULT_WINDOW = 128,000`.
 - **DeepSeek services** (**Settings → Models → DeepSeek services**): With an official `https://api.deepseek.com` key configured in **Providers**, users can independently enable `read_document` OCR, DeepSeek TTS, and DeepSeek ASR (all off by default, billed to the user's key; proxy routes never receive the key). See [design](../docs/plans/2026-11-14-deepseek-services.md).
 
 ### Memory

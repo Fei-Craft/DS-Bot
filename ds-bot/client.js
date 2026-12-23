@@ -113,6 +113,14 @@ var init_zh = __esm({
       "X query timed out while waiting for Grok CLI.": "等待 Grok CLI 响应超时。",
       "X query output exceeded the maximum size limit.": "X 查询返回内容超出大小上限。",
       "Code mode": "代码模式",
+      "Context rotation": "上下文轮转",
+      "Check token limit": "检查 token 上限",
+      "Check ratio": "检查比例",
+      "Inherit global": "继承全局",
+      "Inherit global: {value}": "继承全局：{value}",
+      "Inherit global (no limit)": "继承全局（无上限）",
+      "This Bot uses its own token limit.": "此 Bot 使用自己的 token 上限。",
+      "This Bot uses its own ratio.": "此 Bot 使用自己的比例。",
       "Code mode: {mode}": "代码模式：{mode}",
       "Follow the profile setting (off unless enabled).": "跟随配置默认设置（未启用时关闭）。",
       "Call each tool directly.": "直接逐个调用工具。",
@@ -4424,6 +4432,14 @@ var init_ja = __esm({
       "X query timed out while waiting for Grok CLI.": "Grok CLI の応答待ちがタイムアウトしました。",
       "X query output exceeded the maximum size limit.": "X の検索結果が最大サイズを超えました。",
       "Code mode": "コードモード",
+      "Context rotation": "コンテキストのローテーション",
+      "Check token limit": "チェックトークン上限",
+      "Check ratio": "チェック比率",
+      "Inherit global": "グローバルを継承",
+      "Inherit global: {value}": "グローバルを継承: {value}",
+      "Inherit global (no limit)": "グローバルを継承（上限なし）",
+      "This Bot uses its own token limit.": "この Bot は独自のトークン上限を使用します。",
+      "This Bot uses its own ratio.": "この Bot は独自の比率を使用します。",
       "Code mode: {mode}": "コードモード：{mode}",
       "Follow the profile setting (off unless enabled).": "プロファイル設定に従います（有効化されない限りオフ）。",
       "Call each tool directly.": "各ツールを直接呼び出します。",
@@ -9135,6 +9151,14 @@ var init_ko = __esm({
       "X query timed out while waiting for Grok CLI.": "Grok CLI 응답을 기다리는 중 시간이 초과되었습니다.",
       "X query output exceeded the maximum size limit.": "X 검색 결과가 최대 크기 제한을 초과했습니다.",
       "Code mode": "코드 모드",
+      "Context rotation": "컨텍스트 순환",
+      "Check token limit": "확인 토큰 한도",
+      "Check ratio": "확인 비율",
+      "Inherit global": "전역 설정 상속",
+      "Inherit global: {value}": "전역 설정 상속: {value}",
+      "Inherit global (no limit)": "전역 설정 상속(제한 없음)",
+      "This Bot uses its own token limit.": "이 Bot은 자체 토큰 한도를 사용합니다.",
+      "This Bot uses its own ratio.": "이 Bot은 자체 비율을 사용합니다.",
       "Code mode: {mode}": "코드 모드: {mode}",
       "Follow the profile setting (off unless enabled).": "프로필 설정을 따릅니다(활성화하지 않으면 끔).",
       "Call each tool directly.": "각 도구를 직접 호출합니다.",
@@ -13891,6 +13915,14 @@ var init_es = __esm({
       "X query timed out while waiting for Grok CLI.": "Se agotó el tiempo de espera de Grok CLI para la consulta de X.",
       "X query output exceeded the maximum size limit.": "La salida de la consulta de X superó el límite máximo de tamaño.",
       "Code mode": "Modo código",
+      "Context rotation": "Rotación de contexto",
+      "Check token limit": "Límite de tokens de comprobación",
+      "Check ratio": "Relación de comprobación",
+      "Inherit global": "Heredar global",
+      "Inherit global: {value}": "Heredar global: {value}",
+      "Inherit global (no limit)": "Heredar global (sin límite)",
+      "This Bot uses its own token limit.": "Este Bot usa su propio límite de tokens.",
+      "This Bot uses its own ratio.": "Este Bot usa su propia relación.",
       "Code mode: {mode}": "Modo código: {mode}",
       "Follow the profile setting (off unless enabled).": "Sigue la configuración del perfil (desactivado salvo que se active).",
       "Call each tool directly.": "Llama a cada herramienta directamente.",
@@ -18647,6 +18679,14 @@ var init_fr = __esm({
       "X query timed out while waiting for Grok CLI.": "Délai dépassé en attendant Grok CLI pour la requête X.",
       "X query output exceeded the maximum size limit.": "La réponse de la requête X a dépassé la taille maximale autorisée.",
       "Code mode": "Mode code",
+      "Context rotation": "Rotation du contexte",
+      "Check token limit": "Limite de tokens de vérification",
+      "Check ratio": "Ratio de vérification",
+      "Inherit global": "Hériter du réglage global",
+      "Inherit global: {value}": "Hériter du réglage global : {value}",
+      "Inherit global (no limit)": "Hériter du réglage global (sans limite)",
+      "This Bot uses its own token limit.": "Ce Bot utilise sa propre limite de tokens.",
+      "This Bot uses its own ratio.": "Ce Bot utilise son propre ratio.",
       "Code mode: {mode}": "Mode code : {mode}",
       "Follow the profile setting (off unless enabled).": "Suit le réglage du profil (désactivé sauf activation).",
       "Call each tool directly.": "Appelle chaque outil directement.",
@@ -23358,6 +23398,14 @@ var init_de = __esm({
       "X query timed out while waiting for Grok CLI.": "Zeitüberschreitung beim Warten auf Grok CLI.",
       "X query output exceeded the maximum size limit.": "Die Ausgabe der X-Abfrage hat das Größenlimit überschritten.",
       "Code mode": "Code-Modus",
+      "Context rotation": "Kontextrotation",
+      "Check token limit": "Token-Prüfgrenze",
+      "Check ratio": "Prüfverhältnis",
+      "Inherit global": "Global übernehmen",
+      "Inherit global: {value}": "Global übernehmen: {value}",
+      "Inherit global (no limit)": "Global übernehmen (kein Limit)",
+      "This Bot uses its own token limit.": "Dieser Bot verwendet sein eigenes Token-Limit.",
+      "This Bot uses its own ratio.": "Dieser Bot verwendet sein eigenes Verhältnis.",
       "Code mode: {mode}": "Code-Modus: {mode}",
       "Follow the profile setting (off unless enabled).": "Folgt der Profileinstellung (aus, sofern nicht aktiviert).",
       "Call each tool directly.": "Ruft jedes Tool direkt auf.",
@@ -77398,6 +77446,39 @@ function deleteConsequences(bot, roster) {
   if (orphaned.length === 0) return [];
   return [t("{names} will have no admin.", { names: orphaned.map((room2) => room2.name).join(", ") })];
 }
+function ContextRotationCard({ bot, roster, readOnly, save }) {
+  const defaults = roster?.contextDefaults ?? { checkRatio: 0.8, checkTokens: null };
+  const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens > 0;
+  const ownRatio = typeof bot.checkRatio === "number" && bot.checkRatio > 0 && bot.checkRatio < 1;
+  const tokenHint = ownTokens ? t("This Bot uses its own token limit.") : defaults.checkTokens === null ? t("Inherit global (no limit)") : t("Inherit global: {value}", { value: String(defaults.checkTokens) });
+  const ratioHint = ownRatio ? t("This Bot uses its own ratio.") : t("Inherit global: {value}", { value: String(defaults.checkRatio) });
+  return (0, import_react57.createElement)(
+    SettingCard,
+    { title: t("Context rotation") },
+    (0, import_react57.createElement)(
+      Row,
+      { label: t("Check token limit"), hint: tokenHint },
+      (0, import_react57.createElement)(InlineText, {
+        label: t("Check token limit"),
+        value: ownTokens ? String(bot.checkTokens) : "",
+        placeholder: t("Inherit global"),
+        disabled: readOnly,
+        onSave: (value) => save({ checkTokens: String(value ?? "").trim() === "" ? null : String(value).trim() })
+      })
+    ),
+    (0, import_react57.createElement)(
+      Row,
+      { label: t("Check ratio"), hint: ratioHint },
+      (0, import_react57.createElement)(InlineText, {
+        label: t("Check ratio"),
+        value: ownRatio ? String(bot.checkRatio) : "",
+        placeholder: t("Inherit global"),
+        disabled: readOnly,
+        onSave: (value) => save({ checkRatio: String(value ?? "").trim() === "" ? null : String(value).trim() })
+      })
+    )
+  );
+}
 function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const readOnly = Boolean(roster?.readOnly);
   const [editing, setEditing] = (0, import_react57.useState)(false);
@@ -77520,6 +77601,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
+    (0, import_react57.createElement)(ContextRotationCard, { bot, roster, readOnly, save }),
     (0, import_react57.createElement)(BotConnectors, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react57.createElement)(
       SettingCard,

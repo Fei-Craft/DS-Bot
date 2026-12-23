@@ -504,3 +504,38 @@ test('BotSettingsForm omits redundant default hints on Label, Instructions, Pin,
     assert.equal(hints.includes(removed), false, `should omit redundant hint: ${removed}`)
   }
 })
+
+test('Context rotation card edits per-Bot thresholds and shows inherited global hints', () => {
+  const writes = []
+  const actions = { updateBot: (id, patch) => writes.push([id, patch]) }
+  const baseRoster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false, contextDefaults: { checkRatio: 0.8, checkTokens: 40_000 } }
+  const render = (entry, roster = baseRoster) => {
+    const tree = walk(BotSettingsForm({ bot: entry, roster, actions, run: fn => fn }))
+    const card = tree.find(node => typeof node.type === 'function' && node.type.name === 'ContextRotationCard')
+    assert.ok(card, 'BotSettingsForm mounts ContextRotationCard')
+    return walk(card.type(card.props))
+  }
+
+  const own = render({ ...bot, checkTokens: 256_000 })
+  const tokenField = own.find(node => node.type === InlineText && node.props.label === 'Check token limit')
+  const ratioField = own.find(node => node.type === InlineText && node.props.label === 'Check ratio')
+  assert.ok(tokenField && ratioField)
+  assert.equal(tokenField.props.value, '256000')
+  assert.equal(ratioField.props.value, '')
+  assert.equal(own.some(node => node.props?.hint === 'This Bot uses its own token limit.'), true)
+  assert.equal(own.some(node => node.props?.hint === 'Inherit global: 0.8'), true)
+  tokenField.props.onSave('128000')
+  tokenField.props.onSave('')
+  ratioField.props.onSave('0.5')
+  ratioField.props.onSave('')
+  assert.equal(JSON.stringify(writes), JSON.stringify([
+    ['b', { checkTokens: '128000' }],
+    ['b', { checkTokens: null }],
+    ['b', { checkRatio: '0.5' }],
+    ['b', { checkRatio: null }],
+  ]))
+
+  const inherited = render(bot)
+  assert.equal(inherited.some(node => node.props?.hint === 'Inherit global: 40000'), true)
+  assert.equal(inherited.some(node => node.props?.hint === 'Inherit global: 0.8'), true)
+})

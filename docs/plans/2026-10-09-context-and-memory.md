@@ -145,6 +145,7 @@ Bot 是长期的：用户和一个 Bot 聊几周、几个月，上下文一定�
 
 ## 变更
 
+- 2026-12-23：Bot 级上下文轮转阈值（#3529）：Bot 可单独设置 `checkTokens` / `checkRatio`，逐字段按 Bot > 全局 `bot.config` > 默认解析，空/未设继承全局；同一 Bot 的 own chat 与群成员会话用其生效值，群自身会话/无归属 session 用全局；mid-turn soft 跟随生效 token 上限；Bot 设置新增「Context rotation」卡片（留空=继承全局）。
 - 2026-12-03：未知模型窗口兜底值校正为 128,000；删除已退役的单 Bot `task_start` 按比例分叉说明；补充旧图按活图数量或上下文压力懒卸载以保护前缀缓存。
 - 2026-11-30：升级 `read_own_chat` 与 `chat-index.sqlite`（v6，#2717）：新增 `tool_lines` FTS5 工具调用/参数/文件路径/报错索引，补齐 `view: "overview"` 目录（含后台任务与所在群）、`view: "browse"` 按段翻页（可选穿插工具轨迹）、`view: "tools"`/`scope: "all"` 多维工具与文件/错误过滤、`around` + `offset` 超长消息续读、`task` 查询自有后台任务以及不可读段显式告警。
 - 2026-11-25：上下文管理统一收口（`ContextRuntime`、`context-pack.js`、`context-messages.js`）：移除预判线 380,000 token 默认硬上限；常驻记忆改为段首快照消息以跨会话共享前缀缓存；群提示样板改为按 `epoch` 一次快照 + 变更增量；补齐连续溢出可见恢复按钮、`read_own_chat` 工具结果 `call_id` 回查与群段查询、普通换段未携带图片提示及后台任务按窗口占用比例分叉。
