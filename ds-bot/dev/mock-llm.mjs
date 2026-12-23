@@ -798,12 +798,57 @@ function lazyMcpCatalogTools(text) {
   return names
 }
 
+// Replay full `<available_skills>` catalogs and compact lossless skill-catalog diffs
+// (`src/host/skill-catalog-diff.js`) in chronological order to get the active skill map.
+function resolveCatalogSkills(messages) {
+  const skills = new Map()
+  const pattern = /(?:<available_skills>([\s\S]*?)<\/available_skills>|<system-reminder>\r?\nThe available skill catalog changed relative to the earlier skill list in this session\.([\s\S]*?)<\/system-reminder>)/g
+  for (const message of messages) {
+    for (const block of textBlocks(message.content)) {
+      for (const match of block.matchAll(pattern)) {
+        if (match[1] !== undefined) {
+          skills.clear()
+          for (const line of match[1].split(/\r?\n/)) {
+            const entry = /^- `([^`]+)`: (.*)$/.exec(line)
+            if (entry) skills.set(entry[1], entry[2])
+          }
+          continue
+        }
+        let section = null
+        for (const rawLine of match[2].split(/\r?\n/)) {
+          const line = rawLine.trim()
+          if (line === 'Added skills:' || line === 'Updated skills:') {
+            section = 'entries'
+            continue
+          }
+          const removed = /^Removed skills \(no longer available\): (.+)$/.exec(line)
+          if (removed) {
+            section = null
+            for (const [, name] of removed[1].matchAll(/`([^`]+)`/g)) skills.delete(name)
+            continue
+          }
+          if (section === 'entries') {
+            const entry = /^- `([^`]+)`: (.*)$/.exec(line)
+            if (entry) {
+              skills.set(entry[1], entry[2])
+              continue
+            }
+          }
+          section = null
+        }
+      }
+    }
+  }
+  return skills
+}
+
 // The MCP tools in this request (eager tool schemas or on-demand lazy catalog)
-// and the entries of the latest skill catalog, both limited to names that contain `filter`.
+// and the entries of the latest skill catalog (including compact lossless diffs),
+// both limited to names that contain `filter`.
 function capabilityReport(me, system, tools, messages, filter) {
-  const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
-  const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))
-    .filter(entry => entry && entry[1].includes(filter)).map(entry => `${entry[1]}（${entry[2]}）`)
+  const skills = [...resolveCatalogSkills(messages).entries()]
+    .filter(([name]) => name.includes(filter))
+    .map(([name, description]) => `${name}（${description}）`)
   const lastNonUser = messages.findLastIndex(m => m.role !== 'user')
   const turnTexts = messages.slice(lastNonUser + 1).flatMap(m => textBlocks(m.content))
   const mcp = [...new Set([

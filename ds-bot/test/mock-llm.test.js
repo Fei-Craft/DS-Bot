@@ -150,3 +150,45 @@ test('mock-llm strips conversation-layer memory blocks and reads latest group Me
   ], ['bot_remember', 'list_bots'])
   assert.deepEqual(groupAdmin.tools.map(used => used.name), ['bot_remember'])
 })
+
+test('mock-llm capabilityReport applies compact skill-catalog diffs and full replacements', async (t) => {
+  const url = await startMock(t)
+  const baseline = '<system-reminder>\nA skill is a reusable set of task-specific instructions.\n\n<available_skills>\n- `base-skill`: Base skill\n</available_skills>\n</system-reminder>'
+  const addedDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nAdded skills:\n- `smoke-guide`: Smoke test skill\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+  const updatedDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nUpdated skills:\n- `smoke-guide`: Updated smoke skill\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+  const removedDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nRemoved skills (no longer available): `smoke-guide`\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+
+  const added = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+  ], ['mcp__smoke-echo__echo'])
+  assert.equal(added.text, 'Bot 能力：工具 mcp__smoke-echo__echo；技能 smoke-guide（Smoke test skill）')
+
+  const updated = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+    { role: 'assistant', content: added.text },
+    { role: 'user', content: `查能力 smoke\n${updatedDiff}` },
+  ], ['mcp__smoke-echo__echo'])
+  assert.equal(updated.text, 'Bot 能力：工具 mcp__smoke-echo__echo；技能 smoke-guide（Updated smoke skill）')
+
+  const removed = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+    { role: 'assistant', content: added.text },
+    { role: 'user', content: `查能力 smoke\n${removedDiff}` },
+  ], [])
+  assert.equal(removed.text, 'Bot 能力：工具 无；技能 无')
+
+  const replaced = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+    { role: 'assistant', content: added.text },
+    { role: 'user', content: '查能力 smoke\n<system-reminder>\n<available_skills>\n- `base-skill`: Base skill\n</available_skills>\n</system-reminder>' },
+  ], [])
+  assert.equal(replaced.text, 'Bot 能力：工具 无；技能 无')
+})
