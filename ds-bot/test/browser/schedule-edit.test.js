@@ -52,9 +52,21 @@ const { outputFiles } = await build({
         }
         document.dispatchEvent(new Event('visibilitychange'))
       }
+      window.endTask = () => {
+        view = { ...view, tasks: view.tasks.map(task => task.id === 'once' ? { ...task, status: 'ended' } : task) }
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
       const actions = {
         schedules: async () => {
           window.scheduleReads += 1
+          if (root.hasAttribute('data-old-poll') && window.scheduleReads === 2) {
+            const snapshot = view
+            await new Promise(resolve => { window.releasePoll = resolve })
+            return snapshot
+          }
+          if (root.hasAttribute('data-old-poll') && window.scheduleReads === 3) {
+            await new Promise(resolve => { window.releaseConflictRead = resolve })
+          }
           if (root.hasAttribute('data-delete-on-conflict-refresh') && window.scheduleReads === 2) {
             view = { ...view, tasks: view.tasks.filter(task => task.id !== 'once') }
           }
@@ -63,23 +75,26 @@ const { outputFiles } = await build({
               window.rejectRefresh = () => reject(new Error('Schedule refresh could not reach the host.'))
             })
           }
-          if (root.hasAttribute('data-late-refresh-fails') && window.scheduleReads > 2) throw new Error('Schedule refresh could not reach the host.')
+          if (root.hasAttribute('data-late-refresh-fails') && window.scheduleReads === 3) throw new Error('Schedule refresh could not reach the host.')
           return view
         },
         scheduleEdit: async (body) => {
           window.scheduleEdits.push(body)
           if (body.id === 'weekly' && window.scheduleEdits.length === 1) throw new Error('The schedule service is temporarily unavailable.')
           if (body.id === 'once' && window.scheduleEdits.length === 1
-            && (root.hasAttribute('data-refresh-fails') || root.hasAttribute('data-delete-on-conflict-refresh'))) {
+            && (root.hasAttribute('data-old-poll') || root.hasAttribute('data-refresh-fails') || root.hasAttribute('data-delete-on-conflict-refresh'))) {
             view = { ...view, tasks: view.tasks.map(task => task.id === 'once'
               ? { ...task, title: 'Updated one-off reminder', updatedAt: '2079-12-31T07:01:00.000Z' } : task) }
+          }
+          if (body.id === 'once' && root.hasAttribute('data-late-refresh-fails')) {
+            await new Promise(resolve => { window.releaseSave = resolve })
           }
           const current = view.tasks.find(task => task.id === body.id)
           if ((current.updatedAt ?? null) !== body.expectedUpdatedAt) {
             throw Object.assign(new Error('The task just changed. Try again.'), { code: 'bot/conflict' })
           }
           view = { ...view, tasks: view.tasks.map(task => task.id === body.id ? {
-            ...task, ...(body.title === undefined ? {} : { title: body.title }),
+            ...task, updatedAt: '2080-01-01T02:03:04.000Z', ...(body.title === undefined ? {} : { title: body.title }),
             ...(body.prompt === undefined ? {} : { prompt: body.prompt }),
             ...(body.when === undefined ? {} : { time: body.when.time, scheduledAt: body.when.at ?? '2080-01-04T01:45:15.000Z' }),
           } : task) }
@@ -303,7 +318,7 @@ test('scheduled tasks can be edited without changing their target or deleting a 
   })
 
   await t.test('a delayed save keeps the newer task visibility when the follow-up refresh fails', async () => {
-    const page = await open('data-delay-save data-late-refresh-fails')
+    const page = await open('data-late-refresh-fails')
     try {
       const form = await startDelayedSave(page)
       const protectedTask = row(page, 'Absolute reminder')
@@ -315,6 +330,41 @@ test('scheduled tasks can be edited without changing their target or deleting a 
       assert.equal(await mask.count(), 1)
       assert.equal(await protectedTask.getByRole('button', { name: 'Edit task' }).count(), 0)
       await page.waitForFunction(() => window.scheduleReads === 3)
+      await page.getByText('Schedule refresh could not reach the host.').waitFor()
+      await page.getByRole('button', { name: 'Retry' }).click()
+      await row(page, 'One-off renamed').waitFor()
+      assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), 'One-off renamed')
+      assert.equal(await mask.count(), 1)
+    } finally { await page.close() }
+  })
+
+  await t.test('withdraw the open editor when a one-time task finishes', async () => {
+    const page = await open()
+    try {
+      const task = row(page, 'One-off reminder')
+      await task.getByRole('button', { name: 'Edit task' }).click()
+      const form = page.getByRole('form', { name: 'Edit task' })
+      await form.waitFor()
+      await page.evaluate(() => window.endTask())
+      await task.getByRole('button', { name: 'Edit task' }).waitFor({ state: 'detached' })
+      await form.waitFor({ state: 'detached' })
+    } finally { await page.close() }
+  })
+
+  await t.test('an earlier poll cannot displace a conflict refresh', async () => {
+    const page = await open('data-old-poll')
+    try {
+      await row(page, 'One-off reminder').getByRole('button', { name: 'Edit task' }).click()
+      const form = page.getByRole('form', { name: 'Edit task' })
+      await form.getByLabel('Name', { exact: true }).fill('My draft')
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await page.waitForFunction(() => typeof window.releasePoll === 'function')
+      await form.getByRole('button', { name: 'Save changes' }).click()
+      await page.waitForFunction(() => typeof window.releaseConflictRead === 'function')
+      await page.evaluate(() => window.releasePoll())
+      await page.evaluate(() => window.releaseConflictRead())
+      await row(page, 'Updated one-off reminder').waitFor()
+      assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), 'My draft')
     } finally { await page.close() }
   })
 

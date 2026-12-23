@@ -72843,6 +72843,7 @@ var POLL_MS = 3e4;
 var PENDING_POLL_MS = 1e3;
 var shared = null;
 var publishSeq = 0;
+var pollEpoch = 0;
 var listeners3 = /* @__PURE__ */ new Set();
 var rescheduleListeners = /* @__PURE__ */ new Set();
 function publish(view) {
@@ -72874,18 +72875,19 @@ function useSchedulesState(actions) {
       if (typeof document !== "undefined" && document.hidden) return;
       inFlight = true;
       const seq = publishSeq;
+      const epoch = pollEpoch;
       let latest = shared;
       Promise.resolve(actions.schedules?.()).then((next) => {
         if (stopped) return;
         setError("");
-        if (next !== void 0 && publishSeq === seq) {
+        if (next !== void 0 && publishSeq === seq && epoch === pollEpoch) {
           latest = next;
           publish(next);
         } else {
           latest = shared;
         }
       }).catch((failure) => {
-        if (!stopped && publishSeq === seq) setError(hostText(failure?.message ?? String(failure)));
+        if (!stopped && publishSeq === seq && epoch === pollEpoch) setError(hostText(failure?.message ?? String(failure)));
         latest = shared;
       }).finally(() => {
         inFlight = false;
@@ -73006,7 +73008,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
   const taskButton = (0, import_react49.useRef)(null);
   const editButton = (0, import_react49.useRef)(null);
   const editAccess = (0, import_react49.useRef)(0);
-  const canKeepDraft = !isScript && canEdit && !readOnly && task.canEdit !== false;
+  const canKeepDraft = canEdit && !readOnly && canEditTask(task);
   const editAccessAtRender = editAccess.current;
   (0, import_react49.useEffect)(() => {
     if (canKeepDraft) return;
@@ -73019,7 +73021,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
     const returnFocus = editRefresh?.pending ? taskButton.current : editButton.current ?? taskButton.current;
     returnFocus?.focus();
   };
-  const canApplyEditResult = () => editAccessAtRender === editAccess.current && shared?.canEdit === true && shared.tasks.some((item) => item.id === task.id && item.canEdit !== false);
+  const canApplyEditResult = () => editAccessAtRender === editAccess.current && shared?.canEdit === true && shared.tasks.some((item) => item.id === task.id && canEditTask(item));
   const finishEdit = (next, requestSeq) => {
     if (!canApplyEditResult()) return;
     closeEdit();
@@ -73027,14 +73029,11 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
       onView(next);
       return;
     }
-    const seq = publishSeq;
-    void actions.schedules().then((latest) => {
-      if (latest !== void 0 && publishSeq === seq && canApplyEditResult()) onView(latest);
-    }, () => {
-    });
+    void refreshEdit(editTask.updatedAt ?? null, "saved");
   };
-  const refreshEdit = async (revision, reopen = false) => {
+  const refreshEdit = async (revision, mode = "conflict") => {
     setEditRefresh({ revision, pending: true });
+    pollEpoch += 1;
     const seq = publishSeq;
     try {
       const result = await actions.schedules();
@@ -73043,17 +73042,17 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
       const next = freshRead ? result : shared;
       if (!next?.available) throw new Error(t("Scheduled tasks are off"));
       const current2 = next.tasks.find((item) => item.id === task.id);
-      if (current2 === void 0 || current2.canEdit === false) {
+      if (current2 === void 0 || !canEditTask(current2) || next.canEdit !== true) {
         if (freshRead) onView(next);
         return;
       }
       if ((current2.updatedAt ?? null) === revision) throw new Error("Reload the task before editing it.");
       if (freshRead) onView(next);
-      if (reopen && next.canEdit === true && canEditTask(current2)) {
+      if (mode === "reopen") {
         setEditTask(current2);
         setEditRefresh(null);
       } else {
-        setEditRefresh({ revision });
+        setEditRefresh(mode === "saved" ? null : { revision });
       }
     } catch (failure) {
       if (canApplyEditResult()) setEditRefresh({ revision, error: hostText(failure?.message ?? String(failure)) });
@@ -73063,7 +73062,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
     if (editTask !== null || readOnly || editRefresh?.pending) return;
     setConfirming(false);
     if (editRefresh === null) setEditTask(task);
-    else void refreshEdit(editRefresh.revision, true);
+    else void refreshEdit(editRefresh.revision, "reopen");
   };
   (0, import_react49.useEffect)(() => {
     if (!confirming) return void 0;
@@ -73126,7 +73125,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
       className: "bt-soft bt-soft-sm",
       disabled: readOnly,
       onClick: () => {
-        void refreshEdit(editRefresh.revision, editTask === null);
+        void refreshEdit(editRefresh.revision, editTask === null ? "reopen" : "conflict");
       }
     }, t("Retry"))
   ) : null;

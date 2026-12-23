@@ -1251,10 +1251,15 @@ test('schedule editing a time moves a stranded task to the current part of the s
   const team = structuredClone(TEAM)
   team.rooms.g1.sessions = { w1: 'member-current' }
   team.rooms.g1.segments = { w1: [{ sessionId: 'member-old', endedAt: 3 }] }
-  const { ctx, home, call } = setup({ schedule }, team)
+  const { ctx, home, call, rt } = setup({ schedule }, team)
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  // Add the live job after startup recovery, which retires unfinished jobs.
+  await call('schedules', {})
+  rt.state.bots.w1.tasks = [{ id: 'job', sessionId: 'member-job', roomId: 'g1', status: 'running', title: 'Group job', from: 'member-current', createdAt: 6 }]
+  await rt.save()
+  assert.equal(rt.taskOwners.get('member-job')?.roomId, 'g1')
   const at = new Date(Date.now() + 3600_000).toISOString()
-  for (const [sessionId, current] of [['w1', 'w2'], ['member-old', 'member-current']]) {
+  for (const [sessionId, current] of [['w1', 'w2'], ['member-old', 'member-current'], ['member-job', 'member-current']]) {
     const id = `stranded-${sessionId}`
     const target = { kind: 'session', sessionId }
     schedule.archived.add(sessionId)

@@ -14,6 +14,7 @@ const PENDING_POLL_MS = 1_000
 // One view for every surface that shows tasks; each asks again when it mounts.
 let shared = null
 let publishSeq = 0
+let pollEpoch = 0
 const listeners = new Set()
 const rescheduleListeners = new Set()
 function publish(view) {
@@ -45,12 +46,13 @@ export function useSchedulesState(actions) {
       if (typeof document !== 'undefined' && document.hidden) return
       inFlight = true
       const seq = publishSeq
+      const epoch = pollEpoch
       let latest = shared
       Promise.resolve(actions.schedules?.())
         .then((next) => {
           if (stopped) return
           setError('')
-          if (next !== undefined && publishSeq === seq) {
+          if (next !== undefined && publishSeq === seq && epoch === pollEpoch) {
             latest = next
             publish(next)
           } else {
@@ -58,7 +60,7 @@ export function useSchedulesState(actions) {
           }
         })
         .catch((failure) => {
-          if (!stopped && publishSeq === seq) setError(hostText(failure?.message ?? String(failure)))
+          if (!stopped && publishSeq === seq && epoch === pollEpoch) setError(hostText(failure?.message ?? String(failure)))
           latest = shared
         })
         .finally(() => { inFlight = false; schedule(latest) })
@@ -182,7 +184,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
   const taskButton = useRef(null)
   const editButton = useRef(null)
   const editAccess = useRef(0)
-  const canKeepDraft = !isScript && canEdit && !readOnly && task.canEdit !== false
+  const canKeepDraft = canEdit && !readOnly && canEditTask(task)
   const editAccessAtRender = editAccess.current
   useEffect(() => {
     if (canKeepDraft) return
@@ -196,7 +198,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
     returnFocus?.focus()
   }
   const canApplyEditResult = () => editAccessAtRender === editAccess.current
-    && shared?.canEdit === true && shared.tasks.some(item => item.id === task.id && item.canEdit !== false)
+    && shared?.canEdit === true && shared.tasks.some(item => item.id === task.id && canEditTask(item))
   const finishEdit = (next, requestSeq) => {
     if (!canApplyEditResult()) return
     closeEdit()
@@ -204,14 +206,13 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
       onView(next)
       return
     }
-    // This response may predate a save or permission change elsewhere in the list.
-    const seq = publishSeq
-    void actions.schedules().then((latest) => {
-      if (latest !== undefined && publishSeq === seq && canApplyEditResult()) onView(latest)
-    }, () => {})
+    // Re-read instead of replacing newer permissions or another row's save.
+    void refreshEdit(editTask.updatedAt ?? null, 'saved')
   }
-  const refreshEdit = async (revision, reopen = false) => {
+  const refreshEdit = async (revision, mode = 'conflict') => {
     setEditRefresh({ revision, pending: true })
+    // A poll started before this save or conflict may still return the old revision.
+    pollEpoch += 1
     const seq = publishSeq
     try {
       const result = await actions.schedules()
@@ -220,17 +221,17 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
       const next = freshRead ? result : shared
       if (!next?.available) throw new Error(t('Scheduled tasks are off'))
       const current = next.tasks.find(item => item.id === task.id)
-      if (current === undefined || current.canEdit === false) {
+      if (current === undefined || !canEditTask(current) || next.canEdit !== true) {
         if (freshRead) onView(next)
         return
       }
       if ((current.updatedAt ?? null) === revision) throw new Error('Reload the task before editing it.')
       if (freshRead) onView(next)
-      if (reopen && next.canEdit === true && canEditTask(current)) {
+      if (mode === 'reopen') {
         setEditTask(current)
         setEditRefresh(null)
       } else {
-        setEditRefresh({ revision })
+        setEditRefresh(mode === 'saved' ? null : { revision })
       }
     } catch (failure) {
       if (canApplyEditResult()) setEditRefresh({ revision, error: hostText(failure?.message ?? String(failure)) })
@@ -240,7 +241,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
     if (editTask !== null || readOnly || editRefresh?.pending) return
     setConfirming(false)
     if (editRefresh === null) setEditTask(task)
-    else void refreshEdit(editRefresh.revision, true)
+    else void refreshEdit(editRefresh.revision, 'reopen')
   }
   useEffect(() => {
     if (!confirming) return undefined
@@ -291,7 +292,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
   const refreshAlert = editRefresh?.error ? h('div', { className: 'bt-set-row bt-task-failed', role: 'alert' },
     h('span', { className: 'bt-danger bt-set-hint' }, editRefresh.error),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly,
-      onClick: () => { void refreshEdit(editRefresh.revision, editTask === null) },
+      onClick: () => { void refreshEdit(editRefresh.revision, editTask === null ? 'reopen' : 'conflict') },
     }, t('Retry'))) : null
   // The reason a pause or resume failed goes on a line of its own: not inside the row's
   // expand button, and not dimmed with a paused row.

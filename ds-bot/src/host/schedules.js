@@ -452,9 +452,15 @@ export function install(rt) {
     return room === undefined ? undefined : rt.sessionOfRoom(room)
   }
   const known = owner => owner !== undefined && (owner.botId === undefined ? rt.roomOf(owner.roomId) !== undefined : rt.botOf(owner.botId) !== undefined)
+  // Live background sessions appear in chatOwners too. Preserve the same room
+  // binding that pastOwners carries once the job has been retired.
+  const scheduleOwnerOf = (sessionId) => {
+    const job = rt.taskOwners?.get(sessionId)
+    return job?.roomId === undefined ? ownerOf(sessionId) : { botId: job.botId, roomId: job.roomId }
+  }
   const roomOfSchedule = (entry) => {
     const id = sessionOf(entry)
-    return id === undefined ? undefined : (ownerOf(id) ?? rt.taskOwners?.get(id))?.roomId
+    return id === undefined ? undefined : scheduleOwnerOf(id)?.roomId
   }
   const currentTaskSessionOf = (owner, sessionId) => currentSessionOf(owner, sessionId)
     ?? (owner.botId !== undefined && owner.roomId !== undefined ? rt.roomOf(owner.roomId)?.sessions?.[owner.botId] : undefined)
@@ -465,7 +471,7 @@ export function install(rt) {
       return 'This task contains hidden values and cannot be edited here.'
     }
     // DSH announces the current title to the task's earlier destinations and editors too.
-    if (rt.isPrivate(owner.botId) && entry.involvedSessionIds?.some(id => !sameOwner(owner, ownerOf(id)))) {
+    if (rt.isPrivate(owner.botId) && entry.involvedSessionIds?.some(id => !sameOwner(owner, scheduleOwnerOf(id)))) {
       return 'This private Bot task has past recipients outside its chat and cannot be edited here.'
     }
     return undefined
@@ -608,7 +614,7 @@ export function install(rt) {
   // A Host-wide task delivering to this team Session (or already migrated from an earlier
   // part / retired task session onto that owner's current Session), or nothing.
   const teamTask = async (id, sessionId, schedule = service) => {
-    const owner = ownerOf(sessionId)
+    const owner = scheduleOwnerOf(sessionId)
     if (owner === undefined) return undefined
     const entry = (await schedule.catalog()).find(task => task.id === id)
     if (entry === undefined) return undefined
@@ -683,7 +689,7 @@ export function install(rt) {
     const tasks = []
     for (const entry of await service.catalog()) {
       const sessionId = sessionOf(entry)
-      const owner = sessionId === undefined ? undefined : ownerOf(sessionId)
+      const owner = sessionId === undefined ? undefined : scheduleOwnerOf(sessionId)
       if (!known(owner)) continue
       // The state DSH derives for its own view: a task past its next firing reads
       // overdue; a paused one stays paused; any other is finished. catalog() carries
@@ -799,7 +805,7 @@ export function install(rt) {
       if (expectedUpdatedAt !== (entry.updatedAt ?? null)) throw editConflict()
       await rt.loadSecrets()
       const actual = sessionOf(entry)
-      const owner = ownerOf(actual)
+      const owner = scheduleOwnerOf(actual)
       if (!known(owner)) throw invalid('No such task')
       const mask = rt.groupVaultMask(actual)
       const denial = editRefusal(entry, owner, mask === undefined ? entry : projectSchedule(entry, mask))
@@ -821,7 +827,7 @@ export function install(rt) {
         // DSH validates the target when rearming. Repair a missed move in the same
         // versioned edit so a task on an archived part still belongs to its chat.
         const current = currentTaskSessionOf(owner, actual)
-        if (current !== undefined && current !== actual && sameOwner(owner, ownerOf(current))) {
+        if (current !== undefined && current !== actual && sameOwner(owner, scheduleOwnerOf(current))) {
           patch.target = { kind: 'session', sessionId: current }
         }
       }
@@ -847,7 +853,7 @@ export function install(rt) {
         return schedulesView()
       }
       if (service === null) throw invalid('Automation tasks are off in DSH')
-      if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
+      if (scheduleOwnerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
         // Ids are Host-wide here, so the task must still deliver to the team Session named.
         if (await teamTask(body.id, body.sessionId) === undefined) throw invalid('No such task')
@@ -878,7 +884,7 @@ export function install(rt) {
         const patch = { active }
         // A task left on an earlier part (a move that failed) resumes on the chat's
         // current part: DSH refuses to resume onto an archived Session.
-        const current = active ? currentSessionOf(ownerOf(body.sessionId), body.sessionId) : undefined
+        const current = active ? currentSessionOf(scheduleOwnerOf(body.sessionId), body.sessionId) : undefined
         if (current !== undefined && current !== body.sessionId) patch.target = { kind: 'session', sessionId: current }
         let result
         try {
