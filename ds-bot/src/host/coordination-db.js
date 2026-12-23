@@ -10,6 +10,7 @@ import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSyn
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { homeLock, processStartDefault } from './home-lock.js'
+import { receiptCallFields } from './receipt-identity.js'
 import { terminalWorkResultText } from './work-result.js'
 
 const activeRecoveryLocks = new Set()
@@ -362,12 +363,8 @@ function mapWait(row) {
 
 function askBackCallFields(metaJson) {
   const meta = fromJson(metaJson)
-  const callId = typeof meta?.askCallId === 'string' && meta.askCallId !== '' ? meta.askCallId : undefined
-  if (callId === undefined) return undefined
-  const rootCallId = typeof meta?.askRootCallId === 'string' && meta.askRootCallId !== '' && meta.askRootCallId !== callId
-    ? meta.askRootCallId
-    : undefined
-  return { role: 'answer', callId, ...(rootCallId !== undefined ? { rootCallId } : {}) }
+  const fields = receiptCallFields(meta?.askCallId, meta?.askRootCallId)
+  return fields.callId === undefined ? undefined : { role: 'answer', ...fields }
 }
 
 function mapReady(row) {

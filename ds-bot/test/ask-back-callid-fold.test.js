@@ -720,3 +720,93 @@ test('legacy/missing/mismatched callId never folds onto an unrelated ask_back ca
   assert.doesNotMatch(out2, /FOLDED_OK:/, 'callId-less answer must never fold into an unrelated ask_back call')
   assert.match(out2, /PLACEHOLDER_RESULT:/)
 })
+
+test('deferred handback via entry.later preserves answer callId/rootCallId through turns and delivery', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-ask-later-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(teamSeed()))
+  const agents = makeFakeAgentMap()
+  const ctx = makeHostCtx(agents.get)
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+  })
+  await rt.load()
+
+  const deliverArgs = []
+  const origDeliver = rt.deliver
+  rt.deliver = (...args) => {
+    deliverArgs.push(args[0])
+    return origDeliver(...args)
+  }
+
+  // Session 'b' starts turn 1 working on work-cur.
+  emitHost(ctx, agents.get, 'b', 'turn/start', { turn: 1 })
+  emitHost(ctx, agents.get, 'b', 'user/message', {
+    content: [{ type: 'text', text: 'Current work prompt' }],
+    source: { kind: 'bot', role: 'reply', exchangeId: 'ex-current-work', work: 'work-cur', senderSessionId: 'a', senderName: 'Chief' },
+  })
+
+  // Two cross-work answer receipts land while turn 1 is busy and are deferred into entry.later.
+  emitHost(ctx, agents.get, 'b', 'user/message', {
+    content: [{ type: 'text', text: 'Deferred PTC answer text' }],
+    source: {
+      kind: 'bot', form: 'relay', role: 'answer', exchangeId: 'ex-def-ptc', work: 'work-other-a',
+      callId: 'call-inner-ptc-1', rootCallId: 'call-outer-root-1', senderSessionId: 'a', senderName: 'Chief',
+    },
+  })
+  emitHost(ctx, agents.get, 'b', 'user/message', {
+    content: [{ type: 'text', text: 'Deferred malformed answer text' }],
+    source: {
+      kind: 'bot', form: 'relay', role: 'answer', exchangeId: 'ex-def-invalid', work: 'work-other-b',
+      callId: '', rootCallId: 'orphan-root-id', senderSessionId: 'a', senderName: 'Chief',
+    },
+  })
+  emitHost(ctx, agents.get, 'b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  await waitFor(
+    () => deliverArgs.filter(c => c.deferred === true && (c.exchangeId === 'ex-def-ptc' || c.exchangeId === 'ex-def-invalid')).length === 2,
+    5_000,
+    'two deferred handback rt.deliver calls',
+  )
+  await waitFor(
+    () => agents.get('b').calls.some(([, m]) => m?.source?.exchangeId === 'ex-def-ptc'),
+    5_000,
+    'deferred PTC handback enqueued to worker agent',
+  )
+
+  const ptcHandback = deliverArgs.find(c => c.exchangeId === 'ex-def-ptc' && c.deferred === true)
+  assert.equal(ptcHandback.callId, 'call-inner-ptc-1', 'handback rt.deliver must forward source.callId')
+  assert.equal(ptcHandback.rootCallId, 'call-outer-root-1', 'handback rt.deliver must forward source.rootCallId')
+
+  const badHandback = deliverArgs.find(c => c.exchangeId === 'ex-def-invalid' && c.deferred === true)
+  assert.equal(badHandback.callId, undefined, 'handback must not forward empty callId')
+  assert.equal(badHandback.rootCallId, undefined, 'handback must not forward rootCallId without a valid callId')
+
+  const deliveredPtc = agents.get('b').calls.map(([, m]) => m).find(m => m?.source?.exchangeId === 'ex-def-ptc')
+  assert.equal(deliveredPtc.source.role, 'answer')
+  assert.equal(deliveredPtc.source.callId, 'call-inner-ptc-1')
+  assert.equal(deliveredPtc.source.rootCallId, 'call-outer-root-1')
+  assert.match(textOf(deliveredPtc.content), /Deferred PTC answer text/)
+
+  const deliveredBad = agents.get('b').calls.map(([, m]) => m).find(m => m?.source?.exchangeId === 'ex-def-invalid')
+  assert.ok(deliveredBad, 'second deferred answer must also be delivered')
+  assert.equal(deliveredBad.source.callId, undefined)
+  assert.equal(deliveredBad.source.rootCallId, undefined)
+})
+
+test('shared receipt-identity helper normalizes non-empty strings and omits redundant rootCallId', async () => {
+  const { receiptCallFields, askBackCallMeta } = await import('../src/host/receipt-identity.js')
+  assert.deepEqual(receiptCallFields('c1', 'r1'), { callId: 'c1', rootCallId: 'r1' })
+  assert.deepEqual(receiptCallFields('c1', 'c1'), { callId: 'c1' })
+  assert.deepEqual(receiptCallFields('c1', ''), { callId: 'c1' })
+  assert.deepEqual(receiptCallFields('c1', undefined), { callId: 'c1' })
+  assert.deepEqual(receiptCallFields('', 'r1'), {})
+  assert.deepEqual(receiptCallFields(undefined, 'r1'), {})
+  assert.deepEqual(receiptCallFields(null, 42), {})
+
+  assert.deepEqual(askBackCallMeta('c1', 'r1'), { askCallId: 'c1', askRootCallId: 'r1' })
+  assert.deepEqual(askBackCallMeta('c1', 'c1'), { askCallId: 'c1' })
+  assert.equal(askBackCallMeta('', 'r1'), undefined)
+  assert.equal(askBackCallMeta(undefined, undefined), undefined)
+})

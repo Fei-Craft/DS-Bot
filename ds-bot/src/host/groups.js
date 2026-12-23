@@ -35,6 +35,7 @@ import {
   isWorkTool,
 } from './constants.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
+import { receiptCallFields } from './receipt-identity.js'
 import { warnPersistenceError } from './errors.js'
 import { searchGroupBook } from './group-search.js'
 import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
@@ -4657,15 +4658,7 @@ export function install(rt) {
           for (const result of unreadChildResultsOf(workId)) handle.ackInboxSeq(workId, result.seq)
         }
       }
-      const answerCallId = kind === 'answer' && typeof payload.callId === 'string' && payload.callId !== ''
-        ? payload.callId
-        : undefined
-      const answerRootCallId = answerCallId !== undefined
-        && typeof payload.rootCallId === 'string'
-        && payload.rootCallId !== ''
-        && payload.rootCallId !== answerCallId
-        ? payload.rootCallId
-        : undefined
+      const answerCallFields = kind === 'answer' ? receiptCallFields(payload.callId, payload.rootCallId) : {}
       await rt.deliver({
         fromId: message.senderBotId,
         toId: member.id,
@@ -4679,8 +4672,7 @@ export function install(rt) {
         work: workId,
         workRef: payload.workRef,
         askWork: payload.askWork,
-        ...(answerCallId !== undefined ? { callId: answerCallId } : {}),
-        ...(answerRootCallId !== undefined ? { rootCallId: answerRootCallId } : {}),
+        ...answerCallFields,
         coordWorkId: workId,
         coordExactSeq: seq,
         shouldEnqueue: kind === 'ask'

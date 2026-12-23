@@ -23,6 +23,7 @@ import {
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
+import { askBackCallMeta } from './receipt-identity.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
@@ -1149,10 +1150,7 @@ export function install(rt) {
       const long = await rt.attachLong(body, `Question from ${sender.name}.txt`)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
-      const askCallId = typeof exec.callId === 'string' && exec.callId !== '' ? exec.callId : undefined
-      const askRootCallId = askCallId !== undefined && typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== askCallId
-        ? exec.rootCallId
-        : undefined
+      const askMeta = askBackCallMeta(exec.callId, exec.rootCallId)
       const outcome = rt.askBackWork?.(resolved.id, question, {
         bodyPreview: oneLine(body, 400),
         payload: {
@@ -1168,7 +1166,7 @@ export function install(rt) {
           exchangeId: askExchangeId,
           pairExchange: { id: askExchangeId, from: sender.id, to: caller.id, work: resolved.id },
         },
-        ...(askCallId !== undefined ? { meta: { askCallId, ...(askRootCallId !== undefined ? { askRootCallId } : {}) } } : {}),
+        ...(askMeta !== undefined ? { meta: askMeta } : {}),
       })
       if (outcome?.error === 'ask_cycle') {
         refuse(`Cannot ask ${caller.name} back because it is already waiting on a question to you. Ask the user directly instead.`)
