@@ -2806,6 +2806,8 @@ export const KO = {
   "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
   "Confirm installation": "설치 확인",
   "Confirm update or repair": "업데이트 또는 복구 확인",
+  "Confirm source migration": "소스 마이그레이션 확인",
+  "Migrating updates the saved source path and clears existing grants.": "마이그레이션하면 저장된 소스 경로가 업데이트되고 기존 권한이 초기화됩니다.",
   "Managed plugins": "관리형 플러그인",
   "Not authorized": "권한 미부여",
   "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",

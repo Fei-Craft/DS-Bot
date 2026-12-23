@@ -4938,8 +4938,17 @@ function oversizedConsentMessage(hashError) {
       }
       case 'preview': {
         const { canonicalSourcePath, ...preview } = await previewPluginDirectory(body.path, signal)
-        const existing = (await managedStore().list()).find(record => !relative(record.sourcePath, canonicalSourcePath))
-        return { preview, ...(existing ? { managedSource: { sourceId: existing.sourceId, generation: existing.generation } } : {}) }
+        const records = await managedStore().list()
+        const existing = records.find(record => !relative(record.sourcePath, canonicalSourcePath))
+        const samePackage = existing ? [] : records.filter(record => record.packageId === preview.name)
+        const migrationCandidate = samePackage.length === 1
+          ? { sourceId: samePackage[0].sourceId, generation: samePackage[0].generation }
+          : undefined
+        return {
+          preview,
+          ...(existing ? { managedSource: { sourceId: existing.sourceId, generation: existing.generation } } : {}),
+          ...(migrationCandidate ? { migrationCandidate } : {}),
+        }
       }
       case 'catalog-refresh':
         await rt.load()

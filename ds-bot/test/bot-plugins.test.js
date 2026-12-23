@@ -189,13 +189,17 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   writeManifest(moved, '2')
   writeFileSync(join(moved, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
   const relocation = { ...update, path: moved, expectedGeneration: repaired.generation }
-  assert.equal((await preview(moved)).managedSource, undefined)
+  const movedPreview = await preview(moved)
+  assert.equal(movedPreview.managedSource, undefined)
+  assert.deepEqual(movedPreview.migrationCandidate, { sourceId: first.sourceId, generation: repaired.generation })
   assert.match((await install(relocation)).error.message, /Confirm plugin source migration/)
   assert.equal((await install({ ...relocation, confirmMigration: 'true' })).error.code, 'bot/invalid')
   const migrated = (await install({ ...relocation, confirmMigration: true })).value.managed[0]
   assert.equal(migrated.generation, 4)
   assert.equal(migrated.sourceId, first.sourceId)
-  assert.deepEqual((await preview(moved)).managedSource, { sourceId: first.sourceId, generation: 4 })
+  const afterMigrate = await preview(moved)
+  assert.deepEqual(afterMigrate.managedSource, { sourceId: first.sourceId, generation: 4 })
+  assert.equal(afterMigrate.migrationCandidate, undefined)
 })
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {

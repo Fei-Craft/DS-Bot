@@ -2772,6 +2772,8 @@ export const JA = {
   "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
   "Confirm installation": "インストールを確定",
   "Confirm update or repair": "更新または修復を確定",
+  "Confirm source migration": "ソース移行を確定",
+  "Migrating updates the saved source path and clears existing grants.": "移行すると保存済みのソースパスが更新され、既存の権限はクリアされます。",
   "Managed plugins": "管理対象のプラグイン",
   "Not authorized": "未承認",
   "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",

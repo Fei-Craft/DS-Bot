@@ -2806,6 +2806,8 @@ export const ES = {
   "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
   "Confirm installation": "Confirmar instalación",
   "Confirm update or repair": "Confirmar actualización o reparación",
+  "Confirm source migration": "Confirmar migración de origen",
+  "Migrating updates the saved source path and clears existing grants.": "La migración actualiza la ruta de origen guardada y borra los permisos existentes.",
   "Managed plugins": "Plugins administrados",
   "Not authorized": "Sin autorización",
   "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",

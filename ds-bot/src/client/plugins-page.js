@@ -561,7 +561,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
 }
 
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
-  const { preview, error, managedSource } = result
+  const { preview, error, managedSource, migrationCandidate } = result
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
     title: t('Preview local plugin'), onBack,
@@ -585,10 +585,19 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
     onInstall && preview.components.length > 0 && h(DeepViewActions, {
-      key: 'install', start: t('Installation grants no permissions and runs no code.'),
+      key: 'install',
+      start: migrationCandidate && !managedSource
+        ? t('Migrating updates the saved source path and clears existing grants.')
+        : t('Installation grants no permissions and runs no code.'),
       actions: [{
         variant: 'primary', busy, onClick: onInstall,
-        label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
+        label: busy
+          ? t('Installing…')
+          : managedSource
+            ? t('Confirm update or repair')
+            : migrationCandidate
+              ? t('Confirm source migration')
+              : t('Confirm installation'),
       }],
     }),
   ])
@@ -638,14 +647,19 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
       if (disabled || installAttempt.current) return
       const { sourceCandidate, fingerprint } = result.preview
-      const { managedSource } = result
+      const { managedSource, migrationCandidate } = result
       const attempt = {}
       installAttempt.current = attempt
       const isCurrent = () => installAttempt.current === attempt
       try {
+        const targetSource = managedSource ?? migrationCandidate
         await onInstallManaged({
           path: sourceCandidate, fingerprint,
-          ...(managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}),
+          ...(targetSource ? {
+            sourceId: targetSource.sourceId,
+            expectedGeneration: targetSource.generation,
+            ...(!managedSource && migrationCandidate ? { confirmMigration: true } : {}),
+          } : {}),
         }, isCurrent)
       } catch (error) {
         setResult(current => current === result ? showError(error) : current)

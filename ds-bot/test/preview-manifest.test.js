@@ -66,6 +66,7 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     "'|' # a quoted indicator is text",
     '|-  \n  Format C#',
     '>+ # fold the description\n  Format #1 headings',
+    '\n  Summarize meeting notes.',
   ]) {
     const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,

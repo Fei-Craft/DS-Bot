@@ -64,7 +64,7 @@ function validSkill(id, bytes) {
   for (const line of front[1].split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue
     if (line.startsWith(' ')) {
-      if (block) values.set(block, values.get(block) + '\n' + line.trim())
+      if (block) values.set(block, (values.get(block) ? values.get(block) + '\n' : '') + line.trim())
       continue
     }
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
@@ -78,7 +78,8 @@ function validSkill(id, bytes) {
       value = quoted[1].slice(1, -1)
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
-      if (/^[|>][-+]?$/u.test(value)) block = key
+      if (!value && (key === 'description' || key === 'compatibility')) block = key
+      else if (/^[|>][-+]?$/u.test(value)) block = key
       else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     }
     values.set(key, block ? '' : value)

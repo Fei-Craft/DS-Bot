@@ -2647,6 +2647,8 @@ var init_zh = __esm({
       "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
       "Confirm installation": "确认安装",
       "Confirm update or repair": "确认更新或修复",
+      "Confirm source migration": "确认迁移来源路径",
+      "Migrating updates the saved source path and clears existing grants.": "迁移会更新已保存的来源路径并清除既有授权。",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
       "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
@@ -7127,6 +7129,8 @@ var init_ja = __esm({
       "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
       "Confirm installation": "インストールを確定",
       "Confirm update or repair": "更新または修復を確定",
+      "Confirm source migration": "ソース移行を確定",
+      "Migrating updates the saved source path and clears existing grants.": "移行すると保存済みのソースパスが更新され、既存の権限はクリアされます。",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
       "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
@@ -11878,6 +11882,8 @@ var init_ko = __esm({
       "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
       "Confirm installation": "설치 확인",
       "Confirm update or repair": "업데이트 또는 복구 확인",
+      "Confirm source migration": "소스 마이그레이션 확인",
+      "Migrating updates the saved source path and clears existing grants.": "마이그레이션하면 저장된 소스 경로가 업데이트되고 기존 권한이 초기화됩니다.",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
       "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
@@ -16630,6 +16636,8 @@ var init_es = __esm({
       "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
       "Confirm installation": "Confirmar instalación",
       "Confirm update or repair": "Confirmar actualización o reparación",
+      "Confirm source migration": "Confirmar migración de origen",
+      "Migrating updates the saved source path and clears existing grants.": "La migración actualiza la ruta de origen guardada y borra los permisos existentes.",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
       "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
@@ -21338,6 +21346,8 @@ var init_fr = __esm({
       "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
       "Confirm installation": "Confirmer l’installation",
       "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
+      "Confirm source migration": "Confirmer la migration de la source",
+      "Migrating updates the saved source path and clears existing grants.": "La migration met à jour le chemin source enregistré et efface les autorisations existantes.",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
       "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
@@ -26089,6 +26099,8 @@ var init_de = __esm({
       "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
       "Confirm installation": "Installation bestätigen",
       "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
+      "Confirm source migration": "Quellmigration bestätigen",
+      "Migrating updates the saved source path and clears existing grants.": "Die Migration aktualisiert den gespeicherten Quellpfad und entfernt bestehende Freigaben.",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
       "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
@@ -97448,7 +97460,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   );
 }
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
-  const { preview, error, managedSource } = result;
+  const { preview, error, managedSource, migrationCandidate } = result;
   const field = (label, value) => (0, import_react94.createElement)(Row4, { label }, (0, import_react94.createElement)("code", { className: "bt-plg-code" }, value));
   return (0, import_react94.createElement)(
     Subview3,
@@ -97485,12 +97497,12 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
       ),
       onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
         key: "install",
-        start: t("Installation grants no permissions and runs no code."),
+        start: migrationCandidate && !managedSource ? t("Migrating updates the saved source path and clears existing grants.") : t("Installation grants no permissions and runs no code."),
         actions: [{
           variant: "primary",
           busy,
           onClick: onInstall,
-          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
+          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : migrationCandidate ? t("Confirm source migration") : t("Confirm installation")
         }]
       })
     ]
@@ -97546,15 +97558,20 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
       if (disabled || installAttempt.current) return;
       const { sourceCandidate, fingerprint } = result.preview;
-      const { managedSource } = result;
+      const { managedSource, migrationCandidate } = result;
       const attempt = {};
       installAttempt.current = attempt;
       const isCurrent = () => installAttempt.current === attempt;
       try {
+        const targetSource = managedSource ?? migrationCandidate;
         await onInstallManaged({
           path: sourceCandidate,
           fingerprint,
-          ...managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}
+          ...targetSource ? {
+            sourceId: targetSource.sourceId,
+            expectedGeneration: targetSource.generation,
+            ...!managedSource && migrationCandidate ? { confirmMigration: true } : {}
+          } : {}
         }, isCurrent);
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
