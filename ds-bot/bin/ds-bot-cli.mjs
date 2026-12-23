@@ -743,7 +743,7 @@ export async function main(argv) {
             for (const ev of events) {
               if (ev?.type === 'user/message') {
                 if (ev.data?.source?.kind !== 'user') continue
-                const text = extractContentText(ev.data?.content)
+                const text = extractContentText(ev.data?.content ?? ev.data?.message?.content)
                 if (!text) continue
                 messages.push({
                   role: 'user',

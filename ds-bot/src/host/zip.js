@@ -379,8 +379,29 @@ export async function createZipFile(outputPath, entries) {
     if (outError) throw outError
     await new Promise((resolve, reject) => {
       if (outError) return reject(outError)
-      out.once('error', reject)
-      out.end(() => resolve())
+      const cleanup = () => {
+        out.off('error', onErr)
+        out.off('finish', onFinish)
+        out.off('close', onClose)
+      }
+      const onErr = (err) => {
+        cleanup()
+        reject(err)
+      }
+      const onFinish = () => {
+        cleanup()
+        if (outError) reject(outError)
+        else resolve()
+      }
+      const onClose = () => {
+        cleanup()
+        if (outError) reject(outError)
+        else reject(new Error('ZIP output stream closed before finishing'))
+      }
+      out.once('error', onErr)
+      out.once('finish', onFinish)
+      out.once('close', onClose)
+      out.end()
     })
     return { sizeBytes: totalBytes, entryCount: entries.length }
   } catch (err) {
@@ -522,33 +543,46 @@ export async function readZipFile(zipPath, onEntry = null, { maxEntries = 200_00
 
       let actualCrc = 0
       let actualLen = 0
-      const rawStream = compSize === 0
-        ? (async function* empty() {})()
-        : createReadStream(zipPath, { start: dataStart, end: dataEnd - 1 })
 
       async function* decodedChunks() {
         if (method === METHOD_STORE) {
-          for await (const chunk of rawStream) {
-            actualLen += chunk.length
-            if (actualLen > remainingBudget) {
-              throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+          if (compSize === 0) return
+          const rawStream = createReadStream(zipPath, { start: dataStart, end: dataEnd - 1 })
+          try {
+            for await (const chunk of rawStream) {
+              actualLen += chunk.length
+              if (actualLen > remainingBudget) {
+                throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+              }
+              actualCrc = crc32Update(actualCrc, chunk)
+              yield chunk
             }
-            actualCrc = crc32Update(actualCrc, chunk)
-            yield chunk
+          } finally {
+            rawStream.destroy()
           }
         } else if (method === METHOD_DEFLATE) {
           if (compSize === 0) return
+          const rawStream = createReadStream(zipPath, { start: dataStart, end: dataEnd - 1 })
           const inflater = createInflateRaw()
+          const onRawError = (err) => {
+            inflater.destroy(err)
+          }
+          rawStream.on('error', onRawError)
           rawStream.pipe(inflater)
-          for await (const chunk of inflater) {
-            actualLen += chunk.length
-            if (actualLen > remainingBudget) {
-              rawStream.destroy()
-              inflater.destroy()
-              throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+          try {
+            for await (const chunk of inflater) {
+              actualLen += chunk.length
+              if (actualLen > remainingBudget) {
+                throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+              }
+              actualCrc = crc32Update(actualCrc, chunk)
+              yield chunk
             }
-            actualCrc = crc32Update(actualCrc, chunk)
-            yield chunk
+          } finally {
+            rawStream.off('error', onRawError)
+            rawStream.unpipe(inflater)
+            rawStream.destroy()
+            inflater.destroy()
           }
         } else {
           throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)

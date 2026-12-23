@@ -410,7 +410,15 @@ export function createBackupScheduler({
     return job
   }
 
-  async function restore({
+  let restoreQueue = Promise.resolve()
+
+  async function restore(opts = {}) {
+    const run = restoreQueue.catch(() => {}).then(() => restoreUnlocked(opts))
+    restoreQueue = run.catch(() => {})
+    return run
+  }
+
+  async function restoreUnlocked({
     archiveBase64 = '',
     archivePath = '',
     filename = '',

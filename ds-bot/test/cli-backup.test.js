@@ -162,10 +162,29 @@ test('ds-bot CLI export reads real nested zstd-compressed v4 DSH session logs', 
       rooms: {},
     }, null, 2))
 
-    const header = { type: 'session', version: 4, sessionId, createdAt: '2026-01-15T09:00:00Z' }
+    const header = {
+      type: 'session',
+      version: 4,
+      id: sessionId,
+      createdAt: 1736931600000,
+      isSeeded: false,
+      delegationDepth: 0,
+    }
     const events = [
-      { seq: 1, type: 'user/message', time: '2026-01-15T09:00:01Z', data: { source: { kind: 'user' }, content: 'Hello from zstd v4' } },
-      { seq: 2, type: 'assistant/message', time: '2026-01-15T09:00:05Z', data: { message: { content: 'Compressed reply from ZstdBot' } } },
+      {
+        seq: 1,
+        type: 'user/message',
+        time: 1736931601000,
+        surfaceOp: 'append',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello from zstd v4' }] },
+      },
+      {
+        seq: 2,
+        type: 'assistant/message',
+        time: 1736931605000,
+        surfaceOp: 'append',
+        data: { message: { role: 'assistant', content: [{ type: 'text', text: 'Compressed reply from ZstdBot' }] } },
+      },
     ]
     const compressed = serializeSessionLogBuffer(header, events, { compressed: true })
     writeFileSync(join(dshRoot, 'sessions', cwdKey, sessionId, 'session.v4.jsonl.zstd'), compressed)
@@ -176,9 +195,11 @@ test('ds-bot CLI export reads real nested zstd-compressed v4 DSH session logs', 
     const parsed = JSON.parse(readFileSync(outPath, 'utf8'))
     assert.equal(parsed.messages.length, 2)
     assert.equal(parsed.messages[0].role, 'user')
+    assert.equal(parsed.messages[0].timestamp, new Date(1736931601000).toISOString())
     assert.equal(parsed.messages[0].text, 'Hello from zstd v4')
     assert.equal(parsed.messages[1].role, 'assistant')
     assert.equal(parsed.messages[1].speaker, 'ZstdBot')
+    assert.equal(parsed.messages[1].timestamp, new Date(1736931605000).toISOString())
     assert.equal(parsed.messages[1].text, 'Compressed reply from ZstdBot')
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })

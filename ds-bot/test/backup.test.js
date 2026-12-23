@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import http from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { hostname, tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer } from '../src/host/zip.js'
+import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets } from '../src/host/secrets-crypto.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
@@ -1092,10 +1092,151 @@ test('backup scheduler reschedules after overlapping manual run and reloads conf
 test('createZipFile rejects cleanly when output path cannot be opened', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-zip-err-'))
   try {
-    // Passing an existing directory as outPath triggers EISDIR error on the write stream.
+    // Passing an existing directory as outputPath triggers EISDIR error on the write stream.
     await assert.rejects(
-      () => createZipFile([{ name: 'a.txt', data: Buffer.alloc(64 * 1024, 0x61) }], dir),
+      () => createZipFile(dir, [{ name: 'a.txt', data: Buffer.alloc(64 * 1024, 0x61) }]),
+      (err) => err && (err.code === 'EISDIR' || /EISDIR|directory/i.test(String(err.message))),
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createBackupArchive writes outputPath atomically and leaves no leftover temp files', async () => {
+  const home = makeTempHome()
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-atomic-out-'))
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const outPath = join(outDir, 'daily.zip')
+    writeFileSync(outPath, 'previous-good-backup-sentinel')
+
+    const res = await createBackupArchive({ home, outputPath: outPath })
+    assert.equal(res.deferred, false)
+    assert.equal(res.archivePath, outPath)
+    assert.equal(res.verified, true)
+
+    // No leftover .tmp staging files in output directory.
+    const files = readdirSync(outDir)
+    assert.deepEqual(files, ['daily.zip'])
+    const entries = readZipBuffer(readFileSync(outPath))
+    assert.ok(entries.has('manifest.json'))
+    assert.ok(entries.has('bot-home/state.json'))
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
+test('restoreBackupArchive serializes concurrent restores and preserves live-PID stage directories', async () => {
+  const srcA = makeTempHome()
+  const srcB = makeTempHome()
+  const dstParent = mkdtempSync(join(tmpdir(), 'ds-bot-concurrent-restore-'))
+  const dstHome = join(dstParent, 'bot')
+  try {
+    rmSync(join(srcA, 'state.lock'), { force: true })
+    rmSync(join(srcB, 'state.lock'), { force: true })
+    writeFileSync(join(srcB, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-b',
+      bots: { 'bot-b': { id: 'bot-b', name: 'Builder', role: 'Dev', model: 'deepseek-chat', parts: ['part-b'] } },
+      rooms: {},
+    }, null, 2))
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-local',
+      bots: { 'bot-local': { id: 'bot-local', name: 'Local' } },
+      rooms: {},
+    }, null, 2))
+
+    const archiveA = await createBackupArchive({ home: srcA })
+    const archiveB = await createBackupArchive({ home: srcB })
+
+    // Create a simulated active stage directory owned by this live PID (must be preserved)
+    // and an orphaned stage directory owned by a dead PID (must be cleaned up).
+    const homeBase = basename(dstHome)
+    const liveStage = join(dirname(dstHome), `.${homeBase}.restore-${Date.now()}-${process.pid}-live01`)
+    const deadStage = join(dirname(dstHome), `.${homeBase}.restore-1000-99999999-dead01`)
+    mkdirSync(liveStage, { recursive: true })
+    mkdirSync(deadStage, { recursive: true })
+    writeFileSync(join(liveStage, '.ds-bot-restoring'), JSON.stringify({ pid: process.pid, host: hostname(), startedAt: Date.now() }))
+    writeFileSync(join(deadStage, '.ds-bot-restoring'), JSON.stringify({ pid: 99999999, host: hostname(), startedAt: 1000 }))
+
+    const order = []
+    let releaseFirst
+    const firstPaused = new Promise((r) => { releaseFirst = r })
+    let firstEntered
+    const waitFirstEntered = new Promise((r) => { firstEntered = r })
+
+    const p1 = restoreBackupArchive({
+      archiveBuffer: archiveA.buffer,
+      home: dstHome,
+      mode: 'merge',
+      beforeSwapHook: async () => {
+        order.push('a-start')
+        firstEntered()
+        await firstPaused
+        order.push('a-end')
+      },
+    })
+
+    await waitFirstEntered
+    const p2 = restoreBackupArchive({
+      archiveBuffer: archiveB.buffer,
+      home: dstHome,
+      mode: 'merge',
+      beforeSwapHook: async () => {
+        order.push('b-start')
+      },
+    })
+
+    // Give p2 a tick to ensure it is queued behind p1 and did not enter beforeSwapHook yet.
+    await new Promise(r => setTimeout(r, 30))
+    assert.deepEqual(order, ['a-start'])
+    releaseFirst()
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.deepEqual(r1.report.addedBots, ['bot-a'])
+    assert.deepEqual(r2.report.addedBots, ['bot-b'])
+    assert.deepEqual(order, ['a-start', 'a-end', 'b-start'])
+
+    const finalState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.deepEqual(Object.keys(finalState.bots).sort(), ['bot-a', 'bot-b', 'bot-local'])
+    assert.equal(existsSync(liveStage), true, 'live-PID stage directory must not be deleted by orphan cleanup')
+    assert.equal(existsSync(deadStage), false, 'dead-PID stage directory must be cleaned up')
+  } finally {
+    rmSync(srcA, { recursive: true, force: true })
+    rmSync(srcB, { recursive: true, force: true })
+    rmSync(dstParent, { recursive: true, force: true })
+  }
+})
+
+test('readZipFile cleans up streams when DEFLATE data is corrupt or consumer aborts early', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-zip-fd-'))
+  try {
+    const zipPath = join(dir, 'sample.zip')
+    const payload = Buffer.from('A'.repeat(4096), 'utf8')
+    await createZipFile(zipPath, [{ name: 'big.txt', data: payload, compress: true }])
+
+    // 1. Consumer aborts mid-stream without exhausting chunks — must propagate error and close stream cleanly.
+    await assert.rejects(
+      () => readZipFile(zipPath, async ({ chunks }) => {
+        for await (const chunk of chunks) {
+          assert.ok(chunk.length > 0)
+          throw new Error('simulated consumer abort')
+        }
+      }),
+      /simulated consumer abort/,
+    )
+
+    // 2. Corrupt DEFLATE payload bytes — must reject cleanly without leaking streams.
+    const corrupted = Buffer.from(readFileSync(zipPath))
+    const dataOffset = 30 + 'big.txt'.length
+    corrupted[dataOffset] ^= 0xff
+    corrupted[dataOffset + 1] ^= 0xff
+    const corruptPath = join(dir, 'corrupt.zip')
+    writeFileSync(corruptPath, corrupted)
+    await assert.rejects(() => readZipFile(corruptPath, null))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

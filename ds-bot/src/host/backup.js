@@ -19,6 +19,7 @@ export const BACKUP_MANIFEST_VERSION = 1
 export const BACKUP_ARCHIVE_PREFIX = 'ds-bot-'
 const RESTORE_STAGE_MARK = '.ds-bot-restoring'
 const LOCK_STALE_MS = 30_000
+const activeRestoreQueues = new Map()
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 
@@ -348,41 +349,64 @@ export async function createBackupArchive({
     ]
 
     const filename = formatBackupFilename(now)
-    const targetZipPath = outputPath
-      ? resolve(outputPath)
-      : join(tmpdir(), `ds-bot-archive-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.zip`)
+    const finalZipPath = outputPath ? resolve(outputPath) : ''
+    const tempSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    let stagingZipPath = ''
+    let deliveredZipPath = ''
 
-    if (outputPath) {
-      await mkdir(dirname(targetZipPath), { recursive: true })
-    }
+    try {
+      if (finalZipPath) {
+        await mkdir(dirname(finalZipPath), { recursive: true })
+        stagingZipPath = join(dirname(finalZipPath), `.${basename(finalZipPath)}.${tempSuffix}.tmp`)
+      } else {
+        stagingZipPath = join(tmpdir(), `ds-bot-archive-${tempSuffix}.zip`)
+      }
 
-    const { sizeBytes } = await createZipFile(targetZipPath, allEntries)
-    const verification = await verifyZipFile(targetZipPath)
-    if (!verification.ok) {
-      await rm(targetZipPath, { force: true }).catch(() => {})
-      throw new Error(`Backup archive self-verification failed: ${verification.error}`)
-    }
+      const { sizeBytes } = await createZipFile(stagingZipPath, allEntries)
+      const verification = await verifyZipFile(stagingZipPath)
+      if (!verification.ok) {
+        throw new Error(`Backup archive self-verification failed: ${verification.error}`)
+      }
 
-    if (outputPath || keepTempFile) {
+      if (finalZipPath) {
+        await replaceFile(stagingZipPath, finalZipPath)
+        deliveredZipPath = finalZipPath
+        stagingZipPath = ''
+        return {
+          deferred: false,
+          filename,
+          archivePath: finalZipPath,
+          sizeBytes,
+          verified: true,
+          manifest,
+        }
+      }
+
+      if (keepTempFile) {
+        deliveredZipPath = stagingZipPath
+        return {
+          deferred: false,
+          filename,
+          archivePath: stagingZipPath,
+          sizeBytes,
+          verified: true,
+          manifest,
+        }
+      }
+
+      const buffer = await readFile(stagingZipPath)
       return {
         deferred: false,
         filename,
-        archivePath: targetZipPath,
-        sizeBytes,
+        buffer,
+        sizeBytes: buffer.length,
         verified: true,
         manifest,
       }
-    }
-
-    const buffer = await readFile(targetZipPath)
-    await rm(targetZipPath, { force: true }).catch(() => {})
-    return {
-      deferred: false,
-      filename,
-      buffer,
-      sizeBytes: buffer.length,
-      verified: true,
-      manifest,
+    } finally {
+      if (stagingZipPath && stagingZipPath !== deliveredZipPath) {
+        await rm(stagingZipPath, { force: true }).catch(() => {})
+      }
     }
   } finally {
     for (const tmp of tempFilesToClean) {
@@ -592,14 +616,41 @@ export function mergeStates(localState, incomingState) {
   }
 }
 
-async function cleanupOrphanedRestoreStages(parentDir, baseName) {
+async function cleanupOrphanedRestoreStages(parentDir, baseName, { now = Date.now(), graceMs = LOCK_STALE_MS } = {}) {
   if (!existsSync(parentDir)) return
-  const pattern = new RegExp(`^\\.${escapeRegExp(baseName)}\\.restore-\\d+(?:-[a-z0-9]+)?$`, 'u')
+  const pattern = new RegExp(`^\\.${escapeRegExp(baseName)}\\.restore-\\d+(?:-[a-z0-9]+)*$`, 'u')
   const entries = await readdir(parentDir).catch(() => [])
+  const localHost = hostname()
   for (const name of entries) {
-    if (pattern.test(name) && existsSync(join(parentDir, name, RESTORE_STAGE_MARK))) {
-      await rm(join(parentDir, name), { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+    if (!pattern.test(name)) continue
+    const stagePath = join(parentDir, name)
+    const markPath = join(stagePath, RESTORE_STAGE_MARK)
+    if (!existsSync(markPath)) continue
+    let st
+    try {
+      st = await stat(markPath)
+    } catch {
+      continue
     }
+    let keepActive = false
+    try {
+      const raw = await readFile(markPath, 'utf8')
+      const meta = raw.trim() ? JSON.parse(raw) : null
+      if (meta && typeof meta === 'object') {
+        const startedAt = Number.isFinite(Number(meta.startedAt)) ? Number(meta.startedAt) : st.mtimeMs
+        if (meta.host === localHost && Number.isInteger(meta.pid) && meta.pid > 0) {
+          if (pidAlive(meta.pid)) keepActive = true
+        } else if (now - startedAt < graceMs) {
+          keepActive = true
+        }
+      } else if (now - st.mtimeMs < graceMs) {
+        keepActive = true
+      }
+    } catch {
+      if (now - st.mtimeMs < graceMs) keepActive = true
+    }
+    if (keepActive) continue
+    await rm(stagePath, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
   }
 }
 
@@ -683,6 +734,47 @@ export async function restoreBackupArchive({
   }
 
   const resolvedHome = resolve(home)
+  const prev = activeRestoreQueues.get(resolvedHome) ?? Promise.resolve()
+  let releaseQueue
+  const current = new Promise((r) => { releaseQueue = r })
+  const tail = prev.catch(() => {}).then(() => current)
+  activeRestoreQueues.set(resolvedHome, tail)
+
+  await prev.catch(() => {})
+  try {
+    return await restoreBackupArchiveUnlocked({
+      archiveBuffer,
+      archivePath,
+      home: resolvedHome,
+      dshHome,
+      mode,
+      passphrase,
+      ownLockToken,
+      ensureWorkspace,
+      reloadHost,
+      beforeSwapHook,
+    })
+  } finally {
+    releaseQueue()
+    if (activeRestoreQueues.get(resolvedHome) === tail) {
+      activeRestoreQueues.delete(resolvedHome)
+    }
+  }
+}
+
+async function restoreBackupArchiveUnlocked({
+  archiveBuffer = null,
+  archivePath = '',
+  home,
+  dshHome = dirname(resolve(home)),
+  mode = 'merge',
+  passphrase = '',
+  ownLockToken = null,
+  ensureWorkspace = null,
+  reloadHost = null,
+  beforeSwapHook = null,
+}) {
+  const resolvedHome = resolve(home)
   const resolvedDshHome = resolve(dshHome)
   if (mode === 'replace') {
     const deferral = checkBackupDeferral({ home: resolvedHome, ownLockToken })
@@ -699,7 +791,7 @@ export async function restoreBackupArchive({
   await mkdir(parentDir, { recursive: true })
   await cleanupOrphanedRestoreStages(parentDir, homeBase)
 
-  const stageId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const stageId = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
   const stageDir = join(parentDir, `.${homeBase}.restore-${stageId}`)
   const stageBotDir = join(stageDir, 'bot-home')
   const stageDshDir = join(stageDir, 'dsh-home')
@@ -732,7 +824,10 @@ export async function restoreBackupArchive({
   }
 
   try {
-    await writeFile(join(stageDir, RESTORE_STAGE_MARK), '')
+    await writeFile(
+      join(stageDir, RESTORE_STAGE_MARK),
+      `${JSON.stringify({ pid: process.pid, host: hostname(), startedAt: Date.now() })}\n`,
+    )
 
     const allowedDshEntries = getAllowedDshHomeEntries()
 
