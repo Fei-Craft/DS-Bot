@@ -3458,6 +3458,9 @@ export function install(rt) {
   }
 
   function handleUserMessage({ session, event, id, entry, ownerComposer }) {
+    // In-place surface replacements (e.g. cold-cache skill/catalog archiving) rewrite
+    // an already-recorded slot and must not trigger new-message delivery or guard resets.
+    if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') return
     const source = event.data?.source
     acknowledgeUserMessageEntry(id, entry, event, source)
     // Pure context notices inform the model without opening/claiming a turn or expecting a reply.
