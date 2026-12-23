@@ -91,6 +91,7 @@ export const TEAM_TOOLS = [
   'mcp_search', 'mcp_call',
   'open_canvas', 'open_reader',
   'authorize_pending_escalation',
+  'watch', 'unwatch', 'list_watches', 'read_event',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.
