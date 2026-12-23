@@ -9,24 +9,20 @@ export { name, inject } from './src/host/entry.js'
 
 export async function apply(ctx, config = {}) {
   const host = await import('./index.js')
-  const explicitEnabled = config.codeMode?.enabled === true
+  const enabled = config.codeMode?.enabled === true
   let codeMode
   let installBotCodeMode
-  if (explicitEnabled) {
+  let failure
+  // Code Mode needs packages that an older host lacks. It is on by default, so whoever runs
+  // that host never asked for it: their Bots start without it and call tools directly.
+  try {
     ;[codeMode, { installBotCodeMode }] = await Promise.all([
       import('./code-mode.js'),
       import('./src/host/bot-code-mode.js'),
     ])
-  } else {
-    // Allow per-Bot `bot.codeMode` opt-in on compatible DSH hosts without failing older hosts.
-    try {
-      ;[codeMode, { installBotCodeMode }] = await Promise.all([
-        import('./code-mode.js'),
-        import('./src/host/bot-code-mode.js'),
-      ])
-    } catch {
-      codeMode = undefined
-    }
+  } catch (error) {
+    codeMode = undefined
+    failure = error
   }
   if (codeMode !== undefined && typeof ctx.plugin === 'function') {
     const { enabled: _enabled, ...options } = config.codeMode ?? {}
@@ -40,12 +36,13 @@ export async function apply(ctx, config = {}) {
           ctx: child,
           plugin: codeMode,
           config: codeConfig,
-          defaultEnabled: explicitEnabled,
+          defaultEnabled: enabled,
         })
       },
     })
     await pending
     return
   }
-  host.apply(ctx, config)
+  const rt = host.apply(ctx, config)
+  if (enabled && failure !== undefined) rt.warn('ds-bot: Code Mode is off, it could not load: %s', failure)
 }
