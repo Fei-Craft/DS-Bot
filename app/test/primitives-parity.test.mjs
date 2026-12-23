@@ -11,6 +11,8 @@ const APP_PRIMITIVES = join(REPO_ROOT, 'app', 'ui', 'src', 'primitives.js')
 // App-only internal helpers / test exports that must NOT be added to dsh-primitives.js
 // (the external `@deepseek-ai/dsh-client-ui-primitives` package does not export them).
 const APP_ONLY_ALLOWLIST = new Set([
+  'FISH_LOGO_PATH',
+  'FISH_LOGO_VIEWBOX',
   'markdownUrlTransform',
 ])
 
