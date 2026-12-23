@@ -104370,19 +104370,33 @@ function ProviderEditor({ kind, id, actions, roster }) {
     return () => clearTimeout(timer3);
   }, [notice]);
   const detailRef = (0, import_react101.useRef)(null);
-  detailRef.current = detail;
+  const baseRef = (0, import_react101.useRef)(null);
+  const baseKeyRef = (0, import_react101.useRef)(null);
+  const draftRef = (0, import_react101.useRef)(null);
+  if (detail !== null) detailRef.current = detail;
+  if (base !== null) baseRef.current = base;
+  const isDraftDirty = (det, b2, d) => {
+    if (!det || !b2 || !d) return false;
+    const plan = det.auth === "chatgpt" || det.auth === "xai-plan";
+    const keyChanged = d.key === null || typeof d.key === "string" && d.key.trim() !== "";
+    return creating && !plan || Object.keys(patchOf(det, b2, d)).length > 0 || keyChanged;
+  };
   const adopt2 = (next, keepDraft2) => {
     const start = initialDraft(next, kind);
     const remembered = lruGet(drafts, memoryKey);
+    const restored = keepDraft2 && remembered && remembered.base === JSON.stringify(start);
+    const nextDraft = restored ? { ...remembered.draft, key: "" } : start;
+    if (!restored) drafts.delete(memoryKey);
+    detailRef.current = next;
+    baseRef.current = start;
+    baseKeyRef.current = next?.key ?? null;
+    draftRef.current = nextDraft;
+    dirtyRef.current = isDraftDirty(next, start, nextDraft);
     setDetail(next);
     setBase(start);
     setStale(false);
     setConfirmStale(false);
-    if (keepDraft2 && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: "" });
-    else {
-      drafts.delete(memoryKey);
-      setDraftState(start);
-    }
+    setDraftState(nextDraft);
   };
   const merge = (next) => {
     const changed = !sameProvider(detailRef.current, next);
@@ -104431,21 +104445,30 @@ function ProviderEditor({ kind, id, actions, roster }) {
     setConfirmStale(false);
     setNotice("");
     if ("key" in patch2 || "baseURL" in patch2 || "api" in patch2) clearTests();
-    setDraftState((current2) => {
+    const curDetail = detailRef.current;
+    const curBase = baseRef.current;
+    const applyPatch = (current2) => {
+      if (!current2) return current2;
       const next = { ...current2, ...patch2 };
-      if (patch2.api && patch2.api !== current2.api && detail?.baseURL?.byApi && Object.hasOwn(detail.baseURL.byApi, patch2.api)) {
-        const knownUrls = Object.values(detail.baseURL.byApi);
+      if (patch2.api && patch2.api !== current2.api && curDetail?.baseURL?.byApi && Object.hasOwn(curDetail.baseURL.byApi, patch2.api)) {
+        const knownUrls = Object.values(curDetail.baseURL.byApi);
         if (current2.baseURL.trim() === "" || knownUrls.includes(current2.baseURL.trim())) {
-          next.baseURL = detail.baseURL.byApi[patch2.api];
+          next.baseURL = curDetail.baseURL.byApi[patch2.api];
         }
       }
-      if (patch2.api === GEMINI && current2.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(detail));
-      if (detail) {
-        const { key: _key, ...kept } = next;
-        lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS);
-      }
+      if (patch2.api === GEMINI && current2.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(curDetail));
       return next;
-    });
+    };
+    const nextDraft = applyPatch(draftRef.current);
+    if (nextDraft) {
+      draftRef.current = nextDraft;
+      dirtyRef.current = isDraftDirty(curDetail, curBase, nextDraft);
+      if (curDetail && curBase) {
+        const { key: _key, ...kept } = nextDraft;
+        lruSet(drafts, memoryKey, { base: JSON.stringify(curBase), draft: kept }, MAX_PROVIDER_DRAFTS);
+      }
+    }
+    setDraftState((current2) => nextDraft ?? applyPatch(current2));
   };
   dirtyRef.current = false;
   if (loadError) return (0, import_react101.createElement)("div", { className: "bt-pv-page" }, (0, import_react101.createElement)("p", { className: "bt-set-hint", "data-error": "", role: "alert" }, loadError));
@@ -104477,6 +104500,18 @@ function ProviderEditor({ kind, id, actions, roster }) {
   if (needsKey2 && !missing.includes(t("API key"))) missing.push(t("API key"));
   const badId = kind === "custom" && draft.id.trim() !== "" && !ROUTE_ID.test(draft.id.trim());
   const ready = missing.length === 0 && !badId && !saving;
+  const hasStaleConflict = () => {
+    if (!stale || !detail || !base) return false;
+    if (patch.models !== void 0) return true;
+    const latestStart = initialDraft(detail, kind);
+    if (Object.hasOwn(patch, "displayName") && !same(base.displayName, latestStart.displayName)) return true;
+    if (Object.hasOwn(patch, "baseURL") && !same(base.baseURL, latestStart.baseURL)) return true;
+    if (Object.hasOwn(patch, "api") && !same(base.api, latestStart.api)) return true;
+    if (Object.hasOwn(patch, "modelOverrides") && !same(base.overrides, latestStart.overrides)) return true;
+    if (Object.hasOwn(patch, "retryPolicy") && !same(base.retry, latestStart.retry)) return true;
+    if (keyChange && !same(baseKeyRef.current, detail.key)) return true;
+    return false;
+  };
   const save = async () => {
     if (!ready || busy.current) return;
     const bad = page.current?.querySelector?.('[aria-invalid="true"]');
@@ -104487,7 +104522,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
     setSaveError("");
     const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0;
-    const warnsStale = stale && patch.models !== void 0;
+    const warnsStale = hasStaleConflict();
     if (warnsImpact && !confirmImpact || warnsStale && !confirmStale) {
       if (warnsImpact) setConfirmImpact(true);
       if (warnsStale) setConfirmStale(true);
@@ -104556,6 +104591,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const discard = () => {
     drafts.delete(memoryKey);
+    draftRef.current = baseRef.current;
+    dirtyRef.current = isDraftDirty(detailRef.current, baseRef.current, baseRef.current);
     setDraftState(base);
     setEpoch((value) => value + 1);
     setSaveError("");
@@ -104866,7 +104903,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       impact,
       confirmImpact,
       changed: stale,
-      confirmChanged: confirmStale,
+      confirmChanged: confirmStale ? patch.models !== void 0 ? "models" : "provider" : false,
       onSave: () => {
         void save();
       },
@@ -105002,7 +105039,7 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
       ...impact.switching.map((bot) => t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
       ...impact.failed.map((bot) => t("{name} has no model to fall back to; its next turn will fail.", { name: bot.name }))
     ] : [],
-    ...confirmChanged ? [t("Saving replaces the models that changed in the meantime with your list.")] : []
+    ...confirmChanged === "models" || confirmChanged === true ? [t("Saving replaces the models that changed in the meantime with your list.")] : confirmChanged === "provider" ? [t("This provider changed while you were editing.")] : []
   ];
   const message = error || (warnings.length > 0 ? warnings.join(" ") : "") || (missing.length > 0 ? t("Please enter: {fields}", { fields: missing.join(t(", ")) }) : "") || (onlyNotice ? notice : creating ? "" : changed ? t("This provider changed while you were editing.") : t("Unsaved changes"));
   return (0, import_react101.createElement)(

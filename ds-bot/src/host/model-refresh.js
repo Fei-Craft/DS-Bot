@@ -23,6 +23,7 @@ const MAX_SYNC_MODELS = 500
 export const SYNCED_FIELDS = ['name', 'contextWindow', 'maxTokens', 'input', 'reasoningEfforts']
 
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const ownProp = (obj, key) => (obj != null && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined)
 
 // The persisted per-route sync record. `identity` binds the record to one exact
 // route shape so an endpoint/protocol change or a rebuild cannot inherit it.
@@ -108,9 +109,12 @@ export function materializedList(userLayer) {
 // discovered rows where it can. pi-ai's discovery currently transmits only id, name,
 // contextWindow and maxTokens; the merge supports input modalities and reasoning
 // levels for when upstream passes them through.
-function discoveredBaseline(model) {
+function discoveredBaseline(model, id) {
   const out = {}
-  if (typeof model.name === 'string' && model.name.trim() !== '') out.name = model.name.trim()
+  // Match cleanModel's normalization in providers.js: trim, cap at 120 chars,
+  // and omit name when empty or equal to id so manual saves and refreshes agree.
+  const name = typeof model.name === 'string' ? model.name.trim().slice(0, 120) : ''
+  if (name !== '' && name !== id) out.name = name
   if (Number.isInteger(model.contextWindow) && model.contextWindow > 0) out.contextWindow = model.contextWindow
   if (Number.isInteger(model.maxTokens) && model.maxTokens > 0) out.maxTokens = model.maxTokens
   const input = Array.isArray(model.inputModalities) ? MODALITIES.filter(kind => model.inputModalities.includes(kind)) : []
@@ -133,7 +137,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     const id = typeof model?.id === 'string' ? model.id.trim() : ''
     if (id === '' || seen.has(id)) continue
     seen.add(id)
-    rows.push({ id, fields: discoveredBaseline(model) })
+    rows.push({ id, fields: discoveredBaseline(model, id) })
   }
   const baseline = { ...record?.baseline }
   const excluded = new Set(record?.excluded ?? [])
@@ -152,7 +156,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     const id = copy.id
     const row = rows.find(item => item.id === id)
     if (row === undefined) return copy // the gateway no longer serves it: kept, never inferred
-    const base = baseline[id] ?? {}
+    const base = ownProp(baseline, id) ?? {}
     const accepted = { ...base }
     for (const field of SYNCED_FIELDS) {
       const remote = field === 'input' ? row.fields.input : row.fields[field]
@@ -200,7 +204,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
   const storedIds = new Set(stored.map(model => model.id))
   const appended = []
   for (const row of rows) {
-    if (storedIds.has(row.id) || excluded.has(row.id) || baseline[row.id] !== undefined) continue
+    if (storedIds.has(row.id) || excluded.has(row.id) || ownProp(baseline, row.id) !== undefined) continue
     if (stored.length + appended.length >= MAX_SYNC_MODELS) continue
     const model = { id: row.id }
     if (row.fields.name !== undefined) model.name = row.fields.name
@@ -229,8 +233,15 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
 // Manual edits the user makes on the provider pages keep the sync record honest:
 // - a hand-saved model list turns removals into exclusions and re-adds lift them;
 // - an endpoint or protocol change, or the route being rebuilt, invalidates the baseline.
-export function recordManualModels(record, keptIds, previousIds = []) {
+export function recordManualModels(record, keptIds, previousIds = [], { resetIdentity = false } = {}) {
   const kept = new Set(keptIds)
+  if (resetIdentity) {
+    // A key-changing save moves the route to a new account: do not inherit
+    // the previous account's identity, baseline, or unrelated exclusions, but
+    // keep the models explicitly removed in this save excluded for the new account.
+    const excluded = [...new Set(previousIds.filter(id => !kept.has(id)))]
+    return { ...emptyRecord(), excluded }
+  }
   const baseline = record?.baseline ?? {}
   const excluded = new Set(record?.excluded ?? [])
   const added = new Set(record?.added ?? [])
@@ -419,7 +430,7 @@ export function install(rt) {
       let section = await currentSection()
       if (section === undefined) return
 
-      const record = syncTable()[provider]
+      const record = ownProp(syncTable(), provider)
       const sameRoute = record?.identity === identity
       const firstSync = !sameRoute || record?.baseline === undefined
       const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync, defaultContextWindow })
@@ -474,7 +485,7 @@ export function install(rt) {
   // as every other team mutation.
   async function persistSyncRecord(provider, record, lease) {
     const table = syncTable()
-    const before = table[provider]
+    const before = ownProp(table, provider)
     if (sameValue(before, record)) return
     table[provider] = record
     try {
@@ -499,19 +510,25 @@ export function install(rt) {
       rt.warn?.('ds-bot: the model sync record could not be saved: %s', error?.code ?? error?.message ?? error)
     })
   }
-  rt.modelSyncRecordManual = (provider, keptIds, previousIds = []) => {
+  rt.modelSyncRecordManual = (provider, keptIds, previousIds = [], options = {}) => {
     const table = syncTable()
-    const current = table[provider]
-    const next = recordManualModels(current, keptIds, previousIds)
+    const current = ownProp(table, provider)
+    const next = recordManualModels(current, keptIds, previousIds, options)
     // A route no round has touched yet gets a record only when this save dropped
     // something: an empty one would say nothing and cost a team file write.
+    if (options.resetIdentity && next.excluded.length === 0) {
+      if (current === undefined) return
+      delete table[provider]
+      persistManual()
+      return
+    }
     if (current === undefined && next.excluded.length === 0) return
     if (sameValue(next, current)) return
     table[provider] = next
     persistManual()
   }
   rt.modelSyncInvalidate = (provider) => {
-    if (state.providerSync?.[provider] === undefined) return
+    if (!state.providerSync || !Object.hasOwn(state.providerSync, provider)) return
     delete state.providerSync[provider]
     persistManual()
   }

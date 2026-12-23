@@ -544,3 +544,30 @@ test('a round survives the store adopt wiping the install-time providerSync key'
   assert.equal(state.providerSync.magpie?.baseline?.a?.contextWindow, 200)
   assert.deepEqual(warnings.filter(line => line.includes('TypeError')), [])
 })
+
+test('discovered baseline and appended models match cleanModel name normalization (omit name === id and cap at 120 chars)', async () => {
+  const longName = 'N'.repeat(160)
+  const route = { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'gpt-5' }] } } }
+  let listing = [{ id: 'gpt-5', name: 'gpt-5' }]
+  const { rt, state, pi } = host({
+    user: route,
+    discover: async () => listing,
+  })
+  // First sync: gateway echoes name === id, so baseline omits name (matching cleanModel).
+  await rt.modelRefreshRound()
+  assert.equal(Object.hasOwn(state.providerSync.magpie.baseline['gpt-5'], 'name'), false)
+
+  // Next round: gateway updates gpt-5 display name and adds two new models (one with name === id, one >120 chars).
+  listing = [
+    { id: 'gpt-5', name: 'GPT-5' },
+    { id: 'echo-id', name: 'echo-id' },
+    { id: 'long-name', name: longName },
+  ]
+  await rt.modelRefreshRound()
+  const models = pi().user.providers.magpie.models
+  assert.deepEqual(models, [
+    { id: 'gpt-5', name: 'GPT-5' },
+    { id: 'echo-id' },
+    { id: 'long-name', name: 'N'.repeat(120) },
+  ])
+})

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { install, routeIdentity } from '../src/host/model-refresh.js'
 
@@ -440,11 +441,31 @@ test('the automatic round skips non-listable catalog routes before reading crede
 })
 
 test('a credential rotation or removal during discovery discards the old listing', async t => {
+  const oldKeyFingerprint = createHash('sha256').update('old-mock-key').digest('hex')
   for (const declared of [true, false]) {
+    const provider = declared ? 'magpie' : 'openrouter'
+    const profile = { baseURL: 'https://gateway.example/v1', api: 'openai-completions', apiKeyEnv: 'GATEWAY_API_KEY', models: [{ id: 'a' }] }
+    const matchingRecord = () => ({
+      identity: routeIdentity({ provider, declared }, profile, undefined, oldKeyFingerprint),
+      baseline: { a: {} },
+      excluded: [],
+      added: [],
+    })
+    // Control check: with the same key and matching identity, the round is NOT firstSync
+    // and would append 'old-account' if the in-flight rotation guard did not trigger.
+    const control = makeHost({
+      user: { providers: { [provider]: profile } },
+      base: declared ? {} : { providers: { [provider]: {} } },
+      providerSync: { [provider]: matchingRecord() },
+      credentials: { resolve: async () => ({ value: 'old-mock-key' }) },
+      discover: async () => [{ id: 'a' }, { id: 'old-account' }],
+    })
+    t.after(control.dispose)
+    await control.rt.modelRefreshRound()
+    assert.deepEqual(control.models(provider).map(m => m.id), ['a', 'old-account'], 'matching keyFingerprint identity must not be treated as firstSync')
+
     for (const nextKey of ['replacement-mock-key', undefined]) {
-      const provider = declared ? 'magpie' : 'openrouter'
-      const profile = { baseURL: 'https://gateway.example/v1', api: 'openai-completions', apiKeyEnv: 'GATEWAY_API_KEY', models: [{ id: 'a' }] }
-      const record = { identity: routeIdentity({ provider, declared }, profile), baseline: { a: {} }, excluded: [], added: [] }
+      const record = matchingRecord()
       let key = 'old-mock-key'
       const reply = deferred()
       const host = makeHost({
@@ -643,4 +664,54 @@ test('an answer without any usable id never ends the first sync', async t => {
   await host.rt.modelRefreshRound()
   assert.deepEqual(host.models(), customRoute.providers.magpie.models)
   assert.deepEqual(host.state.providerSync.magpie.baseline, { a: {}, b: {} })
+})
+
+test('prototype-key route IDs like constructor do not trigger spurious saves or empty sync records', async t => {
+  const host = makeHost({
+    user: { providers: { constructor: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }] } } },
+  })
+  t.after(host.dispose)
+  host.rt.modelSyncInvalidate('constructor')
+  assert.deepEqual(host.saves, [])
+  assert.equal(Object.hasOwn(host.state.providerSync, 'constructor'), false)
+
+  host.rt.modelSyncRecordManual('constructor', ['a'], ['a'])
+  assert.deepEqual(host.saves, [])
+  assert.equal(Object.hasOwn(host.state.providerSync, 'constructor'), false)
+})
+
+test('a key-changing save that removes a model keeps that removal excluded under the new key without inheriting old exclusions', async t => {
+  const profile = { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', apiKeyEnv: 'MAGPIE_API_KEY', models: [{ id: 'a' }, { id: 'b' }] }
+  let key = 'account-one-key'
+  let listing = [{ id: 'a' }, { id: 'b' }, { id: 'old-only' }]
+  const host = makeHost({
+    user: { providers: { magpie: profile } },
+    credentials: { resolve: async () => ({ value: key }) },
+    discover: async () => listing,
+  })
+  t.after(host.dispose)
+
+  // Account 1 establishes baseline and excludes 'old-only'.
+  await host.rt.modelRefreshRound()
+  host.rt.modelSyncRecordManual('magpie', ['a', 'b'], ['a', 'b', 'old-only'])
+  assert.deepEqual(host.state.providerSync.magpie.excluded, ['old-only'])
+
+  // User replaces key to account 2 and removes model 'b' in one save.
+  key = 'account-two-key'
+  await host.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', 'magpie', 'models'], value: [{ id: 'a' }] }], 0)
+  host.rt.modelSyncRecordManual('magpie', ['a'], ['a', 'b'], { resetIdentity: true })
+  assert.deepEqual(host.state.providerSync.magpie.excluded, ['b'], 'only the model removed in this save is excluded for the new account')
+  assert.equal(host.state.providerSync.magpie.identity, '')
+
+  // First listing under account 2 advertises only 'a' (establishing baseline).
+  listing = [{ id: 'a' }]
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.models().map(m => m.id), ['a'])
+  assert.deepEqual(host.state.providerSync.magpie.excluded, ['b'])
+
+  // Later listing under account 2 advertises 'a', 'b', and 'old-only':
+  // 'b' must stay excluded, while 'old-only' (not excluded on account 2) is appended.
+  listing = [{ id: 'a' }, { id: 'b' }, { id: 'old-only' }]
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.models().map(m => m.id), ['a', 'old-only'])
 })

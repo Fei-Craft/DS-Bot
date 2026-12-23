@@ -2082,7 +2082,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           // A model list saved by hand decides what automatic refresh may never bring
           // back, same as the refresh page's own save.
           else if (patch.models !== undefined) {
-            rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [], storedIds(user))
+            rt.modelSyncRecordManual?.(
+              provider,
+              cleaned.models?.map(model => model.id) ?? [],
+              storedIds(user),
+              { resetIdentity: newKey !== undefined || dropRef !== undefined },
+            )
           }
         }
       }

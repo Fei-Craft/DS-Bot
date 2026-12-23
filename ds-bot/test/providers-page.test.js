@@ -2032,3 +2032,66 @@ test('#4057: the Off level can be cancelled through the real pointer path and th
   render()
   assert.deepEqual(pressed().filter(label => label !== 'Off').length > 0, true)
 })
+
+test('a background providerDetail resolving before React commits an edit preserves the latest typed draft', async () => {
+  let revision = 980
+  let current = relayDetail()
+  let release
+  let detailCalls = 0
+  const calls = await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => ({ ...structuredClone(current), revision }),
+    acts: {
+      providerDetail: () => {
+        detailCalls += 1
+        if (detailCalls === 1) return Promise.resolve({ ...structuredClone(current), revision })
+        return new Promise((resolve) => { release = () => resolve({ ...structuredClone(current), revision }) })
+      },
+    },
+  })
+  // Trigger a background reload from a catalog refresh.
+  current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'd', name: 'D' }]) })
+  revision = 981
+  showProvider(calls, 'k2')
+  assert.equal(detailCalls, 2)
+  // User types BEFORE React renders/commits, and providerDetail resolves immediately in between.
+  input('Endpoint').props.onChange({ target: { value: 'https://typed-before-render.example' } })
+  release()
+  await settle()
+  assert.equal(input('Endpoint').props.value, 'https://typed-before-render.example', 'latest typed endpoint must not be dropped by background reload')
+  assert.match(saveBar(), /This provider changed while you were editing/)
+})
+
+test('concurrent non-model field edits require Save anyway confirmation before overwriting', async () => {
+  let revision = 990
+  let current = relayDetail()
+  const saved = []
+  await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => ({ ...structuredClone(current), revision }),
+    acts: {
+      saveProvider: async (body) => {
+        saved.push(structuredClone(body))
+        if (body.revision === 990) throw Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
+        return { ...structuredClone(current), revision }
+      },
+    },
+  })
+  type(input('Endpoint'), 'https://window-a.example')
+  // Window B concurrently changes the same Endpoint field.
+  current = relayDetail({ baseURL: { value: 'https://window-b.example', placeholder: '' } })
+  revision = 991
+  click('Save')
+  await settle()
+  assert.equal(saved.length, 1)
+  // First retry must ask for explicit overwrite confirmation instead of silently overwriting Window B.
+  click('Save')
+  assert.equal(saved.length, 1, 'conflicting non-model field must ask for confirmation before overwriting')
+  assert.ok(button('Save anyway'))
+  assert.match(saveBar(), /This provider changed while you were editing/)
+  click('Save anyway')
+  await settle()
+  assert.equal(saved.length, 2)
+  assert.equal(saved[1].revision, 991)
+  assert.equal(saved[1].patch.baseURL, 'https://window-a.example')
+})

@@ -580,16 +580,33 @@ function ProviderEditor({ kind, id, actions, roster }) {
   }, [notice])
 
   const detailRef = useRef(null)
-  detailRef.current = detail
+  const baseRef = useRef(null)
+  const baseKeyRef = useRef(null)
+  const draftRef = useRef(null)
+  if (detail !== null) detailRef.current = detail
+  if (base !== null) baseRef.current = base
+  const isDraftDirty = (det, b, d) => {
+    if (!det || !b || !d) return false
+    const plan = det.auth === 'chatgpt' || det.auth === 'xai-plan'
+    const keyChanged = d.key === null || (typeof d.key === 'string' && d.key.trim() !== '')
+    return (creating && !plan) || Object.keys(patchOf(det, b, d)).length > 0 || keyChanged
+  }
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
     const remembered = lruGet(drafts, memoryKey)
+    const restored = keepDraft && remembered && remembered.base === JSON.stringify(start)
+    const nextDraft = restored ? { ...remembered.draft, key: '' } : start
+    if (!restored) drafts.delete(memoryKey)
+    detailRef.current = next
+    baseRef.current = start
+    baseKeyRef.current = next?.key ?? null
+    draftRef.current = nextDraft
+    dirtyRef.current = isDraftDirty(next, start, nextDraft)
     setDetail(next)
     setBase(start)
     setStale(false)
     setConfirmStale(false)
-    if (keepDraft && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: '' })
-    else { drafts.delete(memoryKey); setDraftState(start) }
+    setDraftState(nextDraft)
   }
   // A draft stands as typed: the fresh read only moves the revision on, and says so when
   // the provider changed underneath it.
@@ -647,21 +664,33 @@ function ProviderEditor({ kind, id, actions, roster }) {
     setConfirmStale(false)
     setNotice('')
     if ('key' in patch || 'baseURL' in patch || 'api' in patch) clearTests()
-    setDraftState((current) => {
+    // Update draftRef, dirtyRef, and the draft LRU synchronously before React
+    // commits so an in-flight background providerDetail read cannot overwrite
+    // edits typed before the next render.
+    const curDetail = detailRef.current
+    const curBase = baseRef.current
+    const applyPatch = (current) => {
+      if (!current) return current
       const next = { ...current, ...patch }
-      if (patch.api && patch.api !== current.api && detail?.baseURL?.byApi && Object.hasOwn(detail.baseURL.byApi, patch.api)) {
-        const knownUrls = Object.values(detail.baseURL.byApi)
+      if (patch.api && patch.api !== current.api && curDetail?.baseURL?.byApi && Object.hasOwn(curDetail.baseURL.byApi, patch.api)) {
+        const knownUrls = Object.values(curDetail.baseURL.byApi)
         if (current.baseURL.trim() === '' || knownUrls.includes(current.baseURL.trim())) {
-          next.baseURL = detail.baseURL.byApi[patch.api]
+          next.baseURL = curDetail.baseURL.byApi[patch.api]
         }
       }
-      if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(detail))
-      if (detail) {
-        const { key: _key, ...kept } = next
-        lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS)
-      }
+      if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(curDetail))
       return next
-    })
+    }
+    const nextDraft = applyPatch(draftRef.current)
+    if (nextDraft) {
+      draftRef.current = nextDraft
+      dirtyRef.current = isDraftDirty(curDetail, curBase, nextDraft)
+      if (curDetail && curBase) {
+        const { key: _key, ...kept } = nextDraft
+        lruSet(drafts, memoryKey, { base: JSON.stringify(curBase), draft: kept }, MAX_PROVIDER_DRAFTS)
+      }
+    }
+    setDraftState(current => nextDraft ?? applyPatch(current))
   }
 
   dirtyRef.current = false
@@ -696,6 +725,18 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const badId = kind === 'custom' && draft.id.trim() !== '' && !ROUTE_ID.test(draft.id.trim())
   const ready = missing.length === 0 && !badId && !saving
 
+  const hasStaleConflict = () => {
+    if (!stale || !detail || !base) return false
+    if (patch.models !== undefined) return true
+    const latestStart = initialDraft(detail, kind)
+    if (Object.hasOwn(patch, 'displayName') && !same(base.displayName, latestStart.displayName)) return true
+    if (Object.hasOwn(patch, 'baseURL') && !same(base.baseURL, latestStart.baseURL)) return true
+    if (Object.hasOwn(patch, 'api') && !same(base.api, latestStart.api)) return true
+    if (Object.hasOwn(patch, 'modelOverrides') && !same(base.overrides, latestStart.overrides)) return true
+    if (Object.hasOwn(patch, 'retryPolicy') && !same(base.retry, latestStart.retry)) return true
+    if (keyChange && !same(baseKeyRef.current, detail.key)) return true
+    return false
+  }
   const save = async () => {
     if (!ready || busy.current) return
     // A field showing a value it cannot take (letters in a number) holds the save.
@@ -705,7 +746,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     // message cannot hide the prompt that asks the user to confirm the overwrite.
     setSaveError('')
     const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0
-    const warnsStale = stale && patch.models !== undefined
+    const warnsStale = hasStaleConflict()
     if ((warnsImpact && !confirmImpact) || (warnsStale && !confirmStale)) {
       if (warnsImpact) setConfirmImpact(true)
       if (warnsStale) setConfirmStale(true)
@@ -771,6 +812,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
   }
   const discard = () => {
     drafts.delete(memoryKey)
+    draftRef.current = baseRef.current
+    dirtyRef.current = isDraftDirty(detailRef.current, baseRef.current, baseRef.current)
     setDraftState(base)
     setEpoch(value => value + 1)
     setSaveError('')
@@ -1021,7 +1064,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         : h('button', { type: 'button', className: 'bt-pv-link bt-pv-danger', disabled: saving, onClick: () => setConfirmRemove(true) }, h(TrashIcon), t('Remove provider'))) : null,
     h(SaveBar, {
       shown: !(creating && isPlan) && (dirty || notice !== '' || saveError !== ''), creating, saving, ready, notice, error: saveError, missing, impact, confirmImpact,
-      changed: stale, confirmChanged: confirmStale,
+      changed: stale, confirmChanged: confirmStale ? (patch.models !== undefined ? 'models' : 'provider') : false,
       onSave: () => { void save() }, onDiscard: creating ? () => { drafts.delete(memoryKey); actions.openSettings('models', 'add') } : discard,
     }))
 }
@@ -1126,7 +1169,11 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
       ...impact.switching.map(bot => t('{name} will switch to {model} on its next turn.', { name: bot.name, model: bot.target.name ?? bot.target.ref })),
       ...impact.failed.map(bot => t('{name} has no model to fall back to; its next turn will fail.', { name: bot.name })),
     ] : []),
-    ...(confirmChanged ? [t('Saving replaces the models that changed in the meantime with your list.')] : []),
+    ...(confirmChanged === 'models' || confirmChanged === true
+      ? [t('Saving replaces the models that changed in the meantime with your list.')]
+      : confirmChanged === 'provider'
+        ? [t('This provider changed while you were editing.')]
+        : []),
   ]
   const message = error || (warnings.length > 0 ? warnings.join(' ') : '') || (missing.length > 0 ? t('Please enter: {fields}', { fields: missing.join(t(', ')) }) : '') || (onlyNotice ? notice : creating ? '' : changed ? t('This provider changed while you were editing.') : t('Unsaved changes'))
   return h('div', { className: 'bt-pv-savebar', 'data-leaving': !shown ? '' : undefined, role: 'region', 'aria-label': t('Save changes') },
