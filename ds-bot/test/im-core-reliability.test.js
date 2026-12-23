@@ -11,13 +11,26 @@ import { fakeContext } from './fake-ctx.js'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
 
-const waitFor = async (fn, { tries = 400, step = 15, label = 'condition' } = {}) => {
+const waitFor = async (fn, { tries = 80, step = 15, label = 'condition' } = {}) => {
   for (let i = 0; i < tries; i += 1) {
     const value = await fn()
     if (value !== undefined && value !== false) return value
     await delay(step)
   }
   throw new Error(`timed out waiting for ${label}`)
+}
+
+// Keep a ref'd timer alive while awaiting a bare Promise resolved by an unref'd
+// production debounce timer (e.g. IM runtime persistence) so Node 22 does not drain
+// the event loop prematurely before the debounce fires.
+const awaitWithKeepAlive = (promise, label, ms = 10_000) => {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), ms)
+    }),
+  ]).finally(() => { clearTimeout(timer) })
 }
 
 const makeFakeAdapter = ({
@@ -207,7 +220,7 @@ async function startHarness({ platform = 'telegram', adapter, workspace, seed, h
   const stop = async () => {
     try { await ctx.dispose() } finally {
       adapters[platform] = originalAdapter
-      if (root !== undefined) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      if (root !== undefined) rmSync(root, { recursive: true, force: true })
     }
   }
   return { root, home: dataHome, workDir, ctx, rt, fake, prompts, agentOf, emitEvent, addConn, dm, imTurn, stop }
@@ -224,15 +237,16 @@ test('lock-loss stops runners, blocks in-flight persistRuntime writes, and takeo
   await waitFor(() => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).runtime?.offset === 10, { label: 'initial offset written' })
 
   // Park an in-flight write of offset 11 at the rename barrier while simulating lock loss.
-  let barrierEntered = false
+  let barrierHit
+  const atBarrier = new Promise(resolve => { barrierHit = resolve })
   let releaseBarrier
   const gate = new Promise(resolve => { releaseBarrier = resolve })
   s.rt.imRuntimeWriteBarrier = async () => {
-    barrierEntered = true
+    barrierHit()
     await gate
   }
   s.fake.env.runtime.set({ offset: 11 })
-  await waitFor(() => barrierEntered, { tries: 400, label: 'in-flight write reached barrier' })
+  await awaitWithKeepAlive(atBarrier, 'imRuntimeWriteBarrier (lock-loss)')
 
   // Simulate another host taking over state.lock and updating im/<id>.json to offset 99 & viewCodeSeq 42.
   const otherLockPath = join(s.home, 'state.lock')
@@ -892,7 +906,7 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
       }
     })
     const disposePromise = s.ctx.dispose()
-    await barrierEntered
+    await awaitWithKeepAlive(barrierEntered, 'imRuntimeWriteBarrier (dispose drain)')
     // Simulate Host B taking over state.lock and updating im/<id>.json while Host A
     // is mid-dispose flush (right before replaceFile).
     const hostBState = { runtime: { offset: 777 }, cards: {}, sent: {}, legacyViewCodeCutoff: 0, privacyCardsScrubbed: true }
@@ -924,14 +938,17 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     await waitFor(() => existsSync(file), { label: 'initial runtime file before remove race' })
     let releaseBarrier
     let parked = false
-    s.rt.imRuntimeWriteBarrier = async () => {
-      if (parked) return
-      parked = true
-      await new Promise((done) => { releaseBarrier = done })
-    }
+    const barrierEntered = new Promise((resolve) => {
+      s.rt.imRuntimeWriteBarrier = async () => {
+        if (parked) return
+        parked = true
+        resolve()
+        await new Promise((done) => { releaseBarrier = done })
+      }
+    })
     // Trigger an in-flight write via adapter runtime update + debounce wait.
     s.fake.env.runtime.set({ offset: 55 })
-    await waitFor(() => parked, { tries: 400, label: 'in-flight write reached barrier before remove race' })
+    await awaitWithKeepAlive(barrierEntered, 'imRuntimeWriteBarrier (remove race)')
     // Force external state adoption to clear `runtimes` while the write stays in `runtimeWriteChains`.
     const statePath = join(s.home, 'state.json')
     const diskState = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -1037,13 +1054,16 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     await waitFor(() => existsSync(file), { label: 'initial runtime file before lease reclaim race' })
     let releaseBarrier
     let parked = false
-    s.rt.imRuntimeWriteBarrier = async () => {
-      if (parked) return
-      parked = true
-      await new Promise((done) => { releaseBarrier = done })
-    }
+    const barrierEntered = new Promise((resolve) => {
+      s.rt.imRuntimeWriteBarrier = async () => {
+        if (parked) return
+        parked = true
+        resolve()
+        await new Promise((done) => { releaseBarrier = done })
+      }
+    })
     s.fake.env.runtime.set({ offset: 11 })
-    await waitFor(() => parked, { tries: 400, label: 'in-flight write reached barrier before lease reclaim race' })
+    await awaitWithKeepAlive(barrierEntered, 'imRuntimeWriteBarrier (lease reclaim)')
 
     // Simulate lock loss -> Host B updates im/<id>.json -> Host B exits -> Host A reclaims lock
     // via a normal save() (lockLeaseSerial bumps without touching state.json or firing onRefresh!).

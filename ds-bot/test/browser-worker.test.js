@@ -821,45 +821,54 @@ export const chromium = {
 }
 `)
   const pwUrl = pathToFileURL(stubFile).href
-  let capturedChild = null
+  let spawnedChild = null
   const openPromise = openIsolatedBotBrowser({
     botId: 'b-inflight',
     profileRoot: join(dir, 'profiles'),
     playwrightUrl: pwUrl,
-    forkImpl: (...args) => {
-      capturedChild = fork(...args)
-      return capturedChild
-    },
     logger: { warn: () => {} },
+    forkImpl: (...args) => {
+      spawnedChild = fork(...args)
+      return spawnedChild
+    },
   })
   // Wait until launchPersistentContext has created the context inside the worker.
+  const readMarker = () => {
+    if (!existsSync(markerPath)) return null
+    try {
+      return JSON.parse(readFileSync(markerPath, 'utf8'))
+    } catch {
+      return null
+    }
+  }
   const waitStart = Date.now() + 5_000
   let workerPid = null
   while (Date.now() < waitStart) {
-    if (existsSync(markerPath)) {
-      workerPid = JSON.parse(readFileSync(markerPath, 'utf8')).pid
+    const snap = readMarker()
+    if (snap?.pid) {
+      workerPid = snap.pid
       break
     }
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   assert.ok(workerPid, 'worker should have started launchPersistentContext')
-  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess immediately without
-  // delivering a catchable signal; graceful worker teardown runs via IPC disconnect instead.
+  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess (uncatchable hard kill);
+  // graceful host-initiated teardown uses IPC disconnect (`worker.js` 'disconnect' -> shutdownAndExit).
   if (process.platform === 'win32') {
-    assert.ok(capturedChild?.connected, 'worker IPC channel should be connected')
-    capturedChild.disconnect()
+    assert.ok(spawnedChild?.connected, 'worker IPC channel should be connected before disconnect')
+    spawnedChild.disconnect()
   } else {
     process.kill(workerPid, 'SIGTERM')
   }
   await assert.rejects(() => openPromise)
   // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
   const closeDeadline = Date.now() + 3_000
-  let marker = JSON.parse(readFileSync(markerPath, 'utf8'))
-  while (Date.now() < closeDeadline && !marker.closed) {
+  let marker = readMarker()
+  while (Date.now() < closeDeadline && !marker?.closed) {
     await new Promise(resolve => setTimeout(resolve, 25))
-    marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+    marker = readMarker()
   }
-  assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM/disconnect')
+  assert.equal(marker?.closed, true, 'in-flight launched context must be closed before worker exits on graceful teardown')
 
   // Verify mountBrowserPlugin tracks early-aborted openSession() results in closingSessions
   // so the next tool call waits for teardown before launching a replacement session.
