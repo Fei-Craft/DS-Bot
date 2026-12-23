@@ -69365,6 +69365,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const sshCommand = ssh.managed ? ssh.commands.reverseForward : ssh.commands.localForward;
   const tsProbe = phone.probe?.tailscale;
   const tsWarn = Boolean(tsProbe && !tsProbe.running);
+  const tsNoHttps = Boolean(
+    mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
+  );
+  const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
+  const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : null;
   return (0, import_react91.createElement)(
     "div",
     { className: "bt-phone" },
@@ -69479,7 +69484,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           {
             key: "ts-serve",
             label: t("Tailscale HTTPS"),
-            hint: ts.useServe ? "tailscale serve" : t("Direct IP")
+            hint: tsNoHttps ? t("HTTPS Certificates not enabled in Tailscale DNS") : ts.useServe ? "tailscale serve" : t("Direct IP"),
+            className: tsNoHttps ? "bt-phone-warn" : ""
           },
           (0, import_react91.createElement)(Switch, {
             on: ts.useServe,
@@ -69819,8 +69825,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           key: "qr",
           label: t("Show QR code"),
-          hint: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : null,
-          className: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? "bt-phone-warn" : ""
+          hint: qrHint,
+          className: qrHint ? "bt-phone-warn" : ""
         },
         wantPair ? [
           (0, import_react91.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
@@ -86711,10 +86717,25 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
     })
   ];
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject("sidebar.toggle.badge", () => slots.register({
-      name: "sidebar.toggle.badge",
-      inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
-    }, DesktopUpdateBadge)));
+    disposers.push(slots.inject("sidebar.toggle.badge", () => {
+      try {
+        const rawEntries = typeof slots.entries === "function" ? slots.entries("sidebar.toggle.badge") : [];
+        const existing = Array.isArray(rawEntries) ? rawEntries : [];
+        const priority = Math.max(
+          100,
+          ...existing.map((entry) => Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)
+        );
+        return slots.register({
+          name: "sidebar.toggle.badge",
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
+        }, DesktopUpdateBadge);
+      } catch (error) {
+        console.warn("[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge", error);
+        return () => {
+        };
+      }
+    }));
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
