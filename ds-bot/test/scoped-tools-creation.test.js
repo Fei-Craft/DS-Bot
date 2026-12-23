@@ -219,7 +219,8 @@ test('a Bot assembly can omit sections and tools without per-Agent hooks', async
   const mainResult = await listener({}, { agent: host.agentOf('a') }, async () => sample())
   assert.deepEqual(mainResult, {
     sections: [{ name: 'tool:create_bot' }, { name: 'keep' }],
-    tools: [{ name: 'create_bot' }, { name: 'list_bots' }],
+    // Shared team tools (`list_bots`) are stability-ordered ahead of Main-only tools (`create_bot`).
+    tools: [{ name: 'list_bots' }, { name: 'create_bot' }],
   })
   const botResult = await listener({}, { agent: host.agentOf('b') }, async () => sample())
   assert.deepEqual(botResult, {
@@ -624,7 +625,7 @@ test('a fresh part Session has the scoped tools before its first step', async (t
   const moved = await host.tool('update_bot', { work_dir: project }, 'b')
   assert.equal(String(moved).includes('From your next step on'), true)
   // The next step sees the folder change and switches to a fresh part.
-  const preStep = host.ctx.listeners.get('agent/pre-step').at(-1)
+  const preStep = host.ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
   const answer = await preStep(
     { agent: host.agentOf('b'), messages: [{ role: 'user', content: [{ type: 'text', text: 'go on' }], source: { kind: 'user' } }], step: 2, signal: AbortSignal.timeout(60_000) },
     async () => 'next',
@@ -738,7 +739,6 @@ test('a connector tool schema reaches the model without unions, and other tools 
     type: 'string',
     enum: ['ASC', 'DESC'],
     description: 'Sort Order',
-    title: 'Sort Order',
   })
   assert.equal(connector.parameters.type, 'object')
   // Another tool's schema is the same object: it was already plain.
