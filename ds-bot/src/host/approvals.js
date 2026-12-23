@@ -597,9 +597,10 @@ export function install(rt) {
     if (directLocal && rt.readOnly?.() !== undefined) return 'unavailable'
     const captured = executions.get(keyOf(request.agent, request.callId))
     const execution = captured?.evidence.tool === request.toolName ? captured.evidence : undefined
-    const nativeShell = ['bash', 'pwsh', VAULT_SHELL_TOOL].includes(request.toolName)
-    // Privacy guards can ask before the shell itself; their payload still needs its execution scope.
-    const evidence = explicit && nativeShell ? { ...explicit, execution } : explicit ?? execution
+    const nativeTool = ['bash', 'pwsh', VAULT_SHELL_TOOL].includes(request.toolName) || isFileTool(request.toolName)
+    // Guards (privacy, recycle bin) can ask before a native shell or file tool runs;
+    // keep its host-captured execution scope and target bindings attached for review.
+    const evidence = explicit && nativeTool ? { ...explicit, execution } : explicit ?? execution
     // The drift re-check exists only where the capture kept its producer: the
     // "Always allow" capture carries bare arguments for eligibility evaluation
     // and is not review evidence.

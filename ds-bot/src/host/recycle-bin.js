@@ -5,11 +5,13 @@
 // outside stays put, and a delete whose paths cannot be read literally is
 // refused instead of being handed to the real tool.
 import { randomBytes } from 'node:crypto'
-import { cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { constants as fsConstants } from 'node:fs'
+import { cp, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { constants } from 'node:os'
 import { expandHome, within } from './folders.js'
 import { processTerminalInput } from './privacy.js'
+import { sameRealEntry } from './safe-file.js'
 import { unquote } from './text.js'
 
 // Older DSH releases lack @deepseek-ai/dsh-fs-patch; patch parsing then falls
@@ -2122,7 +2124,7 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (depth === 0 && (tool === 'pwsh' || tool === 'powershell') && segments.length === 1) {
     const { tokens = [], redirections, piped, separator } = segments[0]
     const [verb, data] = tokens
-    if (tokens.length === 2 && !piped && separator !== '|' && separator !== '|&' && !redirections?.length && !verb.quoted && !verb.escaped && !verb.substitution
+    if (tokens.length === 2 && !piped && !COMPOUND_SEPARATORS.has(separator) && !redirections?.length && !verb.quoted && !verb.escaped && !verb.substitution
       && /^write-(?:output|host)$/i.test(verb.text) && data.literalWhitespace) {
       data.opaque = false
       data.substitution = false
@@ -2224,10 +2226,27 @@ function patchEnvelopeOk(input) {
   if (lines.length < 3) return false
   if (trimPatch(lines[0]) !== '*** Begin Patch') return false
   if (trimPatch(lines[lines.length - 1]) !== '*** End Patch') return false
+  let hasOp = false
+  let op
   for (let i = 1; i < lines.length - 1; i += 1) {
-    if (trimPatch(lines[i]) !== '') return true
+    const line = lines[i]
+    const header = op === 'update' ? trimPatchEnd(line) : trimPatch(line)
+    if (header.startsWith(PATCH_ADD)) { op = 'add'; hasOp = true; continue }
+    if (header.startsWith(PATCH_DELETE)) {
+      if (unquote(header.slice(PATCH_DELETE.length)) === '') return false
+      op = 'delete'
+      hasOp = true
+      continue
+    }
+    if (header.startsWith(PATCH_UPDATE)) { op = 'update'; hasOp = true; continue }
+    if (op === 'add') {
+      if (line.startsWith('+') || trimPatch(line) === '') continue
+      return false
+    }
+    if (op === 'update') continue
+    if (trimPatch(line) !== '') return false
   }
-  return false
+  return hasOp
 }
 
 // parsePatch when available: a patch it rejects is handed to apply_patch
@@ -2405,9 +2424,23 @@ async function rootsFor(rt, exec) {
   return { roots, primary }
 }
 
-function insideRoot(entry, roots) {
+const DIR_NO_FOLLOW = fsConstants.O_NOFOLLOW ?? 0
+const DIR_ONLY = fsConstants.O_DIRECTORY ?? 0
+const PIN_DIR_FLAGS = fsConstants.O_RDONLY | DIR_ONLY | DIR_NO_FOLLOW
+
+function matchingRoot(entry, roots) {
   const path = resolve(entry)
-  return roots.some(root => path !== resolve(root) && within(path, root))
+  let best
+  for (const root of roots) {
+    const candidate = resolve(root)
+    if (path === candidate || !within(path, candidate)) continue
+    if (best === undefined || candidate.length > best.length) best = candidate
+  }
+  return best
+}
+
+function insideRoot(entry, roots) {
+  return matchingRoot(entry, roots) !== undefined
 }
 
 function resultOf(text, { error = false, exitCode = error ? 1 : 0, tool, moved, cwd, timeoutMs = 0 } = {}) {
@@ -2438,36 +2471,238 @@ function resultOf(text, { error = false, exitCode = error ? 1 : 0, tool, moved, 
   }
 }
 
-async function place(absPath, { trashRoot, now, tool, sessionId, from }) {
+function sameInode(a, b) {
+  return typeof a?.dev === 'number' && typeof b?.dev === 'number'
+    && typeof a?.ino === 'number' && typeof b?.ino === 'number'
+    && a.ino !== 0 && b.ino !== 0
+    && a.dev === b.dev && a.ino === b.ino
+}
+
+async function isWindowsReparsePoint(path, info, platform) {
+  if (platform !== 'win32') return false
+  if (info?.isSymbolicLink?.() === true) return true
+  return readlink(path).then(() => true, () => false)
+}
+
+function raceError(from, detail = 'a parent directory changed or became a symbolic link') {
+  return new Error(`cannot move ${from}: ${detail}`)
+}
+
+async function closeHandles(handles) {
+  for (let i = handles.length - 1; i >= 0; i -= 1) {
+    await handles[i].close().catch(() => {})
+  }
+}
+
+async function assertEntryAllowed(path, realTrash, rt, from) {
+  if (insideRoot(path, [realTrash]) || resolve(path) === resolve(realTrash)) {
+    throw raceError(from, 'the target moved into the recycle bin')
+  }
+  if (await rt?.guarded?.(path)) {
+    throw raceError(from, 'the target moved into a protected location')
+  }
+}
+
+async function createTrashDir({ trashRoot, now, tool, sessionId, from, leafName }) {
   const stamp = now.toISOString().replace(/[:.]/g, '')
   const dir = join(trashRoot, `${stamp}-${randomBytes(3).toString('hex')}`)
-  const dest = join(dir, 'payload', basename(absPath))
+  const dest = join(dir, 'payload', leafName)
   // Trash entries carry deleted private files, so the directory is not
   // group/other-readable on platforms that honor POSIX modes.
   await mkdir(join(dir, 'payload'), { recursive: true, mode: 0o700 })
   await writeFile(join(dir, 'entry.json'), `${JSON.stringify({
-    from: from ?? absPath,
+    from,
     to: dest,
     at: now.toISOString(),
     tool,
     ...(sessionId === undefined ? {} : { sessionId }),
   }, null, 2)}\n`)
+  return { dir, dest }
+}
+
+async function moveIntoTrash(source, dest, dir) {
   try {
-    await rename(absPath, dest)
+    await rename(source, dest)
+    return 'rename'
   } catch (error) {
     if (error?.code !== 'EXDEV') {
       await rm(dir, { recursive: true, force: true }).catch(() => {})
       throw error
     }
     try {
-      await cp(absPath, dest, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
-    } catch (copyError) {
+      await cp(source, dest, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+      await rm(source, { recursive: true })
+      return 'copy'
+    } catch (exdevError) {
       await rm(dir, { recursive: true, force: true }).catch(() => {})
-      throw copyError
+      throw exdevError
     }
-    await rm(absPath, { recursive: true })
   }
-  return dest
+}
+
+async function assertLeafModeMatches(info, target, from) {
+  if (info?.isDirectory?.() === true && info?.isSymbolicLink?.() !== true) {
+    if (!target.recursive && !target.dirOnly && !target.allowEmptyDir) {
+      throw new Error(`cannot remove ${from}: Is a directory`)
+    }
+  } else if (target.dirOnly && !target.recursive) {
+    throw new Error(`cannot remove ${from}: Not a directory`)
+  }
+}
+
+async function placeLinux(target, context, { rootPath, dirSegments, leafName, realTrash, from }) {
+  const { rt, platform } = context
+  if (process.platform === 'linux' && (DIR_NO_FOLLOW === 0 || DIR_ONLY === 0)) {
+    throw raceError(from, 'safe directory pinning is unavailable')
+  }
+  const pinned = []
+  try {
+    let rootHandle
+    try {
+      rootHandle = await open(rootPath, PIN_DIR_FLAGS)
+    } catch (error) {
+      if (error?.code === 'ENOENT') throw error
+      throw raceError(from)
+    }
+    pinned.push(rootHandle)
+    const rootInfo = await rootHandle.stat()
+    if (!rootInfo.isDirectory()) throw raceError(from)
+    const canonicalRoot = await readlink(`/proc/self/fd/${rootHandle.fd}`).catch(() => undefined)
+    if (canonicalRoot === undefined || canonicalRoot.endsWith(' (deleted)')
+      || !(canonicalRoot === rootPath || await sameRealEntry(rootPath, canonicalRoot, { platform }))) {
+      throw raceError(from)
+    }
+    let parentHandle = rootHandle
+    for (const segment of dirSegments) {
+      let handle
+      try {
+        handle = await open(`/proc/self/fd/${parentHandle.fd}/${segment}`, PIN_DIR_FLAGS)
+      } catch (error) {
+        if (error?.code === 'ENOENT') throw error
+        throw raceError(from)
+      }
+      pinned.push(handle)
+      const info = await handle.stat()
+      if (!info.isDirectory()) throw raceError(from)
+      const openedPath = await readlink(`/proc/self/fd/${handle.fd}`).catch(() => undefined)
+      if (openedPath === undefined || openedPath.endsWith(' (deleted)')
+        || openedPath === canonicalRoot || !within(openedPath, canonicalRoot)) {
+        throw raceError(from)
+      }
+      await assertEntryAllowed(openedPath, realTrash, rt, from)
+      parentHandle = handle
+    }
+    const parentKernelPath = await readlink(`/proc/self/fd/${parentHandle.fd}`).catch(() => undefined)
+    const parentInside = dirSegments.length === 0
+      ? parentKernelPath === canonicalRoot
+      : parentKernelPath !== undefined && parentKernelPath !== canonicalRoot && within(parentKernelPath, canonicalRoot)
+    if (!parentInside || parentKernelPath.endsWith(' (deleted)')) throw raceError(from)
+    await assertEntryAllowed(join(parentKernelPath, leafName), realTrash, rt, from)
+    const pinnedSource = `/proc/self/fd/${parentHandle.fd}/${leafName}`
+    const leafInfo = await lstat(pinnedSource)
+    await assertLeafModeMatches(leafInfo, target, from)
+    const { dir, dest } = await createTrashDir({ ...context, from, leafName })
+    await moveIntoTrash(pinnedSource, dest, dir)
+    return dest
+  } finally {
+    await closeHandles(pinned)
+  }
+}
+
+async function placePinnedChain(target, context, { rootPath, entryPath, dirSegments, leafName, realTrash, from }) {
+  const { rt, platform } = context
+  const posixPin = platform !== 'win32'
+  const pinned = []
+  const chain = []
+  try {
+    let at = rootPath
+    let rootDisk
+    for (let index = -1; index < dirSegments.length; index += 1) {
+      if (index >= 0) at = join(at, dirSegments[index])
+      let info
+      if (posixPin) {
+        let handle
+        try {
+          handle = await open(at, PIN_DIR_FLAGS)
+        } catch (error) {
+          if (error?.code === 'ENOENT') throw error
+          throw raceError(from)
+        }
+        pinned.push(handle)
+        info = await handle.stat()
+      } else {
+        info = await lstat(at)
+      }
+      if (!info.isDirectory() || info.isSymbolicLink?.() === true || await isWindowsReparsePoint(at, info, platform)) {
+        throw raceError(from)
+      }
+      const disk = await realpath(at).catch(() => undefined)
+      if (disk === undefined || !await sameRealEntry(at, disk, { platform })) throw raceError(from)
+      if (index === -1) {
+        rootDisk = disk
+      } else {
+        if (disk === rootDisk || !within(disk, rootDisk)) throw raceError(from)
+        await assertEntryAllowed(disk, realTrash, rt, from)
+      }
+      chain.push({ path: at, stat: info })
+    }
+    await assertEntryAllowed(entryPath, realTrash, rt, from)
+    const beforeLeaf = await lstat(entryPath)
+    await assertLeafModeMatches(beforeLeaf, target, from)
+    const { dir, dest } = await createTrashDir({ ...context, from, leafName })
+    const mode = await moveIntoTrash(entryPath, dest, dir)
+    let drifted = false
+    for (let i = 0; i < chain.length; i += 1) {
+      const item = chain[i]
+      const nowInfo = await lstat(item.path).catch(() => undefined)
+      if (!nowInfo?.isDirectory?.() || nowInfo.isSymbolicLink?.() === true || await isWindowsReparsePoint(item.path, nowInfo, platform)) {
+        drifted = true
+        break
+      }
+      if (item.stat.ino !== 0 && !sameInode(nowInfo, item.stat)) { drifted = true; break }
+      if (posixPin) {
+        const handleStat = await pinned[i].stat().catch(() => undefined)
+        if (!handleStat || (item.stat.ino !== 0 && !sameInode(handleStat, item.stat))) { drifted = true; break }
+      }
+      const disk = await realpath(item.path).catch(() => undefined)
+      if (disk === undefined || !await sameRealEntry(item.path, disk, { platform })) { drifted = true; break }
+    }
+    if (!drifted && mode === 'rename' && beforeLeaf.ino !== 0) {
+      const destStat = await lstat(dest).catch(() => undefined)
+      if (!destStat || !sameInode(destStat, beforeLeaf)) drifted = true
+    }
+    if (drifted) {
+      await rename(dest, entryPath).catch(() => {})
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+      throw raceError(from, 'a parent directory or target changed during the move')
+    }
+    return dest
+  } finally {
+    await closeHandles(pinned)
+  }
+}
+
+async function place(target, context) {
+  const absPath = target.entry
+  const from = target.from ?? absPath
+  const platform = context.platform ?? process.platform
+  const rootPath = resolve(target.root)
+  const entryPath = resolve(absPath)
+  if (entryPath === rootPath || !within(entryPath, rootPath)) {
+    throw raceError(from, 'the target is outside the working folder')
+  }
+  const rel = relative(rootPath, entryPath)
+  const segments = rel.split(/[\\/]+/).filter(Boolean)
+  if (segments.length === 0 || isAbsolute(rel) || segments.some(s => s === '.' || s === '..')) {
+    throw raceError(from)
+  }
+  const dirSegments = segments.slice(0, -1)
+  const leafName = segments.at(-1)
+  const realTrash = target.realTrash ?? await realpath(context.trashRoot).catch(() => resolve(context.trashRoot))
+  if (platform === 'linux') {
+    return placeLinux(target, { ...context, platform }, { rootPath, dirSegments, leafName, realTrash, from })
+  }
+  return placePinnedChain(target, { ...context, platform }, { rootPath, entryPath, dirSegments, leafName, realTrash, from })
 }
 
 async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
@@ -2500,7 +2735,8 @@ async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
   if (insideRoot(entry, [realTrash]) || resolve(entry) === resolve(realTrash)) {
     throw new Error(`${token} is already in the recycle bin`)
   }
-  if (!insideRoot(entry, roots)) throw new Error(`${token} is outside the working folders, so it was not moved`)
+  const root = matchingRoot(entry, roots)
+  if (root === undefined) throw new Error(`${token} is outside the working folders, so it was not moved`)
   if (await rt?.guarded?.(entry)) throw new Error(`${token} is in a protected location, so it was not moved`)
   if (missingParents.length > 0) {
     if (op.force) return { missing: true, from: absPath, force: true }
@@ -2528,7 +2764,16 @@ async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
   } else if (op.dirOnly && !op.recursive) {
     throw new Error(`cannot remove ${token}: Not a directory`)
   }
-  return { from: absPath, entry, force: op.force === true }
+  return {
+    from: absPath,
+    entry,
+    root,
+    realTrash,
+    force: op.force === true,
+    recursive: op.recursive === true,
+    dirOnly: op.dirOnly === true,
+    allowEmptyDir: op.allowEmptyDir === true,
+  }
 }
 
 // Everything validatePath accepts, for approval and pre-commit inspection.
@@ -2555,7 +2800,7 @@ async function commitTargets(targets, context) {
       continue
     }
     try {
-      const to = await place(target.entry, { ...context, from: target.from })
+      const to = await place(target, context)
       moved.push({ ...target, to })
       placed.push(target.entry)
     } catch (error) {
@@ -2664,12 +2909,12 @@ async function askApproval(rt, exec, targets, primaryRoot) {
       : 'The delete needs approval, and no one could answer, so nothing was moved.')
 }
 
-async function commitDelete(rt, exec, ops, trashRoot) {
+async function commitDelete(rt, exec, ops, trashRoot, platform = process.platform) {
   const getContext = async () => {
     const cwd = await cwdOf(rt, exec)
     const { roots, primary } = await rootsFor(rt, exec)
     if (typeof cwd !== 'string' || cwd === '' || roots.length === 0) throw new Error('This delete has no working folder.')
-    return { rt, cwd, roots, primary, trashRoot, tool: exec.name, sessionId: sessionIds(exec)[0], now: new Date() }
+    return { rt, cwd, roots, primary, trashRoot, tool: exec.name, sessionId: sessionIds(exec)[0], now: new Date(), platform }
   }
   let context = await getContext()
   let targets = await validateOps(ops, context)
@@ -2757,7 +3002,7 @@ export function install(rt, { platform = process.platform } = {}) {
           return fail('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.')
         }
         if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
-        return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot())
+        return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot(), platform)
       }
       if (!SHELL_TOOLS.has(name)) return next()
       const incoming = commandText(name, exec.arguments)
@@ -2799,7 +3044,7 @@ export function install(rt, { platform = process.platform } = {}) {
         return fail('A terminal delete cannot return a live viewport. Use bash, pwsh, or apply_patch instead.')
       }
       if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
-      return await commitDelete(rt, exec, decision.ops, trashRoot())
+      return await commitDelete(rt, exec, decision.ops, trashRoot(), platform)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, {

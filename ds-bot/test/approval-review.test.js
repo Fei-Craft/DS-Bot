@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
 import { reviewApproval, reviewContext } from '../src/host/approval-review.js'
-import { review, setupV2, tick, ticks, user } from './approval-v2-helpers.js'
+import { payloadOf, review, setupV2, tick, ticks, user } from './approval-v2-helpers.js'
 
 // V2 lifecycle regression: manual arbitration, in-flight invalidation, lineage
 // ownership and settlement ordering. Risk decisions and payload contracts live
@@ -917,4 +917,60 @@ test('nested lineage: current group relay input invalidates, retired relay input
   const entry = await s.waitManual()
   s.rt.answerApproval(entry.id, 'reject')
   assert.equal(await result, 'rejected')
+})
+
+test('recycle-bin apply_patch extra-folder approval preserves native targets, patch content, and secret scanning in Auto-review', async t => {
+  const s = setupV2(t, { reply: review({ risk: 'low', auth: 'high', evidence: ['1'], outcome: 'allow' }) })
+  const extraFile = resolve(s.scratch, 'extra-target.txt')
+  const patch = `*** Begin Patch\n*** Delete File: ${extraFile}\n*** End Patch`
+  await s.listeners.get('tools/pre-execute')(
+    { agent: s.agents.b, name: 'apply_patch', callId: 'rb-patch-1', arguments: { input: patch } },
+    async () => {},
+  )
+  const outcome = await s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'apply_patch', callId: 'rb-patch-1', reason: `Delete ${extraFile} outside the working folder into the recycle bin?` },
+    { kind: 'recycle-bin-delete', paths: [extraFile], arguments: { input: patch } },
+    { allowFullAccess: true },
+  )
+  assert.equal(outcome, 'allowed-once')
+  assert.equal(s.calls.length, 1)
+  const payload = payloadOf(s.calls[0])
+  assert.equal(payload.action.kind, 'file')
+  assert.equal(payload.action.tool, 'apply_patch')
+  assert.equal(payload.action.content.patch, patch)
+  assert.ok(Array.isArray(payload.action.targets) && payload.action.targets.some(item => item.path === extraFile))
+})
+
+test('recycle-bin apply_patch extra-folder approval stays manual when secret redaction hits patch path or execution is missing', async t => {
+  const secretToken = 'SUPER_SECRET_PATH_TOKEN'
+  const s = setupV2(t, { reply: review({ risk: 'low', auth: 'high', evidence: ['1'], outcome: 'allow' }) })
+  s.rt.redactSecrets = text => String(text).replaceAll(secretToken, '[redacted]')
+  const secretFile = resolve(s.scratch, `${secretToken}.txt`)
+  const patch = `*** Begin Patch\n*** Delete File: ${secretFile}\n*** End Patch`
+  await s.listeners.get('tools/pre-execute')(
+    { agent: s.agents.b, name: 'apply_patch', callId: 'rb-patch-secret', arguments: { input: patch } },
+    async () => {},
+  )
+  const secretReq = s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'apply_patch', callId: 'rb-patch-secret', reason: 'Delete file?' },
+    { kind: 'recycle-bin-delete', paths: [secretFile], arguments: { input: patch } },
+    { allowFullAccess: true },
+  )
+  const secretEntry = await s.waitManual()
+  assert.equal(secretEntry.review.reasonCode, 'protected-evidence')
+  assert.equal(s.calls.length, 0)
+  s.rt.answerApproval(secretEntry.id, 'reject')
+  assert.equal(await secretReq, 'rejected')
+
+  // Without a captured native execution (e.g. missing callId), fail closed with target-unknown.
+  const unboundReq = s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'apply_patch', reason: 'Delete file?' },
+    { kind: 'recycle-bin-delete', paths: [resolve(s.scratch, 'other.txt')], arguments: { input: patch } },
+    { allowFullAccess: true },
+  )
+  const unboundEntry = await s.waitManual()
+  assert.equal(unboundEntry.review.reasonCode, 'target-unknown')
+  assert.equal(s.calls.length, 0)
+  s.rt.answerApproval(unboundEntry.id, 'reject')
+  assert.equal(await unboundReq, 'rejected')
 })

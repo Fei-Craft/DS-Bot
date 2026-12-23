@@ -1128,18 +1128,20 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   }
   const execution = evidence.kind === 'tool' ? evidence : evidence.execution
   const isShell = tool => ['bash', 'pwsh', VAULT_SHELL_TOOL].includes(tool)
-  if (evidence.kind === 'tool' || isShell(request.toolName)) {
-    if (isShell(execution?.tool)) {
+  if (evidence.kind === 'tool' || isShell(request.toolName) || isFileTool(request.toolName) || evidence.kind === 'recycle-bin-delete') {
+    if (isShell(execution?.tool ?? request.toolName)) {
       // A native shell action without its host-resolved execution scope cannot be judged.
-      if (typeof execution.cwd !== 'string' || !isAbsolute(execution.cwd) || !validateEvidence) {
+      if (!execution || typeof execution.cwd !== 'string' || !isAbsolute(execution.cwd) || !validateEvidence) {
         throw reviewError('target-unknown', 'The native action execution scope is unavailable; review it manually')
       }
-    } else if (isFileTool(execution?.tool)) {
+    } else if (isFileTool(execution?.tool ?? request.toolName)) {
       // A native file tool needs every target bound to a real path; without them the
       // target is unknown and guessing is not an option.
-      if (!Array.isArray(execution.targets) || execution.targets.length === 0 || !validateEvidence) {
+      if (!execution || !Array.isArray(execution.targets) || execution.targets.length === 0 || !validateEvidence) {
         throw reviewError('target-unknown', 'The native action targets are unavailable; review it manually')
       }
+    } else if (evidence.kind === 'recycle-bin-delete') {
+      throw reviewError('target-unknown', 'The recycle bin delete targets are unavailable; review it manually')
     } else if (evidence.kind === 'tool' && execution !== undefined && !validateEvidence) {
       throw reviewError('evidence-incomplete', 'The native action execution scope is unavailable; review it manually')
     }
