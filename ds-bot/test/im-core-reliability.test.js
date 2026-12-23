@@ -224,16 +224,15 @@ test('lock-loss stops runners, blocks in-flight persistRuntime writes, and takeo
   await waitFor(() => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).runtime?.offset === 10, { label: 'initial offset written' })
 
   // Park an in-flight write of offset 11 at the rename barrier while simulating lock loss.
-  let barrierHit
-  const atBarrier = new Promise(resolve => { barrierHit = resolve })
+  let barrierEntered = false
   let releaseBarrier
   const gate = new Promise(resolve => { releaseBarrier = resolve })
   s.rt.imRuntimeWriteBarrier = async () => {
-    barrierHit()
+    barrierEntered = true
     await gate
   }
   s.fake.env.runtime.set({ offset: 11 })
-  await atBarrier
+  await waitFor(() => barrierEntered, { label: 'in-flight write reached barrier' })
 
   // Simulate another host taking over state.lock and updating im/<id>.json to offset 99 & viewCodeSeq 42.
   const otherLockPath = join(s.home, 'state.lock')
@@ -925,17 +924,14 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     await waitFor(() => existsSync(file), { label: 'initial runtime file before remove race' })
     let releaseBarrier
     let parked = false
-    const barrierEntered = new Promise((resolve) => {
-      s.rt.imRuntimeWriteBarrier = async () => {
-        if (parked) return
-        parked = true
-        resolve()
-        await new Promise((done) => { releaseBarrier = done })
-      }
-    })
+    s.rt.imRuntimeWriteBarrier = async () => {
+      if (parked) return
+      parked = true
+      await new Promise((done) => { releaseBarrier = done })
+    }
     // Trigger an in-flight write via adapter runtime update + debounce wait.
     s.fake.env.runtime.set({ offset: 55 })
-    await barrierEntered
+    await waitFor(() => parked, { label: 'in-flight write reached barrier before remove race' })
     // Force external state adoption to clear `runtimes` while the write stays in `runtimeWriteChains`.
     const statePath = join(s.home, 'state.json')
     const diskState = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -1041,16 +1037,13 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     await waitFor(() => existsSync(file), { label: 'initial runtime file before lease reclaim race' })
     let releaseBarrier
     let parked = false
-    const barrierEntered = new Promise((resolve) => {
-      s.rt.imRuntimeWriteBarrier = async () => {
-        if (parked) return
-        parked = true
-        resolve()
-        await new Promise((done) => { releaseBarrier = done })
-      }
-    })
+    s.rt.imRuntimeWriteBarrier = async () => {
+      if (parked) return
+      parked = true
+      await new Promise((done) => { releaseBarrier = done })
+    }
     s.fake.env.runtime.set({ offset: 11 })
-    await barrierEntered
+    await waitFor(() => parked, { label: 'in-flight write reached barrier before lease reclaim race' })
 
     // Simulate lock loss -> Host B updates im/<id>.json -> Host B exits -> Host A reclaims lock
     // via a normal save() (lockLeaseSerial bumps without touching state.json or firing onRefresh!).

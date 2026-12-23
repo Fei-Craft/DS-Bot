@@ -424,12 +424,6 @@ jobs:
       - name: Install DSH test harness
         if: steps.harness-cache.outputs.cache-hit != 'true'
         run: npm run harness
-      - name: Save DSH test harness
-        if: needs.changes.outputs.ds_bot != 'true' && needs.changes.outputs.ds_bot_browser != 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ds-bot/dev/harness/node_modules
-          key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run mock-LLM smoke suite
         env:
           CONTEXT_WINDOW: '120000'

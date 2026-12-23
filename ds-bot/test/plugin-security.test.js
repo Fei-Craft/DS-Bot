@@ -5681,7 +5681,19 @@ test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInF
   // Trigger an in-flight pmChanged reconcile and hold it open.
   holdNextList = true
   ctx.emit('plugin-manager/changed', { reason: 'install' })
-  await inFlightListReady
+  {
+    let guardTimer
+    try {
+      await Promise.race([
+        inFlightListReady,
+        new Promise((_, reject) => {
+          guardTimer = setTimeout(() => reject(new Error('timed out waiting for pmChanged reconcile')), 5000)
+        }),
+      ])
+    } finally {
+      clearTimeout(guardTimer)
+    }
+  }
   // Emit a second external event while pmChangedInFlight === true -> sets pmChangedDirty = true.
   ctx.emit('plugin-manager/changed', { reason: 'install' })
   // Start an overlapping host mutation so hostMutationDepth > 0 when pmChangedInFlight settles.
