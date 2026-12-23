@@ -35,7 +35,7 @@ test('createContentHashCache enforces exact Git racy-clean boundary on both mtim
 
   // Exact boundary: newestTs === cachedAt - racyWindowMs must stay racy (miss!).
   let clock = pkg.newestTs + CONTENT_HASH_RACY_WINDOW_MS
-  const cache = createContentHashCache({ maxEntries: 4, racyWindowMs: CONTENT_HASH_RACY_WINDOW_MS, now: () => clock })
+  const cache = createContentHashCache({ maxEntries: 4, racyWindowMs: CONTENT_HASH_RACY_WINDOW_MS, now: () => clock, platform: 'linux' })
   const first = await cache.getOrHash(pkg.dir)
   assert.equal(reader.reads.length, 1)
 
@@ -58,14 +58,17 @@ test('createContentHashCache enforces exact Git racy-clean boundary on both mtim
   assert.equal(forced.hash, first.hash)
 
   // Backdated mtime with same byte length still advances ctimeMs -> must miss and return new hash.
-  const oldSec = Math.floor((pkg.newestTs - 60_000) / 1000)
-  writeFileSync(pkg.file, 'export default 2\n')
-  utimesSync(pkg.file, oldSec, oldSec)
-  utimesSync(pkg.dir, oldSec, oldSec)
-  reader.clear()
-  const tampered = await cache.getOrHash(pkg.dir)
-  assert.equal(reader.reads.length, 1, 'ctimeMs change from backdated same-length rewrite must invalidate cache')
-  assert.notEqual(tampered.hash, first.hash)
+  // Only assert kernel-advanced ctimeMs on real POSIX hosts (Win32 ctime semantics differ).
+  if (isReliableCtimePlatform()) {
+    const oldSec = Math.floor((pkg.newestTs - 60_000) / 1000)
+    writeFileSync(pkg.file, 'export default 2\n')
+    utimesSync(pkg.file, oldSec, oldSec)
+    utimesSync(pkg.dir, oldSec, oldSec)
+    reader.clear()
+    const tampered = await cache.getOrHash(pkg.dir)
+    assert.equal(reader.reads.length, 1, 'ctimeMs change from backdated same-length rewrite must invalidate cache')
+    assert.notEqual(tampered.hash, first.hash)
+  }
 })
 
 test('createContentHashCache bounds LRU size, honors invalidate/clear, and rejects escaping symlinks (#4239)', async (t) => {
@@ -76,7 +79,7 @@ test('createContentHashCache bounds LRU size, honors invalidate/clear, and rejec
   const c = makePkg(root, 'c', 'export default "c"\n')
   const newestAll = Math.max(a.newestTs, b.newestTs, c.newestTs)
   const reader = trackReads(t)
-  const cache = createContentHashCache({ maxEntries: 2, racyWindowMs: CONTENT_HASH_RACY_WINDOW_MS, now: () => newestAll + 10_000 })
+  const cache = createContentHashCache({ maxEntries: 2, racyWindowMs: CONTENT_HASH_RACY_WINDOW_MS, now: () => newestAll + 10_000, platform: 'linux' })
 
   await cache.getOrHash(a.dir)
   await cache.getOrHash(b.dir)
@@ -105,7 +108,17 @@ test('createContentHashCache bounds LRU size, honors invalidate/clear, and rejec
   const expected = await hashPluginTree(a.dir)
   const cached = await cache.getOrHash(a.dir)
   assert.equal(cached.hash, expected.hash)
-  symlinkSync('/etc/hosts', join(a.dir, 'escape.js'))
+  const outsideTarget = join(root, 'outside.txt')
+  writeFileSync(outsideTarget, 'outside\n')
+  try {
+    symlinkSync(outsideTarget, join(a.dir, 'escape.js'), 'file')
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'EACCES') {
+      t.diagnostic('symlink creation not permitted on this host; skipping symlink escape sub-assertion')
+      return
+    }
+    throw error
+  }
   await assert.rejects(() => cache.getOrHash(a.dir), err => err.code === 'symlink-escape')
 })
 

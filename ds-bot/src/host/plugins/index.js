@@ -6435,7 +6435,7 @@ function oversizedConsentMessage(hashError) {
         return {
           granted: true,
           fingerprint: null,
-          view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: true }),
+          view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: lastReconciledCatalogInputsSig !== null }),
         }
       }
       const backingBundle = backingBundleOfSpec(targetId, spec)

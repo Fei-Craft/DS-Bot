@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { hashPluginTree } from '../src/host/plugins/content-hash.js'
+import { hashPluginTree, isReliableCtimePlatform } from '../src/host/plugins/content-hash.js'
 import { fakeContext } from './fake-ctx.js'
 
 const OLD_SEC = Math.floor((Date.now() - 120_000) / 1000)
@@ -207,7 +207,9 @@ test('approving one managed bundle only hashes the target and deduplicates bundl
   assert.ok(counts.catalogFetchCalls <= 1, `expected <= 1 catalog fetch on approval, got ${counts.catalogFetchCalls}`)
 })
 
-test('repeated reconciles on aged unchanged bundles hit stat-verified content-hash cache (#4239)', async (t) => {
+// win32 / non-reliable ctime platforms intentionally disable metadata-only cache hits by design;
+// platform-injected cache-hit logic is covered in content-hash-cache-4239.test.js.
+test('repeated reconciles on aged unchanged bundles hit stat-verified content-hash cache (#4239)', { skip: !isReliableCtimePlatform() }, async (t) => {
   const pkgNames = ['pkg-target', 'pkg-other-1', 'pkg-other-2', 'pkg-other-3', 'pkg-other-4']
   const env = setupBundlesEnv(t, { pkgNames })
   const reader = trackFileReads(t)
@@ -301,7 +303,17 @@ test('cached bundle tampering (same-length rewrite, added/removed file, escaping
 
   // 4. Escaping symlink must fail closed as unverifiable even when tree metadata otherwise matches.
   const escapeLink = join(dir, 'escape.js')
-  symlinkSync('/etc/hosts', escapeLink)
+  const outsideTarget = join(env.home, 'outside-target.txt')
+  writeFileSync(outsideTarget, 'outside\n')
+  try {
+    symlinkSync(outsideTarget, escapeLink, 'file')
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'EACCES') {
+      t.diagnostic('symlink creation not permitted on this host; skipping symlink escape sub-assertion')
+      return
+    }
+    throw error
+  }
   await env.rt.reconcilePlugins()
   assert.equal(env.bundles.get('pkg-target').enabled, false)
   item = (await env.call('plugins-list', {})).value.plugins.find(p => p.id === 'dsh:pkg-target')
