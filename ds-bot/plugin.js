@@ -9,7 +9,9 @@ export { name, inject } from './src/host/entry.js'
 
 export async function apply(ctx, config = {}) {
   const host = await import('./index.js')
-  const enabled = config.codeMode?.enabled === true
+  // On unless switched off. A profile's own `bot` row replaces the whole config of the shipped
+  // one, so a row that only sets `workspace` (the Docker image has one) says nothing about it.
+  const enabled = config.codeMode?.enabled !== false
   let codeMode
   let installBotCodeMode
   let failure

@@ -324,7 +324,14 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
 })
 
-test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and restores native execution on unload', async t => {
+// The first config is what a profile row that sets something else leaves, as the Docker image's
+// row does: it replaces the whole config of the shipped row.
+for (const [what, codeModeConfig, expected] of [
+  ['a config that does not name it', {}, 'layered'],
+  ['another mode chosen', { codeMode: { mode: 'hybrid' } }, 'hybrid'],
+  ['it on', { codeMode: { enabled: true } }, 'layered'],
+  ['it off', { codeMode: { enabled: false } }, 'off'],
+]) test(`Code Mode with ${what}: plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and restores native execution on unload`, async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-plugin-'))
   const root = new Context()
   t.after(async () => { await root.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
@@ -356,7 +363,7 @@ test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and r
     if (root.get(svc) === undefined) { root.provide(svc); root.set(svc, impl) }
   }
   const entry = await import('../plugin.js')
-  const botFiber = root.plugin(entry, { home, diagnosticsFile: false, github: false, codeMode: { enabled: true } })
+  const botFiber = root.plugin(entry, { home, diagnosticsFile: false, github: false, workspace: home, ...codeModeConfig })
   await botFiber
   for (let i = 0; i < 50 && route === undefined; i++) await new Promise(resolve => setTimeout(resolve, 20))
   assert.ok(route)
@@ -366,7 +373,8 @@ test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and r
   assert.equal((await checkTeam()).ok, true)
   // CodeModeExecutor mounts immediately on Bot Agents without needing ctx.ptcRuntime.
   for (let i = 0; i < 50 && !(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor); i++) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor)
+  const executor = root.tools.selectExecutor(botAgent)
+  assert.equal(executor instanceof CodeModeExecutor ? executor.config.mode : 'off', expected)
   // Disposing the Bot plugin restores native execution cleanly on the live Agent.
   await botFiber.dispose()
   assert.ok(root.tools.selectExecutor(botAgent) instanceof NativeToolExecutor)
