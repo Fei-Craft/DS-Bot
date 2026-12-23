@@ -516,6 +516,14 @@ test('delete_bot re-checks the fences after the approval card comes back', async
 
   rt.state.mainBotIds = ['a']
   rt.requestActionApproval = async () => {
+    rt.state.bots.b.name = 'Editor'
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The Bot confirmed as Writer was renamed to Editor while the approval was open/)
+  assert.equal(rt.findBot('Editor') !== undefined, true, 'a renamed target must stay in the team')
+  rt.state.bots.b.name = 'Writer'
+
+  rt.requestActionApproval = async () => {
     delete rt.state.bots.b
     return 'allowed-once'
   }
