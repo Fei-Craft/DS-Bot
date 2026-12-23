@@ -1209,6 +1209,7 @@ export function createBrowserController({
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then(result => result.ok),
+      browserOpenUrlResult: openBrowserUrlResult,
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -1251,7 +1252,7 @@ export function createBrowserController({
     })
   }
 
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, downloadFallback) {
     const inst = ensureBrowsers()
     if (!inst || typeof botId !== 'string' || botId === '') return { ok: false, error: 'This Bot has no browser panel here.' }
     // Callers may hold a Session id (a chat row) rather than the Bot id.
@@ -1291,33 +1292,48 @@ export function createBrowserController({
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null
     const tabId = browsers.openTab(target.ownerId)
     if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
-    let opened = false
+    let panelShown = false
+    let priorUi = null
+    let shownUi = null
+    const showPanel = (provisional = false) => {
+      if (panelShown || !targetHolds() || !panelIntentHolds()) return
+      panelShown = true
+      if (provisional) priorUi = ui.getSnapshot()
+      clearPendingOpen()
+      ui.set(state => ({
+        ...state,
+        inbox: false,
+        details: target.detailsId,
+        view: 'browser',
+        renaming: false,
+        tab: null,
+        panelYield: yieldBrowser(state),
+      }))
+      if (provisional) shownUi = ui.getSnapshot()
+    }
+    let opened
     let navError
     try {
-      opened = (await browsers.navigate(tabId, resolved)) === true
-      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error
+      opened = await browsers.navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : undefined)
+      if (opened === 'navigation-canceled') return { ok: true }
+      if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error)
     }
-    if (!opened) {
+    if (opened !== true) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {})
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive)
       }
+      const restored = shownUi !== null && ui.getSnapshot() === shownUi
+      if (restored) ui.set(() => priorUi)
+      if (!restored && !browsers.tabs.getSnapshot()[target.ownerId]?.ids?.length) onTabsEmptied?.(target.ownerId)
+      if (downloadFallback && opened === 'download-canceled') return { ok: false, fallback: true }
       return { ok: false, error: navError || 'Could not open that page.' }
     }
     if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
     if (!panelIntentHolds()) return { ok: true }
-    clearPendingOpen()
-    ui.set(state => ({
-      ...state,
-      inbox: false,
-      details: target.detailsId,
-      view: 'browser',
-      renaming: false,
-      tab: null,
-      panelYield: yieldBrowser(state),
-    }))
+    showPanel()
     return { ok: true }
   }
 

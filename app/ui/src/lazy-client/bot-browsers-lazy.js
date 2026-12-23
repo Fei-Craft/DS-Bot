@@ -4,22 +4,7 @@
 import { STORAGE } from '../../../../ds-bot/src/client/storage.js'
 import { createChunkLoader } from '../retryable-lazy.js'
 
-const SEARCH_URL = 'https://www.bing.com/search?q='
-const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
-
-export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname)
-
-export function browserAddress(input) {
-  const text = String(input ?? '').trim()
-  if (text === '') return null
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null
-  const host = text.split(/[/?#]/)[0]
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host)
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host))
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? 'http' : 'https'}://${text}`).href
-  return `${SEARCH_URL}${encodeURIComponent(text)}`
-}
+export { blockedAddress, browserAddress } from 'ds-bot/browser-url-policy'
 
 const loadBotBrowsersChunk = createChunkLoader(
   () => import('../../../../ds-bot/src/client/bot-browsers.js'),
@@ -249,7 +234,7 @@ export function createBotBrowsers(options) {
     closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
     activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
     show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
-    navigate: (tabId, input) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input) : false)),
+    navigate: (tabId, input, downloadFallback, onAccepted) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input, downloadFallback, onAccepted) : false)),
     command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
     focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
     execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),

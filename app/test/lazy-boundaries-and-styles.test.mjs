@@ -104,6 +104,55 @@ test('createChunkLoader escapes regex metacharacters in string chunk names', asy
   assert.equal(calls[1].bustedUrl, 'http://127.0.0.1:4123/assets/foo.bar[1]-abc.js?retry=1')
 })
 
+test('sidebar link loading retries and notifies the native menu watcher after recovery', async () => {
+  const source = readFileSync(new URL('../ui/src/sidebar-link-ui.js', import.meta.url), 'utf8')
+    .replace(/^import .*$/gm, '')
+    .replaceAll('export function ', 'function ')
+  const attempts = []
+  const errors = []
+  const mod = {}
+  const { whenSidebarLinksReady, sidebarLinkHandlers } = runInNewContext(
+    `${source}\n;({ whenSidebarLinksReady, sidebarLinkHandlers })`,
+    {
+      createChunkLoader: () => async attempt => {
+        attempts.push(attempt)
+        if (attempt < 2) throw new Error('chunk unavailable')
+        return mod
+      },
+      noteClientError: where => errors.push(where),
+    },
+  )
+  const ready = []
+  const cancel = whenSidebarLinksReady(() => assert.fail('cancelled listener ran'))
+  cancel()
+  whenSidebarLinksReady(value => ready.push(value))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(attempts, [0, 1])
+  assert.deepEqual(errors, ['sidebar-links', 'sidebar-links'])
+  assert.deepEqual(ready, [])
+  assert.equal(sidebarLinkHandlers(), undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sidebarLinkHandlers(), mod)
+  assert.deepEqual(ready, [mod])
+  assert.deepEqual(attempts, [0, 1, 2])
+})
+
+test('lazy Bot browser preflight uses the same metadata policy as the full controller', async () => {
+  const { blockedAddress } = await import('../ui/src/lazy-client/bot-browsers-lazy.js')
+  const real = await import('../../ds-bot/src/client/bot-browsers.js')
+  for (const url of [
+    'http://[::ffff:169.254.169.254]/',
+    'http://100.100.100.200/',
+    'http://metadata.goog./',
+    'http://[::ffff:a83f:8110]/',
+    'http://[febf::1]/',
+  ]) {
+    assert.equal(blockedAddress(url), true, url)
+    assert.equal(blockedAddress(url), real.blockedAddress(url))
+  }
+  assert.equal(blockedAddress('http://localhost:5173/'), false)
+})
+
 test('SlotErrorBoundary retries once with busting, then switches to Reload window and self-heals on resetKey change (B2)', async () => {
   const { createRetryableLazy, reloadWindowSafely } = await import('../ui/src/retryable-lazy.js')
   const { SlotErrorBoundary } = await import('../ui/src/slots.js')
@@ -2900,6 +2949,32 @@ function makeBrowserBridgeAndStorage() {
     seed: (key, value) => { storageMap.set(key, JSON.stringify(value)) },
   }
 }
+
+test('the desktop browser proxy forwards download fallback and preserves its result', async () => {
+  const realMod = await import('../../ds-bot/src/client/bot-browsers.js')
+  const { createSource } = await import('../../ds-bot/src/client/sources.js')
+  const { lazy, loads } = await loadDeferredBotBrowsersLazy()
+  const env = makeBrowserBridgeAndStorage()
+  const calls = []
+  env.bridge.views.navigate = async (...args) => {
+    calls.push(args)
+    return 'download-canceled'
+  }
+  const proxy = lazy.createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  try {
+    const ready = proxy.ready()
+    await new Promise(resolve => setImmediate(resolve))
+    loads[0].resolve(realMod)
+    await ready
+    const tabId = proxy.openTab('a')
+    const url = 'https://example.com/release'
+    assert.equal(await proxy.navigate(tabId, url, true), 'download-canceled')
+    assert.deepEqual(calls, [['a', tabId, url, true]])
+  } finally {
+    proxy.dispose()
+    delete globalThis.__TEST_LOAD_BB_R3__
+  }
+})
 
 test('PR #4185 R3 P1-2: deleting a Bot still clears its browser data while the browser feature is off and the chunk never loaded', async () => {
   const realMod = await import('../../ds-bot/src/client/bot-browsers.js')

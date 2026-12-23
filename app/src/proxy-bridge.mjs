@@ -13,6 +13,7 @@ import http from 'node:http'
 import https from 'node:https'
 import net, { isIP } from 'node:net'
 import tls from 'node:tls'
+import { isMetadataHost } from 'ds-bot/browser-url-policy'
 import {
   formatHost,
   isLoopbackHost,
@@ -30,20 +31,6 @@ const DEFAULT_HEADERS_TIMEOUT_MS = 0
 const EXPECT_CONTINUE_TIMEOUT_MS = 500
 const MAX_UPSTREAM_HEADER_BYTES = 16 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
-
-function isMetadataHost(hostname) {
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/u, '')
-  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
-  const ipv4Host = mapped && mapped[1] !== undefined ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}`
-    : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 0xff, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 0xff].join('.')
-    : host
-  return /^169\.254\.\d+\.\d+$/.test(ipv4Host)
-    || ipv4Host === '168.63.129.16'
-    || ipv4Host === '100.100.100.200'
-    || /^fe[89ab][0-9a-f]:/.test(host)
-    || host === 'fd00:ec2::254'
-    || host === 'metadata.google.internal'
-}
 
 function metadataBlockedError() {
   return Object.assign(new Error('Metadata target refused'), { code: 'METADATA_BLOCKED', status: 403 })

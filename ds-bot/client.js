@@ -1130,6 +1130,7 @@ var init_zh = __esm({
       "Text width": "正文宽度",
       "Show thinking": "显示思考过程",
       "Enter sends message": "回车发送消息",
+      "Open chat links in the sidebar browser": "在侧边栏浏览器中打开聊天链接",
       "Background work": "后台工作",
       "Background commands after (seconds)": "命令转后台（秒）",
       "Bring up related memory": "自动带上相关记忆",
@@ -5534,6 +5535,7 @@ var init_ja = __esm({
       "Text width": "本文の幅",
       "Show thinking": "思考プロセスを表示",
       "Enter sends message": "Enter キーでメッセージを送信",
+      "Open chat links in the sidebar browser": "チャットのリンクをサイドバーブラウザで開く",
       "Bring up related memory": "関連するメモリを自動的に参照",
       "Group memory size": "グループメモリの容量",
       "Bot memory size": "Bot メモリの容量",
@@ -10264,6 +10266,7 @@ var init_ko = __esm({
       "Text width": "본문 너비",
       "Show thinking": "사고 과정 표시",
       "Enter sends message": "Enter 키로 메시지 전송",
+      "Open chat links in the sidebar browser": "채팅 링크를 사이드바 브라우저에서 열기",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
       "Group memory size": "그룹 메모리 용량",
       "Bot memory size": "Bot 메모리 용량",
@@ -15020,6 +15023,7 @@ var init_es = __esm({
       "Text width": "Ancho de texto",
       "Show thinking": "Mostrar razonamiento",
       "Enter sends message": "Enter envía el mensaje",
+      "Open chat links in the sidebar browser": "Abrir los enlaces del chat en el navegador lateral",
       "Bring up related memory": "Traer memoria relacionada",
       "Group memory size": "Tamaño de memoria del grupo",
       "Bot memory size": "Tamaño de memoria del Bot",
@@ -19757,6 +19761,7 @@ var init_fr = __esm({
       "Text width": "Largeur du texte",
       "Show thinking": "Afficher la réflexion",
       "Enter sends message": "Entrée envoie le message",
+      "Open chat links in the sidebar browser": "Ouvrir les liens du chat dans le navigateur latéral",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
       "Group memory size": "Capacité de mémoire du groupe",
       "Bot memory size": "Capacité de mémoire du Bot",
@@ -24487,6 +24492,7 @@ var init_de = __esm({
       "Text width": "Textbreite",
       "Show thinking": "Denkprozess anzeigen",
       "Enter sends message": "Enter sendet Nachricht",
+      "Open chat links in the sidebar browser": "Chat-Links im Seitenleisten-Browser öffnen",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
       "Group memory size": "Kapazität des Gruppengedächtnisses",
       "Bot memory size": "Kapazität des Bot-Gedächtnisses",
@@ -30790,20 +30796,20 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
 // src/client/sources.js
 function createSource(initial) {
   let value = initial;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let notifyScheduled = false;
   let notifyGen = 0;
   const flushNotify = (gen) => {
     if (gen !== notifyGen) return;
     notifyScheduled = false;
-    for (const listener of Array.from(listeners6)) listener();
+    for (const listener of Array.from(listeners7)) listener();
   };
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     set(next) {
@@ -30812,7 +30818,7 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
-      for (const listener of Array.from(listeners6)) listener();
+      for (const listener of Array.from(listeners7)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
     // same microtask (eliminates O(N^2)/O(N^3) selector storms when hundreds of mounted
@@ -30821,7 +30827,7 @@ function createSource(initial) {
       const resolved = typeof next === "function" ? next(value) : next;
       if (resolved === value) return;
       value = resolved;
-      if (listeners6.size === 0 || notifyScheduled) return;
+      if (listeners7.size === 0 || notifyScheduled) return;
       notifyScheduled = true;
       const gen = notifyGen;
       queueMicrotask(() => flushNotify(gen));
@@ -37875,16 +37881,16 @@ var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
 function createBus() {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     on(listener) {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     emit(event, data) {
-      for (const listener of listeners6) listener(event, data);
+      for (const listener of listeners7) listener(event, data);
     }
   };
 }
@@ -39761,6 +39767,27 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
+// src/shared/browser-url-policy.js
+function isMetadataHost(hostname) {
+  const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "").replace(/\.$/, "");
+  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/);
+  const ipv4Host = mapped && mapped[1] !== void 0 ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}` : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 255, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 255].join(".") : host;
+  return /^169\.254\.\d+\.\d+$/.test(ipv4Host) || ipv4Host === "168.63.129.16" || ipv4Host === "100.100.100.200" || /^fe[89ab][0-9a-f]:/.test(host) || host === "fd00:ec2::254" || host === "metadata.google.internal" || host === "metadata.goog";
+}
+var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
+var SEARCH_URL = "https://www.bing.com/search?q=";
+function browserAddress(input) {
+  const text = String(input ?? "").trim();
+  if (text === "") return null;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
+  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
+  const host = text.split(/[/?#]/)[0];
+  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
+  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
+  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
+  return `${SEARCH_URL}${encodeURIComponent(text)}`;
+}
+
 // src/client/bot-browsers.js
 var readPageScriptPromise;
 var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
@@ -39775,7 +39802,6 @@ var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;
 var PREVIEW_TIMEOUT_MS = 3e3;
 var RESIZE_LATER_MS = 200;
-var SEARCH_URL = "https://www.bing.com/search?q=";
 var PREVIEW_SCRIPT = `(() => {
   const meta = key => document.querySelector('meta[name="' + key + '"],meta[property="' + key + '"]')?.content ?? ''
   const paragraph = [...document.querySelectorAll('main p, article p, p')].map(node => node.innerText ?? '').find(text => text.trim().length > 40) ?? ''
@@ -39825,22 +39851,22 @@ var normalizeViewChange = (change) => {
   return next;
 };
 function createAppViewProxy(bridge3, botId, tabId) {
-  const listeners6 = /* @__PURE__ */ new Map();
+  const listeners7 = /* @__PURE__ */ new Map();
   const state = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
   let readyOnce = false;
   const fire = (name, event = {}) => {
-    for (const listener of listeners6.get(name) ?? []) listener({ type: name, ...event });
+    for (const listener of listeners7.get(name) ?? []) listener({ type: name, ...event });
   };
   return {
     isAppViewProxy: true,
     style: {},
     dataset: {},
     addEventListener(name, listener, options = {}) {
-      listeners6.set(name, [...listeners6.get(name) ?? [], listener]);
+      listeners7.set(name, [...listeners7.get(name) ?? [], listener]);
       options.signal?.addEventListener("abort", () => this.removeEventListener(name, listener), { once: true });
     },
     removeEventListener(name, listener) {
-      listeners6.set(name, (listeners6.get(name) ?? []).filter((item) => item !== listener));
+      listeners7.set(name, (listeners7.get(name) ?? []).filter((item) => item !== listener));
     },
     setAttribute() {
     },
@@ -39862,8 +39888,8 @@ function createAppViewProxy(bridge3, botId, tabId) {
     canGoForward() {
       return state.canGoForward;
     },
-    loadURL(url) {
-      return bridge3.views.navigate(botId, tabId, url);
+    loadURL(url, downloadFallback) {
+      return bridge3.views.navigate(botId, tabId, url, downloadFallback);
     },
     executeJavaScript(script) {
       return bridge3.views.read(botId, tabId, script);
@@ -39909,20 +39935,7 @@ function createAppViewProxy(bridge3, botId, tabId) {
     }
   };
 }
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
-function browserAddress(input) {
-  const text = String(input ?? "").trim();
-  if (text === "") return null;
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
-  const host = text.split(/[/?#]/)[0];
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
-  return `${SEARCH_URL}${encodeURIComponent(text)}`;
-}
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
@@ -40271,6 +40284,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   async function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId];
     if (state === void 0 || !state.ids.includes(tabId)) return;
+    const entry = views.get(tabId);
+    if (entry?.appView) entry.navSeq = (entry.navSeq ?? 0) + 1;
     await opening.get(tabId)?.catch(() => {
     });
     if (shown === tabId) await show2(null);
@@ -40337,7 +40352,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, downloadFallback, onAccepted) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
@@ -40349,24 +40364,41 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     publish2(tabId, { url, loading: true, error: null });
     persist(owner.get(tabId));
     if (entry.appView) {
-      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+      const isCurrent = () => views.get(tabId) === entry && entry.navSeq === seq;
+      const canceled = () => downloadFallback && !isCurrent();
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url, downloadFallback)).then((result) => {
+        if (canceled()) return "navigation-canceled";
+        if (result === "download-canceled") return result;
         if (result === false) {
-          if (views.get(tabId) === entry && entry.navSeq === seq) {
+          if (isCurrent()) {
             publish2(tabId, { loading: false, error: "Could not open that page." });
           }
           return false;
         }
         return true;
       }, (error) => {
-        if (isAbortedNavError(error)) return true;
+        if (canceled()) return "navigation-canceled";
+        if (!downloadFallback && isAbortedNavError(error)) return true;
         const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
-        if (views.get(tabId) === entry && entry.navSeq === seq) {
+        if (isCurrent()) {
           publish2(tabId, { loading: false, error: message });
         }
         return false;
       });
       let timer3;
       try {
+        if (downloadFallback) {
+          const outcome = await Promise.race([
+            nav.then((result) => ({ settled: true, result })),
+            new Promise((resolve2) => {
+              timer3 = setTimeout(() => resolve2({ settled: false }), NAV_SETTLE_MS);
+              timer3.unref?.();
+            })
+          ]);
+          if (outcome.settled) return outcome.result;
+          if (isCurrent()) onAccepted?.();
+          return await nav;
+        }
         return await Promise.race([
           nav,
           new Promise((resolve2) => {
@@ -40427,6 +40459,11 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     navigate,
     command(tabId, name) {
       const entry = views.get(tabId);
+      if (name === "stop" && entry?.appView && pages.getSnapshot()[tabId]?.live) {
+        entry.navSeq = (entry.navSeq ?? 0) + 1;
+        entry.element.stop();
+        return;
+      }
       if (!entry?.ready) return;
       if (name === "back" && entry.element.canGoBack()) entry.element.goBack();
       else if (name === "forward" && entry.element.canGoForward()) entry.element.goForward();
@@ -41896,6 +41933,7 @@ function createBrowserController({
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
+      browserOpenUrlResult: openBrowserUrlResult,
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -41937,7 +41975,7 @@ function createBrowserController({
       } : null
     });
   }
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, downloadFallback) {
     const inst = ensureBrowsers();
     if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
@@ -41969,34 +42007,49 @@ function createBrowserController({
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
     if (!tabId) return { ok: false, error: "Could not open a browser tab." };
-    let opened = false;
+    let panelShown = false;
+    let priorUi = null;
+    let shownUi = null;
+    const showPanel = (provisional = false) => {
+      if (panelShown || !targetHolds() || !panelIntentHolds()) return;
+      panelShown = true;
+      if (provisional) priorUi = ui.getSnapshot();
+      clearPendingOpen();
+      ui.set((state) => ({
+        ...state,
+        inbox: false,
+        details: target.detailsId,
+        view: "browser",
+        renaming: false,
+        tab: null,
+        panelYield: yieldBrowser(state)
+      }));
+      if (provisional) shownUi = ui.getSnapshot();
+    };
+    let opened;
     let navError;
     try {
-      opened = await browsers.navigate(tabId, resolved) === true;
-      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error;
+      opened = await browsers.navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : void 0);
+      if (opened === "navigation-canceled") return { ok: true };
+      if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error;
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error);
     }
-    if (!opened) {
+    if (opened !== true) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {
       });
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
+      const restored = shownUi !== null && ui.getSnapshot() === shownUi;
+      if (restored) ui.set(() => priorUi);
+      if (!restored && !browsers.tabs.getSnapshot()[target.ownerId]?.ids?.length) onTabsEmptied?.(target.ownerId);
+      if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
       return { ok: false, error: navError || "Could not open that page." };
     }
     if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
     if (!panelIntentHolds()) return { ok: true };
-    clearPendingOpen();
-    ui.set((state) => ({
-      ...state,
-      inbox: false,
-      details: target.detailsId,
-      view: "browser",
-      renaming: false,
-      tab: null,
-      panelYield: yieldBrowser(state)
-    }));
+    showPanel();
     return { ok: true };
   }
   const start = () => {
@@ -49167,13 +49220,13 @@ var isTypingTarget = (node) => {
 };
 var keyCards = /* @__PURE__ */ (() => {
   let count = 0;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
-    subscribe: (fn2) => (listeners6.add(fn2), () => listeners6.delete(fn2)),
+    subscribe: (fn2) => (listeners7.add(fn2), () => listeners7.delete(fn2)),
     getSnapshot: () => count,
     set: (change) => {
       count = change(count);
-      for (const fn2 of listeners6) fn2();
+      for (const fn2 of listeners7) fn2();
     }
   };
 })();
@@ -63913,16 +63966,16 @@ var keyLetter2 = (index) => String.fromCharCode(65 + index);
 var isTypingTarget2 = (node) => typeof HTMLInputElement !== "undefined" && node instanceof HTMLInputElement || typeof HTMLTextAreaElement !== "undefined" && node instanceof HTMLTextAreaElement || typeof HTMLSelectElement !== "undefined" && node instanceof HTMLSelectElement || typeof HTMLElement !== "undefined" && node instanceof HTMLElement && node.isContentEditable;
 var keyCards2 = /* @__PURE__ */ (() => {
   let count = 0;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     subscribe: (fn2) => {
-      listeners6.add(fn2);
-      return () => listeners6.delete(fn2);
+      listeners7.add(fn2);
+      return () => listeners7.delete(fn2);
     },
     getSnapshot: () => count,
     set: (change) => {
       count = change(count);
-      for (const fn2 of listeners6) fn2();
+      for (const fn2 of listeners7) fn2();
     }
   };
 })();
@@ -80041,9 +80094,9 @@ function request(sessionId, seq) {
     });
   }
   return new Promise((resolve2) => {
-    const listeners6 = batch.get(seq) ?? [];
-    listeners6.push(resolve2);
-    batch.set(seq, listeners6);
+    const listeners7 = batch.get(seq) ?? [];
+    listeners7.push(resolve2);
+    batch.set(seq, listeners7);
   });
 }
 function useSessionMentions(sessionId, seq) {
@@ -80143,15 +80196,15 @@ function watchNearViewport(scroller, node, onChange) {
   }
   let entry = nearObservers.get(scroller);
   if (!entry) {
-    const listeners6 = /* @__PURE__ */ new Map();
+    const listeners7 = /* @__PURE__ */ new Map();
     const observer2 = new IntersectionObserver((records) => {
       for (let i = 0; i < records.length; i += 1) {
         const rec = records[i];
-        const cb = listeners6.get(rec.target);
+        const cb = listeners7.get(rec.target);
         if (cb) cb(rec.isIntersecting);
       }
     }, { root: scroller, rootMargin: "250px 0px" });
-    entry = { observer: observer2, listeners: listeners6 };
+    entry = { observer: observer2, listeners: listeners7 };
     nearObservers.set(scroller, entry);
   }
   entry.listeners.set(node, onChange);
@@ -80227,14 +80280,14 @@ function retainObserved(node) {
 function watchSize(node, onSize, ownerScroller) {
   if (typeof ResizeObserver !== "function") return () => {
   };
-  const listeners6 = sized.get(node) ?? /* @__PURE__ */ new Set();
-  sized.set(node, listeners6);
-  listeners6.add(onSize);
+  const listeners7 = sized.get(node) ?? /* @__PURE__ */ new Set();
+  sized.set(node, listeners7);
+  listeners7.add(onSize);
   if (ownerScroller) watchedScrollerOf.set(node, ownerScroller);
   const release2 = retainObserved(node);
   return () => {
-    listeners6.delete(onSize);
-    if (listeners6.size === 0) {
+    listeners7.delete(onSize);
+    if (listeners7.size === 0) {
       sized.delete(node);
       watchedScrollerOf.delete(node);
     }
@@ -80248,10 +80301,10 @@ function measureScrollers(targets, precomputedBands) {
   const news = document.querySelector(".bt-news[data-direction=up]")?.getBoundingClientRect();
   const commits = [];
   for (const scroller of targets) {
-    const listeners6 = followers2.get(scroller);
-    if (!listeners6 || listeners6.size === 0) continue;
+    const listeners7 = followers2.get(scroller);
+    if (!listeners7 || listeners7.size === 0) continue;
     const band = precomputedBands?.get(scroller) ?? readingBand(scroller);
-    listeners6.forEach((listener) => {
+    listeners7.forEach((listener) => {
       try {
         const commit = listener(band, news);
         if (typeof commit === "function") commits.push(commit);
@@ -80277,17 +80330,17 @@ function scheduleScroll() {
 }
 function followScroll(scroller, onFrame) {
   if (followers2.size === 0) window.addEventListener("resize", scheduleScroll);
-  const listeners6 = followers2.get(scroller) ?? /* @__PURE__ */ new Set();
-  followers2.set(scroller, listeners6);
-  listeners6.add(onFrame);
-  if (listeners6.size === 1) {
+  const listeners7 = followers2.get(scroller) ?? /* @__PURE__ */ new Set();
+  followers2.set(scroller, listeners7);
+  listeners7.add(onFrame);
+  if (listeners7.size === 1) {
     scroller.addEventListener("scroll", scheduleScroll, { passive: true });
     scrollerReleases.set(scroller, retainObserved(scroller));
   }
   scheduleScroll();
   return () => {
-    listeners6.delete(onFrame);
-    if (listeners6.size === 0) {
+    listeners7.delete(onFrame);
+    if (listeners7.size === 0) {
       followers2.delete(scroller);
       scroller.removeEventListener("scroll", scheduleScroll);
       scrollerReleases.get(scroller)?.();
@@ -106295,9 +106348,9 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
   const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
   let explicit = loadShortcutOverrides(resolveStorage(), mac);
   let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   const notify2 = () => {
-    for (const fn2 of listeners6) fn2();
+    for (const fn2 of listeners7) fn2();
   };
   const commit = (nextExplicit) => {
     explicit = nextExplicit;
@@ -106308,8 +106361,8 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
   return {
     getSnapshot: () => effective,
     subscribe(listener) {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     bindingOf: (id) => effectiveBinding(id, effective),
     isCustomized: (id) => Object.hasOwn(explicit, id),
@@ -108376,6 +108429,48 @@ function settingsPreferences(ctx) {
   };
 }
 
+// src/client/chat-link-pref.js
+var CHAT_LINK_OPENING = "ds-bot:chat-link-opening";
+function desktopChatLinkOpeningAvailable(roster, bridge3 = globalThis.dsBotApp) {
+  return roster?.browser === true && typeof bridge3?.setSidebarLinkContext === "function";
+}
+function readChatLinkOpening(storage) {
+  try {
+    return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
+  } catch {
+    return "sidebar";
+  }
+}
+var listeners5 = /* @__PURE__ */ new Set();
+function subscribeChatLinkOpening(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  listeners5.add(listener);
+  const onStorage = (event) => {
+    if (event?.key === null || event?.key === void 0 || event.key === CHAT_LINK_OPENING) listener();
+  };
+  const win = globalThis.window;
+  win?.addEventListener?.("storage", onStorage);
+  return () => {
+    listeners5.delete(listener);
+    win?.removeEventListener?.("storage", onStorage);
+  };
+}
+function writeChatLinkOpening(value, storage) {
+  const next = value === "system" ? "system" : "sidebar";
+  try {
+    (storage ?? globalThis.localStorage)?.setItem?.(CHAT_LINK_OPENING, next);
+  } catch {
+  }
+  for (const listener of [...listeners5]) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+  return next;
+}
+
 // src/client/settings-part.js
 var import_react107 = require("react");
 init_i18n();
@@ -108439,6 +108534,9 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const prefs = roster.prefs ?? {};
   const readOnly = Boolean(roster?.readOnly);
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
+  const desktopBrowser = desktopChatLinkOpeningAvailable(roster);
+  const [chatLinkOpening, setChatLinkOpening] = (0, import_react107.useState)(() => readChatLinkOpening());
+  (0, import_react107.useEffect)(() => subscribeChatLinkOpening(() => setChatLinkOpening(readChatLinkOpening())), []);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react107.useState)(() => Boolean(openAdvanced));
   (0, import_react107.useEffect)(() => {
@@ -108507,7 +108605,17 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      desktopBrowser ? (0, import_react107.createElement)(
+        SettingRow,
+        { label: t("Open chat links in the sidebar browser"), settingId: "chat-link-opening" },
+        (0, import_react107.createElement)(Switch, {
+          label: t("Open chat links in the sidebar browser"),
+          on: chatLinkOpening === "sidebar",
+          disabled: readOnly,
+          onChange: (sidebar) => setChatLinkOpening(writeChatLinkOpening(sidebar ? "sidebar" : "system"))
+        })
+      ) : null
     ),
     (0, import_react107.createElement)(
       SettingSection,
@@ -110561,29 +110669,29 @@ var savePrefs = (next) => {
   }
   return next;
 };
-var listeners5 = /* @__PURE__ */ new Set();
+var listeners6 = /* @__PURE__ */ new Set();
 var current = prefsNow();
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key !== null && event.key !== NOTIFY_KEY) return;
     current = prefsNow();
-    for (const run2 of listeners5) run2();
+    for (const run2 of listeners6) run2();
   });
 }
 function useNotifyPrefs() {
   const [, bump] = (0, import_react110.useState)(0);
   (0, import_react110.useEffect)(() => {
     const run2 = () => bump((value) => value + 1);
-    listeners5.add(run2);
+    listeners6.add(run2);
     return () => {
-      listeners5.delete(run2);
+      listeners6.delete(run2);
     };
   }, []);
   return current;
 }
 function changeNotify(change) {
   current = savePrefs(writeNotifyPrefs(current, change));
-  for (const run2 of listeners5) run2();
+  for (const run2 of listeners6) run2();
   return current;
 }
 function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }) {
@@ -110833,6 +110941,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "chat-link-opening", label: "Open chat links in the sidebar browser", group: "General", section: "Basics", page: "general", icon: "general", settingId: "chat-link-opening", requiresDesktopBrowser: true, keywords: "link links opening sidebar browser chat external system open 链接 侧边栏 浏览器 聊天 打开方式 系统浏览器 外部浏览器" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -111187,7 +111296,8 @@ function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+  const hasDesktopBrowser = desktopChatLinkOpeningAvailable(roster);
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresDesktopBrowser || hasDesktopBrowser) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
     return {
@@ -113926,7 +114036,7 @@ function callServiceMethod(ctx, serviceName, methodName, ...args) {
 }
 function createSessionStatusSource(ctx) {
   const uiSession = ctx.uiSession;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   const pendingListeners = /* @__PURE__ */ new Set();
   let disposed = false;
   let active = null;
@@ -113942,7 +114052,7 @@ function createSessionStatusSource(ctx) {
   let cachedMerged = EMPTY_SESSION_STATUS;
   const emit = () => {
     if (disposed) return;
-    for (const listener of Array.from(listeners6)) {
+    for (const listener of Array.from(listeners7)) {
       try {
         listener();
       } catch {
@@ -114040,9 +114150,9 @@ function createSessionStatusSource(ctx) {
       subscribe: (listener) => {
         if (disposed) return () => {
         };
-        listeners6.add(listener);
+        listeners7.add(listener);
         return () => {
-          listeners6.delete(listener);
+          listeners7.delete(listener);
         };
       }
     },
@@ -114073,7 +114183,7 @@ function createSessionStatusSource(ctx) {
       cachedStatusRef = void 0;
       cachedPendingRef = void 0;
       cachedMerged = EMPTY_SESSION_STATUS;
-      listeners6.clear();
+      listeners7.clear();
       pendingListeners.clear();
       dottedFiber?.dispose?.();
       pendingFiber?.dispose?.();
@@ -114112,16 +114222,16 @@ var DIALOG_EXIT_MS = 160;
 var BUSY_PHASES = /* @__PURE__ */ new Set(["checking", "downloading", "verifying", "installing"]);
 function snapshotStore(initial) {
   let value = initial;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     set: (next) => {
       value = typeof next === "function" ? next(value) : next;
-      for (const listener of [...listeners6]) listener();
+      for (const listener of [...listeners7]) listener();
     }
   };
 }
@@ -114439,7 +114549,7 @@ function sectionOfRoute(page, id, registered) {
   return void 0;
 }
 function settingsShellMirror({ actions, ui, sections }) {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let live2 = true;
   let staged;
   let mirror2;
@@ -114462,7 +114572,7 @@ function settingsShellMirror({ actions, ui, sections }) {
     const next = derive();
     if (mirror2 !== void 0 && next.open === mirror2.open && next.activeId === mirror2.activeId) return;
     mirror2 = next;
-    for (const listener of Array.from(listeners6)) {
+    for (const listener of Array.from(listeners7)) {
       try {
         listener();
       } catch {
@@ -114510,9 +114620,9 @@ function settingsShellMirror({ actions, ui, sections }) {
   return {
     getSnapshot: () => mirror2,
     subscribe: (listener) => {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     actions: mirrorActions,
@@ -114520,7 +114630,7 @@ function settingsShellMirror({ actions, ui, sections }) {
       live2 = false;
       offUi();
       offSections();
-      listeners6.clear();
+      listeners7.clear();
     }
   };
 }
@@ -125891,7 +126001,7 @@ var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
 var MERGE_MS = 400;
 function createFileSession(read) {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let state = { status: "loading", text: null, revision: null, base: null, baseRevision: null, reviewed: false, error: null, truncated: false, updatedAt: 0 };
   let order = 0;
   let applied = 0;
@@ -125899,7 +126009,7 @@ function createFileSession(read) {
   let running = null;
   const publish2 = (next) => {
     state = { ...state, ...next };
-    for (const listener of listeners6) listener();
+    for (const listener of listeners7) listener();
   };
   const classify2 = (error) => {
     const code = String(error?.code ?? "");
@@ -125945,8 +126055,8 @@ function createFileSession(read) {
   return {
     getSnapshot: () => state,
     subscribe: (listener) => {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     poll,
     markReviewed: () => {
@@ -125956,7 +126066,7 @@ function createFileSession(read) {
     // The wait before the next read: the tick, stretched after misses.
     delay: () => Math.min(POLL_MS3 * 2 ** Math.min(failures, 4), BACKOFF_MAX_MS),
     stop: () => {
-      listeners6.clear();
+      listeners7.clear();
     }
   };
 }
@@ -127131,6 +127241,59 @@ function rectsOverlap(a, b2) {
   return a.width > 0 && a.height > 0 && b2.width > 0 && b2.height > 0 && a.left < b2.right && a.right > b2.left && a.top < b2.bottom && a.bottom > b2.top;
 }
 
+// src/shared/sidebar-link-url.js
+var LOOPBACK2 = /* @__PURE__ */ new Set(["localhost", "0.0.0.0", "[::1]", "[::]", "[::ffff:7f00:1]"]);
+var MENTION_HOSTS = /* @__PURE__ */ new Set(["bots.local", "bot.mention.invalid"]);
+var hostName = (url) => url.hostname.replace(/\.$/u, "").toLowerCase();
+function isAppHost(url, origin) {
+  if (!URL.canParse(origin)) return false;
+  const base = new URL(origin);
+  if (url.port !== base.port) return false;
+  const name = hostName(url);
+  return name === hostName(base) || LOOPBACK2.has(name) || name.endsWith(".localhost") || name.startsWith("127.");
+}
+var credentialFree = (url) => url.username === "" && url.password === "";
+function isBlockedSidebarAddress(url, origin) {
+  return !credentialFree(url) || isAppHost(url, origin) || isMetadataHost(url.hostname);
+}
+function sidebarLinkUrl(raw, origin) {
+  if (!URL.canParse(origin) || typeof raw !== "string" || /[\u0000-\u001f\u007f]/u.test(raw)) return null;
+  const text = raw.trim();
+  if (!/^https?:\/\//iu.test(text) || !URL.canParse(text)) return null;
+  const url = new URL(text);
+  return !MENTION_HOSTS.has(hostName(url)) && !isBlockedSidebarAddress(url, origin) ? url.href : null;
+}
+function isLoopbackIpv4(host) {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
+}
+function isPrivateLanIpv4(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const [a, b2, c, d] = match.slice(1).map(Number);
+  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
+  if (a === 10) return true;
+  if (a === 192 && b2 === 168) return true;
+  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+  return false;
+}
+function isLocalPreviewUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed2 = rawUrl.trim();
+  if (trimmed2 === "") return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed2);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
+}
+
 // src/client/browser-preview.js
 var PREVIEW_VIEWPORTS = [
   ["fit", null],
@@ -127167,36 +127330,6 @@ function nextAppearance(current2) {
 function nextZoom(current2) {
   const index = PREVIEW_ZOOMS.indexOf(Number(current2));
   return PREVIEW_ZOOMS[(index + 1) % PREVIEW_ZOOMS.length];
-}
-function isLoopbackIpv4(host) {
-  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
-}
-function isPrivateLanIpv4(host) {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  const [a, b2, c, d] = match.slice(1).map(Number);
-  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
-  if (a === 10) return true;
-  if (a === 192 && b2 === 168) return true;
-  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
-  return false;
-}
-function isLocalPreviewUrl(rawUrl) {
-  if (typeof rawUrl !== "string") return false;
-  const trimmed2 = rawUrl.trim();
-  if (trimmed2 === "") return false;
-  let parsed;
-  try {
-    parsed = new URL(trimmed2);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
-  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {

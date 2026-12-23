@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
+import { blockedAddress, browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -156,6 +156,20 @@ test('a navigation before the guest is ready waits for dom-ready, and the addres
   // Cloud metadata stays shut, typed or reached by a link; LAN pages open.
   assert.equal(await browsers.navigate(tab, '169.254.169.254/latest/meta-data'), false)
   assert.match(browsers.pages.getSnapshot()[tab].error, /metadata/)
+  for (const blocked of [
+    'http://169.254.170.2/v2/credentials',
+    'http://100.100.100.200/latest/meta-data',
+    'http://metadata.google.internal./x',
+    'http://metadata.goog/',
+    'http://[fd00:ec2::254]/x',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://[::ffff:a9fe:a9fe]/',
+    'http://[0:0:0:0:0:ffff:169.254.169.254]/',
+    'http://[::ffff:100.100.100.200]/x',
+  ]) {
+    assert.equal(blockedAddress(blocked), true, `expected metadata refusal: ${blocked}`)
+  }
+  assert.equal(blockedAddress('https://example.com/'), false)
   view.emit('did-start-navigation', { isMainFrame: true, url: 'http://169.254.169.254/' })
   assert.equal(view.stopped, true)
   assert.equal(await browsers.navigate(tab, '192.168.1.8'), true)
@@ -488,7 +502,8 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   const created = []
   const closed = []
   let receive
-  let failNext = false
+  let failNext = null
+  let downloadNext = false
   const doc = { body: { append() {} }, createElement: () => ({ style: {}, isConnected: true, append() {}, remove() {} }) }
   const bridge = {
     views: {
@@ -500,8 +515,9 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
       },
       async create(botId, tabId) { created.push({ botId, tabId }); return tabId },
       async place() {},
-      async navigate() {
-        if (failNext) throw new Error('This address is not allowed')
+      async navigate(_botId, _tabId, _url, downloadFallback) {
+        if (failNext) throw new Error(failNext)
+        if (downloadNext && downloadFallback === true) return 'download-canceled'
         return undefined
       },
       async command() {},
@@ -540,7 +556,7 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   // Native navigate refusal via open_browser: orphan tab is closed, existing tab stays
   // active and readable, ui stays on 'details', and the real error is returned (not
   // "no browser panel").
-  failNext = true
+  failNext = 'This address is not allowed'
   polls.at(-1)([{ id: 'open-denied', botId: 'a', open: true, url: 'http://127.0.0.1:4321/' }])
   await tick(); await tick(); await tick()
   assert.deepEqual(results.at(-1), { id: 'open-denied', ok: false, error: 'This address is not allowed' })
@@ -550,12 +566,221 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   assert.equal(ui.getSnapshot().view, 'details')
   assert.equal(closed.length, 1)
 
+  failNext = 'ERR_BLOCKED_BY_CLIENT'
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true), {
+    ok: false,
+    error: 'ERR_BLOCKED_BY_CLIENT',
+  })
+  assert.equal(closed.length, 2)
+
+  failNext = 'ERR_ABORTED'
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true), {
+    ok: false,
+    error: 'ERR_ABORTED',
+  })
+  failNext = null
+  downloadNext = true
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true), {
+    ok: false,
+    fallback: true,
+  })
+  assert.equal(closed.length, 4)
+
   // Metadata-blocked URL fails before even creating a tab.
   assert.equal(await ctl.actions.browserOpenUrl('a', 'http://169.254.169.254/latest/meta-data'), false)
   assert.deepEqual(inst.tabs.getSnapshot().a.ids, [existing])
   assert.equal(ui.getSnapshot().view, 'details')
   stop()
   void doc
+})
+
+test('Stop, Close and a replacement URL cancel an opted-in browser open without reporting a failure', async () => {
+  for (const cancel of ['stop', 'close', 'navigate']) {
+    const url = 'https://example.com/'
+    const replacement = 'https://example.org/'
+    let receive
+    let tabId
+    let abort
+    let nativeStop = false
+    const bridge = {
+      views: {
+        subscribe(listener) { receive = listener; return () => {} },
+        async sync() { return [{ tabId, url: 'about:blank', live: true, loading: false }] },
+        async create(_botId, id) { tabId = id; return id },
+        async place() {},
+        async navigate(_botId, _id, target, downloadFallback) {
+          if (target === replacement) { abort(); return true }
+          assert.equal(downloadFallback, true)
+          receive({ type: 'changed', botId: 'a', tabId, url, live: true, loading: true })
+          return new Promise((_, reject) => { abort = () => reject(new Error('ERR_ABORTED')) })
+        },
+        async command(_botId, _id, name) {
+          assert.equal(name, 'stop')
+          nativeStop = true
+          receive({ type: 'changed', botId: 'a', tabId, url, live: true, loading: false })
+          abort()
+        },
+        async close() { abort() },
+        async read() {},
+      },
+    }
+    const bot = { id: 'a' }
+    const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
+    const ui = createSource({ details: 'a', view: 'browser' })
+    const ctl = createBrowserController({
+      bridge,
+      store: { roster, ui },
+      resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
+      call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
+    })
+    const stop = ctl.start()
+    try {
+      const opening = ctl.actions.browserOpenUrlResult('a', url, true)
+      await tick()
+      assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+      if (cancel === 'stop') {
+        ctl.actions.browserCommand(tabId, 'stop')
+        assert.equal(nativeStop, true)
+      } else if (cancel === 'close') {
+        await ctl.actions.browserCloseTab('a', tabId)
+        ui.set({ view: 'details' })
+      } else {
+        assert.equal(await ctl.actions.browserNavigate(tabId, replacement), true)
+      }
+      assert.deepEqual(await opening, { ok: true })
+      const page = ctl.browsers.pages.getSnapshot()[tabId]
+      if (cancel === 'close') {
+        assert.equal(page, undefined)
+        assert.equal(ui.getSnapshot().view, 'details')
+      } else {
+        assert.equal(page.error, null)
+        assert.equal(page.url, cancel === 'stop' ? url : replacement)
+        assert.deepEqual(ctl.browsers.tabs.getSnapshot().a.ids, [tabId])
+      }
+    } finally {
+      stop()
+    }
+  }
+})
+
+test('a stalled download-fallback open settles at the navigation bound so the panel opens with Stop', async (t) => {
+  let receive
+  let tabId
+  let stopped = false
+  let release
+  const bridge = {
+    views: {
+      subscribe(listener) { receive = listener; return () => {} },
+      async sync() { return [{ tabId, url: 'about:blank', live: true, loading: true }] },
+      async create(_botId, id) { tabId = id; return id },
+      async place() {},
+      navigate() { return new Promise(resolve => { release = resolve }) },
+      async command(_botId, _id, name) {
+        if (name !== 'stop') return
+        stopped = true
+        receive?.({ type: 'changed', botId: 'a', tabId, url: 'https://example.com/', live: true, loading: false })
+        release?.(true)
+      },
+      async focus() {},
+      async read() {},
+      async close() {},
+    },
+  }
+  const bot = { id: 'a' }
+  const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
+  const ui = createSource({ details: 'a', view: 'details' })
+  const ctl = createBrowserController({
+    bridge,
+    store: { roster, ui },
+    resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
+    call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
+  })
+  const stop = ctl.start()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const opening = ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true)
+    await tick()
+    assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    assert.equal(ui.getSnapshot().view, 'details')
+    let opened = false
+    void opening.then(() => { opened = true })
+    t.mock.timers.tick(8_000)
+    await tick()
+    assert.equal(ui.getSnapshot().view, 'browser', 'the panel opens once the navigation bound expires')
+    assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    assert.equal(opened, false, 'the slow navigation stays observed until it settles')
+    ctl.actions.browserCommand(tabId, 'stop')
+    assert.equal(stopped, true)
+    assert.deepEqual(await opening, { ok: true })
+  } finally {
+    stop()
+  }
+})
+
+test('a download canceled after the navigation bound still opens the panel then falls back once', async (t) => {
+  let tabId
+  let release
+  let closed = 0
+  let emptied = 0
+  const bridge = {
+    views: {
+      subscribe() { return () => {} },
+      async sync() { return [{ tabId, url: 'about:blank', live: true, loading: true }] },
+      async create(_botId, id) { tabId = id; return id },
+      async place() {},
+      navigate() { return new Promise(resolve => { release = resolve }) },
+      async command() {},
+      async focus() {},
+      async read() {},
+      async close() { closed += 1 },
+    },
+  }
+  const bot = { id: 'a' }
+  const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
+  const closedSidebar = { details: null, view: 'details', inbox: false, renaming: false, tab: null, panelYield: false }
+  const ui = createSource(closedSidebar)
+  const ctl = createBrowserController({
+    bridge,
+    store: { roster, ui },
+    resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
+    call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
+    onTabsEmptied: () => {
+      emptied += 1
+      ui.set(state => state.view === 'browser' ? { ...state, view: 'details', renaming: false, tab: null } : state)
+    },
+  })
+  const stop = ctl.start()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const opening = ctl.actions.browserOpenUrlResult('a', 'https://example.com/export.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    assert.equal(ui.getSnapshot().view, 'browser')
+    assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await opening, { ok: false, fallback: true })
+    assert.equal(closed, 1)
+    assert.equal(emptied, 0, 'the restored panel does not need the empty-tab fallback')
+    assert.equal(ui.getSnapshot(), closedSidebar, 'delayed fallback restores the closed sidebar')
+    assert.equal(ctl.browsers.tabs.getSnapshot().a, undefined)
+
+    // A panel change made while the provisional browser was loading wins over the snapshot.
+    ui.set(closedSidebar)
+    const second = ctl.actions.browserOpenUrlResult('a', 'https://example.com/late.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    const changed = { ...ui.getSnapshot(), details: 'b', view: 'workspace' }
+    ui.set(changed)
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await second, { ok: false, fallback: true })
+    assert.equal(ui.getSnapshot(), changed, 'intervening panel changes are not overwritten')
+  } finally {
+    stop()
+  }
 })
 
 test('serveBrowserReads answers a resend from the cache when the first submit failed', async () => {

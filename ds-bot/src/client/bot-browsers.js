@@ -7,8 +7,11 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
+import { blockedAddress, browserAddress } from '../shared/browser-url-policy.js'
 import { setEntry, sharedMap } from './shared-map.js'
 import { STORAGE } from './storage.js'
+
+export { blockedAddress, browserAddress }
 
 let readPageScriptPromise
 const loadReadPageScript = () => (readPageScriptPromise ??= import('./read-page.js').then(
@@ -24,7 +27,6 @@ const MAX_LIVE = 6
 const READ_TIMEOUT_MS = 10_000
 const PREVIEW_TIMEOUT_MS = 3000
 const RESIZE_LATER_MS = 200
-const SEARCH_URL = 'https://www.bing.com/search?q='
 // The drawer cards preview a page by its own words: its description, else its first
 // real paragraph. Webview capturePage() is not used: on Windows a failed capture
 // (UnknownVizError) takes the whole app renderer down.
@@ -87,7 +89,7 @@ export function createAppViewProxy(bridge, botId, tabId) {
     isLoading() { return state.loading },
     canGoBack() { return state.canGoBack },
     canGoForward() { return state.canGoForward },
-    loadURL(url) { return bridge.views.navigate(botId, tabId, url) },
+    loadURL(url, downloadFallback) { return bridge.views.navigate(botId, tabId, url, downloadFallback) },
     executeJavaScript(script) { return bridge.views.read(botId, tabId, script) },
     setPreview(options) { return bridge.views.preview?.(botId, tabId, options) },
     goBack() { return bridge.views.command(botId, tabId, 'back') },
@@ -120,26 +122,7 @@ export function createAppViewProxy(bridge, botId, tabId) {
 }
 // Local and LAN pages open; cloud metadata services do not, since on a cloud machine they
 // hand out account credentials. The Desktop shell already refuses its own host port.
-const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
 const BLOCKED = 'Cloud metadata addresses do not open here.'
-export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname)
-
-/**
- * An address-bar entry as a URL: an explicit http(s) URL, a host (local and private
- * addresses over http), or else a web search.
- * @returns {string|null} null for a refused scheme.
- */
-export function browserAddress(input) {
-  const text = String(input ?? '').trim()
-  if (text === '') return null
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null
-  const host = text.split(/[/?#]/)[0]
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host)
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host))
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? 'http' : 'https'}://${text}`).href
-  return `${SEARCH_URL}${encodeURIComponent(text)}`
-}
 
 /**
  * @param {{ bridge: any, createSource: (initial:any) => any, storage?: Storage, document?: Document }} options
@@ -520,6 +503,8 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   async function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId]
     if (state === undefined || !state.ids.includes(tabId)) return
+    const entry = views.get(tabId)
+    if (entry?.appView) entry.navSeq = (entry.navSeq ?? 0) + 1
     await opening.get(tabId)?.catch(() => {})
     if (shown === tabId) await show(null)
     if (views.get(tabId)?.appView) {
@@ -591,10 +576,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     place(entry)
   }
 
-  // Bounds how long navigate() waits for an app-view native load before assuming the
-  // main process accepted it and is still downloading (well under the host's 15s open
-  // timeout). Immediate rejections (blocked app host, unowned tab, IPC failure) settle
-  // in milliseconds and are reported synchronously as navigation failures.
+  // Bounds how long navigate() waits for an app-view native load (or an opted-in download
+  // fallback navigating) before assuming the main process accepted it and is still loading
+  // (well under the host's 15s open timeout). Immediate rejections (blocked app host, unowned
+  // tab, IPC failure) settle in milliseconds and are reported synchronously as navigation failures.
   const NAV_SETTLE_MS = 8_000
   const isAbortedNavError = (error) => {
     if (!error || typeof error !== 'object') return false
@@ -602,7 +587,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return typeof error.message === 'string' && error.message.includes('ERR_ABORTED')
   }
 
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, downloadFallback, onAccepted) {
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
       publish(tabId, { error: url === null ? 'Only http and https addresses open here.' : BLOCKED })
@@ -620,26 +605,43 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     // so main-process refusals (e.g. app-host guard) surface an error and return
     // false instead of claiming success and leaving the tab stuck loading.
     if (entry.appView) {
+      const isCurrent = () => views.get(tabId) === entry && entry.navSeq === seq
+      const canceled = () => downloadFallback && !isCurrent()
       const nav = Promise.resolve()
-        .then(() => entry.element.loadURL(url))
+        .then(() => entry.element.loadURL(url, downloadFallback))
         .then((result) => {
+          if (canceled()) return 'navigation-canceled'
+          if (result === 'download-canceled') return result
           if (result === false) {
-            if (views.get(tabId) === entry && entry.navSeq === seq) {
+            if (isCurrent()) {
               publish(tabId, { loading: false, error: 'Could not open that page.' })
             }
             return false
           }
           return true
         }, (error) => {
-          if (isAbortedNavError(error)) return true
+          if (canceled()) return 'navigation-canceled'
+          if (!downloadFallback && isAbortedNavError(error)) return true
           const message = error instanceof Error && error.message ? error.message : String(error || 'Could not open that page.')
-          if (views.get(tabId) === entry && entry.navSeq === seq) {
+          if (isCurrent()) {
             publish(tabId, { loading: false, error: message })
           }
           return false
         })
       let timer
       try {
+        if (downloadFallback) {
+          const outcome = await Promise.race([
+            nav.then(result => ({ settled: true, result })),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve({ settled: false }), NAV_SETTLE_MS)
+              timer.unref?.()
+            }),
+          ])
+          if (outcome.settled) return outcome.result
+          if (isCurrent()) onAccepted?.()
+          return await nav
+        }
         return await Promise.race([
           nav,
           new Promise((resolve) => {
@@ -700,6 +702,11 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     navigate,
     command(tabId, name) {
       const entry = views.get(tabId)
+      if (name === 'stop' && entry?.appView && pages.getSnapshot()[tabId]?.live) {
+        entry.navSeq = (entry.navSeq ?? 0) + 1
+        entry.element.stop()
+        return
+      }
       if (!entry?.ready) return
       if (name === 'back' && entry.element.canGoBack()) entry.element.goBack()
       else if (name === 'forward' && entry.element.canGoForward()) entry.element.goForward()
