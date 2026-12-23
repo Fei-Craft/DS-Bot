@@ -725,7 +725,7 @@ export function patchElectronUpdaterProvider(provider, {
   if (!provider || provider.__dsbChannelPatched) return null
   if (typeof provider.getLatestVersion !== 'function') return null
 
-  const hadOwn = Object.prototype.hasOwnProperty.call(provider, 'getLatestVersion')
+  const hadOwn = Object.hasOwn(provider, 'getLatestVersion')
   const origGetLatestVersion = provider.getLatestVersion
   const nativeCheck = resolveNativeAvailabilityCheck(provider.updater, isNativeUpdateAvailable)
 
@@ -791,7 +791,7 @@ export function installChannelAwareProvider(updater, {
     return () => {}
   }
 
-  const hadOwn = Object.prototype.hasOwnProperty.call(updater, 'getUpdateInfoAndProvider')
+  const hadOwn = Object.hasOwn(updater, 'getUpdateInfoAndProvider')
   const origGetUpdateInfoAndProvider = updater.getUpdateInfoAndProvider
   const boundOrig = origGetUpdateInfoAndProvider.bind(updater)
   const nativeCheck = resolveNativeAvailabilityCheck(updater, isNativeUpdateAvailable)

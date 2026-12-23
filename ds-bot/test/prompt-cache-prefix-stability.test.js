@@ -181,7 +181,7 @@ test('a frozen session-title request re-enters the official llm/stream path with
   // its private adapter boundary completely untouched, with nothing to leak or unload.
   const patchSymbol = Symbol.for('ds-bot.cache-affinity-dispatch')
   assert.equal(Object.getOwnPropertySymbols(llmContext.llm).includes(patchSymbol), false, 'no dispatch patch symbol is ever installed')
-  assert.equal(Object.prototype.hasOwnProperty.call(llmContext.llm, 'adapterStream'), false, 'adapterStream is never monkey-patched')
+  assert.equal(Object.hasOwn(llmContext.llm, 'adapterStream'), false, 'adapterStream is never monkey-patched')
   assert.equal(patchSymbol in llmContext.llm, false)
 })
 
@@ -292,7 +292,7 @@ test('real Agent Loop frozen main chat and prefix-preserving compaction share on
   // leaves the exact runtime DSH shipped, with no dispatch substitution left behind.
   const patchSymbol = Symbol.for('ds-bot.cache-affinity-dispatch')
   assert.equal(patchSymbol in ctx.llm, false, 'no dispatch patch symbol is ever installed on the shared runtime')
-  assert.equal(Object.prototype.hasOwnProperty.call(ctx.llm, 'adapterStream'), false, 'adapterStream keeps its prototype implementation')
+  assert.equal(Object.hasOwn(ctx.llm, 'adapterStream'), false, 'adapterStream keeps its prototype implementation')
 })
 
 test('/btw on a forked child inherits the clamped parent affinity key while usage stays on the child', async t => {

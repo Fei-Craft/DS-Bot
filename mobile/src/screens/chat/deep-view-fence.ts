@@ -28,6 +28,9 @@ export function fenceAddress(item: Address, rowKey?: string): string | undefined
     if (item.fenceBlock !== undefined && Number.isSafeInteger(item.fenceBlock) && item.fenceBlock >= 0) {
       return JSON.stringify(['assistant', item.turn, item.step, item.fenceBlock])
     }
+    // Unindexed live streams concatenate all text blocks into one row without a rowKey,
+    // so leave them preview-only until saved rather than fabricating block 0 and dropping
+    // or misattaching edits when a multi-block assistant reply lands.
     if (rowKey) {
       const block = item.block ?? Number(rowKey.match(/#(\d+)$/)?.[1] ?? 0)
       return JSON.stringify([item.turn, item.step, block])
