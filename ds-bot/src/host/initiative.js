@@ -14,11 +14,11 @@
 //   turn     the turn this module started: { kind, own, exchangeId, at, joined, … }
 //   alone    nobody asked for the turn that runs in its chat now
 //   begun    background commands that such turns left running, by id
-//   asked    requests such turns sent to teammates and groups, by id, until they are answered
 //   held     Sessions put on "Review for me" for that (permissions.js)
 // `own` marks work nobody asked for. It is on the message that starts the work, so it goes
 // where the work goes: a turn tried again, a return set during it, a teammate it is handed to.
-// A message that only says that something ended is matched with `begun` and `asked` instead.
+// A request keeps it with its call in the coordination database, so what comes back of it has
+// it too. Only a command says no more than its id when it ends: that is looked up in `begun`.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { SOURCE_KIND } from './constants.js'
@@ -117,42 +117,42 @@ export function install(rt) {
     if (agent !== undefined) rt.syncOwnWork?.(agent)
   }
 
-  // Something was started that wakes the Bot when it ends: a command (`begun`), or a request
-  // (`asked`).
-  function initiativeBegan(id, list, key) {
-    if (typeof key !== 'string' || key === '' || !ownWork(id)) return
+  // A command was started here. It may outlast the turn and wake the Bot when it ends.
+  function initiativeBegan(id, jobId) {
+    if (typeof jobId !== 'string' || jobId === '' || !ownWork(id)) return
     const { pace } = ownChatOf(id)
-    if (pace[list]?.includes(key)) return
-    pace[list] = [...pace[list] ?? [], key]
-    // A restart ends commands, but not what a teammate was asked for.
-    if (list === 'asked') save()
+    if (!pace.begun?.includes(jobId)) pace.begun = [...pace.begun ?? [], jobId]
   }
 
-  function keepOf(pace, list, stays) {
-    const kept = pace?.[list]?.filter(stays)
-    if (kept === undefined || kept.length === pace[list].length) return false
-    if (kept.length > 0) pace[list] = kept
-    else delete pace[list]
+  const commandOf = message => (message?.source?.kind === 'tool-jobs' ? rt.toolJobIdOf?.(message.source, message.content) : undefined)
+
+  // Once a turn is over, only commands that still run, or whose end still waits to be read,
+  // can wake the Bot. Most have ended within the turn that started them.
+  function dropEnded(bot, id) {
+    const begun = bot.pace?.begun
+    if (begun === undefined) return false
+    const running = [id, ...(bot.segments ?? []).map(part => part.sessionId)].map(part => rt.runningJobs?.(part))
+    if (running.includes(undefined)) return false
+    const inbox = ctx.get?.('agents')?.get?.(id)?.inbox
+    const left = new Set([...running.flat().map(job => job.id), ...[...inbox?.nextStep ?? [], ...inbox?.nextTurn ?? []].map(commandOf)])
+    const kept = begun.filter(jobId => left.has(jobId))
+    if (kept.length === begun.length) return false
+    if (kept.length > 0) bot.pace.begun = kept
+    else delete bot.pace.begun
     return true
   }
 
-  // Most commands end within the turn that started them and wake nobody.
-  function dropEnded(bot, id) {
-    if (bot.pace?.begun === undefined) return false
-    const jobs = rt.runningJobs?.(id)
-    if (jobs === undefined) return false
-    const inbox = ctx.get?.('agents')?.get?.(id)?.inbox
-    const alive = new Set([
-      ...jobs.map(job => job.id),
-      ...[...inbox?.nextStep ?? [], ...inbox?.nextTurn ?? []].map(message => (message?.source === undefined ? undefined : endedBy(message))),
-    ])
-    return keepOf(bot.pace, 'begun', key => alive.has(key))
-  }
-
-  // What a message says has ended or asks about, by the id it was started under.
-  function endedBy({ source, content }) {
-    if (source.kind === 'tool-jobs') return rt.toolJobIdOf?.(source, content)
-    return source.kind === SOURCE_KIND ? source.replyTo ?? source.askWork ?? source.work : undefined
+  // Whether what this message of the coordination database is about was asked for by nobody:
+  // it says so itself, or the request it belongs to does. For a Bot that made the request, what
+  // it did before the user last wrote is theirs by now.
+  function tellsOfOwnWork(work, message) {
+    if (message.payload?.source?.own === true) return true
+    const callsFor = childWorkId => (childWorkId === undefined ? [] : rt.coordDb.listCalls({ childWorkId, limit: null }))
+    const own = call => call?.meta?.own === true
+    if (work.kind !== 'foreground' && callsFor(work.workId).some(own)) return true
+    const made = message.callId ? [rt.coordDb.getCall(message.callId)] : callsFor(message.payload?.askWork)
+    const userAt = rt.botOf(work.botId)?.pace?.userAt ?? 0
+    return made.some(call => own(call) && call.createdAt >= userAt)
   }
 
   // Who asked is settled anew each time a turn takes in the messages that open it, before
@@ -161,9 +161,10 @@ export function install(rt) {
   const openings = new Map()
   function initiativeClaimed(id, message, turn) {
     const bot = ownChatOf(id)
-    if (bot === undefined || message?.source === undefined) return
+    const source = message?.source
+    if (bot === undefined || source === undefined) return
     let opening = openings.get(id)
-    if (opening?.turn !== turn) {
+    if (opening === undefined || opening.turn !== turn) {
       openings.set(id, opening = { turn, open: true, own: false, user: false })
       // They come in one go, and DSH's own notices can be first. So it is only settled that
       // somebody asked once all of them are in.
@@ -172,21 +173,14 @@ export function install(rt) {
         setAlone(bot, id, opening.own && !opening.user)
       })
     }
-    const { source } = message
-    const key = endedBy(message)
-    const begun = key !== undefined && (bot.pace?.begun?.includes(key) === true || bot.pace?.asked?.includes(key) === true)
-    if (opening.open && !(source.kind === SOURCE_KIND && (source.silent === true || NOTICES.has(source.role)))) {
-      opening.user ||= source.kind === 'user'
-      // Cut off by a restart, or moved to a new part of the chat: the same turn goes on.
-      const goesOn = source.kind === SOURCE_KIND && (source.role === 'resume' || source.role === 'handoff') && bot.pace?.alone === true
-      opening.own ||= source.own === true || begun || goesOn
-      if (opening.own && !opening.user) setAlone(bot, id, true)
-    }
-    // A question about it is not the end of it.
-    if (begun && source.role !== 'ask_back') {
-      for (const list of ['begun', 'asked']) keepOf(bot.pace, list, item => item !== key)
-      save()
-    }
+    const ours = source.kind === SOURCE_KIND
+    if (!opening.open || (ours && (source.silent === true || NOTICES.has(source.role)))) return
+    // A turn that a restart cut off, or that moved to a new part of the chat, goes on as what
+    // it was by then. Its first message no longer tells: the user may have joined since.
+    const goesOn = ours && (source.handoff === true || source.resume === true || source.resumed === true)
+    opening.user ||= source.kind === 'user'
+    opening.own ||= goesOn ? bot.pace?.alone === true : source.own === true || bot.pace?.begun?.includes(commandOf(message)) === true
+    if (opening.own && !opening.user) setAlone(bot, id, true)
   }
 
   function setAlone(bot, id, alone) {
@@ -208,10 +202,11 @@ export function install(rt) {
     pace.userAt = now
     delete pace.alone
     delete pace.begun
-    delete pace.asked
     if (pace.turn === undefined) return
     pace.turn.joined = true
     delete pace.turn.own
+    // It has come back, and the user knows: there is nothing left to give back.
+    if (!preparing.has(pace.turn)) delete pace.turn.back
   }
 
   // The user comes first: what they write into a turn nobody asked for, or into a return,
@@ -238,11 +233,14 @@ export function install(rt) {
     // What a restart cut off is put back on the next start.
     if (hostStopped) return
     openings.delete(id)
-    let changed = dropEnded(bot, id)
-    // A turn that moved to a new part of the chat goes on there.
-    if (bot.pace?.alone === true && rt.chatOf(bot.id) === id) {
-      delete bot.pace.alone
-      changed = true
+    let changed = false
+    // A turn that moves to a new part of the chat goes on there.
+    if (rt.chatOf(bot.id) === id && rt.isSwitchingPart?.(id) !== true) {
+      changed = dropEnded(bot, id)
+      if (bot.pace?.alone === true) {
+        delete bot.pace.alone
+        changed = true
+      }
     }
     const turn = bot.pace?.turn
     if (turn !== undefined && info?.exchangeId === turn.exchangeId) {
@@ -466,5 +464,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

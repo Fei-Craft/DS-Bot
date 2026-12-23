@@ -54,10 +54,10 @@ async function complete(messages) {
 
 // The first scripted result whose pattern fits the call; a write always works.
 function resultOf(entry, name, input) {
+  if (name === 'write') return 'Saved.'
   const said = `${name} ${input.command ?? input.path ?? ''}`
   const found = Object.entries(entry.results ?? {}).find(([pattern]) => new RegExp(pattern).test(said))
-  if (found !== undefined) return found[1]
-  return name === 'write' ? 'Saved.' : '(no output)'
+  return found === undefined ? '(no output)' : found[1]
 }
 
 async function run(entry) {

@@ -2915,7 +2915,7 @@ export function install(rt) {
     switch (event.type) {
       case 'job/registered': {
         const { owner, jobId, toolCall } = event.data ?? {}
-        if (owner === id) rt.initiativeBegan?.(id, 'begun', jobId)
+        if (owner === id) rt.initiativeBegan?.(id, jobId)
         if (owner !== id || !rt.groupOwners.has(id) || entry.turn === undefined || typeof jobId !== 'string'
           || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) break
         let jobTurns = roomJobTurns.get(id)
@@ -3768,6 +3768,10 @@ export function install(rt) {
         const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
         const held = rt.groupOwners.has(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
+        // Not every turn without a sender is the user's: a scheduled reminder has none either.
+        const userTurn = userInput || info?.role === 'continue' || (info?.role === 'retry' && entry.retriesUser === true)
+        const worked = workToolCount + localSideEffectTools > 0
+        entry.retriesUser = retry && userTurn
         entry.retrying = retry
         if (retry) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)
@@ -3781,7 +3785,7 @@ export function install(rt) {
               // flush error; retain the active claim and let the queued retry turn settle it.
               return
             }
-            rt.initiativeTurnEnded?.({ id, info, failed: true })
+            rt.initiativeTurnEnded?.({ id, info, userTurn, own, worked, failed: true })
             if (typeof info?.coordWorkId === 'string' && info.coordWorkId !== '') {
               try {
                 const work = rt.coordDb?.getWork?.(info.coordWorkId)
@@ -3944,10 +3948,9 @@ export function install(rt) {
           rt.initiativeTurnEnded?.({
             id,
             info,
-            // Not every turn without a sender is the user's: a scheduled reminder has none either.
-            userTurn: userInput || info?.role === 'continue',
+            userTurn,
             own,
-            worked: workToolCount + localSideEffectTools > 0,
+            worked,
             failed: failure !== undefined,
             stoppedByUser: reasonKind === 'aborted',
             hostStopped: reasonKind === 'interrupted' || (reasonKind === 'aborted' && cancelCause === 'disposed'),

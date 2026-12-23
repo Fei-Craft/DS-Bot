@@ -320,6 +320,8 @@ export const contentText = content => (content ?? [])
 // A name can contain brackets. Generated headers end at the newline; without a
 // newline, a legacy inline header still stops at its first closing bracket.
 export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time|You are back)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
+// What the host tells a Bot that wakes by itself is no line of the chat.
+export const promptOf = entry => (/^\[(?:Your own time|You are back)/.test(entry.prompt ?? '') ? '' : entry.prompt ?? '')
 export const currentPart = bot => bot.sessionId ?? bot.id
 // The prompts in a due scheduled task's message. DSH frames it for the model: one
 // task as `reminder_prompt_json: "…"`, several as `reminders_json: [{reminder_prompt}]`.
@@ -503,7 +505,7 @@ export function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline.length - 1; index >= 0; index -= 1) {
     const entry = outline[index]
     if (hiddenTurns.includes(entry.turn)) continue
-    const text = entry.response || entry.prompt || ''
+    const text = entry.response || promptOf(entry)
     if (text !== '') return stripHeader(text).replace(/\s+/g, ' ').trim()
   }
   return ''

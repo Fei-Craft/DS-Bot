@@ -208,6 +208,7 @@ export function createRoomReports(rt, deps) {
     fromPart,
     imOrigin,
     imOriginMixed = false,
+    own,
   }) => {
     const handle = writableDb()
     if (handle === null) return undefined
@@ -285,7 +286,7 @@ export function createRoomReports(rt, deps) {
             visibleScope: isPrivateBot(bot) ? 'private' : 'direct',
             roomId: room.id,
             required: true,
-            meta: { kind: 'room_report', reportId, roomId: room.id, role: 'report' },
+            meta: { kind: 'room_report', reportId, roomId: room.id, role: 'report', ...(own ? { own: true } : {}) },
           })
         } catch (error) {
           // If a cycle or terminal parent prevents adding the call edge, still keep the
@@ -467,6 +468,7 @@ export function createRoomReports(rt, deps) {
       fromTaskId: postExtra.fromTaskId,
       fromRoomId: postExtra.fromRoomId,
       fromPart: postExtra.fromPart,
+      own: postExtra.own,
       imOrigin,
       imOriginMixed: tainted,
     })
@@ -491,6 +493,7 @@ export function createRoomReports(rt, deps) {
         fromTaskId: post.fromTaskId,
         fromRoomId: post.fromRoomId,
         fromPart: post.fromPart,
+        own: post.own,
       })
     }
   }
@@ -520,6 +523,7 @@ export function createRoomReports(rt, deps) {
         fromTaskId: extra.fromTaskId,
         fromRoomId: extra.fromRoomId,
         fromPart: extra.fromPart,
+        own: extra.own,
       })
     }
   }
@@ -552,6 +556,7 @@ export function createRoomReports(rt, deps) {
         fromTaskId: postExtra.fromTaskId,
         fromRoomId: postExtra.fromRoomId,
         fromPart: postExtra.fromPart,
+        own: postExtra.own,
       })
     }
   }

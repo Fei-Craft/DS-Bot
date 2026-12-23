@@ -1916,6 +1916,8 @@ export interface HostRuntime {
   teamWriteLease: any
   /** @owner src/host/telemetry.js */
   telemetry: any
+  /** @owner src/host/initiative.js */
+  tellsOfOwnWork: any
   /** @owner src/host/workspace-panel.js */
   terminalDispose: any
   /** @owner src/host/workspace-panel.js */

@@ -655,7 +655,6 @@ export function install(rt) {
       return tooLong(text)
     }
     const exchangeId = randomUUID()
-    if (!toUser) rt.initiativeBegan?.(fromSessionId, 'asked', exchangeId)
     const senderReturn = rt.returnAddress?.({ sessionId: fromSessionId, fromPart, botId: sender.id, workId: parentWorkId })
       ?? foregroundAddress(sender.id)
 
@@ -814,7 +813,7 @@ export function install(rt) {
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when },
+          meta: { ...(fromPart ? { fromPart } : {}), when, ...own },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {
@@ -2019,7 +2018,6 @@ export function install(rt) {
       const parentWorkId = activeWork?.workId
       const callerReturn = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: self, workId: parentWorkId })
       const reportId = reportBack ? randomUUID() : undefined
-      rt.initiativeBegan?.(exec.agent?.id, 'asked', reportId)
       const sub = reportBack ? reportId : undefined
       const callerOrigin = callerImOrigin(exec)
       const imOrigin = reportBack ? callerOrigin : undefined
@@ -2041,6 +2039,7 @@ export function install(rt) {
             ...(callerReturn ? { returnAddress: callerReturn } : {}),
             ...(fromTaskId ? { fromTaskId } : {}),
             ...(imOrigin ? { imOrigin } : {}),
+            ...(rt.ownWork?.(exec.agent?.id) === true ? { own: true } : {}),
             ...callerRoom(exec),
             ...callerPart(exec),
           } : {}),
