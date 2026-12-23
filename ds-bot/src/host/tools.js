@@ -200,6 +200,8 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
+// What changes the team for good and asks nobody first. Not for work the user has not asked for.
+const TEAM_SETUP_TOOLS = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'save_capability', 'delete_capability']
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
@@ -1352,6 +1354,11 @@ export function install(rt) {
             .filter(Boolean)
         }
         if (matches.length === 0) return `No open delegated work for ${bot.name}; nothing to cancel (do not send a wrap-up request).`
+      }
+      // What nobody asked for calls off only what it handed on itself.
+      if (rt.ownWork?.(exec.agent?.id)) {
+        matches = matches.filter(item => rt.tellsOfOwnWork?.({ workId: item.id }, {}))
+        if (matches.length === 0) return 'Not cancelled: this was handed on for what the user asked for. Ask them with ask_user first.'
       }
       const cancelledRefs = []
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id })
@@ -3519,6 +3526,9 @@ export function install(rt) {
     // works in groups only.
     if (['schedule_create', 'schedule_script', 'schedule_edit', 'watch', 'unwatch'].includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
       return 'The user has not asked for this, so it cannot set up, change or remove a schedule or a watch. To look again later, use come_back; for something that stays, ask the user with ask_user.'
+    }
+    if (TEAM_SETUP_TOOLS.includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
+      return 'The user has not asked for this, so the team stays as they set it up: its Bots, its groups and what it shares. Suggest the change with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

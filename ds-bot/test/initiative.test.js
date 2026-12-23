@@ -567,7 +567,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.open('a', message)
     assert.equal(host.permission('a'), 'danger-full-access')
   })
-  await t.test('it calls on nobody in a group, and sets up no schedule', async (t) => {
+  await t.test('it calls on nobody in a group, sets up no schedule, and leaves the team as it is', async (t) => {
     const host = await start(t)
     const post = (intent = 'request') => host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent })
     const guard = (name = 'schedule_create', args = {}) => host.guards.map(check => check({ agent: host.agentOf('b'), name, arguments: args })).find(Boolean)
@@ -578,6 +578,11 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
     for (const name of ['watch', 'unwatch']) assert.match(guard(name, { kind: 'github' }), /come_back/, `${name} would wake it as if the user had asked`)
     assert.match(guard('subagent'), /do not start subagents/, 'nothing it could leave running unmarked')
+    const TEAM = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'save_capability', 'delete_capability']
+    for (const name of TEAM) {
+      assert.match(guard(name), /the team stays as they set it up/, name)
+      assert.ok(host.rt.teamTools.some(tool => tool.name === name), `${name} is a tool`)
+    }
     // A goal under way keeps the members at work by itself. Looking and drafting do not.
     host.rt.isMain = () => true
     const goal = action => host.call('group_goal', { group: host.rt.roomOf('g').name, action, objective: 'Ship it', brief: 'Ship it' })
@@ -588,7 +593,29 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     host.rt.roomOf('g').permission = 'danger-full-access'
     assert.match(await post(), /^Posted in /)
     assert.equal(guard(), undefined)
-    assert.equal(guard('watch', { kind: 'github' }), undefined)
+    for (const name of ['watch', ...TEAM]) assert.equal(guard(name, { kind: 'github' }), undefined, name)
+  })
+  await t.test('it calls off only what it handed on itself', async (t) => {
+    const host = await start(t, { times: { quietMs: 60_000 } })
+    const handOn = goal => host.call('delegate_work', { to: 'Chief', goal })
+    const open = () => host.rt.openWorksBetween('b', 'a').length
+    const asks = { content: textBlock('Check the links'), source: { kind: 'bot', role: 'request', own: true, senderSessionId: 'a', exchangeId: 'x1' } }
+    host.open('b', host.userWrites('b'))
+    await handOn('Check the numbers')
+    host.end('b')
+    await delay(5)
+    host.open('b', asks)
+    assert.match(await host.call('cancel_work', { target: 'Chief' }), /^Not cancelled: this was handed on for what the user asked for/)
+    assert.equal(open(), 1)
+    await handOn('Check the links')
+    assert.equal(open(), 2)
+    assert.match(await host.call('cancel_work', { target: 'Chief' }), /^Cancelled #?\S+ silently/)
+    assert.equal(open(), 1)
+    host.end('b')
+    await delay(5)
+    host.open('b', host.userWrites('b'))
+    assert.match(await host.call('cancel_work', { target: 'Chief' }), /^Cancelled /)
+    assert.equal(open(), 0)
   })
 })
 
@@ -729,6 +756,77 @@ test('what the user writes into a turn of the Bot\'s own is brought forward', as
   await host.until(() => steered.length === 3, 'an answer on a card, too')
 })
 
+test('work nobody asked for leaves the return set for the user alone', async (t) => {
+  const host = await start(t, { times: { quietMs: 60_000 } })
+  const asks = exchangeId => ({ content: textBlock('Check the links'), source: { kind: 'bot', role: 'request', own: true, senderSessionId: 'a', exchangeId } })
+  host.open('b', host.userWrites('b'))
+  await host.comeBack({ in_minutes: 60, for: 'Check the build' })
+  host.end('b')
+  const set = structuredClone(host.bot().pace.next)
+  await delay(5)
+  host.open('b', asks('x1'))
+  assert.equal(host.rt.ownWork('b'), true)
+  await assert.rejects(host.comeBack({ in_minutes: 0 }), /what the user asked for \(Check the build\)/)
+  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Check the links' }), /Go on with this then too/)
+  assert.deepEqual(host.bot().pace.next, set)
+  // The user joins: the work is theirs from here on, and so is the return.
+  host.emit('b', 'user/message', { ...host.userWrites('b', 'Leave the build'), id: 'joined' })
+  await host.comeBack({ in_minutes: 0 })
+  assert.equal(host.bot().pace.next, undefined)
+  host.end('b')
+  // One of its own it may move and call off.
+  await delay(5)
+  host.open('b', asks('x2'))
+  await host.comeBack({ in_minutes: 5, for: 'Check the links' })
+  await host.comeBack({ in_minutes: 9, for: 'Check them again' })
+  assert.equal(host.bot().pace.next.for, 'Check them again')
+  await host.comeBack({ in_minutes: 0 })
+  assert.equal(host.bot().pace.next, undefined)
+})
+
+test('the end of a command the user stopped leaves the Bot as the user set it', async (t) => {
+  const host = await start(t, { bot: { permission: 'danger-full-access' } })
+  await host.ownTurn()
+  const ends = host.job('j1')
+  host.say('b', 'Building.', 'bash'); host.end('b')
+  host.rt.suppressToolJobs('b')
+  host.open('b', ends)
+  await delay(5)
+  assert.equal(host.permission(), 'review')
+  host.end('b', { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } })
+  await delay(5)
+  assert.equal(host.rt.ownWork('b'), false)
+  assert.equal(host.permission(), 'danger-full-access')
+  assert.equal(host.bot().pace.held, undefined)
+})
+
+test('a return of its own that is switched off while the Bot is being woken is not put back', async (t) => {
+  const host = await start(t)
+  await host.ownTurn()
+  await host.comeBack({ in_minutes: 60, for: 'See the build' })
+  host.end('b')
+  const { deliver } = host.rt
+  let open
+  let waking = false
+  host.rt.deliver = (options) => {
+    host.gate.wait = new Promise((resolve) => { open = resolve })
+    waking = true
+    return deliver(options)
+  }
+  host.bot().pace.next.at = Date.now()
+  await host.until(() => waking, 'the Bot being woken')
+  host.bot().initiative = false
+  const { pace } = host.bot()
+  const put = []
+  host.bot().pace = new Proxy(pace, { set: (target, key, value) => { put.push(key); target[key] = value; return true } })
+  host.gate.wait = undefined
+  open()
+  await host.until(() => host.bot().pace.turn === undefined, 'the turn called off')
+  await delay(30)
+  assert.deepEqual(put.filter(key => key === 'next' || key === 'owed'), [])
+  assert.equal(host.started('come-back').length, 0)
+})
+
 test('stopping work nobody asked for calls off its own return, not one it had before', async (t) => {
   const host = await start(t, { times: { quietMs: 60_000 } })
   const stop = () => host.end('b', { kind: 'aborted', reason: { kind: 'user' } })
@@ -741,6 +839,7 @@ test('stopping work nobody asked for calls off its own return, not one it had be
   assert.equal(host.rt.ownWork('b'), true)
   stop()
   assert.equal(host.bot().pace.next?.for, 'Check the build')
+  delete host.bot().pace.next
   await delay(5)
   host.open('b', { ...asks, source: { ...asks.source, exchangeId: 'x2' } })
   await host.comeBack({ in_minutes: 60, for: 'Check the links again' })

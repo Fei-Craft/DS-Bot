@@ -3710,6 +3710,7 @@ export function install(rt) {
             )
           }
           if (joined.length === 0 && later.length === 0) {
+            rt.initiativeTurnEnded?.({ id })
             if (rt.groupOwners.has(id)) {
               const roomId = rt.groupOwners.get(id).roomId
               void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))

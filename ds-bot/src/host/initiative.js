@@ -354,11 +354,13 @@ export function install(rt) {
     save()
   }
 
-  // A turn that did not run gives the Bot back what it was due.
+  // A turn that did not run gives the Bot back what it was due, unless it was its own and that
+  // was switched off meanwhile.
   function putBack(bot, turn, at) {
     const pace = bot.pace
     if (pace?.turn !== turn) return
     delete pace.turn
+    if (turn.own === true && !enabled(bot)) return
     if (turn.back !== undefined) pace.next ??= { ...turn.back, at: turn.joined === true ? turn.back.at : at }
     else if (turn.joined !== true) pace.owed = true
     lastAt.set(bot.id, Date.now())
@@ -430,6 +432,10 @@ export function install(rt) {
       if (bot === undefined) refuse('You can only come back to your own chat with the user.')
       const pace = bot.pace ??= {}
       const before = pace.next
+      // Set while the user's work was on: what nobody asked for neither moves it nor calls it off.
+      if (before !== undefined && before.own !== true && ownWork(id)) {
+        refuse(`Not changed: your return at ${clock(before.at)} is for what the user asked for (${before.for}). Go on with this then too.`)
+      }
       const replaced = before === undefined ? '' : ` It replaces the return at ${clock(before.at)} (${before.for}).`
       const wanted = Number(args.in_minutes)
       if (!Number.isFinite(wanted) || wanted < 0) refuse('Say in how many minutes, 1 or more, or 0 to call the return off.')
