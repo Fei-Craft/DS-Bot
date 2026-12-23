@@ -45,7 +45,6 @@ import {
   validateSshTarget,
 } from './phone-transports.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
-import { errorCode } from './errors.js'
 import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
   DEFAULT_CLOUD_AUTH_ISSUER,
@@ -253,6 +252,20 @@ const REMOTE_LOCAL_FIELDS = [
 ]
 const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
+export const STATE_VIEW_ENDPOINTS = new Set([
+  'state',
+  'delete-bot',
+  'private-release',
+  'set-main',
+  'remove-agent',
+  'section-order',
+  'section-delete',
+  'delete-room',
+  'goal-draft',
+  'goal-control',
+  'task-note',
+  'task-cancel',
+])
 const BROWSER_SESSION_ENDPOINTS = new Set([
   'send',
   'image',
@@ -285,6 +298,14 @@ const BROWSER_SCALAR_ID_FIELDS = [
 const BROWSER_ITEM_ID_FIELDS = ['botId', 'sessionId', 'ownerSessionId', 'chatId', 'roomId', 'agentId', 'id']
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isNonNullNonString = value => value !== undefined && value !== null && typeof value !== 'string'
+function loadErrorCode(error) {
+  if (typeof error?.code === 'string' && error.code.startsWith('bot/')) return error.code
+  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof RangeError
+    || error instanceof SyntaxError || (typeof error?.code === 'string' && /^E[A-Z_]+$/.test(error.code))) {
+    return 'bot/internal'
+  }
+  return 'bot/refused'
+}
 
 function collectStateTeamIds(state) {
   const ids = new Set()
@@ -1259,6 +1280,12 @@ export function install(rt, {
           && !isTeamSession(payload.file.sessionId)) {
           return BROWSER_DENIED
         }
+        if (endpoint === 'file-text'
+          && typeof payload?.file?.ownerSessionId === 'string'
+          && payload.file.ownerSessionId.trim() !== ''
+          && !isTeamSession(payload.file.ownerSessionId)) {
+          return BROWSER_DENIED
+        }
       }
     }
     return undefined
@@ -1275,7 +1302,7 @@ export function install(rt, {
       return {
         ok: false,
         error: {
-          code: errorCode(error),
+          code: loadErrorCode(error),
           message: error?.message ?? String(error),
           details: error?.details && typeof error.details === 'object' ? error.details : {},
         },
@@ -1319,7 +1346,7 @@ export function install(rt, {
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
     })
-    const result = endpoint === 'state' && answer?.ok === true
+    const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }

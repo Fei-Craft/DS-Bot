@@ -9,7 +9,7 @@
 // their `@Remote` markers (its source mode): simple parameter names, JSON values.
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
-import { remoteState } from './phone.js'
+import { STATE_VIEW_ENDPOINTS, remoteState } from './phone.js'
 
 export const RPC_NAMESPACE = 'dsBot'
 const RPC_ENDPOINTS = Object.freeze({ call: `${RPC_NAMESPACE}/call`, feed: `${RPC_NAMESPACE}/feed` })
@@ -164,7 +164,7 @@ export function createRemoteService(rt) {
         return { ok: false, error: { code: 'bot/refused', message: 'Full access is available on the computer', details: {} } }
       }
       const answer = plain(await rt.channelCall(name, payload ?? {}, signal, true))
-      if (name === 'state' && answer?.ok === true && answer.value && typeof answer.value === 'object') {
+      if (STATE_VIEW_ENDPOINTS.has(name) && answer?.ok === true && answer.value && typeof answer.value === 'object' && !Array.isArray(answer.value)) {
         return { ...answer, value: remoteState(answer.value) }
       }
       if (name === 'folders' && answer?.ok === true && answer.value && typeof answer.value === 'object' && Object.hasOwn(answer.value, 'data')) {

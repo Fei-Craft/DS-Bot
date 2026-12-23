@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_ALLOWED, DEFAULT_SERVER, install as installPhone, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
+import { BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -1855,4 +1855,136 @@ test('callBot normalizes rt.load() rejections and blocks a device revoked while 
   await new Promise(resolve => setTimeout(resolve, 40))
   assert.deepEqual(served, [], 'revoked device must never reach serve after pending rt.load() resolves')
   await link.client.close()
+})
+
+test('set-main, delete-bot, and delete-room sanitize state views for browser and phone, and file-text blocks non-team file.ownerSessionId', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-state-view-endpoints-'))
+  const agentSessionId = 'agent-s1'
+  const standaloneId = 'standalone-s1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: {
+      ...TEAM.bots,
+      b2: { id: 'b2', sessionId: 'b2', name: 'Helper', role: 'Helper', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      r1: { id: 'r1', sessionId: 'r1', title: 'Temp Room', members: ['m1', 'b2'], sessions: { m1: 'r1-m1', b2: 'r1-b2' }, createdAt: 3 },
+    },
+    agents: {
+      'agent-1': { id: 'agent-1', name: 'Classic', sessions: [agentSessionId], createdAt: 1 },
+    },
+    questions: {
+      [agentSessionId]: { id: 'q-agent', question: 'Classic secret?' },
+      m1: { id: 'q-bot', question: 'Bot question?' },
+    },
+    views: {
+      [agentSessionId]: { id: 'v-agent', title: 'Classic view' },
+    },
+    resolvedViews: {
+      [agentSessionId]: { 'c-ra': { title: 'Classic resolved' } },
+    },
+    closedCards: {
+      [agentSessionId]: { 'c-ca': 'dismissed' },
+    },
+  }))
+  const { ctx, call } = open(home)
+  ctx.workspaceRegistry.archiveSession = async () => {}
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  // Keep an active pairing offer in local state to prove `phone.pairing` is also stripped on mutation views.
+  const activePairing = await call('phone-pair', {})
+  assert.equal(activePairing.ok, true)
+  assert.ok(activePairing.value.pairing?.uri)
+
+  const assertSanitizedBrowserView = (view, label) => {
+    assert.deepEqual(view.agents, [], `${label}: agents must be emptied for browser`)
+    assert.equal(view.questions?.[agentSessionId], undefined, `${label}: Classic Agent question must be stripped`)
+    assert.equal(view.questions?.m1?.id, 'q-bot', `${label}: team Bot question must be preserved`)
+    assert.equal(view.views?.[agentSessionId], undefined, `${label}: Classic Agent view must be stripped`)
+    assert.equal(view.resolvedViews?.[agentSessionId], undefined, `${label}: Classic Agent resolvedView must be stripped`)
+    assert.equal(view.closedCards?.[agentSessionId], undefined, `${label}: Classic Agent closedCards must be stripped`)
+    for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+      assert.equal(Object.hasOwn(view, localField), false, `${label}: ${localField} must be stripped`)
+    }
+    assert.equal(Object.hasOwn(view.phone ?? {}, 'pairing'), false, `${label}: phone.pairing must be stripped`)
+  }
+
+  // 1. Paired browser calling set-main, delete-room, and delete-bot receives sanitized views.
+  const browserSetMain = await browserLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'b2', main: true } })
+  assert.equal(browserSetMain.ok, true)
+  assertSanitizedBrowserView(browserSetMain.value, 'browser set-main')
+
+  const browserUnsetMain = await browserLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'b2', main: false } })
+  assert.equal(browserUnsetMain.ok, true)
+  assertSanitizedBrowserView(browserUnsetMain.value, 'browser set-main (unset)')
+
+  const browserDeleteRoom = await browserLink.client.rpc('bot', { endpoint: 'delete-room', payload: { id: 'r1' } })
+  assert.equal(browserDeleteRoom.ok, true)
+  assertSanitizedBrowserView(browserDeleteRoom.value, 'browser delete-room')
+
+  const browserDeleteBot = await browserLink.client.rpc('bot', { endpoint: 'delete-bot', payload: { id: 'b2' } })
+  assert.equal(browserDeleteBot.ok, true)
+  assertSanitizedBrowserView(browserDeleteBot.value, 'browser delete-bot')
+
+  // 2. Paired phone calling set-main keeps agents but still strips REMOTE_LOCAL_FIELDS and phone.pairing.
+  const phoneSetMain = await phoneLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'm1', main: true } })
+  assert.equal(phoneSetMain.ok, true)
+  assert.equal(phoneSetMain.value.agents.length, 1, 'phone set-main keeps agents')
+  for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+    assert.equal(Object.hasOwn(phoneSetMain.value, localField), false, `phone set-main must strip ${localField}`)
+  }
+  assert.equal(Object.hasOwn(phoneSetMain.value.phone ?? {}, 'pairing'), false, 'phone set-main must strip phone.pairing')
+
+  // 3. `file-text` blocks Classic Agent and unadopted standalone `file.ownerSessionId` while allowing
+  //    legitimate `{ file: { attachmentId, name } }` payloads without sessionId/ownerSessionId.
+  for (const blockedOwner of [agentSessionId, standaloneId]) {
+    const denied = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: 'att-1', name: 'secret.txt', ownerSessionId: blockedOwner } },
+    })
+    assert.equal(denied.ok, false, `file-text with file.ownerSessionId=${blockedOwner} must be denied`)
+    assert.equal(denied.error.code, 'bot/refused')
+    assert.match(denied.error.message, /Not available from a browser/i)
+  }
+  const withoutSession = await browserLink.client.rpc('bot', {
+    endpoint: 'file-text',
+    payload: { file: { attachmentId: 'att-missing', name: 'note.txt' } },
+  })
+  assert.doesNotMatch(
+    withoutSession.error?.message ?? '',
+    /Not available from a browser/i,
+    'file-text without sessionId/ownerSessionId must not be rejected by browser isolation',
+  )
+
+  await browserLink.client.close()
+  await phoneLink.client.close()
+})
+
+test('every channel.js endpoint that returns view() is listed in STATE_VIEW_ENDPOINTS', () => {
+  const channelSrc = readFileSync(new URL('../src/host/channel.js', import.meta.url), 'utf8')
+  const discovered = new Set()
+  let currentCase = null
+  for (const line of channelSrc.split('\n')) {
+    const caseMatch = line.match(/^\s*case\s+'([^']+)'\s*:/)
+    if (caseMatch) currentCase = caseMatch[1]
+    if (currentCase !== null && (/\bok\(\s*view\(\s*\)\s*\)/.test(line) || /\.\.\.\s*view\(\s*\)/.test(line))) {
+      discovered.add(currentCase)
+    }
+  }
+  assert.ok(discovered.size >= 12, `expected at least 12 view()-returning endpoints, found ${discovered.size}`)
+  const missing = [...discovered].filter(endpoint => !STATE_VIEW_ENDPOINTS.has(endpoint))
+  assert.deepEqual(missing, [], `STATE_VIEW_ENDPOINTS missed channel.js view() endpoints: ${missing.join(', ')}`)
 })

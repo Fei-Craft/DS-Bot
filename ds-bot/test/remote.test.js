@@ -902,7 +902,9 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   }
   const rt = {
     async channelCall(endpoint) {
-      if (endpoint === 'state') return { ok: true, value: structuredClone(livePayload) }
+      if (['state', 'set-main', 'delete-bot', 'delete-room'].includes(endpoint)) {
+        return { ok: true, value: structuredClone(livePayload) }
+      }
       return { ok: true, value: true }
     },
     subscribeFeed(listener) {
@@ -934,16 +936,19 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
     }
   }
 
-  // 1. `dsBot/call('state')` strips all sensitive cloudAuth and phone transport fields.
-  const stateReply = await gateway.dispatchRpc(
-    `${RPC_NAMESPACE}/call`,
-    { args: { endpoint: 'state', payload: {} } },
-    new AbortController().signal,
-    ownerPeer(),
-  )
-  assert.equal(stateReply.ok, true)
-  assert.equal(stateReply.value.ok, true)
-  assertSanitized(stateReply.value.value, 'dsBot/call(state)')
+  // 1. `dsBot/call('state')` and view-returning mutations (`set-main`, `delete-bot`, `delete-room`)
+  //    all strip sensitive cloudAuth and phone transport fields.
+  for (const endpoint of ['state', 'set-main', 'delete-bot', 'delete-room']) {
+    const viewReply = await gateway.dispatchRpc(
+      `${RPC_NAMESPACE}/call`,
+      { args: { endpoint, payload: {} } },
+      new AbortController().signal,
+      ownerPeer(),
+    )
+    assert.equal(viewReply.ok, true)
+    assert.equal(viewReply.value.ok, true)
+    assertSanitized(viewReply.value.value, `dsBot/call(${endpoint})`)
+  }
 
   // 2. `dsBot/feed` live frames strip the exact same fields without mutating the source payload.
   const ctrl = new AbortController()
