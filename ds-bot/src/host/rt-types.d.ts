@@ -719,6 +719,8 @@ export interface HostRuntime {
   /** @owner src/host/goals.js */
   goalSettled: any
   /** @owner src/host/goals.js */
+  goalStopPrecheck: any
+  /** @owner src/host/goals.js */
   goalTaskReported: any
   /** @owner src/host/goals.js */
   goalTaskReset: any
@@ -764,6 +766,8 @@ export interface HostRuntime {
   groupVaultUnavailable: any
   /** @owner src/host/folders.js */
   guarded: any
+  /** @owner src/host/tools.js */
+  guardPrecheck: any
   /** @owner src/host/bot-tasks.js */
   guardTaskInputPreStep: any
   /** @owner src/host/bot-tasks.js */
@@ -1670,6 +1674,8 @@ export interface HostRuntime {
   roomStepText: any
   /** @owner src/host/groups.js */
   roomStopGenOf: any
+  /** @owner src/host/groups.js */
+  roomStopPreview: any
   /** @owner src/host/turns.js */
   roomWaiters: any
   /** @owner src/host/turns.js */
