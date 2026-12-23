@@ -362,6 +362,8 @@ const DELTA_DICT = {
   "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "該連結缺少授權碼，請從瀏覽器位址列複製完整的回呼地址後重試。",
   "Could not start remote sign-in. Try again.": "無法啟動遠端登入，請重試。",
   "Exposes port on all interfaces; use a wss:// proxy": "會在全部網路卡暴露埠，請配合 wss:// 代理使用",
+  "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "請在 Tailscale 管理後台 DNS 頁開啟 HTTPS 證書後點選重新整理，或關閉 Tailscale HTTPS",
+  "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "目前 Tailnet 未開啟 HTTPS 證書；請在 Tailscale 管理後台 DNS 頁開啟 HTTPS 證書後點選重新整理，或關閉 Tailscale HTTPS",
   "HTTPS port": "HTTPS 埠",
   "Local port": "本地埠",
   "Remote port": "遠端埠",
