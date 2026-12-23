@@ -1863,6 +1863,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1876,6 +1877,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1883,6 +1885,7 @@ function runEvaluation(quickjs, frame, onDone) {
       const header = { type: 'done', hasReturn: false }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }

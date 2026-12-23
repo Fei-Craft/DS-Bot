@@ -776,6 +776,14 @@ test('a script finishes the calls it did not await, and its closing line names w
   assert.match(await run("tools.write({ path: 'c' })\nexit()"), /\[Script completed · .*1 call · 1 unfinished call cancelled/)
   assert.ok(!written.includes('c'))
 
+  const late = await run("setTimeout(() => tools.write({ path: 'd' }), 5000)\nsetInterval(() => {}, 5000)\nreturn 'soon'")
+  assert.match(late, /^soon\n\[Script completed · .* · 0 calls · 2 unfired timers cancelled · /)
+  assert.ok(!written.includes('d'))
+  const awaited = await run("await new Promise(done => setTimeout(done, 5))\nconst id = setTimeout(() => {}, 5000)\nclearTimeout(id)\nreturn 'waited'")
+  assert.doesNotMatch(awaited, /unfired/)
+  // A timer that fires while the script waits for a call it did not await has run.
+  assert.doesNotMatch(await run("setTimeout(() => {}, 5)\ntools.write({ path: 'e' })\nreturn 'ok'"), /unfired/)
+
   // An error points at what the Bot sent, directives included, or at nothing when the line is unknown.
   const lead = '// @options: {"timeout_ms": 5000}\n// @input: note <<\'EOF\'\nhi\nEOF\nconst n = null\n'
   assert.match(await run(`${lead}throw new Error('bad')`), /at: throw new Error\('bad'\)/)

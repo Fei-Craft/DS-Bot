@@ -605,6 +605,7 @@ export class ScriptWorkerPool {
               out.storeOpsError = frame.storeOpsError
             }
             if (Array.isArray(frame.lateErrors)) out.lateErrors = frame.lateErrors
+            if (Number.isInteger(frame.droppedTimers)) out.droppedTimers = frame.droppedTimers
             if (frame.settled) out.settled = frame.settled
             finish(out, true)
             return
