@@ -339,7 +339,7 @@ async function fakeSlack() {
     req.on('end', () => {
       const method = req.url.slice(1)
       let answer = replies[method]
-      if (answer === undefined && method === 'auth.test') answer = { result: { ok: true, user_id: 'U81', user: 'fakebot' } }
+      if (answer === undefined && method === 'auth.test') answer = { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
       if (answer === undefined && method === 'apps.connections.open') answer = { result: { ok: true, url: wss.url } }
       if (answer === undefined) answer = { result: { ok: true, ts: '1700.1' } }
       res.writeHead(200, { 'content-type': 'application/json' })

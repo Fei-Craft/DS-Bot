@@ -108,6 +108,7 @@ export function install(rt) {
     const table = {
       en: {
         requested: 'A connection request was sent to DS Bot; allow it in Settings → IM on the computer.',
+        requestedBot: 'A bot account asked to use DS Bot; allow it in Settings → IM on the computer to let it mention DS Bot in a channel.',
         unbound: 'This IM bot is not bound to a Bot yet; pick one in DS Bot Settings → IM.',
         unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in DS Bot Settings → IM.',
         connected: `Connected — you can talk to ${values.target} now.`,
@@ -136,6 +137,7 @@ export function install(rt) {
       },
       zh: {
         requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
+        requestedBot: '一个 bot 账号请求使用 DS Bot；请在电脑上的 DS Bot 设置 → IM 里允许，之后它就能在频道里 @ 本 Bot。',
         unbound: '这个 IM 机器人还没绑定 Bot，请在 DS Bot 设置 → IM 里选一个。',
         unboundGroup: '这个群还没绑定，请在 DS Bot 设置 → IM 里给它选一个群或 Bot。',
         connected: `已连接，现在可以和 ${values.target} 说话了。`,
@@ -164,6 +166,7 @@ export function install(rt) {
       },
       'zh-TW': {
         requested: '已向 DS Bot 發出連線請求，請在電腦上的 DS Bot 設定 → IM 裡允許。',
+        requestedBot: '一個 bot 帳號請求使用 DS Bot；請在電腦上的 DS Bot 設定 → IM 裡允許，之後它就能在頻道裡 @ 本 Bot。',
         unbound: '這個 IM 機器人還沒綁定 Bot，請在 DS Bot 設定 → IM 裡選一個。',
         unboundGroup: '這個群還沒綁定，請在 DS Bot 設定 → IM 裡給它選一個群或 Bot。',
         connected: `已連線，現在可以和 ${values.target} 說話了。`,
@@ -192,6 +195,7 @@ export function install(rt) {
       },
       ja: {
         requested: 'DS Bot に接続リクエストを送信しました。PC の DS Bot 設定 → IM で許可してください。',
+        requestedBot: 'bot アカウントが DS Bot の利用をリクエストしました。PC の DS Bot 設定 → IM で許可すると、チャンネルで DS Bot をメンションできます。',
         unbound: 'この IM ボットはまだ Bot に紐付けられていません。DS Bot 設定 → IM で選択してください。',
         unboundGroup: 'このグループはまだ紐付けられていません。DS Bot 設定 → IM でグループまたは Bot を選択してください。',
         connected: `接続しました。${values.target} と話せます。`,
@@ -220,6 +224,7 @@ export function install(rt) {
       },
       ko: {
         requested: 'DS Bot에 연결 요청을 보냈습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용해 주세요.',
+        requestedBot: 'bot 계정이 DS Bot 사용을 요청했습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용하면 채널에서 DS Bot을 멘션할 수 있습니다.',
         unbound: '이 IM 봇은 아직 Bot에 연결되지 않았습니다. DS Bot 설정 → IM에서 선택해 주세요.',
         unboundGroup: '이 그룹은 아직 연결되지 않았습니다. DS Bot 설정 → IM에서 그룹이나 Bot을 선택해 주세요.',
         connected: `연결되었습니다. 이제 ${values.target}와(과) 대화할 수 있습니다.`,
@@ -248,6 +253,7 @@ export function install(rt) {
       },
       es: {
         requested: 'Se envió una solicitud de conexión a DS Bot; permítela en Ajustes → IM en el ordenador.',
+        requestedBot: 'Una cuenta de bot solicitó usar DS Bot; permítela en Ajustes → IM en el ordenador para que pueda mencionar a DS Bot en un canal.',
         unbound: 'Este bot de IM aún no está vinculado a un Bot; elige uno en Ajustes de DS Bot → IM.',
         unboundGroup: 'Este grupo aún no está vinculado; elige un grupo o un Bot en Ajustes de DS Bot → IM.',
         connected: `Conectado — ya puedes hablar con ${values.target}.`,
@@ -276,6 +282,7 @@ export function install(rt) {
       },
       fr: {
         requested: 'Une demande de connexion a été envoyée à DS Bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
+        requestedBot: 'Un compte bot a demandé à utiliser DS Bot ; autorisez-le dans Paramètres → IM sur l’ordinateur pour qu’il puisse mentionner DS Bot dans un canal.',
         unbound: 'Ce bot IM n’est pas encore lié à un Bot ; choisissez-en un dans Paramètres DS Bot → IM.',
         unboundGroup: 'Ce groupe n’est pas encore lié ; choisissez un groupe ou un Bot dans Paramètres DS Bot → IM.',
         connected: `Connecté — vous pouvez maintenant parler à ${values.target}.`,
@@ -304,6 +311,7 @@ export function install(rt) {
       },
       de: {
         requested: 'Eine Verbindungsanfrage wurde an DS Bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
+        requestedBot: 'Ein Bot-Konto möchte DS Bot verwenden; erlaube es am Computer unter Einstellungen → IM, damit es DS Bot in einem Kanal erwähnen kann.',
         unbound: 'Dieser IM-Bot ist noch keinem Bot zugewiesen; wähle einen in den DS Bot-Einstellungen → IM.',
         unboundGroup: 'Diese Gruppe ist noch nicht zugewiesen; wähle eine Gruppe oder einen Bot in den DS Bot-Einstellungen → IM.',
         connected: `Verbunden — du kannst jetzt mit ${values.target} sprechen.`,
@@ -769,7 +777,41 @@ export function install(rt) {
   }
 
   // ------------------------------------------------------------- connections
-  const connections = () => (state.im ??= { connections: {} }).connections
+  // Older versions stored pairing ids as the platform sent them: an empty id when the
+  // sender was missing, or one with surrounding whitespace. Pairing compares trimmed ids,
+  // so normalize on access: an empty request can never be paired and would sit in the
+  // settings list forever, and an untrimmed id would never match the trimmed sender the
+  // settings page sends back.
+  const normalizePairing = (conn) => {
+    for (const field of ['requests', 'paired']) {
+      const list = conn[field]
+      if (!Array.isArray(list) || list.length === 0) continue
+      let clean = true
+      const seen = new Set()
+      for (const entry of list) {
+        const id = String(entry?.id ?? '').trim()
+        if (id === '' || entry?.id !== id || seen.has(id)) { clean = false; break }
+        seen.add(id)
+      }
+      if (clean) continue
+      const kept = []
+      const ids = new Set()
+      for (const entry of list) {
+        if (entry === null || typeof entry !== 'object') continue
+        const id = String(entry.id ?? '').trim()
+        if (id === '' || ids.has(id)) continue
+        ids.add(id)
+        if (entry.id !== id) entry.id = id
+        kept.push(entry)
+      }
+      conn[field] = kept
+    }
+  }
+  const connections = () => {
+    const conns = (state.im ??= { connections: {} }).connections
+    for (const conn of Object.values(conns)) normalizePairing(conn)
+    return conns
+  }
   const adaptersFor = () => Object.keys(adapters)
   const hasSecrets = conn => Object.values(conn.secrets ?? {}).every(name => rt.secretValue(name) !== undefined)
   const fieldsOf = (conn) => {
@@ -922,7 +964,13 @@ export function install(rt) {
   // `rt.coordDb` (`works`/`calls`, never in public views or Session logs) so post-restart
   // returns still route back to the exact paired & bound origin chat, while mixed or
   // non-IM turns stay strictly inside the app.
-  const paired = (conn, senderId) => (conn.paired ?? []).some(entry => entry.id === senderId)
+  // An empty id must never match: a stale `{id:''}` entry would otherwise admit every message
+  // that carries no sender id at all.
+  const paired = (conn, senderId) => {
+    const id = String(senderId ?? '').trim()
+    if (id === '') return false
+    return (conn.paired ?? []).some(entry => String(entry?.id ?? '').trim() === id)
+  }
   // Session id → the chat its running turn came from.
   const origins = new Map()
   const mixed = new Set()
@@ -1950,9 +1998,13 @@ export function install(rt) {
 
   // ----------------------------------------------------------------- inbound
   const requested = (conn, msg) => {
-    if ((conn.requests ?? []).some(entry => entry.id === msg.sender.id)) return false
+    // An empty sender id would pair every empty id at once, so an unidentifiable sender never
+    // becomes a request: the message is ignored instead.
+    const senderId = String(msg.sender?.id ?? '').trim()
+    if (senderId === '') return false
+    if ((conn.requests ?? []).some(entry => String(entry?.id ?? '').trim() === senderId)) return false
     conn.requests = [...(conn.requests ?? []), {
-      id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind,
+      id: senderId, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind,
       ...(msg.chat.kind === 'group' ? { chatTitle: msg.chat.title } : {}),
       at: Date.now(),
     }]
@@ -2504,7 +2556,17 @@ export function install(rt) {
   // Every platform-redelivered message enters through this funnel: dedupe by the
   // key the adapter derives from the platform's own message id, share one
   // in-flight attempt, and only the surviving delivery is processed.
-  const onMessage = (conn, accountPin) => (msg) => {
+  // Pairing and durable route records compare sender ids trimmed, and some platforms send them
+  // with surrounding whitespace. Canonicalize once at the platform-independent ingress so every
+  // downstream lookup (paired, pairedAt, durable routes, attribution) sees the same id.
+  const withCanonicalSender = (message) => {
+    if (message?.sender === undefined || message.sender === null) return message
+    const id = String(message.sender.id ?? '').trim()
+    return message.sender.id === id ? message : { ...message, sender: { ...message.sender, id } }
+  }
+
+  const onMessage = (conn, accountPin) => (rawMsg) => {
+    const msg = withCanonicalSender(rawMsg)
     const platformMsgId = msg.messageId !== undefined && String(msg.messageId).trim() !== '' ? String(msg.messageId).trim() : ''
     // The dedupe key carries the account behind the connection: a swapped-in
     // account reuses the same chat keys and overlapping platform message ids,
@@ -2557,7 +2619,7 @@ export function install(rt) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
       if (!requested(conn, msg)) return
       await rt.save()
-      await sendText(conn, msg.chat, text('requested'))
+      await sendText(conn, msg.chat, text(msg.fromBot === true ? 'requestedBot' : 'requested'))
       return
     }
     conn.chats ??= {}
@@ -2967,7 +3029,8 @@ export function install(rt) {
     }
   }
 
-  const onAction = (conn, accountPin) => (action) => {
+  const onAction = (conn, accountPin) => (rawAction) => {
+    const action = withCanonicalSender(rawAction)
     const actionId = typeof action.id === 'string' && action.id.trim() !== '' ? action.id.trim() : ''
     if (actionId === '') return processAction(conn, action, actionId, accountPin)
     const accountKey = accountKeyOf(conn, accountPin)
@@ -4650,11 +4713,13 @@ export function install(rt) {
     async 'im-pair'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      const at = (conn.requests ?? []).findIndex(entry => entry.id === String(body.senderId ?? ''))
+      const senderId = String(body.senderId ?? '').trim()
+      if (senderId === '') throw new Error('A pairing needs a sender id')
+      const at = (conn.requests ?? []).findIndex(entry => String(entry?.id ?? '').trim() === senderId)
       if (at === -1) throw new Error('This request is gone')
       const [request] = conn.requests.splice(at, 1)
       if (body.allow === true) {
-        conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
+        conn.paired = [...(conn.paired ?? []), { id: senderId, name: request.name, at: Date.now() }]
         conn.chats ??= {}
         const title = request.chatKind === 'group' ? (request.chatTitle ?? '') : request.name
         conn.chats[request.chatKey] ??= { kind: request.chatKind, title, at: Date.now() }
@@ -4672,7 +4737,8 @@ export function install(rt) {
     async 'im-unpair'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      conn.paired = (conn.paired ?? []).filter(entry => entry.id !== String(body.senderId ?? ''))
+      const unpairId = String(body.senderId ?? '').trim()
+      conn.paired = (conn.paired ?? []).filter(entry => String(entry?.id ?? '').trim() !== unpairId)
       await rt.save()
       return true
     },

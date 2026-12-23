@@ -323,6 +323,118 @@ test('unpaired DM asks once, allow pairs it, next message prompts the Bot', asyn
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'do a thing' }])
 })
 
+test('an unpaired bot mention asks for pairing, and a paired one prompts the Bot (#3928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await add(s)
+  const [one] = Object.values(s.rt.state.im.connections)
+  // The Slack adapter hands a bot's mention over with `fromBot: true`; the core must not drop it.
+  await gm(s, 'ubot', 'hello from another app', { fromBot: true })
+  assert.equal(one.requests.length, 1, 'the bot is recorded as a pairing request, not dropped')
+  assert.equal(s.prompts.length, 0, 'an unpaired bot does not reach the Bot')
+  assert.match(s.fake.sent[0].text, /bot account/, 'the prompt says it is a bot account')
+  // An unidentifiable sender must not become a pairing request: one empty entry would pair every
+  // empty id, which is the whole trust boundary this keeps.
+  await gm(s, '', 'mention without a sender id', { fromBot: true })
+  assert.equal(one.requests.length, 1, 'an empty sender id is not recorded as a pairing request')
+  assert.equal(s.fake.sent.length, 1, 'and it is not answered')
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-pair', { id: one.id, senderId: '', allow: true }),
+    /sender id/,
+    'pairing an empty id is refused',
+  )
+  await s.rt.imEndpoint('im-pair', { id: one.id, senderId: 'ubot', allow: true })
+  assert.equal(one.paired.length, 1)
+  await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'g1', target: { botId: 'a' } })
+  await gm(s, 'ubot', 'hello again from another app', { fromBot: true })
+  assert.equal(s.prompts.length, 1, 'a paired bot mention prompts the Bot')
+  assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'hello again from another app' }])
+})
+
+test('a delegated bot post does not ride a paired person, and an empty id never pairs (#3928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await add(s)
+  const [one] = Object.values(s.rt.state.im.connections)
+  // The person behind the app's token is paired; the app's own id is not.
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await gm(s, 'B7', 'posted with a person token', { fromBot: true })
+  assert.equal(s.prompts.length, 0, 'the app must not ride the paired person')
+  assert.equal(one.requests.length, 1, 'the app is asked to pair on its own id')
+  // A stale empty entry must not admit a message that carries no sender id at all.
+  one.paired.push({ id: '', name: '', at: 2 })
+  await s.rt.save()
+  await gm(s, '', 'no sender at all')
+  assert.equal(s.prompts.length, 0, 'an empty id is never paired')
+  assert.equal(one.requests.length, 1, 'an empty id is not recorded as a request either')
+})
+test('legacy pairing requests with an empty or untrimmed sender id can be resolved (#3928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await add(s)
+  const [one] = Object.values(s.rt.state.im.connections)
+  // Older versions stored the platform's raw sender id, including an empty one when the
+  // sender was missing.
+  one.requests = [
+    { id: '', name: '', chatKey: 'dm-', chatKind: 'direct', at: 1 },
+    { id: ' u1 ', name: 'U1', chatKey: 'dm-u1', chatKind: 'direct', at: 2 },
+    { id: ' u2 ', name: 'U2', chatKey: 'dm-u2', chatKind: 'direct', at: 3 },
+    { id: ' u3 ', name: 'U3', chatKey: 'dm-u3', chatKind: 'direct', at: 4 },
+  ]
+  one.paired = [{ id: ' u4 ', name: 'U4', at: 5 }]
+  await s.rt.save()
+  const view = s.rt.imView().connections.find(entry => entry.id === one.id)
+  assert.deepEqual(view.requests.map(request => request.id), ['u1', 'u2', 'u3'], 'empty requests are dropped and ids trimmed')
+  assert.deepEqual(view.paired.map(peer => peer.id), ['u4'], 'paired ids are trimmed too')
+  // A new message from the same sender as an untrimmed legacy request does not duplicate it.
+  await dm(s, ' u3 ', 'hello')
+  assert.deepEqual(one.requests.map(request => request.id), ['u1', 'u2', 'u3'])
+  assert.equal(s.fake.sent.length, 0)
+  // The settings page sends the stored request id back; both allow and deny must find it.
+  await s.rt.imEndpoint('im-pair', { id: one.id, senderId: ' u1 ', allow: true })
+  assert.deepEqual(one.paired.map(peer => peer.id), ['u4', 'u1'])
+  assert.deepEqual(one.requests.map(request => request.id), ['u2', 'u3'])
+  await s.rt.imEndpoint('im-pair', { id: one.id, senderId: ' u2 ', allow: false })
+  assert.deepEqual(one.requests.map(request => request.id), ['u3'])
+  assert.deepEqual(one.paired.map(peer => peer.id), ['u4', 'u1'])
+})
+test('a legacy untrimmed paired sender keeps its Weixin durable route across restart (#3928)', async (t) => {
+  const seed = TEAM()
+  seed.im = { connections: { im_wx: {
+    id: 'im_wx', platform: 'weixin', botId: 'a', enabled: true, secrets: {},
+    paired: [{ id: ' u1 ', at: 1 }], chats: { u1: { kind: 'direct', at: 1 } },
+  } } }
+  const opts = { platform: 'weixin' }
+  const first = await start({ ...opts, seed })
+  let current = first
+  t.after(() => current.stop())
+  await first.rt.imEndpoint('im-retry', { id: 'im_wx' })
+  const inbound = (s, text) => s.fake.handlers.onMessage({
+    chat: { key: 'u1', kind: 'direct' }, sender: { id: ' u1 ' }, text,
+  })
+  const admit = (s, prompt, sessionId = 'a') =>
+    s.emitEvent(sessionId, 'user/message', { source: { kind: 'user', rpcId: prompt.requestId }, content: prompt.content })
+  const reply = (s, text, sessionId = 'a') =>
+    s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  await inbound(first, 'hello from a legacy pairing')
+  const queued = first.prompts.at(-1)
+  assert.ok(queued, 'the trimmed legacy pairing admits the raw sender id')
+  const snapshot = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
+  const entry = snapshot.im.connections.im_wx.weixinRequests?.[queued.requestId]
+  assert.ok(entry, 'the durable route is committed before the prompt')
+  assert.equal(entry.senderId, 'u1', 'the route stores the canonical sender id')
+  assert.equal(entry.pairedAt, 1, 'the paired entry is found after trimming')
+  await first.close()
+
+  const restarted = current = await start({ ...opts, home: first.home, seed: snapshot })
+  await restarted.rt.imEndpoint('im-retry', { id: 'im_wx' })
+  restarted.emitEvent('a', 'turn/start', {})
+  admit(restarted, queued)
+  reply(restarted, 'reply after restart')
+  await restarted.flush()
+  assert.deepEqual(restarted.fake.sent.map(item => [item.chat.key, item.text]), [['u1', 'reply after restart']])
+})
 test('group pairing uses the group title, and legacy sender IDs cannot become model-visible group names', async (t) => {
   const s = await start({ platform: 'qq' })
   t.after(s.stop)

@@ -51,7 +51,7 @@ async function fakeSlack() {
         }
         calls.push(call)
         let answer = replies[method]
-        if (answer === undefined && method === 'auth.test') answer = { result: { ok: true, user_id: 'U81', user: 'fakebot' } }
+        if (answer === undefined && method === 'auth.test') answer = { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
         if (answer === undefined && method === 'apps.connections.open') answer = { result: { ok: true, url: wss.url } }
         if (typeof answer === 'function') answer = answer(params, call)
         if (answer instanceof Promise) answer = await answer.catch(() => ({ error: 'internal_error' }))

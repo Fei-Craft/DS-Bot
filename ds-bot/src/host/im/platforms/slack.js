@@ -127,8 +127,13 @@ export default {
 
   async check(fields, env) {
     const me = await call(env, fields, 'auth.test', {})
-    if (me?.user_id === undefined) throw new Error('These credentials do not belong to a Slack bot')
-    return { account: { id: String(me.user_id), name: me.user ? `@${me.user}` : String(me.user_id) } }
+    const userId = String(me?.user_id ?? '').trim()
+    const botId = String(me?.bot_id ?? '').trim()
+    // Both ids are needed to recognize every form of our own messages: `user_id` for a person's
+    // token and `bot_id` for a webhook or app mention. A partial identity cannot tell our own
+    // bot echoes apart, so such credentials are refused here instead of failing open later.
+    if (userId === '' || botId === '') throw new Error('These credentials do not belong to a Slack bot')
+    return { account: { id: userId, name: me.user ? `@${me.user}` : userId } }
   },
 
   connect(fields, env, handlers) {
@@ -142,6 +147,65 @@ export default {
     let helloTimer
     let reconnectAttempt = 0
     let selfId = ''
+    let selfBotId = ''
+    // A bot mentioning us is a real mention, but two bots mentioning each other would wake each
+    // other forever: a redelivery is dropped by event id, and a burst from one bot in one channel
+    // is capped.
+    const BOT_MENTION_WINDOW_MS = 60_000
+    const BOT_MENTION_LIMIT = 3
+    // Two paired bots ping-pong slower than the burst window: a turn takes 15-60s, so the fourth
+    // mention can fall outside the last 60s and the burst cap never fires. A longer window
+    // catches that slow loop.
+    const BOT_MENTION_LONG_WINDOW_MS = 600_000
+    const BOT_MENTION_LONG_LIMIT = 5
+    const BOT_MENTION_KEYS_MAX = 256
+    const SEEN_EVENT_IDS_MAX = 512
+    const seenEventIds = new Set()
+    const botMentionTimes = new Map()
+    const noteEventId = (eventId) => {
+      if (typeof eventId !== 'string' || eventId === '') return true
+      if (seenEventIds.has(eventId)) return false
+      seenEventIds.add(eventId)
+      if (seenEventIds.size > SEEN_EVENT_IDS_MAX) seenEventIds.delete(seenEventIds.values().next().value)
+      return true
+    }
+    // Evict expired pairs, then the least recently mentioned ones, so a workspace with many
+    // active channel/bot pairs cannot grow the table or the scan without bound.
+    const pruneBotMentions = (now) => {
+      for (const [otherKey, times] of botMentionTimes) {
+        if (times.every(at => now - at >= BOT_MENTION_LONG_WINDOW_MS)) botMentionTimes.delete(otherKey)
+      }
+      while (botMentionTimes.size > BOT_MENTION_KEYS_MAX) {
+        botMentionTimes.delete(botMentionTimes.keys().next().value)
+      }
+    }
+    // Keyed by the bot's own id: an incoming webhook has no user id, and the cap only applies to
+    // bot mentions, which always carry one. Returns the slot it charged so a failed hand-off can
+    // give it back, or undefined when the mention is over the limit.
+    const botMentionAllowed = (channel, botId, now) => {
+      const key = `${channel}|${botId}`
+      const recent = (botMentionTimes.get(key) ?? []).filter(at => now - at < BOT_MENTION_LONG_WINDOW_MS)
+      const burst = recent.filter(at => now - at < BOT_MENTION_WINDOW_MS).length
+      // Re-insert on every touch so the Map order is least-recently-mentioned first.
+      botMentionTimes.delete(key)
+      if (burst >= BOT_MENTION_LIMIT || recent.length >= BOT_MENTION_LONG_LIMIT) {
+        botMentionTimes.set(key, recent)
+        pruneBotMentions(now)
+        return undefined
+      }
+      recent.push(now)
+      botMentionTimes.set(key, recent)
+      pruneBotMentions(now)
+      return { key, at: now }
+    }
+    const releaseBotMention = (slot) => {
+      if (slot === undefined) return
+      const times = botMentionTimes.get(slot.key)
+      if (times === undefined) return
+      const at = times.lastIndexOf(slot.at)
+      if (at !== -1) times.splice(at, 1)
+      if (times.length === 0) botMentionTimes.delete(slot.key)
+    }
 
     // Slack's events carry the channel id, never the channel's name. It is
     // read once per channel through conversations.info and kept for the life
@@ -210,16 +274,55 @@ export default {
       return run
     }
 
-    const onEvent = async (event) => {
-      // Bots and message subtypes (joins, edits) are not user messages.
-      if (event.bot_id !== undefined || (event.subtype !== undefined && event.subtype !== 'file_share')) return
+    const onEvent = async (event, eventId) => {
       const direct = event.type === 'message' && event.channel_type === 'im'
       const mentioned = event.type === 'app_mention'
+      const fromBot = event.bot_id !== undefined || event.subtype === 'bot_message'
+      // Our own messages are never inbound, mention or not. Before bot mentions were admitted the
+      // `bot_id` early return covered this by accident.
+      if (selfId !== '' && event.user === selfId) return
+      if (selfBotId !== '' && event.bot_id === selfBotId) return
+      // An incoming webhook posts as our own app with no `user`. Both ids are needed to recognize
+      // every form of our own bot: with either one unknown, a bot mention cannot be told apart
+      // from our own echo, so any bot event stays fail-closed until both are known.
+      if (fromBot && (selfId === '' || selfBotId === '')) return
+      if (mentioned) {
+        // A bot mentioning us arrives with `bot_id` and usually `subtype: 'bot_message'`; a person
+        // attaching a file and mentioning us arrives with `subtype: 'file_share'`. Every other
+        // subtype — an edit, a delete, a join — is still not a message.
+        if (event.subtype !== undefined && event.subtype !== 'bot_message' && event.subtype !== 'file_share') return
+      } else if (fromBot || (event.subtype !== undefined && event.subtype !== 'file_share')) {
+        // Bots and message subtypes (joins, edits) are not user messages.
+        return
+      }
       if (!direct && !mentioned) return
+      // Only the events that become messages take a dedupe slot. The envelope has already been
+      // ACKed, so this is not a local retry path: if Slack redelivers the same event externally,
+      // a hand-off that failed before reaching the core must not have consumed the slot.
+      if (!noteEventId(eventId)) return
+      let mentionSlot
+      const abandon = () => {
+        if (typeof eventId === 'string') seenEventIds.delete(eventId)
+        releaseBotMention(mentionSlot)
+        mentionSlot = undefined
+      }
+      // Two bots mentioning each other would otherwise wake each other forever.
+      const loopKey = String(event.bot_id ?? '') !== '' ? String(event.bot_id) : String(event.user ?? '')
+      if (mentioned && fromBot) {
+        mentionSlot = botMentionAllowed(String(event.channel ?? ''), loopKey, Date.now())
+        if (mentionSlot === undefined) {
+          env.log?.warn?.(
+            'ds-bot im: slack ignored a bot mention in %s from %s after %d in %dms / %d in %dms (loop guard, not an error)',
+            String(event.channel ?? ''), loopKey,
+            BOT_MENTION_LIMIT, BOT_MENTION_WINDOW_MS, BOT_MENTION_LONG_LIMIT, BOT_MENTION_LONG_WINDOW_MS,
+          )
+          return
+        }
+      }
       const images = []
       const files = []
       for (const file of event.files ?? []) {
-        if (stopped) return
+        if (stopped) return abandon()
         const mediaType = String(file.mimetype ?? '')
         const asImage = mediaType.startsWith('image/')
         const bytes = await download(file.url_private, botToken, env, asImage ? IMAGE_LIMIT : FILE_LIMIT, stopping.signal).catch(() => undefined)
@@ -227,7 +330,7 @@ export default {
         if (asImage) images.push({ mediaType, data: Buffer.from(bytes).toString('base64') })
         else files.push({ name: String(file.name ?? 'file'), data: bytes })
       }
-      if (stopped) return
+      if (stopped) return abandon()
       // DM channels (`D…`) have no name worth one API call — conversations.info
       // answers them without one — so a direct chat keeps the empty title the
       // settings page reads as a direct message. A group channel is titled by
@@ -236,14 +339,28 @@ export default {
       const title = direct || key.startsWith('D')
         ? ''
         : (await channelTitle(key)) || key
-      if (stopped) return
+      if (stopped) return abandon()
       const text = String(event.text ?? '').replaceAll(`<@${selfId}>`, '').trim()
-      await handlers.onMessage({
-        chat: { key, kind: direct ? 'direct' : 'group', title },
-        sender: { id: String(event.user ?? ''), name: String(event.user ?? '') },
-        text, images, files, mentioned,
-        messageId: String(event.ts ?? ''),
-      })
+      // A webhook-shaped bot carries no `user`: its `bot_id` is the only identity it has, and a
+      // pairing request must never record an empty id (one empty entry would pair every empty id).
+      // A third-party app posting with a person's `xoxp-` token sends both `user` and `bot_id`;
+      // the app is the sender, so its `B…` id wins and stays in its own pairing namespace.
+      const botId = String(event.bot_id ?? '').trim()
+      const senderId = botId !== '' ? botId : String(event.user ?? '').trim()
+      try {
+        await handlers.onMessage({
+          chat: { key, kind: direct ? 'direct' : 'group', title },
+          sender: { id: senderId, name: senderId },
+          text, images, files, mentioned,
+          fromBot,
+          messageId: String(event.ts ?? ''),
+        })
+      } catch (error) {
+        // The dedupe slot must not swallow an externally redelivered copy of an event whose
+        // hand-off failed. This does not retry locally: Slack already received the ACK.
+        abandon()
+        throw error
+      }
     }
 
     const onInteractive = async (payload) => {
@@ -351,7 +468,8 @@ export default {
           handlers.onStatus({ state: 'ready' })
           return
         }
-        // Every envelope is ACKed by echoing its id.
+        // Every envelope is ACKed by echoing its id before the event is handed to the core, so
+        // Slack will not redeliver just because a local hand-off fails.
         if (packet.envelope_id !== undefined && next.readyState === 1) {
           try { next.send(JSON.stringify({ envelope_id: packet.envelope_id })) } catch { /* closing */ }
         }
@@ -362,7 +480,10 @@ export default {
         // the bounded terminate() fallback like every other teardown here.
         if (packet.type === 'disconnect') { closeOrTerminate(next, 4000, 'disconnect'); return }
         if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
-          void enqueueInbound(() => onEvent(packet.payload.event ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
+          // `authorizations` is who the event is visible to, not who we are: retry `auth.test`
+          // instead of reading an identity out of the envelope.
+          noteIdentityUnknown()
+          void enqueueInbound(() => onEvent(packet.payload.event ?? {}, packet.payload.event_id)).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
         } else if (packet.type === 'interactive') {
           void enqueueInbound(() => onInteractive(packet.payload ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
         }
@@ -386,12 +507,64 @@ export default {
       helloTimer.unref?.()
     }
 
-    handlers.onStatus({ state: 'connecting' })
-    void (async () => {
+    // Our own identity comes from `auth.test` only. An envelope's `authorizations` names the
+    // installing user the event is visible to — an app is installed by a person — so it is a
+    // visibility fact, never our identity, and must never be read back into `selfId`.
+    let identityTimer
+    let identityAttempt = 0
+    let identityRetryAt = 0
+    let identityInFlight = false
+    let identityPermanent = false
+    const refreshIdentity = async () => {
+      if (stopped || identityPermanent || identityInFlight || (selfId !== '' && selfBotId !== '')) return
+      identityInFlight = true
+      // Hold envelope-triggered retries off while this attempt runs, including when it was the
+      // timer that started it; otherwise an envelope could launch a second auth.test in parallel.
+      identityRetryAt = Date.now() + 30_000
       try {
         const me = await api('auth.test', {})
-        selfId = String(me?.user_id ?? '')
-      } catch { /* the socket still tells us what it is */ }
+        const userId = String(me?.user_id ?? '').trim()
+        const botId = String(me?.bot_id ?? '').trim()
+        // Keep whatever the answer named so the guard can still drop our own `user_id` echo, but
+        // a partial answer is an inconclusive attempt: bot mentions stay fail-closed until both
+        // ids are known and the retry backoff runs.
+        selfId = userId
+        selfBotId = botId
+        if (userId === '' || botId === '') throw new Error('Slack auth.test did not return the app identity')
+        identityAttempt = 0
+      } catch (error) {
+        // A stopped connection must not arm a timer after stop() cleared it, and a permanent
+        // refusal (invalid_auth) cannot recover by asking again.
+        if (stopped) return
+        if (error?.permanent === true) {
+          identityPermanent = true
+          clearTimeout(identityTimer)
+          identityTimer = undefined
+          return
+        }
+        // Until it answers, a bot mention stays fail-closed: it cannot be told apart from our
+        // own echo.
+        identityAttempt += 1
+        const wait = Math.min(60_000, 2_000 * 2 ** Math.min(identityAttempt - 1, 5))
+        identityRetryAt = Date.now() + wait
+        clearTimeout(identityTimer)
+        identityTimer = setTimeout(() => { void refreshIdentity() }, wait)
+        identityTimer.unref?.()
+      } finally {
+        identityInFlight = false
+      }
+    }
+    const noteIdentityUnknown = () => {
+      // One retry at a time, no more often than every 30s: envelopes arrive in bursts.
+      if (stopped || identityPermanent || (selfId !== '' && selfBotId !== '')) return
+      if (Date.now() < identityRetryAt) return
+      identityRetryAt = Date.now() + 30_000
+      void refreshIdentity()
+    }
+
+    handlers.onStatus({ state: 'connecting' })
+    void (async () => {
+      await refreshIdentity()
       if (!stopped) await open()
     })()
 
@@ -554,6 +727,7 @@ export default {
         generation += 1
         channelTitles.clear()
         clearTimeout(reconnectTimer)
+        clearTimeout(identityTimer)
         clearTimeout(helloTimer)
         helloTimer = undefined
         const previous = socket

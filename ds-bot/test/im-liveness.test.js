@@ -144,7 +144,7 @@ function slackFixture(t, { hang = [] } = {}) {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true })
         })
       }
-      if (path.endsWith('/auth.test')) return Response.json({ ok: true, user_id: 'U81', user: 'fixturebot' })
+      if (path.endsWith('/auth.test')) return Response.json({ ok: true, user_id: 'U81', user: 'fixturebot', bot_id: 'B0' })
       if (path.endsWith('/apps.connections.open')) return Response.json({ ok: true, url: 'wss://fixture.invalid/slack' })
       return Response.json({ ok: true, ts: '1700.1' })
     },
@@ -741,7 +741,7 @@ test('Slack terminates the transport of a socket whose peer blackholes close fra
     config: {},
     async fetch(url) {
       const path = new URL(url).pathname
-      if (path.endsWith('/auth.test')) return Response.json({ ok: true, user_id: 'U81', user: 'fixturebot' })
+      if (path.endsWith('/auth.test')) return Response.json({ ok: true, user_id: 'U81', user: 'fixturebot', bot_id: 'B0' })
       if (path.endsWith('/apps.connections.open')) return Response.json({ ok: true, url: wsUrl })
       return Response.json({ ok: true, ts: '1700.1' })
     },
@@ -799,7 +799,7 @@ test('fetchWithDeadline and DingTalk/Slack/QQ time out when a local HTTP server 
     }
     if (url.endsWith('/auth.test')) {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'bot' }))
+      res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'bot', bot_id: 'B0' }))
       return
     }
     // Every other path (/stalled, /v1.0/robot/oToMessages/batchSend,
