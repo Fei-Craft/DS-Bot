@@ -1402,8 +1402,6 @@ export interface HostRuntime {
   queryDeliveryStatus: any
   /** @owner src/host/im/index.js */
   questionImWithheld: any
-  /** @owner src/host/permissions.js */
-  reachesFullAccess: any
   /** @owner src/host/store.js */
   readOnly: any
   /** @owner src/host/handoffs.js */

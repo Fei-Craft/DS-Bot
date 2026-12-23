@@ -1996,9 +1996,10 @@ export function install(rt) {
       if (!notice && member && named.length === 0 && args.report_back === true) {
         return 'Nobody would answer: your post only calls the members you name. Write "@Name" for each member who should answer, or post with report_back: false.'
       }
-      // From a group, work nobody asked for could run with Full access, and nobody would be asked.
-      if (!notice && rt.ownWork?.(exec.agent?.id) && rt.reachesFullAccess?.(room)) {
-        return `Not posted: the user has not asked for this, and from "${room.name}" it could reach Bots that work with Full access. Do it here, hand it to one Bot with delegate_work, post it as a notice, or ask the user with ask_user first.`
+      // In a group nobody can tell any more that the user did not ask for this: its members would
+      // go on as if they had. A teammate asked directly is told (`own` in delegate_work).
+      if (!notice && rt.ownWork?.(exec.agent?.id)) {
+        return 'Not posted: the user has not asked for this, so it calls on nobody in a group. Do it here, hand it to one Bot with delegate_work, post it as a notice, or ask the user with ask_user first.'
       }
       const reportBack = !notice && !(member && named.length === 0) && args.report_back !== false
       const groupId = rt.sessionOfRoom(room)
@@ -2039,7 +2040,6 @@ export function install(rt) {
             ...(callerReturn ? { returnAddress: callerReturn } : {}),
             ...(fromTaskId ? { fromTaskId } : {}),
             ...(imOrigin ? { imOrigin } : {}),
-            ...(rt.ownWork?.(exec.agent?.id) === true ? { own: true } : {}),
             ...callerRoom(exec),
             ...callerPart(exec),
           } : {}),

@@ -381,10 +381,11 @@ export function install(rt) {
   // own chat goes over to work nobody asked for, and when it comes back from it. Checked
   // before every tool call, so it holds whoever started the turn; the earlier calls are for
   // what DSH tells the model about it. Only a Session that has full access is written to, and
-  // `bot.pace.held` keeps what it was on, to give back just that: one the user made stricter by
-  // hand in DSH, before or meanwhile, is left as it is. It goes by presets, because DSH takes a
-  // policy set on its own for the user's doing and has the Bot answer to that. A CLI needs
-  // nothing: it compares its mode with `presetFor` whenever a turn starts.
+  // `bot.pace.held` keeps what it was on (`custom` where no preset fits), to give back just
+  // that: one the user made stricter by hand in DSH, before or meanwhile, is left as it is. It
+  // goes by presets, because DSH takes a policy set on its own for the user's doing and has the
+  // Bot answer to that. A CLI needs nothing: it compares its mode with `presetFor` whenever a
+  // turn starts.
   function syncOwnWork(agent) {
     const sessionId = agent?.session?.id ?? agent?.id
     if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return
@@ -428,10 +429,6 @@ export function install(rt) {
   // by hand still asks the user, also for work nobody asked for.
   const reviewedByModel = (bot, room, sessionId) => presetFor(bot, room, sessionId) === 'review'
     && ((room?.permission ?? bot?.permission) === 'review' || presets() === undefined || bot?.pace?.held?.[sessionId] !== undefined)
-
-  // Whether what is asked in this group can end up being done without asking anyone: by its
-  // members, or by a teammate they hand it on to. Who asked first is not known by then.
-  const reachesFullAccess = room => [room.permission, ...Object.values(rt.state.bots).map(bot => bot.permission ?? defaultPreset())].includes(FULL_ACCESS)
 
   function hasOpenTurn(session) {
     const agents = ctx.get?.('agents')
@@ -575,5 +572,5 @@ export function install(rt) {
   const forgetBotPermissions = botId => requests.delete(botId)
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
-  Object.assign(rt, { permissionCatalog, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, reachesFullAccess, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
+  Object.assign(rt, { permissionCatalog, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
 }

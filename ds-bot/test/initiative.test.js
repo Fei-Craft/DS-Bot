@@ -494,13 +494,6 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     host.open('b', host.userWrites('b'))
     assert.equal(host.rt.tellsOfOwnWork(work, results[0]), true)
   })
-  await t.test('a group it asked reports back', async (t) => {
-    const host = await start(t)
-    await host.ownTurn()
-    assert.match(await host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent: 'request' }), /^Posted in /)
-    const call = await host.until(() => host.rt.coordDb.listCalls({ limit: null }).find(item => item.meta.kind === 'room_report'), 'the report')
-    assert.equal(call.meta.own, true)
-  })
   await t.test('and it leaves nothing on a teammate once that is done', async (t) => {
     const host = await start(t, { bot: FULL })
     host.rt.botOf('a').permission = 'danger-full-access'
@@ -574,14 +567,13 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.open('a', message)
     assert.equal(host.permission('a'), 'danger-full-access')
   })
-  await t.test('it calls on no group with Full access, and sets up no schedule', async (t) => {
-    const host = await start(t, { bot: FULL })
-    const post = () => host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent: 'request' })
+  await t.test('it calls on nobody in a group, and sets up no schedule', async (t) => {
+    const host = await start(t)
+    const post = (intent = 'request') => host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent })
     const guard = (name = 'schedule_create', args = {}) => host.guards.map(check => check({ agent: host.agentOf('b'), name, arguments: args })).find(Boolean)
     await host.ownTurn()
-    // Its members have less, but could hand it on to the Bot that has it.
-    host.rt.roomOf('g').permission = 'workspace-write'
     assert.match(await post(), /^Not posted: the user has not asked for this/)
+    assert.doesNotMatch(await post('notice'), /^Not posted/)
     assert.match(guard(), /come_back/)
     assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
     for (const name of ['watch', 'unwatch']) assert.match(guard(name, { kind: 'github' }), /come_back/, `${name} would wake it as if the user had asked`)
@@ -591,12 +583,6 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     const goal = action => host.call('group_goal', { group: host.rt.roomOf('g').name, action, objective: 'Ship it', brief: 'Ship it' })
     for (const action of ['start', 'revise', 'task', 'pass', 'rework', 'resume']) assert.match(await goal(action), /^Not changed: the user has not asked for this/, action)
     for (const action of ['show', 'draft']) assert.doesNotMatch(await goal(action), /^Not changed/, action)
-    host.bot().permission = 'workspace-write'
-    host.rt.roomOf('g').permission = 'danger-full-access'
-    assert.match(await post(), /^Not posted: the user has not asked for this/)
-    delete host.rt.roomOf('g').permission
-    assert.match(await post(), /^Posted in /)
-    host.bot().permission = 'danger-full-access'
     host.end('b')
     host.open('b', host.userWrites('b'))
     host.rt.roomOf('g').permission = 'danger-full-access'

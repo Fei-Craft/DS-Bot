@@ -1308,7 +1308,7 @@ export function install(rt) {
     const entry = origins.get(sessionId)
     if (entry === undefined) return undefined
     const token = randomUUID()
-    resumedOrigins.set(token, { ...entry, activeOn: sessionId })
+    resumedOrigins.set(token, { ...entry, activeOn: sessionId, ...(selfStarted.has(sessionId) ? { selfStarted: true } : {}) })
     while (resumedOrigins.size > RESUMED_ORIGINS_MAX) resumedOrigins.delete(resumedOrigins.keys().next().value)
     return token
   }
@@ -5426,6 +5426,8 @@ export function install(rt) {
         } else if (typeof imOrigin === 'string') {
           const resumed = resumedOrigins.get(imOrigin)
           resumedOrigins.delete(imOrigin)
+          // Still what the Bot started itself: the user may yet join it from elsewhere.
+          if (resumed?.selfStarted === true) selfStarted.add(session.id)
           if (resumed === undefined) dropOrigin(session.id)
           else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
         } else if (isTaskReport) {

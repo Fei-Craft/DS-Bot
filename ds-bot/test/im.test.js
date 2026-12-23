@@ -5319,6 +5319,23 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
     await s.flush()
     assert.deepEqual(s.fake.sent, [], `what is said on the desktop (${joined.kind}) must not reach the messaging chat`)
   }
+
+  // The same when the turn has moved to a new part of the chat before the user joins it.
+  for (const [turn, joined] of [[4, false], [6, true]]) {
+    s.emitEvent('a', 'turn/start', { turn })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time]' }] })
+    const token = s.rt.holdImOrigin('a')
+    s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'aborted' } })
+    s.emitEvent('a', 'turn/start', { turn: turn + 1 })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}`, handoff: true, imOrigin: token }, content: [{ type: 'text', text: '[Your own time]' }] })
+    if (joined) s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '桌面上说的' }] })
+    say('接着做完了。')
+    s.emitEvent('a', 'turn/end', { turn: turn + 1, reason: { kind: 'completed' } })
+    if (!joined) await waitFor(() => s.fake.sent.length === 1)
+    await s.flush()
+    assert.deepEqual(s.fake.sent.map(entry => entry.text), joined ? [] : ['接着做完了。'])
+    s.fake.sent.length = 0
+  }
 })
 
 test('IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)', async (t) => {

@@ -398,6 +398,7 @@ export function install(rt) {
   }
 
   // A restart in the middle of a turn: its work is in the chat, so the Bot picks it up again.
+  // Nothing else runs it: resume.js takes up what the user wrote, never one of these.
   async function restore() {
     await rt.load()
     if (stopped || rt.readOnly?.() !== undefined) return
