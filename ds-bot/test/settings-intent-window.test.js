@@ -72,8 +72,10 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
   window.document.body.append(host)
   const root = createRoot(host)
   let state = roster
+  let currentPage = page
   const actions = {
-    openSettings() {}, closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
+    openSettings(nextPage) { if (nextPage) { currentPage = nextPage; draw() } },
+    closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
     planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
     setPrefs: async (patch) => {
       const reason = refuse(patch)
@@ -84,7 +86,7 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     },
     ...more,
   }
-  const draw = () => root.render(React.createElement(SettingsDialog, { page, id: null, roster: state, actions }))
+  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: null, roster: state, actions }))
   await act(async () => draw())
   const $ = selector => window.document.querySelector(selector)
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
@@ -701,6 +703,13 @@ test('full settings keeps a fixed console height across pages and never uses SVG
     assert.equal(ui.$('.bt-intent-aura'), null, 'no hidden blurred aura layer in full settings mode')
     const initialHeight = sheet.style.height
     assert.equal(initialHeight, '820px')
+    // Switching across multiple sidebar pages never changes the console frame height.
+    for (const label of ['General', 'Models', 'Appearance']) {
+      const btn = [...window.document.querySelectorAll('.bt-settings-rail button')].find(b => b.textContent.includes(label))
+      assert.ok(btn, `rail button for ${label} exists`)
+      await act(async () => { btn.click() })
+      assert.equal(sheet.style.height, initialHeight, `height stays fixed at ${initialHeight} on ${label}`)
+    }
     // Typing and clearing in full settings never changes the console frame height.
     await ui.type('show thinking')
     await ui.wait(220)

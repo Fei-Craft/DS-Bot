@@ -132363,7 +132363,6 @@ ${rules.join("\n")}` : rules.join("\n");
       disposePictureCache();
       look.remove();
       userSheet.remove();
-      disposeManagedStyles();
       offTheme();
       if (skinRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(skinRaf);
       observer2?.disconnect();

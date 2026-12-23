@@ -489,7 +489,6 @@ export function apply(ctx) {
       disposePictureCache()
       look.remove()
       userSheet.remove()
-      disposeManagedStyles()
       offTheme()
       if (skinRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(skinRaf)
       observer?.disconnect()
