@@ -105,7 +105,9 @@ export function install(rt) {
 
   const save = () => { void rt.save().catch(error => rt.warn('ds-bot: saving a Bot\'s pace failed: %s', error?.message ?? error)) }
   const enabled = bot => bot.initiative ?? state.prefs?.initiative !== false
-  // Only the Bot's own chat with the user: a group has its goal and rounds, a task its caller.
+  // Only the Bot's own chat with the user: a group has its goal and rounds. What a teammate asks
+  // for comes in here too, after the turn that runs. Nothing opens a background task Session any
+  // more (#2808); the ones left from older versions were for what the user asked.
   const ownChatOf = id => (rt.groupOwners?.has(id) || rt.taskOwners?.has(id) ? undefined : rt.botOf(rt.chatOwners?.get(id)))
   const clock = at => new Intl.DateTimeFormat('sv-SE', {
     ...(config.timeZone ? { timeZone: config.timeZone } : {}), dateStyle: 'short', timeStyle: 'short',
@@ -187,6 +189,8 @@ export function install(rt) {
       })
     }
     const ours = source.kind === SOURCE_KIND
+    // It can come in together with something else, which then gives the turn its exchange.
+    if (ours && source.exchangeId !== undefined && source.exchangeId === bot.pace?.turn?.exchangeId) bot.pace.turn.taken = true
     if (!opening.open || (ours && (source.silent === true || NOTICES.has(source.role)))) return
     // A turn that a restart cut off, or that moved to a new part of the chat, goes on as what
     // it was by then. Its first message no longer tells: the user may have joined since.
@@ -260,7 +264,7 @@ export function install(rt) {
     }
     // The exchange stays the same when it is tried again or moves to a new part (`handoffSource`).
     const turn = bot.pace?.turn
-    if (turn !== undefined && info?.exchangeId === turn.exchangeId) {
+    if (turn !== undefined && (info?.exchangeId === turn.exchangeId || (turn.taken === true && rt.isSwitchingPart?.(id) !== true))) {
       delete bot.pace.turn
       changed = true
     }
@@ -326,6 +330,8 @@ export function install(rt) {
     if (back === undefined) delete pace.owed
     else delete pace.next
     let delivered = false
+    // Something else can start in the chat meanwhile. Then this is due again once that is over.
+    let busy = false
     // The user may write, switch this off or delete the Bot while it is being prepared.
     const wanted = () => !stopped && turn.joined !== true && rt.botOf(bot.id) === bot && bot.pace?.turn === turn
       && (turn.own !== true || enabled(bot))
@@ -341,7 +347,8 @@ export function install(rt) {
           ...(imOrigin === undefined ? {} : { imOrigin }),
           // Waking the Bot can take a while: asked again right before the message goes in.
           shouldEnqueue: () => {
-            delivered = wanted()
+            busy = rt.live?.get(rt.chatOf(bot.id))?.turn !== undefined
+            delivered = !busy && wanted()
             return delivered
           },
         })
@@ -355,7 +362,7 @@ export function install(rt) {
       turn.at = Date.now()
     }
     if (delivered) return
-    putBack(bot, turn, Date.now() + settings.quietMs)
+    putBack(bot, turn, Date.now() + (busy ? 0 : settings.quietMs))
     save()
   }
 

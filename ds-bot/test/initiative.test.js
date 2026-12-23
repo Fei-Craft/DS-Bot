@@ -595,6 +595,25 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     assert.equal(guard(), undefined)
     for (const name of ['watch', ...TEAM]) assert.equal(guard(name, { kind: 'github' }), undefined, name)
   })
+  await t.test('a busy teammate with Full access takes it up in its own chat afterwards, still under review', async (t) => {
+    const host = await start(t)
+    host.rt.botOf('a').permission = 'danger-full-access'
+    host.open('a', host.userWrites('a', 'Write the notes'))
+    assert.equal(host.permission('a'), 'danger-full-access')
+    await host.ownTurn()
+    await host.call('delegate_work', { to: 'Chief', goal: 'Check the links' })
+    await delay(30)
+    assert.equal(host.permission('a'), 'danger-full-access', 'not while the user\'s work runs')
+    host.say('a', 'Written.'); host.end('a')
+    const { message, sessionId } = await host.until(() => host.steps.find(item => item.message.source?.role === 'request'), 'the request')
+    assert.equal(sessionId, host.rt.chatOf('a'))
+    assert.equal(host.rt.taskOwners.size, 0)
+    host.open('a', message)
+    assert.equal(host.permission('a'), 'review')
+    host.end('a')
+    await delay(5)
+    assert.equal(host.permission('a'), 'danger-full-access')
+  })
   await t.test('it calls off only what it handed on itself', async (t) => {
     const host = await start(t, { times: { quietMs: 60_000 } })
     const handOn = goal => host.call('delegate_work', { to: 'Chief', goal })
@@ -798,6 +817,62 @@ test('the end of a command the user stopped leaves the Bot as the user set it', 
   assert.equal(host.rt.ownWork('b'), false)
   assert.equal(host.permission(), 'danger-full-access')
   assert.equal(host.bot().pace.held, undefined)
+})
+
+test('what starts in the chat while the Bot is being woken goes first, and the Bot\'s turn comes after it', async (t) => {
+  for (const kind of ['own-time', 'come-back']) {
+    const host = await start(t)
+    const { deliver } = host.rt
+    let open
+    host.rt.deliver = (options) => {
+      if (open === undefined) host.gate.wait = new Promise((resolve) => { open = resolve })
+      return deliver(options)
+    }
+    if (kind === 'own-time') host.worked()
+    else {
+      host.open('b', host.userWrites('b'))
+      await host.comeBack({ in_minutes: 60, for: 'See the build' })
+      host.end('b')
+      host.bot().pace.next.at = Date.now()
+    }
+    await host.until(() => open !== undefined, 'the Bot being woken')
+    host.open('b', { content: textBlock('Weekly report'), source: { kind: 'schedule' } })
+    host.gate.wait = undefined
+    open()
+    await host.until(() => host.bot().pace.turn === undefined, 'the turn put back')
+    await delay(60)
+    assert.equal(host.started(kind).length, 0, 'not into the turn that runs')
+    host.say('b', 'The report.'); host.end('b')
+    await host.until(() => host.started(kind).length === 1, `${kind} afterwards`)
+  }
+})
+
+test('a turn of its own that came in together with something else is over with it', async (t) => {
+  const host = await start(t, { bot: { permission: 'danger-full-access' }, times: { lostMs: 60_000 } })
+  host.worked()
+  const { message } = await host.until(() => host.started('own-time')[0], 'own time')
+  const first = { content: textBlock('The links are fine'), source: { kind: 'bot', role: 'reply', exchangeId: 'x1', senderSessionId: 'a' } }
+  host.open('b', first)
+  for (const listener of host.ctx.listeners.get('agent/inbox/claimed')) listener({ agent: host.agentOf('b'), turn: host.rt.live.get('b').turn, message })
+  assert.equal(host.permission(), 'review')
+  host.say('b', 'Good.'); host.end('b')
+  assert.equal(host.bot().pace.turn, undefined)
+})
+
+test('without presets to give Full access back by, work nobody asked for does not run on it', async (t) => {
+  const host = await start(t, { bot: { permission: 'danger-full-access' } })
+  const { get } = host.ctx
+  host.ctx.get = key => (key === 'permissionPresets' ? undefined : get(key))
+  host.worked()
+  await host.until(() => host.bot().pace.owed === true && host.bot().pace.turn === undefined, 'own time put back')
+  await delay(60)
+  assert.equal(host.started('own-time').length, 0)
+  host.open('b', { content: textBlock('Check the links'), source: { kind: 'bot', role: 'request', own: true, senderSessionId: 'a', exchangeId: 'x1' } })
+  await assert.rejects(host.beforeTool('b'), /review is unavailable/)
+  assert.deepEqual([host.modes.get('b'), host.policies.get('b')], [undefined, undefined], 'and nothing is left changed')
+  host.end('b')
+  host.open('b', host.userWrites('b'))
+  await host.beforeTool('b')
 })
 
 test('a return of its own that is switched off while the Bot is being woken is not put back', async (t) => {

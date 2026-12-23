@@ -19,6 +19,9 @@ export function install(rt) {
   const sandboxModeOf = session => ctx.get?.('sandboxPolicy')?.resolve({ session }).mode
   const reviewAvailable = () => Boolean(ctx.get?.('approval')?.setPolicy && ctx.get?.('sandboxPolicy'))
 
+  // Whether Full access can be taken for a while and given back as it was (`syncOwnWork`).
+  const canHold = () => reviewAvailable() && presets() !== undefined
+
   // The presets DSH offers, or undefined when the profile has none.
   function permissionCatalog() {
     const service = presets()
@@ -390,14 +393,14 @@ export function install(rt) {
     const sessionId = agent?.session?.id ?? agent?.id
     if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return
     const bot = rt.botOf?.(rt.chatOwners?.get(sessionId))
-    if (bot === undefined || presets() === undefined) return
+    if (bot === undefined) return
     const wanted = presetFor(bot, undefined, sessionId)
     const hold = wanted !== bot.permission
     const before = bot.pace?.held?.[sessionId]
     if (hold === (before !== undefined)) return
     const mode = sandboxModeOf(agent.session)
     if (hold) {
-      if (!reviewAvailable()) throw new Error(NO_REVIEW)
+      if (!canHold()) throw new Error(NO_REVIEW)
       if (mode !== FULL_ACCESS) return
       const was = presets().current(agent.session)
       presets().set(agent.session, 'workspace-write')
@@ -422,7 +425,7 @@ export function install(rt) {
 
   // Asked before a turn nobody asked for is started: without review it could not be held.
   function checkOwnWork(bot) {
-    if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !reviewAvailable()) throw new Error(NO_REVIEW)
+    if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !canHold()) throw new Error(NO_REVIEW)
   }
 
   // Whether a model answers this Session's approval requests. A Session the user made stricter
