@@ -1795,6 +1795,8 @@ test('Review fix 3: memory dispose waits for in-flight pruneMemorySnapshots and 
   assert.equal(typeof rt.pruneMemorySnapshots, 'function')
   assert.equal(rt.pruneMemorySnapshotsAsync, undefined, 'duplicate pruneMemorySnapshotsAsync alias should be removed')
   await rt.load()
+  // The prune at startup may still be deleting its orphan here. The file of the barrier has a
+  // name of its own, or that late unlink takes it and the barrier below is never reached.
   await rt.pruneMemorySnapshots()
 
   const atUnlink = Promise.withResolvers()

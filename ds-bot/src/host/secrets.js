@@ -1724,7 +1724,7 @@ export function install(rt) {
     } else {
       externalGlobalRefresh += 1
     }
-    if (shellMode() === 'file') secretRefs.cleanupShellFiles()
+    pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
     if (hadCachedValues) rt.secretsChanged?.()
@@ -1736,7 +1736,6 @@ export function install(rt) {
     }
     if (shellModeChanged || providersChanged) {
       if (shellModeChanged) clearGroupSecretRefs()
-      secretRefs.cleanupShellFiles()
       changed()
     }
   }
