@@ -258,6 +258,38 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Unified Event-Driven Watch Engine ---
+  entry({
+    name: 'events',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/events/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Atomic temp+rename JSON files (watches.json, dead-letters.json, context-queue.json, notify-alerts.json, pending-deliveries.json, rate-hits.json, runtime/<watchId>.json) fenced by assertTeamWriteLease; missing runtime files cleanly re-baseline on next poll.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+  entry({
+    name: 'events/rate-hits.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/events/router.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Atomic temp+rename JSON snapshot of active 1-hour Watch rate-limit sliding windows fenced by assertTeamWriteLease; entries older than 1 hour are pruned on load and missing or corrupt files start empty.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'host',
+    privacyShared: true,
+    excludeRunCodeBareName: true,
+  }),
+
   // --- Conversation ledger ---
   entry({
     name: 'ledger',
