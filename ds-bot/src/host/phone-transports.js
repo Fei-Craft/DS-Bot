@@ -7,6 +7,7 @@ import { homedir as nodeHomedir, networkInterfaces as nodeNetworkInterfaces } fr
 import { join as joinPath } from 'node:path'
 import { promisify } from 'node:util'
 import { LINK_PATH } from '../../link.js'
+import { readBoundedText } from '../shared/http-bounded-text.js'
 
 const execFileAsync = promisify(nodeExecFile)
 
@@ -974,31 +975,6 @@ export function extractSshHostname(target) {
   return host
 }
 
-async function readBoundedText(res, maxBytes = TEST_MAX_BODY_BYTES) {
-  const reader = res.body?.getReader?.()
-  if (!reader) {
-    const text = await res.text()
-    return text.length > maxBytes ? null : text
-  }
-  const chunks = []
-  let total = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        return null
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock?.()
-  }
-  return Buffer.concat(chunks.map(c => Buffer.from(c))).toString('utf8')
-}
-
 export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
   let normalized
   try {
@@ -1023,7 +999,7 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
     })
     const latencyMs = Math.max(1, Date.now() - started)
     if (authRes.ok) {
-      const body = await readBoundedText(authRes)
+      const body = await readBoundedText(authRes, TEST_MAX_BODY_BYTES, { onOverflow: 'null' })
       let json = null
       try { json = body !== null ? JSON.parse(body) : null } catch { json = null }
       if (json && typeof json === 'object' && (json.authMode === 'required' || json.authMode === 'optional' || json.authMode === 'off')) {
@@ -1041,7 +1017,7 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
     })
     const healthLatency = Math.max(1, Date.now() - healthStarted)
     if (healthRes.ok) {
-      const text = await readBoundedText(healthRes, 128)
+      const text = await readBoundedText(healthRes, 128, { onOverflow: 'null' })
       if (text !== null && text.trim().toLowerCase() === 'ok') {
         return { ok: true, url: normalized, latencyMs: healthLatency, authMode: 'off', authIssuer: null, status: healthRes.status }
       }

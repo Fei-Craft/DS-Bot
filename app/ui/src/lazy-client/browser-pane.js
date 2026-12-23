@@ -1,24 +1,65 @@
-// Keep tab construction in the panel chunk. Closing a document can return to
-// the workspace synchronously without putting its tab builders on the cold path.
-import { createElement as h, useMemo } from 'react'
+// Keep the workspace builders and their pending/retry state in the lazy panel.
+// Closing a document can restore its workspace without loading tabs on the cold path.
+import { createElement as h, useEffect, useMemo, useState } from 'react'
 import { BotPanel as SharedBotPanel } from '../../../../ds-bot/src/client/browser-pane.js'
-import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from '../right-panel-tabs.js'
+import { t } from '../../../../ds-bot/src/client/i18n.js'
+import { createChunkLoader } from '../retryable-lazy.js'
 
-export function BotPanel({ workspace, ...props }) {
-  const { panel, pluginEntries, hasSubjectDetails, localeVersion, onSelect } = workspace
-  const tabs = useMemo(
-    () => buildWorkspaceTabs(panel, pluginEntries, { hasSubjectDetails }),
-    [panel, pluginEntries, hasSubjectDetails, localeVersion],
-  )
-  const menuItems = useMemo(
-    () => buildWorkspacePluginMenuItems(pluginEntries, onSelect, { hasSubjectDetails }),
-    [pluginEntries, onSelect, hasSubjectDetails, localeVersion],
-  )
-  const raw = panel?.tab
-  const active = raw && tabs.some(tab => tab.id === raw)
-    ? raw
-    : ((raw === 'preview' || raw?.startsWith('preview:')) && tabs.some(tab => tab.id === 'files')
-      ? 'files'
-      : (tabs[0]?.id ?? null))
-  return h(SharedBotPanel, { ...props, workspace: { ...workspace, tabs, active, menuItems } })
+const loadRightPanelTabs = createChunkLoader(
+  () => import('../right-panel-tabs.js'),
+  /\/right-panel-tabs(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+
+// A late/failed chunk must not turn an open workspace into an empty panel.
+const pendingLabels = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
+function pendingWorkspaceTabs(panel, entries) {
+  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
+  return ids.filter(id => typeof id === 'string' && id !== '').map(id => {
+    const key = pendingLabels[id]
+    let label
+    if (key) label = t(key)
+    else if (id.startsWith('preview')) label = String(panel?.previews?.[id]?.path ?? panel?.file ?? '').split(/[\\/]/).pop() || t('Preview')
+    else {
+      const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
+      label = (typeof raw === 'function' ? raw() : raw) ?? id
+    }
+    return { id, label }
+  })
 }
+const EMPTY_LIST = Object.freeze([])
+
+export function createBotPanel(loadTabs = loadRightPanelTabs) {
+  return function BotPanel({ workspace, ...props }) {
+    const { panel, pluginEntries, hasSubjectDetails, localeVersion, onSelect } = workspace
+    const needsTabs = Boolean(panel?.tab || panel?.tabs?.length || pluginEntries.length)
+    const [mod, setMod] = useState(null)
+    const [attempt, setAttempt] = useState(0)
+    useEffect(() => {
+      if (!needsTabs || mod !== null) return undefined
+      let active = true
+      void loadTabs(attempt).then(next => {
+        if (active) setMod(next)
+      }).catch(() => {
+        if (active && attempt < 2) setAttempt(value => value + 1)
+      })
+      return () => { active = false }
+    }, [needsTabs, mod, attempt])
+    const tabs = useMemo(
+      () => mod ? mod.buildWorkspaceTabs(panel, pluginEntries, { hasSubjectDetails })
+        : needsTabs ? pendingWorkspaceTabs(panel, pluginEntries) : EMPTY_LIST,
+      [mod, needsTabs, panel, pluginEntries, hasSubjectDetails, localeVersion],
+    )
+    const menuItems = useMemo(
+      () => mod ? mod.buildWorkspacePluginMenuItems(pluginEntries, onSelect, { hasSubjectDetails }) : EMPTY_LIST,
+      [mod, pluginEntries, onSelect, hasSubjectDetails, localeVersion],
+    )
+    const raw = panel?.tab
+    const active = raw && tabs.some(tab => tab.id === raw)
+      ? raw
+      : ((raw === 'preview' || raw?.startsWith('preview:')) && tabs.some(tab => tab.id === 'files')
+        ? 'files'
+        : (tabs[0]?.id ?? null))
+    return h(SharedBotPanel, { ...props, workspace: { ...workspace, tabs, active, menuItems } })
+  }
+}
+export const BotPanel = createBotPanel()

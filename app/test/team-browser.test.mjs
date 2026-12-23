@@ -6,14 +6,12 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const stubs = {
-  'browser-pane.js': 'export const BotPanel = () => null',
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'ui-api.js': 'export const openFeed = () => () => {}\n',
 }
 
 const entryCode = `
-  export { BotPanel } from './ui/src/lazy-client/browser-pane.js'
   export { createTeam } from './ui/src/team.js'
   export { matchGlobalShortcut } from './ui/src/shortcuts.js'
   export { closeActiveSurface, reloadActiveSurface } from './ui/src/surface-shortcuts.js'
@@ -35,7 +33,6 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'team-browser-stubs',
     setup(bundler) {
-      bundler.onResolve({ filter: /src\/client\/browser-pane\.js$/ }, () => ({ path: 'browser-pane.js', namespace: 'tb-stub' }))
       bundler.onResolve({ filter: /(src\/client\/(cells|api)|ui\/src\/api)\.js$|^\.\/(cells|api)\.js$/ }, (args) => {
         const dir = args.resolveDir.replace(/\\/g, '/')
         if (args.path === './api.js' && dir.endsWith('/app/ui/src')) {
@@ -69,7 +66,6 @@ function createHarness() {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
     useRef: initial => slot(() => ({ current: initial })),
     useEffect() {},
-    useMemo: make => make(),
     useSyncExternalStore(subscribe, getSnapshot) {
       const cell = slot(() => ({ sub: null }))
       if (cell.sub !== subscribe) {
@@ -153,22 +149,6 @@ function createHarness() {
 
   return { sandbox, exports: mod.exports, readHook, storageMap, fireColorScheme }
 }
-
-test('the lazy panel restores workspace tabs and skips a preview that no longer exists', () => {
-  const { exports: { BotPanel } } = createHarness()
-  const selected = []
-  const render = tab => BotPanel({ workspace: {
-    panel: { tabs: ['terminal', 'files', 'preview:gone'], tab },
-    pluginEntries: [{ id: 'tools', component: () => null }],
-    onSelect: id => selected.push(id),
-  } }).props.workspace
-  const workspace = render('preview:gone')
-  assert.deepEqual(plain(workspace.tabs.map(item => item.id)), ['terminal', 'files'])
-  assert.equal(workspace.active, 'files')
-  assert.equal(render('terminal').active, 'terminal')
-  workspace.menuItems[0].onPick()
-  assert.deepEqual(selected, ['plugin:tools'])
-})
 
 function createMockBridge() {
   const log = []
@@ -1038,6 +1018,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'model-menu.js': 'export const DeepSeekSignIn = () => null',
     'motion.js': 'export const useLinger = (v) => [v, false]',
     'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
+    'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
     'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
     'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',

@@ -9,7 +9,7 @@ import { createRuntime } from '../index.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { probeSignIn } from '../src/host/local-agents/discover.js'
-import { agentAvatar, badgeOf, isLocalRoute, modelsFor } from '../src/client/agent-routes.js'
+import { agentAvatar, badgeOf, isLocalRoute, modelsFor } from '../src/shared/agent-routes.js'
 import { avatarAfter, createPayload, runModeNotes, startModel } from '../src/client/bot-draft.js'
 import { fakeContext } from './fake-ctx.js'
 

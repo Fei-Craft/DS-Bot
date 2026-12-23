@@ -358,6 +358,32 @@ test('closing the final document still restores a browser with tabs', async () =
   assert.equal(ui.getSnapshot().view, 'browser')
 })
 
+test('closing the entire panel clears its document origin before a later activation', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  actions.closePanel()
+  actions.showDetails('bot1', 'permissions')
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, 'bot1')
+  assert.equal(ui.getSnapshot().view, 'details')
+  assert.equal(ui.getSnapshot().tab, 'permissions')
+})
+
+test('a selected sibling closed during a temporary document falls back to a surviving workspace', async () => {
+  const { actions, ui, roster } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  roster.set(state => ({ ...state, sideChats: { bot1: [{ id: 'side1' }] } }))
+  actions.openSideChat('bot1', 'side1')
+  actions.activateSideApp('bot1', reader.key)
+  roster.set(state => ({ ...state, sideChats: { bot1: [] } }))
+  const rightPanel = { tabs: ['terminal'], tab: 'terminal' }
+  ui.set(state => ({ ...state, rightPanel }))
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'workspace')
+  assert.equal(ui.getSnapshot().rightPanel, rightPanel)
+})
+
 test('draftInsert targets the current part through partFor', () => {
   const ui = createSource({ draft: null })
   const actions = teamActions({

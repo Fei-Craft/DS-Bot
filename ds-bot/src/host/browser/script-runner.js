@@ -4,6 +4,7 @@
 // approval card. See script-child.js for what the body can and cannot reach.
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { probePermissionFlag, workerReadAllowArgs } from '../sandbox-permission.js'
 
 export const SCRIPT_TIMEOUT = 45_000
 const CHILD = fileURLToPath(new URL('./script-child.js', import.meta.url))
@@ -16,6 +17,16 @@ function childEnv() {
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
   return env
+}
+
+function childExecArgv() {
+  // The host's flags (loaders, --expose-internals) are not the child's.
+  // Omit --allow-fs-write, --allow-child-process, and --allow-worker for defense in depth.
+  const args = ['--max-old-space-size=128']
+  if (probePermissionFlag(childEnv())) {
+    args.push('--permission', ...workerReadAllowArgs())
+  }
+  return args
 }
 
 // helpers: name → async function on the host. Only JSON crosses in either direction.
@@ -63,8 +74,7 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
     const timer = setTimeout(() => end(reject, new Error(`Script ran longer than ${timeout / 1000} seconds.`)), timeout)
     try {
       child = fork(CHILD, [], {
-        // The host's flags (loaders, --expose-internals) are not the child's.
-        execArgv: ['--max-old-space-size=128'],
+        execArgv: childExecArgv(),
         env: childEnv(),
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         serialization: 'json',

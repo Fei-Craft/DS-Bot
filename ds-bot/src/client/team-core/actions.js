@@ -45,52 +45,49 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // `view` is the next view, since its minimum decides what fits; a yield already
   // given stays.
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true
-  const documentOrigin = (state, subject) => Object.hasOwn(state.filePanelOrigins ?? {}, subject)
-    ? state.filePanelOrigins[subject]
-    : undefined
-  const withoutDocumentOrigin = (state, subject) => {
-    if (!documentOrigin(state, subject)) return state.filePanelOrigins
-    const origins = { ...state.filePanelOrigins }
-    delete origins[subject]
-    return origins
-  }
+  const resetTab = { renaming: false, tab: null }
+  const resetSubjectTab = { ...resetTab, task: null, side: null }
+  // Origins are private to this team's transient document actions, not persisted tabs.
+  const origins = new Map()
+  const subjectPanel = (state, details, view) => ({ ...state, details, view, ...resetSubjectTab })
   const closedPanel = state => ({
-    ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}),
-    view: 'details', renaming: false, tab: null, side: null, task: null, fileTab: null,
+    ...subjectPanel(state, null, 'details'), ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), fileTab: null,
   })
   const showFileTab = (state, snap, sessionId, tab) => {
+    const { details, view, side, panelYield } = state
     const subject = subjectOf(snap, sessionId)
-    const sameSubject = Boolean(state.details) && subjectOf(snap, state.details) === subject
-    const restoreView = sameSubject && !isFileApp(state.view)
-    const fromTemporaryPanel = !sameSubject && isFileApp(state.view)
-      && documentOrigin(state, subjectOf(snap, state.details))?.view === null
-    // Keep each conversation's origin until its last document closes.
-    const previous = documentOrigin(state, subject)
-    const departure = previous?.view === null && restoreView && (
-      state.view === 'workspace' || state.view === 'browser' || (state.view === 'side' && state.side)
-    ) ? { view: state.view, side: state.side, panelYield: state.panelYield } : null
-    const origin = departure ? { ...previous, departure } : previous ?? {
-      view: restoreView ? state.view : state.details && !fromTemporaryPanel ? 'details' : null,
-      tab: restoreView ? state.tab : null,
-      side: restoreView ? state.side : null,
-      task: restoreView ? state.task : null,
-      panelYield: fromTemporaryPanel ? false : state.panelYield,
+    const priorSubject = subjectOf(snap, details)
+    const fileView = isFileApp(view)
+    const restore = details && priorSubject === subject && !fileView
+    const temporary = fileView && origins.get(priorSubject)?.closed
+    const prior = origins.get(subject)
+    const snapshot = { view, side, tab: state.tab, task: state.task, panelYield }
+    if (!prior) {
+      origins.set(subject, restore ? snapshot : {
+        closed: !details || temporary, view: 'details', panelYield: temporary ? false : panelYield,
+      })
+    } else if (prior.closed && restore && (['workspace', 'browser'].includes(view) || (view === 'side' && side))) {
+      // Preserve a live sibling explicitly selected after opening a temporary document.
+      origins.set(subject, { ...snapshot, closed: true })
     }
     return {
-      details: sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null,
-      panelYield: yieldTo(state, tab.app), filePanelOrigins: { ...state.filePanelOrigins, [subject]: origin },
+      details: sessionId, view: tab.app, fileTab: tab.key, ...resetTab,
+      panelYield: yieldTo(state, tab.app),
     }
   }
+  const liveWorkspace = state => Boolean(state.rightPanel?.tabs?.length)
+  const liveBrowser = state => hasOpenBrowserTabs?.(state.details) === true
   const isRestorableView = (state, snap, origin) => {
-    if (origin.view === 'browser') return hasOpenBrowserTabs?.(state.details) === true
-    if (origin.view === 'workspace') return (state.rightPanel?.tabs?.length ?? 0) > 0
-    if (origin.view === 'side') return (snap.sideChats?.[snap.byId?.[state.details]?.id] ?? []).some(chat => chat?.id === origin.side)
-    if (origin.view === 'task') return Boolean(origin.task && state.task === origin.task)
-    return origin.view === 'details' || getSideApp(origin.view)?.source === 'plugin'
+    const view = origin?.view
+    if (view === 'browser') return liveBrowser(state)
+    if (view === 'workspace') return liveWorkspace(state)
+    if (view === 'side') return (snap.sideChats?.[snap.byId?.[state.details]?.id] ?? []).some(chat => chat?.id === origin.side)
+    if (view === 'task') return Boolean(origin.task && state.task === origin.task)
+    return view === 'details' || getSideApp(view)?.source === 'plugin'
   }
   // The panel on a side chat's view, on the chat the strip tab or menu named.
   const openSideChat = (sessionId, chatId) => {
-    ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side') }))
+    ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, ...resetTab, panelYield: yieldTo(state, 'side') }))
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
@@ -165,11 +162,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       full = result.full
       if (result.full) return state
       if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
-      const keep = auto && state.details && subjectOf(snap, state.details) !== subject
+      const details = state.details
+      const currentSubject = subjectOf(snap, details)
       return {
         ...state,
         fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-        ...(keep ? {} : showFileTab(state, snap, state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, tab)),
+        ...(auto && details && currentSubject !== subject ? {} : showFileTab(state, snap, details && currentSubject === subject ? details : sessionId, tab)),
       }
     })
     if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
@@ -205,8 +203,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const details = force || !sameSubject || state.view !== 'details' ? id : null
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
-        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null && panelFolded?.('details') === true) return { ...state, ...resetTab, details: id, view: 'details', panelYield: true }
+        return { ...state, ...resetTab, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -220,20 +218,20 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         if (!state.details || state.details === id) return state
         const snap = roster.getSnapshot()
         const hasSubject = snap.byId[id] !== undefined || snap.roomsById?.[id] !== undefined
-        const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0
+        const hasWorkspace = liveWorkspace(state)
         if (!hasSubject) {
-          if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, renaming: false, tab: null, side: null }
-          if (state.rightPanel !== undefined) return { ...state, details: null, view: 'details', task: null, renaming: false, tab: null, side: null }
+          if (hasWorkspace) return subjectPanel(state, id, 'workspace')
+          if (state.rightPanel !== undefined) return subjectPanel(state, null, 'details')
         }
         const previousSubject = subjectOf(snap, state.details)
         const subject = subjectOf(snap, id)
         if (previousSubject === subject) return { ...state, details: id }
         if (isFileApp(state.view)) {
           const matching = state.fileTabs?.[subject]?.find(tab => tab.key === state.fileTab)
-          const temporary = documentOrigin(state, previousSubject)?.view === null
+          const temporary = origins.get(previousSubject)?.closed
           if (matching) return { ...state, ...showFileTab(state, snap, id, matching), task: null }
           if (temporary) return hasWorkspace
-            ? { ...state, details: id, view: 'workspace', task: null, renaming: false, tab: null, side: null, fileTab: null }
+            ? { ...subjectPanel(state, id, 'workspace'), fileTab: null }
             : { ...closedPanel(state), panelYield: false }
         }
         const view = state.view === 'workspace'
@@ -244,10 +242,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
                 : isFileApp(state.view) ? 'details'
                   : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
                     : state.view
-        return { ...state, details: id, view, task: null, renaming: false, tab: null }
+        return { ...state, details: id, view, task: null, ...resetTab }
       })
     },
-    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
+    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', ...resetTab, tab, panelYield: yieldTo(state, 'details') })) },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
@@ -291,24 +289,22 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const own = state.fileTabs?.[subject] ?? []
         const closing = own.find(tab => tab.key === key)
         const active = state.details && subjectOf(snap, state.details) === subject && state.fileTab === key && isFileApp(state.view)
-        if (closing === undefined) return state
+        if (!closing) return state
         // Only this tab's own conversation loses its reading state.
         dropSession(key, closing.sessionId)
         const rest = closeFileTab(own, key)
         const next = { ...state, fileTabs: { ...state.fileTabs, [subject]: rest } }
         const remaining = rest.at(-1)
-        if (remaining === undefined) next.filePanelOrigins = withoutDocumentOrigin(state, subject)
+        let previous = origins.get(subject)
+        if (!remaining) origins.delete(subject)
         if (!active) return next
-        if (remaining !== undefined) return { ...next, ...showFileTab(state, snap, state.details, remaining) }
-        let previous = documentOrigin(state, subject)
-        if (previous?.view === null) {
-          const departure = previous.departure
-          if (departure && isRestorableView(state, snap, departure)) previous = departure
-          else if (isRestorableView(state, snap, { view: 'workspace' })) previous = { view: 'workspace' }
-          else if (isRestorableView(state, snap, { view: 'browser' })) previous = { view: 'browser' }
-          else return { ...closedPanel(next), panelYield: false }
+        if (remaining) return { ...next, ...showFileTab(state, snap, state.details, remaining) }
+        if (previous?.closed && (previous.view === 'details' || !isRestorableView(state, snap, previous))) {
+          const fallback = liveWorkspace(state) ? 'workspace' : liveBrowser(state) ? 'browser' : null
+          if (!fallback) return { ...closedPanel(next), panelYield: false }
+          previous = { view: fallback }
         }
-        const view = previous && isRestorableView(state, snap, previous) ? previous.view : 'details'
+        const view = isRestorableView(state, snap, previous) ? previous.view : 'details'
         return {
           ...next, view, tab: view === 'details' ? previous?.tab ?? null : null,
           side: view === 'side' ? previous.side : null, task: view === 'task' ? previous.task : null,
@@ -340,7 +336,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeTaskDeck: () => { ui.set(state => (state.taskDeck ? { ...state, taskDeck: null } : state)) },
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return
-      ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
+      ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, ...resetTab, panelYield: yieldTo(state, 'details') }))
     },
     closeTask: () => {
       ui.set(state => (state.details && state.view === 'task' ? { ...state, view: 'details', task: null, tab: null } : { ...state, task: null }))
@@ -375,9 +371,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       return after(call('side-close', { chatId }))
     },
     closePanel: () => {
-      ui.set(state => (state.details || state.rightPanel
-        ? { ...closedPanel(state), filePanelOrigins: withoutDocumentOrigin(state, subjectOf(roster.getSnapshot(), state.details)) }
-        : state))
+      ui.set(state => {
+        if (!state.details && !state.rightPanel) return state
+        origins.delete(subjectOf(roster.getSnapshot(), state.details))
+        return closedPanel(state)
+      })
     },
     quote: (sessionId, text) => ui.set(state => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
     // A long paste becomes a card; its text stays here until it goes back into the box.
@@ -550,6 +548,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.files?.length ? { files: options.files } : {}),
+        ...(options.liveContext?.active === true ? { liveContext: options.liveContext } : {}),
       }
       const dispatch = async body => {
         const result = await call('send', body)
@@ -671,6 +670,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
+    // Live Realtime front-end availability & ephemeral token minting (keys stay on host).
+    liveRealtimeStatus: () => call('live-realtime-status', {}),
+    createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
     phoneSet: settings => after(call('phone-set', settings)),
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
@@ -811,7 +813,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     noteLive: (sessionId, id, entry) => {
       if (sessionId === undefined) return
-      live.set((state) => {
+      const update = live.setBatched ?? live.set
+      update((state) => {
         const own = state[sessionId] ?? {}
         const prev = own[id]
         if (entry === null ? prev === undefined : prev !== undefined && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state
@@ -822,10 +825,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       })
     },
     noteCards: (sessionId, callIds, delta) => {
-      if (sessionId !== undefined) cards.set(state => countCards(state, sessionId, callIds, delta))
+      if (sessionId === undefined) return
+      const update = cards.setBatched ?? cards.set
+      update(state => countCards(state, sessionId, callIds, delta))
     },
     noteHeldCard: (sessionId, kind, requestId, delta) => {
-      if (sessionId !== undefined) heldCards.set(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
+      if (sessionId === undefined) return
+      const update = heldCards.setBatched ?? heldCards.set
+      update(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
     },
     readQuestionDraft: (kind, id, subId) => questionDrafts?.readDraft(kind, id, subId) ?? '',
     noteQuestionDraft: (entry) => {
@@ -1437,7 +1444,7 @@ export function createBrowserController({
     browserTabs,
     hasOpenTabs: (id) => {
       const owner = ownerOf(id)?.ownerId
-      return Boolean(owner && roster.getSnapshot().browser !== false && (browserTabs.getSnapshot()[owner]?.ids?.length ?? 0) > 0)
+      return Boolean(owner && roster.getSnapshot().browser !== false && browserTabs.getSnapshot()[owner]?.ids?.length)
     },
     cancelPendingOpen: clearPendingOpen,
     actions,
@@ -1758,6 +1765,7 @@ export function assembleTeamActions({
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
+    watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 
     draftFiles: ids => host.drafts?.draftFiles?.(ids) ?? [],
     restoreDraftFiles: (sessionId, files) => host.drafts?.restoreDraftFiles?.(sessionId, files) ?? [],

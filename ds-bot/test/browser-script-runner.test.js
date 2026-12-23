@@ -63,6 +63,25 @@ test('the script cannot reach Node: process, require, import(), fetch and constr
   await assert.rejects(runIsolatedScript('await import("node:fs")', {}))
 })
 
+test('catching a dynamic import() error never leaks a host-realm constructor', async () => {
+  const raw = await runIsolatedScript(`
+    try { await import('ds-bot-inert-probe') }
+    catch (e) {
+      let ctorProbe = 'blocked'
+      try { ctorProbe = typeof e.constructor.constructor('return process')() } catch {}
+      return JSON.stringify({
+        code: e?.code ?? null,
+        hostRealmError: !(e instanceof Error) || e?.constructor !== globalThis[e?.name],
+        ctorProbe,
+      })
+    }
+  `, {})
+  const parsed = JSON.parse(raw)
+  assert.equal(parsed.hostRealmError, false)
+  assert.notEqual(parsed.code, 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING')
+  assert.ok(parsed.ctorProbe === 'undefined' || parsed.ctorProbe === 'blocked', `got ${parsed.ctorProbe}`)
+})
+
 test('a script that never yields is killed at the timeout and the host keeps running', async () => {
   const started = Date.now()
   await assert.rejects(runIsolatedScript('while (true) {}', {}, { timeout: 500 }), /longer than 0.5 seconds/)
@@ -133,4 +152,57 @@ test('an oversized helper argument is refused inside the script', async () => {
 test('error stacks carry no frames, so no host paths', async () => {
   const answer = await runIsolatedScript('try { null.x } catch (error) { return error.stack + " | " + new Error("m").stack }', {})
   assert.doesNotMatch(answer, /script-child|node:internal|[A-Za-z]:[\\/]/)
+})
+
+test('sync throw inside start() sends done error promptly instead of hanging until timeout', async () => {
+  const { fork } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const childPath = fileURLToPath(new URL('../src/host/browser/script-child.js', import.meta.url))
+  const hookUrl = `data:text/javascript,${encodeURIComponent(`
+    import { registerHooks } from 'node:module'
+    const stubUrl = 'data:text/javascript,' + encodeURIComponent('export async function newQuickJSWASMModuleFromVariant() { return { newRuntime() { throw new Error("simulated newRuntime boom") } } }')
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === 'quickjs-emscripten-core') return { url: stubUrl, shortCircuit: true }
+        return nextResolve(specifier, context)
+      },
+    })
+  `)}`
+  const started = Date.now()
+  const message = await new Promise((resolve, reject) => {
+    const child = fork(childPath, [], {
+      execArgv: [`--import=${hookUrl}`],
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      serialization: 'json',
+    })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error('script-child hung instead of failing fast on sync throw in start()'))
+    }, 5_000)
+    child.on('message', (msg) => {
+      clearTimeout(timer)
+      child.kill('SIGKILL')
+      resolve(msg)
+    })
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+    child.send({ type: 'start', body: 'return "ok"', names: [], wait: 5_000 })
+  })
+  assert.equal(message?.type, 'done')
+  assert.equal(message?.answer, null)
+  assert.match(String(message?.error ?? ''), /simulated newRuntime boom/)
+  assert.ok(Date.now() - started < 5_000)
+})
+
+test('cumulative multi-chunk allocation triggers interrupt-handler OOM cleanly', async () => {
+  await assert.rejects(
+    runIsolatedScript(
+      'const keep = []; for (let i = 0; i < 80; i++) { keep.push(new Array(256 * 1024).fill(i)); for (let j = 0; j < 200; j++) {} } return keep.length',
+      {},
+      { timeout: 15_000 },
+    ),
+    /out of memory/i,
+  )
 })
