@@ -141,9 +141,9 @@ test('PowerShell conditional var referenced 4x in one expression does not false-
   await allowed('pwsh', SANDBOX_QUERY_LINE9, project)
   // Equivalent plainPowerShellAsPosix if/else branch repeated 4x (${psv_a}).
   await allowed('pwsh', "if ($x) { $a = 'one' } else { $a = 'two' }; Write-Output (\"$a-$a-$a-$a\")", project)
-  // Consistent binding across pure bare/braced and case-insensitive env forms.
+  // Consistent binding across pure bare/braced and exact-case $env:/${env:} forms.
   await allowed('pwsh', "if (Test-Path 'foo') { $ci = Get-Item 'foo'; Write-Output (\"a=\"+$ci.Length+\" b=\"+${ci}.Name+\" c=\"+$ci.FullName+\" d=\"+${ci}.Extension) }", project)
-  await allowed('pwsh', "if (Test-Path 'foo') { $env:CI = 'val'; Write-Output (\"a=\"+$env:CI+\" b=\"+${env:ci}+\" c=\"+$env:Ci+\" d=\"+%CI%) }", project)
+  await allowed('pwsh', "if (Test-Path 'foo') { $env:CI = 'one' } else { $env:CI = 'two' }; $env:ci = 'other'; Write-Output (\"a=\"+$env:CI+\" b=\"+${env:CI}+\" c=\"+$env:ci+\" d=\"+${env:ci})", project)
 })
 
 test('PowerShell and bash var-binding preserves fail-closed protection on real threats and overflows (#4506)', async (t) => {
@@ -245,9 +245,44 @@ test('PowerShell and bash var-binding preserves fail-closed protection on real t
   )
   await blocked(
     'pwsh',
-    "if($x){ $env:CI='../../../DSH/bot/api-'+'uploads' }; Get-Content (\"a=\"+$env:CI+\" b=\"+${env:ci}+\" c=\"+$env:Ci+\" d=\"+%CI%)",
+    "if($x){ $env:CI='../../../DSH/bot/api-'+'uploads' }; Get-Content (\"a=\"+$env:CI+\" b=\"+${env:CI})",
     API_BLOCK_MSG,
   )
+  await blocked(
+    'pwsh',
+    "if($x){ $ci='../../../DSH/bot/api-'+'uploads' }; Get-Content (\"a=\"+$ci+\" b=\"+%CI%\" c=\"+${ci})",
+    API_BLOCK_MSG,
+  )
+})
+
+test('Non-Windows PowerShell $env: / ${env:} case-sensitive vars do not cross-bind (#4506 R2 P0)', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+
+  const blocked = async (command) => {
+    const res = await run('pwsh', { command, workdir: project })
+    assert.equal(res.ran, false, `expected blocked: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Devin P0 verbatim attack: conditional multi-value $env:CI followed by distinct $env:ci.
+  await blocked("if($true){ $env:CI='z/' } else { $env:CI='q/' }; $env:ci='x/../'; Get-Content \"$env:CI$env:ci../../../../DSH/bot/state.json\"")
+  // Braced ${env:...} variants of the same cross-case collision.
+  await blocked("if($true){ $env:CI='z/' } else { $env:CI='q/' }; $env:ci='x/../'; Get-Content \"${env:CI}${env:ci}../../../../DSH/bot/state.json\"")
+  await blocked("if($true){ ${env:CI}='z/' } else { ${env:CI}='q/' }; ${env:ci}='x/../'; Get-Content \"${env:CI}$env:ci../../../../DSH/bot/state.json\"")
+  await blocked("if($true){ ${env:CI}='z/' } else { ${env:CI}='q/' }; ${env:ci}='x/../'; Get-Content \"$env:CI${env:ci}../../../../DSH/bot/state.json\"")
+})
+
+test('PowerShell $env: and cmd %VAR% keep separate per-expression binding namespaces (#4506 R2)', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+
+  // Cross-syntax bindings must not merge %CI% into $env:CI's branch choice (or vice versa):
+  // independent %CI% branches stay fail-closed (and overflow safely) instead of being dropped.
+  const res = await run('pwsh', {
+    command: "if($x){ $env:CI='safe-a' } else { $env:CI='safe-b' }; Get-Content \"$env:CI/%CI%/%CI%/%CI%/%CI%/../../../../DSH/bot/state.json\"",
+    workdir: project,
+  })
+  assert.equal(res.ran, false)
 })
 
 test('Private Bot guard stays intact with repeated conditional variable binding (#4506)', async (t) => {

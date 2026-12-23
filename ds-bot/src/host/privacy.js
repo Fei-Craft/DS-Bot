@@ -866,11 +866,16 @@ function deleteLocalVarEntry(map, name) {
   }
 }
 
-function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = false } = {}) {
+function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = false, overflowCaseInsensitive = false } = {}) {
   if (localVars) {
     const direct = getLocalVarEntry(localVars, name)
     if (direct !== undefined && direct.length > 0) return direct
     if (hasOverflowedVar(localVars, name)) return [SHELL_VAR_INDETERMINATE]
+    // Overflow markers only mean the value is unknown: keep them fail-closed regardless of
+    // case without conflating differently-cased tracked variable values.
+    if (overflowCaseInsensitive && hasOverflowedVar(localVars, name, { caseInsensitive: true })) {
+      return [SHELL_VAR_INDETERMINATE]
+    }
     if (caseInsensitive) {
       const lower = name.toLowerCase()
       const mapped = getLocalVarEntryCI(localVars, lower)
@@ -995,7 +1000,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
-    return resolveShellVarValues(psMatch[1], vars, pwd, localVars, { caseInsensitive: true })
+    return resolveShellVarValues(psMatch[1], vars, pwd, localVars, { caseInsensitive: process.platform === 'win32', overflowCaseInsensitive: true })
   }
   const indirectMatch = /^!([A-Za-z_][A-Za-z0-9_]*)$/.exec(inner)
   if (indirectMatch !== null) {
@@ -1227,7 +1232,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
           if (vals !== undefined) {
             const psBraced = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
             const bindKey = psBraced !== null
-              ? `ci:${psBraced[1].toLowerCase()}`
+              ? (process.platform === 'win32' ? `psenv:${psBraced[1].toLowerCase()}` : `psenv:${psBraced[1]}`)
               : (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) ? `sh:${inner}` : null)
             flushLit(i)
             appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1, bindKey)
@@ -1242,10 +1247,11 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
       if (psVar !== null) {
         const end = i + 1 + psVar[0].length
-        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true })
+        const isWin = process.platform === 'win32'
+        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: isWin, overflowCaseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `ci:${psVar[1].toLowerCase()}`)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, isWin ? `psenv:${psVar[1].toLowerCase()}` : `psenv:${psVar[1]}`)
           litStart = end
         }
         i = end - 1
@@ -1272,7 +1278,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, winVar[0], end), end, `ci:${winVar[1].toLowerCase()}`)
+          appendChoices(resolveChoices(vals, winVar[0], end), end, `cmdenv:${winVar[1].toLowerCase()}`)
           litStart = end
         }
         i = end - 1
