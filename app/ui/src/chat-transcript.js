@@ -66,6 +66,12 @@ export function clearScrollPositionCache() {
 }
 
 const scrollEnd = node => Math.max(0, node.scrollHeight - node.clientHeight)
+const readComposerInset = (cs) => {
+  const inset = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-inset'))
+  if (Number.isFinite(inset) && inset >= 0) return inset
+  const legacy = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-h'))
+  return Number.isFinite(legacy) && legacy >= 0 ? legacy : 88
+}
 
 function normalizeScrollAnchor(value) {
   if (!value || typeof value !== 'object') return null
@@ -904,6 +910,7 @@ export const Transcript = memo(function Transcript({
   const userBrokeFollowRef = useRef(false)
   const localInteractUntilRef = useRef(0)
   const localDisclosureUntilRef = useRef(0)
+  const compactRevealRef = useRef(null)
   const suppressColumnPinRef = useRef(false)
   const tailActivityRef = useRef(null)
   const lastScrollTopRef = useRef(0)
@@ -953,18 +960,22 @@ export const Transcript = memo(function Transcript({
     lastScrollTopRef.current = node.scrollTop
   }, [])
 
-  const isInsideNestedScrollable = (target, root) => {
+  const isInsideNestedScrollable = (target, root, direction = 'up') => {
     let el = target
     while (el && el !== root && el.nodeType === 1) {
-      if ((el.scrollHeight ?? 0) > (el.clientHeight ?? 0) + 1) {
+      const sh = el.scrollHeight ?? 0
+      const ch = el.clientHeight ?? 0
+      if (sh > ch + 1) {
         const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : el.style
         const oy = style?.overflowY || ''
         if (oy === 'auto' || oy === 'scroll' || oy === 'overlay' || oy === '') {
           // Only treat `<pre>` / scrollable elements with overflow as nested scrollers;
           // elements with explicit `overflowY: visible` or `hidden` pass through.
           if (oy !== '' || el.tagName === 'PRE' || el.tagName === 'TEXTAREA') {
-            if ((el.scrollTop ?? 0) > 0) return true
-            if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true
+            const st = el.scrollTop ?? 0
+            if (direction === 'down' ? st + ch < sh - 1 : st > 0) return true
+            const oby = style?.overscrollBehaviorY || style?.overscrollBehavior || ''
+            if (oby === 'contain' || oby === 'none') return true
           }
         }
       }
@@ -996,6 +1007,7 @@ export const Transcript = memo(function Transcript({
     else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     wasHiddenRef.current = false
     smoothScrollRef.current = null
+    compactRevealRef.current = null
     userBrokeFollowRef.current = true
     lastScrollTopRef.current = node.scrollTop ?? 0
     if (deferHeadRef.current && keep.current === null) {
@@ -1063,6 +1075,7 @@ export const Transcript = memo(function Transcript({
     smoothScrollRef.current = null
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
+    compactRevealRef.current = null
     suppressColumnPinRef.current = false
     const initNode = scrollerRef.current
     wasHiddenRef.current = Boolean(initNode && (initNode.clientHeight === 0 || initNode.clientWidth === 0))
@@ -1126,6 +1139,7 @@ export const Transcript = memo(function Transcript({
         clearPendingRestore()
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
+        compactRevealRef.current = null
         suppressColumnPinRef.current = false
         follow.current = true
         userBrokeFollowRef.current = false
@@ -1140,6 +1154,7 @@ export const Transcript = memo(function Transcript({
         clearPendingRestore()
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
+        compactRevealRef.current = null
         suppressColumnPinRef.current = false
         follow.current = true
         userBrokeFollowRef.current = false
@@ -1322,6 +1337,7 @@ export const Transcript = memo(function Transcript({
     tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, pending, running, question }
     if (tailActivityChanged) {
       localInteractUntilRef.current = 0
+      compactRevealRef.current = null
       if (sessionOrSendChanged) localDisclosureUntilRef.current = 0
       suppressColumnPinRef.current = false
     }
@@ -1370,6 +1386,24 @@ export const Transcript = memo(function Transcript({
       if (follow.current) {
         if (!scrollerResized && (localActive || suppressColumnPinRef.current)) {
           if (end !== prevEnd) {
+            const reveal = compactRevealRef.current
+            if (reveal && now < reveal.until && end > prevEnd && dist > 1 && node.contains?.(reveal.el)
+              && typeof node.getBoundingClientRect === 'function' && typeof reveal.el.getBoundingClientRect === 'function') {
+              const sRect = node.getBoundingClientRect()
+              const cRect = reveal.el.getBoundingClientRect()
+              const cs = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null
+              const padTop = Number.parseFloat(cs?.scrollPaddingTop)
+              const topSafe = sRect.top + (Number.isFinite(padTop) && padTop > 0 ? padTop : 68)
+              const bottomSafe = sRect.bottom - readComposerInset(cs) - 14
+              const overflow = cRect.bottom - bottomSafe
+              const maxShift = Math.max(0, cRect.top - topSafe)
+              const shift = overflow > 1 ? Math.min(overflow, dist, maxShift) : 0
+              if (shift > 0.5) {
+                writeScrollTop(node, Math.min(end, top + shift))
+                top = node.scrollTop ?? 0
+                dist = end - top
+              }
+            }
             lastScrollEndRef.current = end
             lastScrollTopRef.current = top
             if (dist > 1) {
@@ -1456,9 +1490,19 @@ export const Transcript = memo(function Transcript({
         }
       }
     })
+    const onRevealGroup = (event) => {
+      event.preventDefault()
+      if (keep.current !== null || stopJumpCentering.current || pendingRestoreRef.current !== null || messageJumpRef.current) return
+      const shift = Number(event.detail?.shift) || 0
+      if (shift > 0.5) writeScrollTop(node, Math.min(scrollEnd(node), (node.scrollTop ?? 0) + shift))
+    }
+    node.addEventListener?.('bt:reveal-group', onRevealGroup)
     observer.observe(column)
     observer.observe(node)
-    return () => observer.disconnect()
+    return () => {
+      node.removeEventListener?.('bt:reveal-group', onRevealGroup)
+      observer.disconnect()
+    }
   }, [messageJump, scrollerRef, pinTail])
 
   const onScroll = () => {
@@ -1533,6 +1577,16 @@ export const Transcript = memo(function Transcript({
     const el = target?.nodeType === 1 ? target : target?.parentElement
     if (!el || typeof el.closest !== 'function') return
     if (!el.closest(INTERACTIVE_FLOW_SELECTOR)) return
+    const compactGroup = el.closest('.bt-event-group-toggle')?.closest?.('.bt-event-group') ?? null
+    if (compactGroup && follow.current) {
+      const until = Date.now() + LOCAL_INTERACT_MS
+      compactRevealRef.current = { el: compactGroup, until }
+      localInteractUntilRef.current = until
+      if (committed && !compactGroup.hasAttribute?.('data-open')) {
+        localDisclosureUntilRef.current = until
+      }
+      return
+    }
     if (running) {
       if (committed && el.closest(DISCLOSURE_TARGET_SELECTOR)) {
         const until = Date.now() + LOCAL_INTERACT_MS
@@ -1556,7 +1610,7 @@ export const Transcript = memo(function Transcript({
     } else if (
       event.deltaY > 0
       && pendingRestoreRef.current?.sessionId === activeSessionId
-      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+      && !isInsideNestedScrollable(event.target, scrollerRef.current, 'down')
     ) {
       clearPendingRestore()
     }
@@ -1575,7 +1629,7 @@ export const Transcript = memo(function Transcript({
     } else if (
       dy < -4
       && pendingRestoreRef.current?.sessionId === activeSessionId
-      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+      && !isInsideNestedScrollable(event.target, scrollerRef.current, 'down')
     ) {
       clearPendingRestore()
     }
@@ -1595,7 +1649,7 @@ export const Transcript = memo(function Transcript({
     } else if (
       (event.key === 'PageDown' || event.key === 'End' || event.key === 'ArrowDown')
       && pendingRestoreRef.current?.sessionId === activeSessionId
-      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+      && !isInsideNestedScrollable(event.target, scrollerRef.current, 'down')
     ) {
       clearPendingRestore()
     }
@@ -1606,6 +1660,7 @@ export const Transcript = memo(function Transcript({
     clearPendingRestore()
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
+    compactRevealRef.current = null
     suppressColumnPinRef.current = false
     follow.current = true
     userBrokeFollowRef.current = false
