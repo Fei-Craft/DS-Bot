@@ -664,6 +664,20 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyTier: 'bot-region',
   }),
 
+  entry({
+    name: 'script-logs',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/code-mode/output.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Full output of Code Mode scripts (<Session id>/<call id>.log), capped per Session. A Bot reads its own; the Session id in the path keeps those of a private Bot from the others.',
+    rebuildable: false,
+    hideFromBots: false,
+    moveWithData: true,
+    privacyTier: 'bot-region',
+  }),
+
   // --- Learning, IM, UI panels, assets, spillover & legacy directories ---
   entry({
     name: 'chat-map',

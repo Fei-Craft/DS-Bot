@@ -13,14 +13,27 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
-import * as codeMode from '../code-mode.js'
 import { isCoreMutablePromptSection } from '../src/host/cache-prefix.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
+
+// Code Mode needs packages an older DSH host does not have; code-mode.test.js covers that case.
+const missing = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
+  try {
+    import.meta.resolve(name)
+    return false
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    return true
+  }
+})
+const skip = missing.length > 0 && `code-mode requires DSH >= 0.2.2-rc.1; host lacks ${missing.join(', ')}`
+const test = (name, fn) => nodeTest(name, { skip }, fn)
+const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
+const codeMode = skip ? {} : await import('../code-mode.js')
 
 async function bootLayered(t, config = {}, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-v3-'))

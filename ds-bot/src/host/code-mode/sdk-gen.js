@@ -19,6 +19,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'retry_connector',
   'browser_handoff',
   'browser_resume',
+  'browser_exec',
   'computer_handoff',
   'open_canvas',
   'open_reader',
@@ -117,7 +118,6 @@ export const ADAPTED_RETURN_TYPES = {
 const MAIL_DATA_TOOLS = new Set(['mail_read', 'mail_search', 'mail_list'])
 const EXTRA_DATA_TOOLS = new Set([
   'read_browser',
-  'open_browser',
   'read_document',
   'list_connectors',
   'list_capabilities',
@@ -145,7 +145,7 @@ export function safeIdent(raw) {
 
 export function isProgramTool(tool, mode = 'script') {
   const name = toolNameOf(tool)
-  if (!name || name === 'run_code' || name === 'wait_for_script') return false
+  if (!name || name === 'run_code' || name === 'wait_for_script' || name === 'browser_exec') return false
   if (mode === 'off') return false
   if (mode === 'code-only') return true
   if (mode === 'layered') return !CONTROL_PLANE_TOOLS.has(name)

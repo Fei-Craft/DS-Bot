@@ -1229,6 +1229,7 @@ ${DESCRIBE_TOOL_SOURCE}
   function dryLoad() { return makeTainted() }
   const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
   function dryStoreKeys() {
+    // With nothing saved yet the script can still list keys it stores itself, so the answer is unknown.
     if (dryKnownStoreKeys && dryKnownStoreKeys.length > 0) {
       return dryKnownStoreKeys.map(item => ({
         key: String(item && item.key !== undefined ? item.key : ''),

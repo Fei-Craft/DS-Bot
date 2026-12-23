@@ -164,7 +164,7 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
             .map(tool => [tool.name, tool]),
         )
       }
-      let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script' && toolName !== 'tool_search')
+      let entries = [...admitted].filter(([toolName]) => !['run_code', 'wait_for_script', 'tool_search', 'browser_exec'].includes(toolName))
       if (mode === 'layered' || mode === 'hybrid' || mode === 'script') {
         entries = entries.filter(([, tool]) => isProgramTool(tool, mode))
       }
@@ -271,7 +271,7 @@ export class CodeModeExecutor {
       },
       reject: (toolName, nested) => {
         if (nested) {
-          if (toolName === 'run_code' || toolName === 'wait_for_script' || toolName === 'tool_search') {
+          if (['run_code', 'wait_for_script', 'tool_search', 'browser_exec'].includes(toolName)) {
             return {
               code: 'CODE_MODE_RECURSION',
               message: toolName === 'tool_search'
@@ -287,6 +287,12 @@ export class CodeModeExecutor {
           return {
             code: 'UNKNOWN_TOOL',
             message: `Tool "tool_search" is only available in layered mode. In ${this.config.mode} mode, use searchTools(query), describeTool(name), or ALL_TOOLS inside run_code.`,
+          }
+        }
+        if (toolName === 'browser_exec' && (this.config.mode === 'code-only' || this.config.mode === 'layered')) {
+          return {
+            code: 'UNKNOWN_TOOL',
+            message: `Tool "browser_exec" is not available in ${this.config.mode} mode. Batch browser actions inside run_code using the bound browser_* tools (e.g. tools.browser_open, tools.browser_snapshot, tools.browser_click).`,
           }
         }
         if (this.config.mode === 'code-only') {

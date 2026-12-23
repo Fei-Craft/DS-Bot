@@ -4193,6 +4193,9 @@ var init_zh = __esm({
       "Test": "测试",
       "Reachable ({ms} ms)": "已连通（{ms} ms）",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS 中未开启 HTTPS 证书",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "请在 Tailscale 管理后台 DNS 页开启 HTTPS 证书后点击刷新，或关闭 Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "当前 Tailnet 未开启 HTTPS 证书；请在 Tailscale 管理后台 DNS 页开启 HTTPS 证书后点击刷新，或关闭 Tailscale HTTPS",
       "Direct IP": "直连 IP",
       "HTTPS port": "HTTPS 端口",
       "Local port": "本地端口",
@@ -8065,6 +8068,9 @@ var init_ja = __esm({
       "Test": "テスト",
       "Reachable ({ms} ms)": "接続可能（{ms} ms）",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS で HTTPS 証明書が有効になっていません",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Tailscale 管理画面の DNS で HTTPS 証明書を有効にしてから更新をクリックするか、Tailscale HTTPS をオフにしてください",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "この Tailnet では Tailscale HTTPS 証明書が有効になっていません。Tailscale 管理画面の DNS で HTTPS 証明書を有効にしてから更新をクリックするか、Tailscale HTTPS をオフにしてください",
       "Direct IP": "直接 IP",
       "HTTPS port": "HTTPS ポート",
       "Local port": "ローカルポート",
@@ -12815,6 +12821,9 @@ var init_ko = __esm({
       "Test": "테스트",
       "Reachable ({ms} ms)": "연결 가능 ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS에서 HTTPS 인증서가 활성화되지 않았습니다",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Tailscale 관리 콘솔 DNS에서 HTTPS 인증서를 활성화한 뒤 새로고침을 클릭하거나 Tailscale HTTPS를 끄세요",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "이 Tailnet에서 Tailscale HTTPS 인증서가 활성화되지 않았습니다. Tailscale 관리 콘솔 DNS에서 HTTPS 인증서를 활성화한 뒤 새로고침을 클릭하거나 Tailscale HTTPS를 끄세요",
       "Direct IP": "직접 IP",
       "HTTPS port": "HTTPS 포트",
       "Local port": "로컬 포트",
@@ -17566,6 +17575,9 @@ var init_es = __esm({
       "Test": "Probar",
       "Reachable ({ms} ms)": "Accesible ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Los certificados HTTPS no están activados en Tailscale DNS",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Activa los certificados HTTPS en Tailscale Admin DNS y luego haz clic en Actualizar, o desactiva Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Los certificados HTTPS de Tailscale no están activados en esta Tailnet; actívalos en Tailscale Admin DNS y luego haz clic en Actualizar, o desactiva Tailscale HTTPS",
       "Direct IP": "IP directa",
       "HTTPS port": "Puerto HTTPS",
       "Local port": "Puerto local",
@@ -22273,6 +22285,9 @@ var init_fr = __esm({
       "Test": "Tester",
       "Reachable ({ms} ms)": "Accessible ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Certificats HTTPS non activés dans Tailscale DNS",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Activez les certificats HTTPS dans Tailscale Admin DNS puis cliquez sur Actualiser, ou désactivez Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Les certificats HTTPS Tailscale ne sont pas activés sur ce Tailnet ; activez-les dans Tailscale Admin DNS puis cliquez sur Actualiser, ou désactivez Tailscale HTTPS",
       "Direct IP": "IP directe",
       "HTTPS port": "Port HTTPS",
       "Local port": "Port local",
@@ -27023,6 +27038,9 @@ var init_de = __esm({
       "Test": "Testen",
       "Reachable ({ms} ms)": "Erreichbar ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "HTTPS-Zertifikate in Tailscale DNS nicht aktiviert",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Aktiviere HTTPS-Zertifikate im Tailscale-Admin-DNS und klicke dann auf Aktualisieren, oder schalte Tailscale HTTPS aus",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "Tailscale-HTTPS-Zertifikate sind in diesem Tailnet nicht aktiviert; aktiviere sie im Tailscale-Admin-DNS und klicke dann auf Aktualisieren, oder schalte Tailscale HTTPS aus",
       "Direct IP": "Direkte IP",
       "HTTPS port": "HTTPS-Port",
       "Local port": "Lokaler Port",
@@ -45085,6 +45103,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    window. Where the chrome top already clears the title bar the band is 0. */
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
+html[data-windows-titlebar]:not([data-fullscreen]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-pane::before{left:calc(40px + var(--bt-caption-start,0px))}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel:is(:not([data-view=details]),:has(>.bt-ptabs))::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:
@@ -45975,9 +45994,18 @@ html[data-windows-titlebar] .bt-side-collapse{display:none}
    --bt-caption-start to the room they take. */
 html[data-windows-titlebar] .bt-title-toggle{position:fixed;left:calc(12px + var(--bt-caption-start,0px));top:calc((var(--bt-titlebar-h,0px) - 28px) / 2);width:28px;height:28px;z-index:30;-webkit-app-region:no-drag;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;padding:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:var(--bt-font)}
 html[data-windows-titlebar] .bt-title-toggle:hover{background:var(--bt-hover)}
+html[data-windows-titlebar] body:has(>.bt-pane)>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
 /* Elsewhere the switch shows only while the column is hidden, where the column's
    own top row had it. */
 html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}
+/* Over Inbox in non-titlebar views, shed the circular border so the expand toggle
+   matches the flat 30px sidebar top-row button and aligns to Inbox's header centerline
+   (relative to .bt-ib-pane's own --bt-chrome-top origin) without shifting the Inbox heading. */
+html:not([data-windows-titlebar]) body:has(>.bt-ib-pane)>.bt-title-toggle[data-left=hidden]{left:16px;top:calc(var(--bt-chrome-top,0px) + 16px);width:30px;height:30px;z-index:calc(var(--bt-z-pane) + 1);border:0;background:transparent;color:var(--bt-ink-2)}
+html:not([data-windows-titlebar]) body:has(>.bt-ib-pane)>.bt-title-toggle[data-left=hidden]:hover{background:var(--bt-hover);color:var(--bt-ink)}
+@media (max-width:792px){
+html:not([data-windows-titlebar]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-ib-pane .bt-ib-top{padding-left:54px}
+}
 
 .bt-voice-pane{flex-direction:column;align-items:center;justify-content:center;animation:bt-fade .2s ease-out}
 .bt-voice-stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;max-width:560px;text-align:center}
@@ -87026,12 +87054,12 @@ function TeamSidebar(props) {
   const top = wideContent ? (0, import_react71.createElement)(
     "div",
     { className: "bt-side-top" },
+    (0, import_react71.createElement)("button", { type: "button", className: "bt-round bt-side-collapse", "aria-label": t("Collapse sidebar"), title: t("Collapse sidebar"), onClick: onToggle }, (0, import_react71.createElement)(SidebarIcon)),
     (0, import_react71.createElement)("span", { className: "bt-brand" }, (0, import_react71.createElement)(BrandName)),
     (0, import_react71.createElement)(UpdateButton, { useUpdate: props.useUpdate, actions }),
     (0, import_react71.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("Search"), title: t("Search"), onClick: () => actions.openPalette() }, (0, import_react71.createElement)(SearchIcon)),
     (0, import_react71.createElement)(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
-    (0, import_react71.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("New…"), title: t("New…"), onClick: () => actions.openNewChat("new") }, (0, import_react71.createElement)(PlusIcon)),
-    (0, import_react71.createElement)("button", { type: "button", className: "bt-round bt-side-collapse", "aria-label": t("Collapse sidebar"), title: t("Collapse sidebar"), onClick: onToggle }, (0, import_react71.createElement)(SidebarIcon))
+    (0, import_react71.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("New…"), title: t("New…"), onClick: () => actions.openNewChat("new") }, (0, import_react71.createElement)(PlusIcon))
   ) : (0, import_react71.createElement)(
     "div",
     { className: "bt-rail-top" },
@@ -97131,6 +97159,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const sshCommand = ssh.managed ? ssh.commands.reverseForward : ssh.commands.localForward;
   const tsProbe = phone.probe?.tailscale;
   const tsWarn = Boolean(tsProbe && !tsProbe.running);
+  const tsNoHttps = Boolean(
+    mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
+  );
+  const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
+  const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : null;
   return (0, import_react91.createElement)(
     "div",
     { className: "bt-phone" },
@@ -97245,7 +97278,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           {
             key: "ts-serve",
             label: t("Tailscale HTTPS"),
-            hint: ts.useServe ? "tailscale serve" : t("Direct IP")
+            hint: tsNoHttps ? t("HTTPS Certificates not enabled in Tailscale DNS") : ts.useServe ? "tailscale serve" : t("Direct IP"),
+            className: tsNoHttps ? "bt-phone-warn" : ""
           },
           (0, import_react91.createElement)(Switch, {
             on: ts.useServe,
@@ -97585,8 +97619,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           key: "qr",
           label: t("Show QR code"),
-          hint: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : null,
-          className: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? "bt-phone-warn" : ""
+          hint: qrHint,
+          className: qrHint ? "bt-phone-warn" : ""
         },
         wantPair ? [
           (0, import_react91.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
@@ -114478,10 +114512,25 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
     })
   ];
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject("sidebar.toggle.badge", () => slots.register({
-      name: "sidebar.toggle.badge",
-      inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
-    }, DesktopUpdateBadge)));
+    disposers.push(slots.inject("sidebar.toggle.badge", () => {
+      try {
+        const rawEntries = typeof slots.entries === "function" ? slots.entries("sidebar.toggle.badge") : [];
+        const existing = Array.isArray(rawEntries) ? rawEntries : [];
+        const priority = Math.max(
+          100,
+          ...existing.map((entry) => Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)
+        );
+        return slots.register({
+          name: "sidebar.toggle.badge",
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
+        }, DesktopUpdateBadge);
+      } catch (error) {
+        console.warn("[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge", error);
+        return () => {
+        };
+      }
+    }));
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
@@ -123869,7 +123918,7 @@ var INBOX_CSS = `
 .bt-ib-page{flex:1;min-width:0;display:flex;flex-direction:column;--bt-flat-w:1;--bt-ib-settled-bg:color-mix(in srgb,var(--bt-ink) 3%,var(--bt-card));--bt-ib-gleam:linear-gradient(105deg,transparent 31%,color-mix(in srgb,var(--bt-ink) 6%,transparent) 42%,color-mix(in srgb,var(--bt-card) 58%,transparent) 47.5%,color-mix(in srgb,var(--bt-card) 74%,transparent) 50%,color-mix(in srgb,var(--bt-card) 58%,transparent) 52.5%,color-mix(in srgb,var(--bt-ink) 6%,transparent) 58%,transparent 69%);--bt-ib-rim-peak:inset 0 0 0 1px color-mix(in srgb,var(--bt-ink) 18%,transparent),inset 0 1px 0 var(--bt-card);background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font);animation:bt-ib-fade .14s ease-out}
 body[data-ds-dark-theme] .bt-ib-page{--bt-ib-settled-bg:color-mix(in srgb,var(--bt-card) 70%,var(--bt-main));--bt-ib-gleam:linear-gradient(105deg,transparent 31%,color-mix(in srgb,var(--bt-ink) 4%,transparent) 39%,color-mix(in srgb,var(--bt-ink) 18%,transparent) 47%,color-mix(in srgb,var(--bt-ink) 22%,transparent) 49.5%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 52.5%,color-mix(in srgb,var(--bt-ink) 14%,transparent) 56%,color-mix(in srgb,var(--bt-ink) 3%,transparent) 62%,transparent 69%);--bt-ib-rim-peak:inset 0 0 0 1px color-mix(in srgb,var(--bt-ink) 30%,transparent),inset 0 1px 0 color-mix(in srgb,var(--bt-ink) 24%,transparent),inset 0 0 14px -6px color-mix(in srgb,var(--bt-ink) 10%,transparent)}
 .bt-ib-page:focus{outline:none}
-.bt-ib-top{flex:none;padding:14px 28px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
+.bt-ib-top{flex:none;padding:14px 28px 12px;box-sizing:border-box}
 .bt-ib-top-in{display:flex;flex-direction:column;max-width:680px;margin:0 auto}
 .bt-ib-head-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bt-ib-head-left{display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap}
