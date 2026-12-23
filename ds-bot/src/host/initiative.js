@@ -14,7 +14,7 @@
 //   turn     the turn this module started: { kind, own, exchangeId, at, joined, … }
 //   alone    nobody asked for the turn that runs in its chat now
 //   begun    background commands that such turns left running, by id
-//   held     Sessions put on "Review for me" for that: { [id]: approval policy before } (permissions.js)
+//   held     Sessions put on "Review for me" for that: { [id]: the preset before } (permissions.js)
 // `own` marks work nobody asked for. It is on the message that starts the work, so it goes
 // where the work goes: a turn tried again, a return set during it, a teammate it is handed to.
 // What the user writes makes the turn theirs, and what is started in it from then on. What the

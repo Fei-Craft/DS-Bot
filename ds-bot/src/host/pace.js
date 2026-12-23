@@ -14,7 +14,7 @@ export function cleanPace(value) {
   const next = returnOf(value.next)
   const ids = list => (Array.isArray(list) ? list.filter(id => typeof id === 'string' && id !== '') : [])
   const begun = ids(value.begun)
-  const held = Object.entries(value.held ?? {}).filter(([, policy]) => policy === 'ask' || policy === 'never')
+  const held = Object.entries(value.held ?? {}).filter(([, preset]) => typeof preset === 'string' && preset !== '')
   const turn = value.turn !== null && typeof value.turn === 'object' && [OWN_TIME, COME_BACK].includes(value.turn.kind) ? value.turn : undefined
   return {
     ...(time(value.userAt) ? { userAt: value.userAt } : {}),

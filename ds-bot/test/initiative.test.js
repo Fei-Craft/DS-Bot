@@ -36,8 +36,9 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
   const service = {
     catalog: () => ({ options: ['workspace-write', 'danger-full-access'].map(value => ({ value, name: value })), defaultPreset: 'workspace-write' }),
     resolve: name => ({ sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }),
-    current: () => 'workspace-write',
+    current: ({ id }) => (service.resolve(modes.get(id) ?? 'danger-full-access').approval === (policies.get(id) ?? 'never') ? modes.get(id) ?? 'danger-full-access' : 'custom'),
     set: (session, name) => {
+      if (name === 'custom') throw new Error('no such preset')
       presets.push(`${session.id}=${name}`)
       modes.set(session.id, name)
       policies.set(session.id, service.resolve(name).approval)
@@ -228,16 +229,17 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     host.worked()
     await host.until(() => host.started('own-time').length === 1, 'own time')
     host.open('b', host.started('own-time')[0].message)
-    assert.deepEqual(host.presets.splice(0), ['b/workspace-write', 'b:ask'], 'the model is told before its first step')
+    assert.deepEqual(host.presets.splice(0), ['b=workspace-write'], 'the model is told before its first step')
     await host.step('b')
+    await host.beforeTool('b')
     assert.equal(host.permission(), 'review')
-    assert.deepEqual(host.presets, [], 'written once')
+    assert.deepEqual(host.presets, [], 'written once, and never as a policy by itself: DSH tells the Bot that the user did that')
     host.say('b', 'Done.', 'bash'); host.end('b')
     await host.open('b', host.userWrites('b', 'Thanks, now ship it'))
-    assert.deepEqual(host.presets, ['b/danger-full-access', 'b:never'], 'and again before the user is answered')
+    assert.deepEqual(host.presets, ['b=danger-full-access'], 'and again before the user is answered')
     await host.step('b')
     assert.equal(host.permission(), 'danger-full-access')
-    assert.equal(host.presets.length, 2)
+    assert.equal(host.presets.length, 1)
     assert.equal(host.bot().pace.held, undefined)
   })
   await t.test('and from the next tool call when the user joins', async (t) => {
@@ -247,19 +249,19 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     host.emit('b', 'user/message', { ...host.userWrites('b', 'Go ahead'), id: 'joined' })
     assert.equal(host.permission(), 'danger-full-access')
     await host.beforeTool('b')
-    assert.deepEqual(host.presets, ['b/danger-full-access', 'b:never'])
+    assert.deepEqual(host.presets, ['b=danger-full-access'])
   })
   await t.test('also after a restart', async (t) => {
     const first = await start(t, { bot: FULL })
     await first.ownTurn()
-    await first.until(() => first.view().bots.b.pace?.held?.b === 'never', 'saved')
+    await first.until(() => first.view().bots.b.pace?.held?.b === 'danger-full-access', 'saved')
     await first.close()
     const host = await start(t, { home: first.home, times: { quietMs: 60_000 } })
     host.modes.set('b', 'workspace-write')
     host.policies.set('b', 'ask')
     host.open('b', host.userWrites('b', 'Morning'))
     await host.step('b')
-    assert.deepEqual(host.presets, ['b/danger-full-access', 'b:never'])
+    assert.deepEqual(host.presets, ['b=danger-full-access'])
   })
   await t.test('in its own chat only', async (t) => {
     const host = await start(t, { bot: FULL })
@@ -301,7 +303,7 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     host.presets.length = 0
     await host.rt.setPermission(host.bot(), 'danger-full-access')
     await host.step('b')
-    assert.deepEqual(host.presets.filter(item => item.startsWith('b')), ['b=danger-full-access', 'b/workspace-write', 'b:ask'])
+    assert.deepEqual(host.presets.filter(item => item.startsWith('b')), ['b=danger-full-access', 'b=workspace-write'])
   })
   await t.test('what the user made stricter by hand stays so', async (t) => {
     const host = await start(t, { bot: FULL })
@@ -918,8 +920,8 @@ test('a saved pace is read back, and what cannot be read is dropped', () => {
   assert.equal(cleanPace('x'), undefined)
   assert.equal(cleanPace([]), undefined)
   assert.deepEqual(cleanPace({ userAt: 'x', owed: 'yes', next: { at: 1 }, turn: { kind: 'other' } }), {})
-  assert.deepEqual(cleanPace({ alone: 1, begun: ['j', 3], held: { b: 'never', c: 2 } }), { begun: ['j'], held: { b: 'never' } })
-  const pace = { userAt: 1, owed: true, alone: true, begun: ['j1'], held: { b: 'ask' }, next: { at: 9, for: 'x', setAt: 2, own: true }, turn: { kind: 'own-time', at: 3 } }
+  assert.deepEqual(cleanPace({ alone: 1, begun: ['j', 3], held: { b: 'custom', c: 2 } }), { begun: ['j'], held: { b: 'custom' } })
+  const pace = { userAt: 1, owed: true, alone: true, begun: ['j1'], held: { b: 'danger-full-access' }, next: { at: 9, for: 'x', setAt: 2, own: true }, turn: { kind: 'own-time', at: 3 } }
   assert.deepEqual(cleanPace(pace), pace)
 })
 

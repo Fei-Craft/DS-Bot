@@ -13,6 +13,7 @@ export function install(rt) {
   const { ctx } = rt
 
   const FULL_ACCESS = 'danger-full-access'
+  const NO_REVIEW = 'Approval review is unavailable in this DeepSeek Harness'
 
   const presets = () => ctx.get?.('permissionPresets')
   const sandboxModeOf = session => ctx.get?.('sandboxPolicy')?.resolve({ session }).mode
@@ -68,7 +69,7 @@ export function install(rt) {
   function writePreset(agent, sessionId, wanted, clearPolicy) {
     if (wanted) {
       if (wanted === 'review') {
-        if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
+        if (!reviewAvailable()) throw new Error(NO_REVIEW)
         setSandboxMode(agent.session, 'workspace-write')
         ctx.get('approval').setPolicy(agent, 'ask')
       } else presets().set(agent.session, wanted)
@@ -97,7 +98,7 @@ export function install(rt) {
     const wanted = String(name ?? '').trim()
     if (wanted === SESSION_ONLY) throw new Error(`Auto review applies to one Session only and cannot be ${whose} permission`)
     if (wanted === 'review') {
-      if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
+      if (!reviewAvailable()) throw new Error(NO_REVIEW)
     } else service.resolve(wanted)
     return wanted
   }
@@ -347,7 +348,7 @@ export function install(rt) {
     const wanted = presetFor(owner.bot, owner.room, owner.id)
     const saved = rt.state.approvalPolicies ??= {}
     if (wanted === 'review') {
-      if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
+      if (!reviewAvailable()) throw new Error(NO_REVIEW)
       const mode = sandboxModeOf(agent.session)
       // Work nobody asked for, not a preset the user chose: `syncOwnWork` has seen to it.
       if (owner.id === sessionId && wanted !== (owner.room?.permission ?? owner.bot.permission) && mode !== FULL_ACCESS) return
@@ -380,9 +381,10 @@ export function install(rt) {
   // own chat goes over to work nobody asked for, and when it comes back from it. Checked
   // before every tool call, so it holds whoever started the turn; the earlier calls are for
   // what DSH tells the model about it. Only a Session that has full access is written to, and
-  // `bot.pace.held` keeps its approval policy, to give back just that: one the user made
-  // stricter by hand in DSH, before or meanwhile, is left as it is. A CLI needs nothing: it
-  // compares its mode with `presetFor` whenever a turn starts.
+  // `bot.pace.held` keeps what it was on, to give back just that: one the user made stricter by
+  // hand in DSH, before or meanwhile, is left as it is. It goes by presets, because DSH takes a
+  // policy set on its own for the user's doing and has the Bot answer to that. A CLI needs
+  // nothing: it compares its mode with `presetFor` whenever a turn starts.
   function syncOwnWork(agent) {
     const sessionId = agent?.session?.id ?? agent?.id
     if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return
@@ -394,19 +396,23 @@ export function install(rt) {
     if (hold === (before !== undefined)) return
     const mode = sandboxModeOf(agent.session)
     if (hold) {
-      if (reviewAvailable() && mode !== FULL_ACCESS) return
-      const approval = ctx.get('approval')
-      const policy = approval?.overrideOf?.(agent.session) ?? approval?.config?.policy ?? 'ask'
-      writePreset(agent, sessionId, wanted)
+      if (!reviewAvailable()) throw new Error(NO_REVIEW)
+      if (mode !== FULL_ACCESS) return
+      const was = presets().current(agent.session)
+      presets().set(agent.session, 'workspace-write')
       const pace = bot.pace ??= {}
       // Parts of the chat that are over are never written to again.
-      pace.held = { ...Object.fromEntries(Object.entries(pace.held ?? {}).filter(([id]) => rt.chatOwners.get(id) === bot.id)), [sessionId]: policy }
+      pace.held = { ...Object.fromEntries(Object.entries(pace.held ?? {}).filter(([id]) => rt.chatOwners.get(id) === bot.id)), [sessionId]: was }
     } else {
       const back = wanted ?? defaultPreset()
       if (back !== FULL_ACCESS) writePreset(agent, sessionId, back)
       else if (mode === 'workspace-write') {
-        setSandboxMode(agent.session, FULL_ACCESS)
-        ctx.get('approval').setPolicy(agent, before)
+        try {
+          presets().set(agent.session, before)
+        } catch {
+          // No preset by that name: full access that asks, which it still does.
+          setSandboxMode(agent.session, FULL_ACCESS)
+        }
       }
       forgetHold(sessionId)
     }
@@ -415,7 +421,7 @@ export function install(rt) {
 
   // Asked before a turn nobody asked for is started: without review it could not be held.
   function checkOwnWork(bot) {
-    if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
+    if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !reviewAvailable()) throw new Error(NO_REVIEW)
   }
 
   // Whether a model answers this Session's approval requests. A Session the user made stricter
