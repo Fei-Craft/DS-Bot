@@ -64,7 +64,7 @@ test('SessionTranscript wires 1:1 dsb-vrow virtualization, docTop anchoring, and
   assert.match(src, /className:\s*'dsb-vspacer'/)
   assert.match(src, /className:\s*'dsb-vrow'/)
   assert.match(src, /'data-bt-vrow':\s*wrapVirtualRow === 'committed' \? row\.key : undefined/)
-  assert.match(src, /wrapVirtualRow:\s*classic \|\| virtualActive \? 'committed' : null/)
+  assert.match(src, /wrapVirtualRow:\s*virtualActive \? 'committed' : null/)
   assert.match(src, /wrapVirtualRow:\s*virtualActive \? 'live' : null/)
   assert.match(src, /docTop:\s*scrollTop \+ viewportTop/)
   assert.match(src, /computeAnchorDrift\(anchorRef\.current, scroller\)/)

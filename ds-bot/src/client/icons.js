@@ -121,6 +121,8 @@ export const ThumbUpIcon = lineIcon(['M6.5 9.25v7.25H4a1 1 0 0 1-1-1v-5.25a1 1 0
 export const ThumbDownIcon = lineIcon(['M6.5 10.75V3.5H4a1 1 0 0 0-1 1v5.25a1 1 0 0 0 1 1z', 'M6.5 10.75l2.8 5.5a1.5 1.5 0 0 0 2.7-1.1l-.65-3.15h4.1a1.5 1.5 0 0 0 1.46-1.84l-1.12-4.75a1.5 1.5 0 0 0-1.46-1.16H6.5'])
 export const PauseIcon = lineIcon(['M7.5 5v10', 'M12.5 5v10'])
 export const ResumeIcon = lineIcon(['M7 4.8v10.4a.5.5 0 0 0 .77.42l8-5.2a.5.5 0 0 0 0-.84l-8-5.2A.5.5 0 0 0 7 4.8z'])
+export const VolumeIcon = lineIcon(['M3.5 8h3.2l4.3-3.5v11L6.7 12H3.5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z', 'M14 7.5a3.5 3.5 0 0 1 0 5', 'M16.2 5.4a6.4 6.4 0 0 1 0 9.2'])
+export const MicOffIcon = lineIcon(['M3 3l14 14', 'M7.5 7.5V5.5a2.5 2.5 0 0 1 5 0v4.2', 'M12.5 11.8a2.5 2.5 0 0 1-4.8-.6', 'M4.5 9.5a5.5 5.5 0 0 0 8.2 4.8', 'M15.2 11.1c.2-.5.3-1 .3-1.6', 'M10 15v2.5'])
 export const TrashIcon = lineIcon(['M3.5 5.5h13', 'M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5', 'M5 5.5l.7 10A1.5 1.5 0 0 0 7.2 17h5.6a1.5 1.5 0 0 0 1.5-1.5l.7-10', 'M8.5 9v4.5M11.5 9v4.5'])
 export const DuplicateIcon = lineIcon(['M7 7h8.5v9.5H7z', 'M4.5 13V3.5H13', 'M11.25 9.5v4.5M9 11.75h4.5'])
 // For the desktop window, in place of DSH's settings icons (app/ui/src/primitives.js):

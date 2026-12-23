@@ -319,6 +319,7 @@ test('browserDownloadGraceMs from the config reaches the browser session', async
       }],
     },
     browserDownloadGraceMs: 20,
+    browserWorkerIsolation: false,
     playwrightUrl: pathToFileURL(join(stub, 'fake-playwright.mjs')).href,
   })
   // The team folder is read lazily when the browser opens; the fake context only
@@ -530,7 +531,9 @@ test('user takeover refuses a browser call before opening or connecting', async 
 })
 
 test('Bot Browser is mounted by default; readonly config disables interactive tools', (t) => {
-  const { ctx, stop } = start({})
+  // Supply a stub playwrightUrl so default plugin mounting is verified regardless of
+  // whether the test host (e.g. a headless Linux container) has a system Chrome binary installed.
+  const { ctx, stop } = start({ playwrightUrl: 'data:text/javascript,' })
   t.after(stop)
   assert.equal(ctx.calls.includes('effect ds-bot: browser plugin'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_open'), true)

@@ -22,6 +22,7 @@ const stubs = {
     export const AgentActivityRow = ({ items, live, viewKey }) => ({ type: 'agent-activity', props: { items, live, viewKey, children: items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: ['earlier-parts:' + sessionId] } })
     export const PartLine = ({ time }) => ({ type: 'part-line', props: { time, children: [] } })
+    export const ReadAloudButton = () => null
     export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
     export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
     export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })
@@ -4183,10 +4184,20 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   body.firstElementChild = step
   const process = makeRow('turn-process:1', 75, 280)
   process.firstElementChild = body
-  const stepAnchor = captureViewportAnchor(makeScroller(500), link([process]))
+  const processScroller = makeScroller(500)
+  const processFlow = link([process])
+  const stepAnchor = captureViewportAnchor(processScroller, processFlow, { preserveProcessStep: true })
   assert.equal(stepAnchor?.el, step)
   assert.equal(stepAnchor?.rowEl, process)
   assert.equal(stepAnchor?.viewportTop, 10)
+
+  const processAnchor = captureViewportAnchor(processScroller, processFlow)
+  assert.equal(processAnchor?.el, body)
+  step._setTop(70)
+  assert.equal(computeAnchorDrift(processAnchor, processScroller), 0, 'scroll inside the process keeps the outer transcript in place')
+  body._setTop(95)
+  assert.equal(captureViewportAnchor(processScroller, processFlow)?.el, body, 'the clipped process body is still the anchor boundary')
+  assert.equal(computeAnchorDrift(processAnchor, processScroller), -10, 'layout changes that move the whole body still adjust the transcript')
 })
 
 test('computeVirtualListTop accounts for leading EarlierParts prefix and ignores trailing tail rows', () => {

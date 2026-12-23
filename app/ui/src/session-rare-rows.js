@@ -1,7 +1,8 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { Fragment, createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
@@ -434,6 +435,7 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, w
   return h('div', {
     className: wrapVirtualRow ? 'dsb-turn-proc dsb-vrow' : 'dsb-turn-proc',
     'data-bt-vrow': wrapVirtualRow === 'committed' ? group.key : undefined,
+    'data-bt-classic-row': wrapVirtualRow === 'classic' ? group.key : undefined,
     'data-turn-process': String(group.turn),
     'data-open': open ? '' : undefined,
     'data-running': group.running ? '' : undefined,
@@ -450,4 +452,65 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, w
   duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
   h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
   open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
+})
+
+export function prepareClassicTranscript(committed, liveTurn, isVisible) {
+  const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
+  const rows = groupClassicTurnRows(settled).flatMap(segment => {
+    if (segment.kind === 'turn-process') return segment.rows.some(isVisible) ? [segment] : []
+    const row = segment.row
+    return row.kind === 'assistant' && !isVisible(row) ? [] : [row]
+  })
+  return { settled: rows, trailing }
+}
+
+function renderClassicGrouped({ rows, overrides, ...props }, renderRows) {
+  return rows.flatMap((row, index) => {
+    if (row.kind === 'turn-process') {
+      const inner = renderRows({ ...props, rows: row.rows, inProcess: true, wrapVirtualRow: null })
+      if (inner.length === 0) return []
+      return [h(TurnProcessBar, { key: row.key, group: row, overrides, wrapVirtualRow: props.wrapVirtualRow }, inner)]
+    }
+    const initialPrevWasUser = index > 0 ? rows[index - 1].kind === 'user' : props.initialPrevWasUser
+    return renderRows({ ...props, rows: [row], initialPrevWasUser })
+  })
+}
+
+export const ClassicGroupedRows = memo(function ClassicGroupedRows({
+  visibleCommitted,
+  live,
+  baseRowProps,
+  rowProps,
+  sliceSpeakers,
+  slicePrevTime,
+  slicePrevWasUser,
+  committedSpeakers,
+  committedLastWasUser,
+  overrides,
+  virtualActive,
+  bottomSpacer,
+  renderRows,
+}) {
+  const committedElements = useMemo(() => renderClassicGrouped({
+    ...baseRowProps,
+    thinkingAt: undefined,
+    rows: visibleCommitted,
+    overrides,
+    initialSpeakers: sliceSpeakers,
+    initialPrevTime: slicePrevTime,
+    initialPrevWasUser: slicePrevWasUser,
+    wrapVirtualRow: virtualActive ? 'committed' : 'classic',
+    skipLeadingPartStartKey: null,
+  }, renderRows), [baseRowProps, visibleCommitted, overrides, sliceSpeakers, slicePrevTime, slicePrevWasUser, virtualActive, renderRows])
+  const liveElements = live.length === 0
+    ? []
+    : renderClassicGrouped({
+      ...rowProps,
+      rows: groupClassicTurnRows(live).map(segment => segment.row ?? segment),
+      overrides,
+      initialSpeakers: committedSpeakers,
+      initialPrevWasUser: committedLastWasUser,
+      wrapVirtualRow: virtualActive ? 'live' : null,
+    }, renderRows)
+  return h(Fragment, null, ...committedElements, ...bottomSpacer, ...liveElements)
 })
