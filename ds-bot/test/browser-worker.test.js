@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { fork } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -746,12 +747,9 @@ export const chromium = {
 test('SIGTERM during in-flight openBotBrowser closes launched context and mount tracks early-aborted sessions', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-inflight-open-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess() unconditionally without
-  // delivering a catchable signal to the worker's SIGTERM listener.
-  if (process.platform !== 'win32') {
-    const markerPath = join(dir, 'open-marker.json')
-    const stubFile = join(dir, 'stub-inflight.mjs')
-    writeFileSync(stubFile, `
+  const markerPath = join(dir, 'open-marker.json')
+  const stubFile = join(dir, 'stub-inflight.mjs')
+  writeFileSync(stubFile, `
 import { EventEmitter } from 'node:events'
 import { writeFileSync } from 'node:fs'
 const markerPath = ${JSON.stringify(markerPath)}
@@ -789,35 +787,55 @@ export const chromium = {
   },
 }
 `)
-    const pwUrl = pathToFileURL(stubFile).href
-    const openPromise = openIsolatedBotBrowser({
-      botId: 'b-inflight',
-      profileRoot: join(dir, 'profiles'),
-      playwrightUrl: pwUrl,
-      logger: { warn: () => {} },
-    })
-    // Wait until launchPersistentContext has created the context inside the worker.
-    const waitStart = Date.now() + 5_000
-    let workerPid = null
-    while (Date.now() < waitStart) {
-      if (existsSync(markerPath)) {
-        workerPid = JSON.parse(readFileSync(markerPath, 'utf8')).pid
-        break
-      }
-      await new Promise(resolve => setTimeout(resolve, 15))
+  const pwUrl = pathToFileURL(stubFile).href
+  let spawnedChild = null
+  const openPromise = openIsolatedBotBrowser({
+    botId: 'b-inflight',
+    profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
+    logger: { warn: () => {} },
+    forkImpl: (...args) => {
+      spawnedChild = fork(...args)
+      return spawnedChild
+    },
+  })
+  // Wait until launchPersistentContext has created the context inside the worker.
+  const readMarker = () => {
+    if (!existsSync(markerPath)) return null
+    try {
+      return JSON.parse(readFileSync(markerPath, 'utf8'))
+    } catch {
+      return null
     }
-    assert.ok(workerPid, 'worker should have started launchPersistentContext')
-    process.kill(workerPid, 'SIGTERM')
-    await assert.rejects(() => openPromise)
-    // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
-    const closeDeadline = Date.now() + 3_000
-    let marker = JSON.parse(readFileSync(markerPath, 'utf8'))
-    while (Date.now() < closeDeadline && !marker.closed) {
-      await new Promise(resolve => setTimeout(resolve, 25))
-      marker = JSON.parse(readFileSync(markerPath, 'utf8'))
-    }
-    assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM')
   }
+  const waitStart = Date.now() + 5_000
+  let workerPid = null
+  while (Date.now() < waitStart) {
+    const snap = readMarker()
+    if (snap?.pid) {
+      workerPid = snap.pid
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(workerPid, 'worker should have started launchPersistentContext')
+  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess (uncatchable hard kill);
+  // graceful host-initiated teardown uses IPC disconnect (`worker.js` 'disconnect' -> shutdownAndExit).
+  if (process.platform === 'win32') {
+    assert.ok(spawnedChild?.connected, 'worker IPC channel should be connected before disconnect')
+    spawnedChild.disconnect()
+  } else {
+    process.kill(workerPid, 'SIGTERM')
+  }
+  await assert.rejects(() => openPromise)
+  // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
+  const closeDeadline = Date.now() + 3_000
+  let marker = readMarker()
+  while (Date.now() < closeDeadline && !marker?.closed) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    marker = readMarker()
+  }
+  assert.equal(marker?.closed, true, 'in-flight launched context must be closed before worker exits on graceful teardown')
 
   // Verify mountBrowserPlugin tracks early-aborted openSession() results in closingSessions
   // so the next tool call waits for teardown before launching a replacement session.
