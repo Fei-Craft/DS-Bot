@@ -6074,3 +6074,87 @@ test('relative preview reload and auto-refresh reuse the root returned by worksp
     sandbox.__testCall = prevTestCall
   }
 })
+
+test('absolute preview without explicit entry.root never sends stale prev.data.root on scope shrink or manual reload', async () => {
+  const prevTestCall = sandbox.__testCall
+  let extraDirs = ['/extra-proj']
+  const readCalls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'workspace-read') {
+      readCalls.push({ ...body })
+      const rootAllowed = body.root !== '/extra-proj' || extraDirs.includes('/extra-proj')
+      if (body.root && !rootAllowed) {
+        throw Object.assign(new Error('Workspace folder is not allowed for this session'), { code: 'bot/refused' })
+      }
+      const inside = extraDirs.includes('/extra-proj')
+      return inside
+        ? { kind: 'markdown', name: 'guide.md', path: 'guide.md', root: '/extra-proj', outsideWorkspace: false, size: 12, mtimeMs: readCalls.length, text: '# Inside\n' }
+        : { kind: 'markdown', name: 'guide.md', path: '/extra-proj/guide.md', root: null, outsideWorkspace: true, size: 12, mtimeMs: readCalls.length, text: '# Outside\n' }
+    }
+    if (endpoint === 'workspace-watch') return { watchId: 'w-abs-1', root: body.root || '/extra-proj', recursive: true }
+    if (endpoint === 'workspace-unwatch') return { ok: true, removed: true }
+    return prevTestCall ? prevTestCall(endpoint, body) : {}
+  }
+
+  const fakeTeam = {
+    chat: { on: () => () => {} },
+    actions: { closeWorkspaceTab: () => {}, notice: () => {} },
+    useRoster: sel => sel({
+      bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', workDir: '/proj', extraDirs: [...extraDirs] }],
+      byId: {},
+      rooms: [],
+      roomsById: {},
+    }),
+  }
+  const panel1 = {
+    tab: 'preview:abs-1',
+    tabs: ['preview:abs-1'],
+    previews: { 'preview:abs-1': { id: 'preview:abs-1', path: '/extra-proj/guide.md', root: null, sessionId: 'b1' } },
+  }
+  const view = mount(RightPanel, { sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+  try {
+    view.render()
+    await tick()
+    await tick()
+    assert.equal(readCalls.length, 1)
+    assert.equal(readCalls[0].root, undefined, 'initial absolute unrooted preview must not pass a root')
+    assert.equal(readCalls[0].expectedRoot, undefined)
+
+    // Remove /extra-proj from extraDirs: folderScopeKey changes and effect silently re-reads.
+    // The absolute entry has no explicit entry.root, so it must NOT reuse prev.data.root ('/extra-proj').
+    extraDirs = []
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    const afterShrinkReads = readCalls.slice(1)
+    assert.equal(afterShrinkReads.length >= 1, true, 'scope shrink must trigger a re-read of the absolute preview')
+    for (const callBody of afterShrinkReads) {
+      assert.equal(callBody.root, undefined, 'scope-shrink re-read of unrooted absolute path must omit stale data.root')
+      assert.equal(callBody.expectedRoot, undefined)
+    }
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    assert.doesNotMatch(textOf(view.render()), /Workspace folder is not allowed for this session/)
+
+    // Re-enter scope, then narrow again and trigger manual Reload explicitly.
+    extraDirs = ['/extra-proj']
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    extraDirs = []
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    const beforeManual = readCalls.length
+    const reloadBtn = all(view.render(), n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
+    if (reloadBtn) {
+      reloadBtn.props.onClick()
+      await tick()
+    }
+    for (const callBody of readCalls.slice(beforeManual)) {
+      assert.equal(callBody.root, undefined, 'manual reload of unrooted absolute path must omit stale data.root')
+      assert.equal(callBody.expectedRoot, undefined)
+    }
+  } finally {
+    view.unmount()
+    sandbox.__testCall = prevTestCall
+  }
+})

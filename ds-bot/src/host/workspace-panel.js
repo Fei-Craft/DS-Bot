@@ -1952,7 +1952,7 @@ export function install(rt, hooks = {}) {
       const allowedPaths = roots.map(entry => entry.path)
       let res
       try {
-        res = await winOpener(resolve(wanted), allowedPaths, { allowDir: true, followReparse: !allowSubroot })
+        res = await winOpener(resolve(wanted), allowedPaths, { allowDir: true, followReparse: true })
       } catch {
         return null
       }
@@ -2628,17 +2628,19 @@ export function install(rt, hooks = {}) {
             rootWatch.overflow = false
             const snapshot = [...rootWatch.sessions]
             const authorizedSessions = []
-            const revokedIds = []
+            const revokedSessions = []
             for (const session of snapshot) {
               if (session.closed || !rootWatch.sessions.has(session)) continue
               const ok = await isWatchSessionAuthorized(session)
               if (rootWatch.closed || disposed) return
               if (session.closed || !rootWatch.sessions.has(session)) continue
               if (ok) authorizedSessions.push(session)
-              else revokedIds.push(session.id)
+              else revokedSessions.push(session)
             }
-            for (const id of revokedIds) {
-              unwatchWorkspace({ watchId: id })
+            for (const session of revokedSessions) {
+              if (!session.closed && watchSessions.get(session.id) === session) {
+                unwatchWorkspace({ watchId: session.id })
+              }
             }
             if (rootWatch.closed || disposed) return
             const watchIds = authorizedSessions

@@ -4291,9 +4291,11 @@ test('previously opened subroot preview stays authorized after cwd moves deeper 
   await assert.rejects(() => rt.workspaceEndpoint('watch', { sessionId, root: subDir, watchId: watch.watchId }), { code: 'bot/refused' })
   assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: watch.watchId })).removed, false)
 
-  // Windows win32 subroot matching must use openWinNoReparse with followReparse: false and never call rt.real on unmatched roots.
+  // Windows win32 non-UNC allowSubroot must use followReparse: true (validated via fdPath containment), never call rt.real on unmatched roots; UNC stays followReparse: false.
   const winOpenerCalls = []
   const winRealCalls = []
+  const winAlias = join(projDir, 'win-alias-sub')
+  const winEscapeAlias = join(projDir, 'win-alias-escape')
   const { rt: winSubRt } = createRuntime(otherDir, {
     dshHome,
     bots: { author: { id: 'author', name: 'Author', sessionId: 'win-sub', workDir: projDir } },
@@ -4302,7 +4304,8 @@ test('previously opened subroot preview stays authorized after cwd moves deeper 
       platform: 'win32',
       openWinNoReparse: async (target, allowedRoots, opts) => {
         winOpenerCalls.push({ target, allowedRoots, opts })
-        if (target === subDir) return { handle: null, fdPath: subDir, isDirectory: true }
+        if (target === subDir || target === winAlias) return { handle: null, fdPath: subDir, isDirectory: true }
+        if (target === winEscapeAlias) return { handle: null, fdPath: outsideDir, isDirectory: true }
         throw Object.assign(new Error('Path is outside the active workspace'), { code: 'bot/refused' })
       },
     },
@@ -4317,8 +4320,42 @@ test('previously opened subroot preview stays authorized after cwd moves deeper 
   assert.equal(winIpc.root, subDir)
   assert.equal(winIpc.target, reportFile)
   assert.equal(winOpenerCalls.length >= 1, true)
-  assert.equal(winOpenerCalls[0].opts?.followReparse, false, 'win32 allowSubroot must disable reparse-point following')
+  assert.equal(winOpenerCalls[0].opts?.followReparse, true, 'win32 non-UNC allowSubroot must follow reparse-point aliases')
   assert.equal(winRealCalls.some(p => p === subDir), false, 'win32 allowSubroot must not call rt.real on unmatched subroot')
+
+  const winAliasIpc = await winSubRt.resolveWorkspaceTarget({ sessionId: 'win-sub', expectedRoot: winAlias, path: 'report.md' })
+  assert.equal(winAliasIpc.root, subDir, 'junction/symlink alias resolving to authorized subroot must be allowed')
+  assert.equal(winOpenerCalls.at(-1).opts?.followReparse, true)
+
+  const escapeCallsBefore = winOpenerCalls.length
+  await assert.rejects(
+    () => winSubRt.resolveWorkspaceTarget({ sessionId: 'win-sub', expectedRoot: winEscapeAlias, path: 'report.md' }),
+    err => err?.code === 'bot/refused' || err?.code === 'bot/stale',
+  )
+  assert.equal(winOpenerCalls.length > escapeCallsBefore, true, 'escape alias must open before fdPath containment check')
+  assert.equal(winOpenerCalls.at(-1).opts?.followReparse, true)
+
+  // UNC branch must stay lexical + followReparse: false.
+  const uncSubWanted = `//${subDir.replace(/^[/\\]+/, '')}`
+  assert.equal(isUncPath(uncSubWanted, 'win32'), true)
+  const uncOpenerCalls = []
+  const { rt: winUncSubRt } = createRuntime(otherDir, {
+    dshHome,
+    bots: { author: { id: 'author', name: 'Author', sessionId: 'win-unc-sub', workDir: projDir } },
+    liveSessions: new Map([['win-unc-sub', { id: 'win-unc-sub', header: { cwd: deepDir } }]]),
+    panelHooks: {
+      platform: 'win32',
+      openWinNoReparse: async (target, allowedRoots, opts) => {
+        uncOpenerCalls.push({ target, allowedRoots, opts })
+        return { handle: null, fdPath: subDir, isDirectory: true }
+      },
+    },
+  })
+  t.after(() => winUncSubRt.terminalDispose())
+  const winUncIpc = await winUncSubRt.resolveWorkspaceTarget({ sessionId: 'win-unc-sub', expectedRoot: uncSubWanted, path: 'report.md' })
+  assert.equal(winUncIpc.root, subDir)
+  assert.equal(uncOpenerCalls.length >= 1, true)
+  assert.equal(uncOpenerCalls[0].opts?.followReparse, false, 'win32 UNC subroot matching must keep followReparse: false')
 
   const { rt: winNoOpenerSubRt } = createRuntime(otherDir, {
     dshHome,
@@ -4424,4 +4461,79 @@ test('workspace-watch enforces session ownership, auto-revokes stale watches on 
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(localFeedEvents.length, countAfterBRevoke)
   assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: wB.watchId })).removed, false)
+})
+
+test('flushRoot never closes a newly re-bound healthy session when an earlier revoked session with same watchId was replaced mid-flush', async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-wp-watch-stale-revoke-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const dshHome = join(base, 'dsh-home')
+  const dirA = join(base, 'dir-a')
+  const dirB = join(base, 'dir-b')
+  for (const dir of [dshHome, dirA, dirB]) mkdirSync(dir, { recursive: true })
+
+  const bots = {
+    botA: { id: 'botA', name: 'Bot A', sessionId: 'sess-a', workDir: dirA },
+    botB: { id: 'botB', name: 'Bot B', sessionId: 'sess-b', workDir: dirA },
+  }
+  const watchers = []
+  const { rt } = createRuntime(dirB, {
+    dshHome,
+    bots,
+    extraRt: {
+      workspaceWatchDebounceMs: 5,
+      workspaceWatchMaxWaitMs: 40,
+      watchWorkspaceDir(dir, _options, onEvent) {
+        const entry = { dir, onEvent, closed: false, close() { this.closed = true } }
+        watchers.push(entry)
+        return entry
+      },
+    },
+  })
+  t.after(() => rt.terminalDispose())
+  const origLoad = rt.load
+  let gateArmed = false
+  let loadCallsSinceArm = 0
+  let gateReached = false
+  let releaseGate = null
+  rt.load = async () => {
+    if (gateArmed) {
+      loadCallsSinceArm += 1
+      if (loadCallsSinceArm === 2) {
+        gateReached = true
+        await new Promise(resolve => { releaseGate = resolve })
+      }
+    }
+    return origLoad()
+  }
+
+  const sharedWatchId = 'rebind-shared-watch-id'
+  await rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: dirA, watchId: sharedWatchId, dirs: [''] })
+  const wB = await rt.workspaceEndpoint('watch', { sessionId: 'sess-b', root: dirA, dirs: [''] })
+  assert.ok(wB.watchId)
+  const dirAWatcher = watchers.find(w => w.dir === dirA && !w.closed)
+  assert.ok(dirAWatcher, 'shared OS watcher for dirA is attached')
+
+  // botA moves away so its old session on dirA fails authorization; botB remains authorized on dirA.
+  bots.botA.workDir = dirB
+  gateArmed = true
+  dirAWatcher.onEvent('change', 'trigger-stale-revoke.md')
+
+  await waitUntil(() => gateReached && typeof releaseGate === 'function', { label: 'flushRoot paused in second session authorization check' })
+  // By sequential loop order, the first session has already been pushed to the stale revocation list
+  // while flushRoot is now awaiting inside the second session's isWatchSessionAuthorized.
+
+  // Rebind botA onto its new authorized root dirB with the same watchId while flush is still paused:
+  // rootKey differs, so watchWorkspace closes old session S1 and registers a NEW healthy session object
+  // S3 under the same watchId in watchSessions.
+  const rebound = await rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: dirB, watchId: sharedWatchId, dirs: [''] })
+  assert.equal(rebound.watchId, sharedWatchId)
+  assert.equal(rebound.root, dirB)
+  assert.notEqual(rebound.mode, 'closed')
+
+  releaseGate()
+  gateArmed = false
+  await new Promise(resolve => setTimeout(resolve, 80))
+
+  const removed = await rt.workspaceEndpoint('unwatch', { watchId: sharedWatchId })
+  assert.equal(removed.removed, true, 'stale revocation of old session must not close the newly re-bound healthy session with same watchId')
 })

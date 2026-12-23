@@ -2163,7 +2163,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       }))
     }
     const prev = fileStatesRef.current[entry.id]
-    const requestedRoot = (prev?.key === entryKey && prev?.data?.root) || entry.root || undefined
+    const requestedRoot = entry.root || (!isAbsoluteFsPath(entry.path) && prev?.key === entryKey && prev?.data?.root) || undefined
     const expectedRoot = !retry && requestedRoot ? requestedRoot : undefined
     return call('workspace-read', {
       sessionId: effectiveSessionId,
