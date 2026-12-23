@@ -105,6 +105,11 @@ export function createScreenShare({
       settle(record, {})
       return
     }
+    // Restart the selection deadline once the picker is sent so slow source enumeration
+    // (such as a Linux Wayland portal prompt) does not eat into DS Bot's picker budget.
+    clearTimeout(record.timer)
+    record.timer = setTimeout(() => { settle(record, {}) }, timeoutMs)
+    record.timer.unref?.()
   }
 
   const onDisplayMediaRequest = (request, callback) => {

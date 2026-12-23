@@ -196,12 +196,22 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
  * Sets `ownWindow: true` so `AppearancePage` retains desktop-owned theme/font/material controls.
  */
 const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
+if (ALL_GENERAL_SLOTS.length !== 6) {
+  throw new Error(`useDshSettingsBridge expects 6 general slots, got ${ALL_GENERAL_SLOTS.length}; update explicit useSlotEntries calls`)
+}
 
 export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
-  // Fixed 6-slot list: call count and order are constant across every render.
-  const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
+  // Fixed 6-slot list: explicit hook calls satisfy static react/rules-of-hooks linting.
+  const groupItemLists = [
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[0]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[1]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[2]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[3]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[4]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[5]),
+  ]
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const runtime = extraProps.runtime ?? pluginRuntime
   const plugins = usePlugins(runtime)
@@ -232,7 +242,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
       [SETTINGS_ACTION_SLOT]: actionEntries,
     }
     ALL_GENERAL_SLOTS.forEach((slot, i) => {
-      const list = groupItemLists[i]
+      const list = groupItemLists[i] ?? []
       byName[slot] = list
       for (const entry of list) {
         if (typeof entry.id === 'string' && entry.id !== '') seenItems.set(entry.id, { id: entry.id, slot })

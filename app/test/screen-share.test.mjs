@@ -362,3 +362,22 @@ test('the preload bridge exposes the pick listener and answers only through the 
     ['ds-bot:screen-share-permission'],
   ])
 })
+
+test('sending the picker restarts the main-process timeout after slow source enumeration', async () => {
+  const screen = source('screen:0:0', 'Screen')
+  const h = harness({
+    timeoutMs: 80,
+    sources: async () => {
+      await sleep(55)
+      return [screen]
+    },
+  })
+  h.dispatch()
+  await waitFor(() => h.sent.length === 1, 'slow enumeration to send picker')
+  // Wait past the original 80ms from dispatch(), but within the restarted 80ms picker window.
+  await sleep(45)
+  assert.equal(h.callbacks.length, 0)
+  const { requestId, sources } = h.sent[0][1]
+  assert.equal(h.bridge.choose(requestId, sources[0].id), true)
+  assert.deepEqual(h.callbacks, [{ video: screen }])
+})

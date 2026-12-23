@@ -71,6 +71,15 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
   }
 
+  const armPickTimer = (gen) => {
+    clearPickTimer()
+    pickTimer = setTimeout(() => {
+      if (pending?.gen !== gen || pending.source !== null) return
+      cancelRequest(pending.requestId)
+      failPick(gen)
+    }, timeoutMs)
+  }
+
   const cancelRequest = (requestId) => {
     try { void Promise.resolve(env.dsBotApp?.screenShare?.cancel?.(requestId)).catch(() => {}) } catch { /* the request is gone */ }
   }
@@ -220,11 +229,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
     if (mode === 'electron') electronRequest = gen
     if (mode === 'electron') {
-      pickTimer = setTimeout(() => {
-        if (pending?.gen !== gen) return
-        cancelRequest(pending.requestId)
-        failPick(gen)
-      }, timeoutMs)
+      armPickTimer(gen)
       publish({ loadingSources: true, nativeRequestPending: true })
     }
     const finishNativeRequest = () => {
@@ -270,6 +275,9 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       return
     }
     const sources = Array.isArray(payload.sources) ? payload.sources : []
+    // Restart the selection deadline once sources arrive so enumeration time (e.g. a
+    // Wayland system portal) never truncates the user's time in DS Bot's picker.
+    armPickTimer(pending.gen)
     publish({ loadingSources: false, pick: { requestId: payload.requestId, sources } })
     void refreshPermission()
   }
@@ -293,6 +301,9 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       failPick(request.gen)
       return false
     }
+    // The main process has already granted the chosen source; clear the picker watchdog
+    // so slow OS/Chromium stream startup cannot abort and release a valid MediaStream.
+    clearPickTimer()
     publish({ pick: null })
     return true
   }

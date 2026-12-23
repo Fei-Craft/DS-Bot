@@ -1,7 +1,7 @@
 // What can be found in Settings, for the window's input (settings-intent.js): every page
 // and control, the Bots, group chats and models, and the match of a few words on them.
 import { modelLine, modelName } from './bot-models-page.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { shortcutsForHost } from './shortcuts-model.js'
 import { pluginText, shownPlugins } from './plugin-text.js'
 import { layoutOf } from './themes.js'
@@ -498,7 +498,18 @@ export function entityEntries({ roster, dsh, device, pageAvailable = () => true 
     ...mail,
     ...apps.map(app => entry('app', app.id, app.name, 'Connectors', 'connectors', { only: app.id, words: app.id })),
     ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter(plugin => plugin.id !== 'builtin:readonly')
-      .map(plugin => entry('plugin', plugin.id, pluginText(plugin, 'name') || plugin.id, 'Plugins', 'plugins', { only: plugin.id, words: `${plugin.name ?? ''} ${plugin.packageName ?? ''}` })),
+      .map(plugin => entry('plugin', plugin.id, pluginText(plugin, 'name') || plugin.id, 'Plugins', 'plugins', {
+        only: plugin.id,
+        words: [
+          plugin.name,
+          plugin.packageName,
+          plugin.description,
+          pluginText(plugin, 'description'),
+          plugin.author,
+          plugin.sourceName,
+          ...(Array.isArray(plugin.tags) ? plugin.tags : []),
+        ].filter(Boolean).join(' '),
+      })),
     ...(roster.im?.platforms ?? []).flatMap((id) => {
       const platform = IM_PLATFORMS.find(one => one.id === id)
       return platform ? [entry('im', id, t(platform.name), 'IM', 'im', { only: id, words: `${platform.name} ${id}` })] : []

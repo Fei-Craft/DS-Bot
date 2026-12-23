@@ -4,7 +4,7 @@
 
 **Website: [dsbot.app](https://dsbot.app)** · English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
-![version](https://img.shields.io/badge/version-v0.4.14-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
+![version](https://img.shields.io/badge/version-v0.4.15-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
 DS Bot is an open-source project built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), available as a standalone desktop app or as a DSH plugin. It turns DSH into a team of long-lived bots that you create, talk to and work with.
 
@@ -70,7 +70,7 @@ In the standalone desktop app, you can sign in to a **ChatGPT** or **SpaceXSI** 
 
 Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or rolls to a fresh part automatically while earlier history stays readable and searchable. Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH profile.
 
-Type `/new-part` when a bot is idle to start a clean context without a handoff note (in a group chat, `/new-part` resets all idle members or `/new-part @Bot` targets specific ones; chat history, group notice, shared to-dos, scheduled tasks, and long-term memory stay intact). `/new-part` is not offered in IM or the mobile app. All other messages to a bot continue its active conversation; assign unrelated work to separate bots or groups.
+Type `/new-part` when a bot is idle to start a clean context without a handoff note (in a group chat, `/new-part` resets all idle members or `/new-part @Bot` targets specific ones; chat history, group notice, shared to-dos, scheduled tasks, and long-term memory stay intact). `/new-part` is not offered in IM. In the phone app, type `/new-part` in a Bot's own chat, or Start a new part in Bot details; a group's `/new-part` is run from the computer. All other messages to a bot continue its active conversation; assign unrelated work to separate bots or groups.
 
 Each bot can have its own working folder, extra folders, and permission preset—just tell it when to switch folders. Slow shell commands move to native background jobs automatically, new messages queue or steer cleanly while a bot is busy, and you can delegate parallel work across multiple bots or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks (`/scheduled-task` opens a chat's tasks), and can be organized into collapsible sidebar sections.
 

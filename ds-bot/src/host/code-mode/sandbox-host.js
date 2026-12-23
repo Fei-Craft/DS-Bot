@@ -1,7 +1,6 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { probePermissionFlag as probePermissionWithEnv, workerReadAllowArgs } from '../sandbox-permission.js'
 import {
   PROTOCOL_VERSION,
   createFrameReader,
@@ -9,31 +8,7 @@ import {
   liftStringSlots,
 } from './protocol.js'
 
-const DS_BOT_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const WORKER_SCRIPT = join(import.meta.dirname, 'sandbox-worker.mjs')
-
-function enclosingNodeModules(filePath) {
-  let dir = dirname(filePath)
-  const marker = `${sep}node_modules`
-  const idx = dir.lastIndexOf(marker)
-  if (idx !== -1) return dir.slice(0, idx + marker.length)
-  return dir
-}
-
-function workerReadAllowArgs() {
-  const dirs = new Set([DS_BOT_ROOT])
-  try {
-    dirs.add(realpathSync(DS_BOT_ROOT))
-  } catch {}
-  for (const specifier of ['quickjs-emscripten-core', '@jitl/quickjs-ng-wasmfile-release-sync']) {
-    try {
-      const resolved = fileURLToPath(import.meta.resolve(specifier))
-      dirs.add(enclosingNodeModules(resolved))
-      dirs.add(enclosingNodeModules(realpathSync(resolved)))
-    } catch {}
-  }
-  return [...dirs].map(dir => `--allow-fs-read=${dir}`)
-}
 
 export const DEFAULT_GLOBAL_HELD_BYTES = 512 * 1024 * 1024
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
@@ -52,8 +27,6 @@ const ALLOWED_ENV_EXACT = new Set([
   'WINDIR',
 ])
 
-let cachedPermissionSupport = null
-
 export function minimalWorkerEnv(sourceEnv = process.env, versions = process.versions) {
   const out = {}
   if (sourceEnv && typeof sourceEnv === 'object') {
@@ -70,22 +43,7 @@ export function minimalWorkerEnv(sourceEnv = process.env, versions = process.ver
 }
 
 export function probePermissionFlag() {
-  if (cachedPermissionSupport !== null) return cachedPermissionSupport
-  try {
-    const res = spawnSync(
-      process.execPath,
-      ['--permission', ...workerReadAllowArgs(), '-e', ''],
-      {
-        env: minimalWorkerEnv(),
-        stdio: 'ignore',
-        timeout: 5000,
-      },
-    )
-    cachedPermissionSupport = res.status === 0 && !res.error
-  } catch {
-    cachedPermissionSupport = false
-  }
-  return cachedPermissionSupport
+  return probePermissionWithEnv(minimalWorkerEnv())
 }
 
 function writeFrameToStream(stream, header, buffers = []) {

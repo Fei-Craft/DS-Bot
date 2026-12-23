@@ -7,6 +7,7 @@ import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
 import { serviceOf } from './services.js'
+import { isHiddenPeerTurnFor } from './steer.js'
 
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
@@ -292,6 +293,18 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const hadManager = managers.has(id)
     const manager = getSessionManager(id)
     const effectiveConfig = { ...config, mode }
+    const canYieldOnSteer = (sessionId) => {
+      if (sessionId === undefined || rt.readOnly?.() !== undefined) return false
+      if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
+      const botId = rt.chatOwners?.get(sessionId)
+      if (botId === undefined) return rt.agentOf?.(sessionId) !== undefined
+      if (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== sessionId) return false
+      if (isHiddenPeerTurnFor(rt, sessionId)) return false
+      if (rt.isHandingOff?.(sessionId) || rt.mustIsolateHiddenWork?.(rt.botOf?.(botId), sessionId)) return false
+      // Do not gate on waitsForApproval: waitWithApprovalPause defers yielding via
+      // yieldPending while run.pauseDepth > 0 and yields as soon as approval resolves.
+      return true
+    }
     try {
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
         filterTools: tools => filterConnectorTools(filterTools(tools)),
@@ -301,6 +314,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
+        canYieldOnSteer,
         onBackgroundComplete,
         onNotify,
       })

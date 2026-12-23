@@ -50,8 +50,8 @@ const { outputFiles } = await build({
         if (args.importer.endsWith('composer-area.js')) return { path: 'screen-share-stub.js', namespace: 'ss-ui' }
         return null
       })
-      bundler.onResolve({ filter: /\/(dialog|style-install)\.js$/ }, args => {
-        if (!args.importer.endsWith('/screen-share.js')) return null
+      bundler.onResolve({ filter: /[\\/](dialog|style-install)\.js$/ }, args => {
+        if (!/[\\/]screen-share\.js$/.test(args.importer)) return null
         return { path: args.path, namespace: 'ss-picker-deps' }
       })
       bundler.onLoad({ filter: /.*/, namespace: 'ss-picker-deps' }, () => ({
@@ -60,14 +60,13 @@ const { outputFiles } = await build({
       }))
       bundler.onLoad({ filter: /.*/, namespace: 'ss-ui' }, () => ({
         contents: `
-          const shotFiles = new WeakSet()
           export const state = globalThis.__ssState
+          const shotFiles = state?.shotFiles ?? new WeakSet()
           export function markScreenShareFile(file) { shotFiles.add(file); return file }
           export function isScreenShareFile(file) { return shotFiles.has(file) }
           export function hasScreenShareFile(items) { return (items ?? []).some(item => shotFiles.has(item?.file)) }
           export function captureScreenShareFrame(args) { state.calls += 1; state.args.push(args); return state.next(args) }
           export const ScreenSharePickerDialog = () => null
-          if (state) state.mark = markScreenShareFile
         `,
         loader: 'js',
       }))
@@ -137,10 +136,19 @@ const sandbox = {
   console: { ...console, error() {} },
   setTimeout: () => 0, clearTimeout() {},
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  document: { body: { dataset: {}, style: { setProperty() {} } }, querySelector: () => null, addEventListener() {}, removeEventListener() {} },
+  document: {
+    body: { dataset: {}, style: { setProperty() {} } },
+    head: { appendChild() {} },
+    createElement: () => ({ textContent: '', setAttribute() {} }),
+    getElementById: () => null,
+    querySelector: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+  },
   window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
 }
-sandbox.__ssState = { calls: 0, args: [], next: null, snapshot: null }
+const shotFiles = new WeakSet()
+sandbox.__ssState = { calls: 0, args: [], next: null, snapshot: null, shotFiles, mark(file) { shotFiles.add(file); return file } }
 runInNewContext(outputFiles[0].text, sandbox)
 const { Composer, ScreenSharePickerDialog } = mod.exports
 
@@ -514,7 +522,7 @@ test('HeaderPill wires the screen-share pod through extraPods and activeExtraPod
   assert.match(src, /screenShareState && subjectId && screenShareState\.chatId === subjectId/)
   assert.match(src, /activeExtraPod === 'screen-share'/)
   assert.match(src, /const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare/)
-  assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| memberWorkOpen \|\| screenShareOpen/)
+  assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| (?:liveVoiceOpen \|\| )?memberWorkOpen \|\| screenShareOpen/)
   // The pod node itself comes from the lazy screen-share module, so its dot, copy and
   // source name stay out of the cold bundle.
   assert.match(src, /h\(screenSharePod, \{/)
@@ -536,4 +544,22 @@ test('the screen-share pod, picker and panel live in the lazy chunk and keep the
     const src = readFileSync(new URL(file, import.meta.url), 'utf8')
     assert.doesNotMatch(src, /dsb-screen-share-(bar|panel|source|thumb|preview|paused-tag|empty|warning|privacy|seg|note|stop)/)
   }
+})
+
+test('composer screen-share toolbar button exposes title, aria-pressed, and pending disabled state', () => {
+  const { ss, screenShare } = makeState()
+  const props = makeProps(ss, screenShare, async () => {})
+  const buttonOf = (snapshot) => {
+    ss.snapshot = snapshot
+    const tree = mount(Composer, { ...props, screenShareState: snapshot }).render()
+    return all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Share screen')[0]
+  }
+  const idle = buttonOf({ ...ss.snapshot, phase: 'idle', nativeRequestPending: false })
+  assert.equal(idle.props.title, 'Share screen')
+  assert.equal(idle.props['aria-pressed'], false)
+  assert.equal(idle.props.disabled, false)
+  const pending = buttonOf({ ...ss.snapshot, phase: 'picking', nativeRequestPending: true })
+  assert.equal(pending.props.disabled, true)
+  const live = buttonOf({ ...ss.snapshot, phase: 'live', nativeRequestPending: false })
+  assert.equal(live.props['aria-pressed'], true)
 })
