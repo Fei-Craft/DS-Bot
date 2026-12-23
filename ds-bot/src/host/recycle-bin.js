@@ -2520,7 +2520,7 @@ async function createTrashDir({ trashRoot, now, tool, sessionId, from, leafName 
   return { dir, dest }
 }
 
-async function moveIntoTrash(source, dest, dir) {
+async function moveIntoTrash(source, dest, dir, { isDir = false } = {}) {
   try {
     await rename(source, dest)
     return 'rename'
@@ -2531,11 +2531,28 @@ async function moveIntoTrash(source, dest, dir) {
     }
     try {
       await cp(source, dest, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+    } catch (copyError) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+      throw copyError
+    }
+    try {
       await rm(source, { recursive: true })
       return 'copy'
-    } catch (exdevError) {
-      await rm(dir, { recursive: true, force: true }).catch(() => {})
-      throw exdevError
+    } catch (removeError) {
+      // Single-file/symlink unlinks are atomic; if the source is still intact,
+      // remove the orphaned trash copy. For directories (where recursive rm may
+      // have already unlinked children) or a vanished source, preserve the trash
+      // copy and report its path so no data is lost.
+      const intactSingle = !isDir && await lstat(source).then(() => true, () => false)
+      if (intactSingle) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {})
+        throw removeError
+      }
+      const detail = removeError instanceof Error ? removeError.message : String(removeError)
+      throw Object.assign(new Error(`${detail}; preserved recycle bin copy at ${dest}`), {
+        ...(removeError?.code !== undefined ? { code: removeError.code } : {}),
+        cause: removeError,
+      })
     }
   }
 }
@@ -2601,8 +2618,9 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
     const pinnedSource = `/proc/self/fd/${parentHandle.fd}/${leafName}`
     const leafInfo = await lstat(pinnedSource)
     await assertLeafModeMatches(leafInfo, target, from)
+    const isDir = leafInfo?.isDirectory?.() === true && leafInfo?.isSymbolicLink?.() !== true
     const { dir, dest } = await createTrashDir({ ...context, from, leafName })
-    await moveIntoTrash(pinnedSource, dest, dir)
+    await moveIntoTrash(pinnedSource, dest, dir, { isDir })
     return dest
   } finally {
     await closeHandles(pinned)
@@ -2649,8 +2667,9 @@ async function placePinnedChain(target, context, { rootPath, entryPath, dirSegme
     await assertEntryAllowed(entryPath, realTrash, rt, from)
     const beforeLeaf = await lstat(entryPath)
     await assertLeafModeMatches(beforeLeaf, target, from)
+    const isDir = beforeLeaf?.isDirectory?.() === true && beforeLeaf?.isSymbolicLink?.() !== true
     const { dir, dest } = await createTrashDir({ ...context, from, leafName })
-    const mode = await moveIntoTrash(entryPath, dest, dir)
+    const mode = await moveIntoTrash(entryPath, dest, dir, { isDir })
     let drifted = false
     for (let i = 0; i < chain.length; i += 1) {
       const item = chain[i]
@@ -2672,9 +2691,9 @@ async function placePinnedChain(target, context, { rootPath, entryPath, dirSegme
       if (!destStat || !sameInode(destStat, beforeLeaf)) drifted = true
     }
     if (drifted) {
-      await rename(dest, entryPath).catch(() => {})
-      await rm(dir, { recursive: true, force: true }).catch(() => {})
-      throw raceError(from, 'a parent directory or target changed during the move')
+      // Never rename back through an unverified/swapped parent or delete the
+      // only copy in trash; preserve the payload and surface its location.
+      throw raceError(from, `a parent directory or target changed during the move; preserved payload at ${dest}`)
     }
     return dest
   } finally {

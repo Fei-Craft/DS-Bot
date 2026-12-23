@@ -2288,3 +2288,78 @@ test('linux delete fails closed on ELOOP when an ancestor becomes a symlink even
     syncBuiltinESMExports()
   }
 })
+
+test('a failed cross-device post-copy rm on a directory preserves the trash copy and reports its recovery path', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const dir = join(env.workspace, 'folder')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'already-unlinked.txt'), 'important-data')
+  writeFileSync(join(dir, 'locked.txt'), 'still-locked')
+  const realRm = fs.rm
+  const rename = t.mock.method(fs, 'rename', async () => { throw Object.assign(new Error('cross-device move'), { code: 'EXDEV' }) })
+  const remove = t.mock.method(fs, 'rm', async (target, opts) => {
+    if (realpathSync(String(target)) === realpathSync(dir)) {
+      // Simulate recursive rm partially unlinking a child before failing on a locked entry.
+      rmSync(join(dir, 'already-unlinked.txt'), { force: true })
+      throw Object.assign(new Error('locked child'), { code: 'EBUSY' })
+    }
+    return realRm(target, opts)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await env.run(execOf('bash', env.workspace, { command: 'rm -rf folder' }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.match(result.error.message, /locked child/)
+    assert.match(result.error.message, /preserved recycle bin copy at/)
+    assert.equal(existsSync(join(dir, 'already-unlinked.txt')), false)
+    const payloads = trashPayloads(env.home)
+    assert.equal(payloads.length, 1)
+    assert.ok(result.error.message.includes(payloads[0].path))
+    assert.equal(readFileSync(join(payloads[0].path, 'already-unlinked.txt'), 'utf8'), 'important-data')
+    assert.equal(readFileSync(join(payloads[0].path, 'locked.txt'), 'utf8'), 'still-locked')
+  } finally {
+    remove.mock.restore()
+    rename.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('post-move parent drift preserves the moved payload in trash instead of writing back or deleting it', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const sub = join(env.workspace, 'd')
+  const victimDir = join(env.home, 'victim')
+  mkdirSync(sub)
+  mkdirSync(victimDir)
+  const file = join(sub, 'notes.txt')
+  writeFileSync(file, 'only-copy')
+  const realWorkspace = realpathSync(env.workspace)
+  const realSub = join(realWorkspace, 'd')
+  const realRename = fs.rename
+  let renameCount = 0
+  // Simulate parent directory swapped to a symlink right as rename completes.
+  const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+    renameCount += 1
+    await realRename(src, dest)
+    if (renameCount === 1) {
+      rmSync(realSub, { recursive: true, force: true })
+      symlinkSync(victimDir, realSub, 'junction')
+    }
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await env.run(execOf('bash', env.workspace, { command: 'rm d/notes.txt' }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.match(result.error.message, /preserved payload at/)
+    assert.equal(renameCount, 1, 'must never rename back through an unverified/swapped parent')
+    const payloads = trashPayloads(env.home)
+    assert.equal(payloads.length, 1)
+    assert.ok(result.error.message.includes(payloads[0].path))
+    assert.equal(readFileSync(payloads[0].path, 'utf8'), 'only-copy')
+    assert.equal(existsSync(join(victimDir, 'notes.txt')), false, 'must not write into swapped symlink target')
+  } finally {
+    renameMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
