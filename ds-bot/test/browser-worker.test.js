@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { fork } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,10 @@ import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { redactBrowserDiagnosticUrl } from '../src/host/browser/url-safety.js'
 import { buildBrowserWorkerEnv, openIsolatedBotBrowser } from '../src/host/browser/worker-client.js'
 import { gateScope } from '../src/host/browser/gate.js'
+
+function cleanupTempDir(dir) {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+}
 
 function writeStubPlaywright(dir, fileName = 'stub-playwright.mjs') {
   const file = join(dir, fileName)
@@ -161,7 +166,6 @@ test('redactBrowserDiagnosticUrl strips credentials, query strings, fragments, a
 
 test('isolated browser worker contains Playwright unhandledRejection assertions, logs redacted URL, and auto-restarts on next call', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-crash-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const pwUrl = writeStubPlaywright(dir)
 
   const hostRejections = []
@@ -188,7 +192,11 @@ test('isolated browser worker contains Playwright unhandledRejection assertions,
     get: () => undefined,
   }
   t.after(async () => {
-    for (const d of disposers) await d?.()
+    try {
+      for (const d of disposers) await d?.()
+    } finally {
+      cleanupTempDir(dir)
+    }
   })
 
   let connectCalls = 0
@@ -259,7 +267,6 @@ test('isolated browser worker contains Playwright unhandledRejection assertions,
 
 test('isolated browser worker forwards approval gate, uncaughtException isolation, handoff/resume, and clean close', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-rpc-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const pwUrl = writeStubPlaywright(dir)
 
   let hold = null
@@ -274,7 +281,13 @@ test('isolated browser worker forwards approval gate, uncaughtException isolatio
     onHold: next => { hold = next },
     logger: { warn: (fmt, ...args) => warnings.push([fmt, ...args].join(' ')) },
   })
-  t.after(() => session.close())
+  t.after(async () => {
+    try {
+      await session.close()
+    } finally {
+      cleanupTempDir(dir)
+    }
+  })
 
   await session.open('https://example.test/form')
   assert.equal(session.url(), 'https://example.test/form')
@@ -328,7 +341,14 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
   const { WebSocketServer } = await import('ws')
 
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-cdp-real-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sessionsToClose = []
+  t.after(async () => {
+    try {
+      for (const s of sessionsToClose) await s.close()
+    } finally {
+      cleanupTempDir(dir)
+    }
+  })
 
   let activeSocket = null
   let rootSessionId = 'root-s1'
@@ -429,7 +449,7 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
     connect: async () => endpoint,
     logger: { warn: (fmt, ...args) => warnings.push([fmt, ...args].join(' ')) },
   })
-  t.after(() => session.close())
+  sessionsToClose.push(session)
   assert.equal(connections, 1)
   assert.equal(session.url(), 'https://iframe-crash.example/article?token=secret')
 
@@ -455,7 +475,7 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
     connect: async () => endpoint,
     logger: { warn: () => {} },
   })
-  t.after(() => recovered.close())
+  sessionsToClose.push(recovered)
   assert.equal(connections, 2)
   assert.equal(recovered.url(), 'https://iframe-crash.example/article?token=secret')
 })
@@ -463,7 +483,7 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
 test('intentional close awaits slow cookie flush and worker exit; external close terminates worker; subscribeHolds syncs user takeover; runScript handoff uses host group filtering', async t => {
   const { existsSync, readFileSync } = await import('node:fs')
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-lifecycle-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => cleanupTempDir(dir))
 
   const markerPath = join(dir, 'worker-state.json')
   const triggerPath = join(dir, 'trigger-user-events')
@@ -631,7 +651,14 @@ export const chromium = {
 
 test('non-serializable worker reply rejects promptly without hanging, and non-desktop runScript handoff preserves guidance', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-serialize-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sessionsToClose = []
+  t.after(async () => {
+    try {
+      for (const s of sessionsToClose) await s.close()
+    } finally {
+      cleanupTempDir(dir)
+    }
+  })
   const stubFile = join(dir, 'stub-serialize.mjs')
   writeFileSync(stubFile, `
 import { EventEmitter } from 'node:events'
@@ -674,7 +701,7 @@ export const chromium = {
     // Non-desktop mode: browserChannel is absent so getHold/onHold are omitted.
     logger: { warn: () => {} },
   })
-  t.after(() => session.close())
+  sessionsToClose.push(session)
 
   // 1. Circular object returned from frame() (via title) cannot be JSON-serialized over IPC:
   // must reject promptly instead of hanging the Bot's pending call queue.
@@ -702,7 +729,7 @@ export const chromium = {
     onHold: next => { externalHold = next },
     logger: { warn: () => {} },
   })
-  t.after(() => extSession.close())
+  sessionsToClose.push(extSession)
   extSession.handoff('login', 'Sign in', { callId: 'c2', sessionId: 's2' })
   assert.ok(externalHold)
   externalHold = null
@@ -712,7 +739,14 @@ export const chromium = {
 
 test('SIGTERM during in-flight openBotBrowser closes launched context and mount tracks early-aborted sessions', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-inflight-open-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const disposers = []
+  t.after(async () => {
+    try {
+      for (const dispose of disposers) await dispose?.()
+    } finally {
+      cleanupTempDir(dir)
+    }
+  })
   const markerPath = join(dir, 'open-marker.json')
   const stubFile = join(dir, 'stub-inflight.mjs')
   writeFileSync(stubFile, `
@@ -754,10 +788,15 @@ export const chromium = {
 }
 `)
   const pwUrl = pathToFileURL(stubFile).href
+  let capturedChild = null
   const openPromise = openIsolatedBotBrowser({
     botId: 'b-inflight',
     profileRoot: join(dir, 'profiles'),
     playwrightUrl: pwUrl,
+    forkImpl: (...args) => {
+      capturedChild = fork(...args)
+      return capturedChild
+    },
     logger: { warn: () => {} },
   })
   // Wait until launchPersistentContext has created the context inside the worker.
@@ -771,7 +810,14 @@ export const chromium = {
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   assert.ok(workerPid, 'worker should have started launchPersistentContext')
-  process.kill(workerPid, 'SIGTERM')
+  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess immediately without
+  // delivering a catchable signal; graceful worker teardown runs via IPC disconnect instead.
+  if (process.platform === 'win32') {
+    assert.ok(capturedChild?.connected, 'worker IPC channel should be connected')
+    capturedChild.disconnect()
+  } else {
+    process.kill(workerPid, 'SIGTERM')
+  }
   await assert.rejects(() => openPromise)
   // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
   const closeDeadline = Date.now() + 3_000
@@ -780,7 +826,7 @@ export const chromium = {
     await new Promise(resolve => setTimeout(resolve, 25))
     marker = JSON.parse(readFileSync(markerPath, 'utf8'))
   }
-  assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM')
+  assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM/disconnect')
 
   // Verify mountBrowserPlugin tracks early-aborted openSession() results in closingSessions
   // so the next tool call waits for teardown before launching a replacement session.
@@ -788,7 +834,6 @@ export const chromium = {
   let firstClosed = false
   let releaseFirstClose
   const tools = new Map()
-  const disposers = []
   const ctx = {
     tools: { register: tool => tools.set(tool.name, tool) },
     effect: fn => {
@@ -799,9 +844,6 @@ export const chromium = {
     logger: { warn: () => {}, info: () => {} },
     get: () => undefined,
   }
-  t.after(async () => {
-    for (const dispose of disposers) await dispose?.()
-  })
   mountBrowserPlugin(ctx, {
     defineTool: spec => spec,
     toolDefs: [
@@ -851,7 +893,6 @@ export const chromium = {
 
 test('fatal worker message aborts lifetime immediately for seamless restart during slow teardown and reaps POSIX grandchildren', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-fatal-fast-abort-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const grandchildPidFile = join(dir, 'grandchild.pid')
   const closeFinishedFile = join(dir, 'close-finished')
   const stubFile = join(dir, 'stub-slow-fatal.mjs')
@@ -926,12 +967,16 @@ export const chromium = {
     get: () => undefined,
   }
   t.after(async () => {
-    for (const dispose of disposers) await dispose?.()
-    if (process.platform !== 'win32' && existsSync(grandchildPidFile)) {
-      const lastPid = Number(readFileSync(grandchildPidFile, 'utf8').trim())
-      if (Number.isInteger(lastPid) && lastPid > 0) {
-        try { process.kill(lastPid, 'SIGKILL') } catch {}
+    try {
+      for (const dispose of disposers) await dispose?.()
+      if (process.platform !== 'win32' && existsSync(grandchildPidFile)) {
+        const lastPid = Number(readFileSync(grandchildPidFile, 'utf8').trim())
+        if (Number.isInteger(lastPid) && lastPid > 0) {
+          try { process.kill(lastPid, 'SIGKILL') } catch {}
+        }
       }
+    } finally {
+      cleanupTempDir(dir)
     }
   })
   mountBrowserPlugin(ctx, {
@@ -980,7 +1025,7 @@ export const chromium = {
 test('POSIX worker fatal close timeout preserves process.exit hook to reap separate-process-group Chromium child', async t => {
   if (process.platform === 'win32') return
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-exit-hook-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => cleanupTempDir(dir))
   const pidsFile = join(dir, 'pids.json')
   const stubFile = join(dir, 'stub-hung-close.mjs')
   writeFileSync(stubFile, `
@@ -1084,7 +1129,14 @@ export const chromium = {
 
 test('delayed download after click RPC still enforces approval gate and session.close() terminates non-yielding runScript child', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-gate-and-script-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sessionsToClose = []
+  t.after(async () => {
+    try {
+      for (const s of sessionsToClose) await s.close()
+    } finally {
+      cleanupTempDir(dir)
+    }
+  })
   const dlDir = join(dir, 'downloads')
   const savedMarker = join(dir, 'saved-download.txt')
   const stubFile = join(dir, 'stub-delayed-dl.mjs')
@@ -1164,7 +1216,7 @@ export const chromium = {
     connect: async () => 'http://127.0.0.1:9999/dl',
     logger: { warn: () => {} },
   })
-  t.after(() => session.close())
+  sessionsToClose.push(session)
 
   // Populate snapshot refs so click('e1') works.
   await session.snapshotText()
@@ -1230,7 +1282,7 @@ export const chromium = {
     forkImpl: () => fakeWorker,
     logger: { warn: () => {} },
   })
-  t.after(() => fakeSession.close())
+  sessionsToClose.push(fakeSession)
   const postReplyGateCalls = []
   await gateScope.run(async action => {
     postReplyGateCalls.push(action.kind)

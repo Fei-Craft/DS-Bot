@@ -11,7 +11,7 @@ import {
   parseCliArgs,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
-import { runShardFiles } from '../scripts/run-tests-shard.mjs'
+import { formatFailureAnnotation, runShardFiles } from '../scripts/run-tests-shard.mjs'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
@@ -232,5 +232,13 @@ test('runShardFiles emits ::error:: annotation for persistent failures in GitHub
   assert.ok(
     logs.some(line => line.startsWith('::error::') && line.includes('persistent failure') && line.includes('always-fail.test.js')),
     `expected ::error:: persistent failure annotation, got:\n${logs.join('\n')}`,
+  )
+  assert.equal(
+    formatFailureAnnotation('100% fail\r\nline 2', { GITHUB_ACTIONS: 'true' }),
+    '::error::100%25 fail%0D%0Aline 2',
+  )
+  assert.equal(
+    formatFailureAnnotation('100% fail\nline 2', {}),
+    '100% fail\nline 2',
   )
 })

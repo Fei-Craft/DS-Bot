@@ -211,13 +211,17 @@ function readRecordedFailedFiles(reportPath, selected, cwd) {
   return { matched, unmatched }
 }
 
-function formatFlakeWarning(file, attempt, maxRetries, env = process.env, label = 'run-tests-shard') {
-  const msg = `${label}: flaky test passed on retry (attempt ${String(attempt)}/${String(maxRetries)}): ${file}`
-  return env.GITHUB_ACTIONS === 'true' ? `::warning::${msg}` : `warning: ${msg}`
+function escapeWorkflowCommandData(value) {
+  return String(value).replace(/%/gu, '%25').replace(/\r/gu, '%0D').replace(/\n/gu, '%0A')
 }
 
-function formatFailureAnnotation(msg, env = process.env) {
-  return env.GITHUB_ACTIONS === 'true' ? `::error::${msg}` : msg
+function formatFlakeWarning(file, attempt, maxRetries, env = process.env, label = 'run-tests-shard') {
+  const msg = `${label}: flaky test passed on retry (attempt ${String(attempt)}/${String(maxRetries)}): ${file}`
+  return env.GITHUB_ACTIONS === 'true' ? `::warning::${escapeWorkflowCommandData(msg)}` : `warning: ${msg}`
+}
+
+export function formatFailureAnnotation(msg, env = process.env) {
+  return env.GITHUB_ACTIONS === 'true' ? `::error::${escapeWorkflowCommandData(msg)}` : msg
 }
 
 /**

@@ -365,7 +365,7 @@ export async function openIsolatedBotBrowser({
     postExitTimer = setTimeout(() => {
       handleWorkerEnd(observedExitCode, observedExitSignal, null)
     }, POST_EXIT_DRAIN_MS)
-    postExitTimer.unref?.()
+    if (pending.size === 0) postExitTimer.unref?.()
   })
   child.once('close', (code, signal) => {
     handleWorkerEnd(code ?? observedExitCode, signal ?? observedExitSignal, null)
