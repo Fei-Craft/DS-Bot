@@ -313,15 +313,69 @@ describe('code-mode sandbox host and worker', () => {
       `,
       bindings: [{ path: ['hold'], toolName: 'hold' }],
       limits: { maxInflightCalls: 4 },
-      onToolCall: ({ signal }) => new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-      }),
+      onToolCall: () => new Promise(resolve => setTimeout(resolve, 50, null)),
     })
 
     const limitRes = await limitRun.result
     assert.equal(limitRes.status, 'completed')
     assert.equal(limitRes.returnValue.started, 4)
     assert.match(limitRes.returnValue.syncErr, /Too many concurrent tool calls/)
+  })
+
+  it('finishes the calls a script did not await, unless it ends with exit()', async () => {
+    const started = []
+    const finished = []
+    const onToolCall = async ({ input, signal }) => {
+      started.push(input.n)
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 40)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')) }, { once: true })
+      })
+      if (input.n === 13) throw new Error('disk full')
+      finished.push(input.n)
+      return input.n * 10
+    }
+    const start = code => pool.run({ code, bindings: [{ path: ['save'], toolName: 'save' }], onToolCall }).result
+
+    const each = await start(`
+      const out = []
+      ;[1, 2].forEach(async n => {
+        out.push(await tools.save({ n }))
+        out.push(await tools.save({ n: n + 2 }))
+      })
+      return out
+    `)
+    assert.equal(each.status, 'completed')
+    assert.deepEqual(each.returnValue, [10, 20, 30, 40])
+    assert.deepEqual(finished, [1, 2, 3, 4])
+    assert.equal(each.inFlightCount, 0)
+    assert.equal(each.lateErrors, undefined)
+
+    const failed = await start('tools.save({ n: 13 }); return "done"')
+    assert.equal(failed.returnValue, 'done')
+    assert.equal(failed.lateErrors.length, 1)
+    assert.match(failed.lateErrors[0], /save.*disk full/)
+
+    const exited = await start('tools.save({ n: 9 }); exit()')
+    assert.equal(exited.status, 'exited')
+    assert.equal(exited.inFlightCount, 1)
+    assert.ok(started.includes(9) && !finished.includes(9))
+  })
+
+  it('keeps stored values out of the script heap until load() asks for them', async () => {
+    const heapBytes = 8 * 1024 * 1024
+    const storeSnapshot = Object.fromEntries(['a', 'b', 'c', 'd'].map(key => [key, { json: JSON.stringify(key.repeat(3 * 1024 * 1024)), desc: key }]))
+    storeSnapshot.huge = { json: JSON.stringify('h'.repeat(9 * 1024 * 1024)), desc: '' }
+    const start = code => pool.run({ code, storeSnapshot, storeLimits: { maxEntryBytes: 16 << 20, maxTotalBytes: 32 << 20, maxKeys: 9 }, limits: { heapBytes } }).result
+
+    const small = await start('store("a", undefined); return [storeKeys().map(k => k.key + ":" + k.bytes), load("a") ?? null, load("b").length]')
+    assert.equal(small.status, 'completed', JSON.stringify(small.error))
+    assert.deepEqual(small.returnValue, [['b:3145730', 'c:3145730', 'd:3145730', 'huge:9437186'], null, 3145728])
+    assert.deepEqual(small.storeOps, [{ op: 'delete', key: 'a' }])
+
+    const big = await start('try { load("huge") } catch (error) { return error.message }')
+    assert.equal(big.status, 'completed', JSON.stringify(big.error))
+    assert.match(big.returnValue, /"huge" does not fit in the memory/)
   })
 
   it('transfers > 64 KiB strings via binary slots in both Host->Guest and Guest->Host directions', async () => {
@@ -535,6 +589,164 @@ describe('code-mode sandbox host and worker', () => {
     const ok = await followUp.result
     assert.equal(ok.status, 'completed')
     assert.equal(ok.returnValue, 'alive')
+  })
+
+  it('still returns objects, calls tools and stores after a large result made its memory grow', async () => {
+    const log = 'x'.repeat(6_000_000)
+    const inputs = []
+    const run = async code => {
+      const res = await pool.run({
+        code,
+        bindings: [{ path: ['read'], toolName: 'read' }],
+        onToolCall: async ({ input }) => {
+          inputs.push(input)
+          return { value: log, isExecuteResult: false }
+        },
+      }).result
+      assert.equal(res.status, 'completed', JSON.stringify(res.error))
+      return res
+    }
+    const filtered = await run('const log = await tools.read({}); const lines = log.match(/x{1,60}/g); return { total: lines.length, first: lines[0].length }')
+    assert.deepEqual(filtered.returnValue, { total: 100_000, first: 60 })
+
+    const parallel = await run("const parts = await Promise.all([1, 2, 3].map(() => tools.read({}))); return { lengths: parts.map(part => part.toUpperCase().length), nested: { ok: true } }")
+    assert.deepEqual(parallel.returnValue, { lengths: [6_000_000, 6_000_000, 6_000_000], nested: { ok: true } })
+
+    inputs.length = 0
+    await run("const log = await tools.read({}); const twice = log.toUpperCase() + log; await tools.read({ file_path: 'a', range: { from: 1, tags: ['b', 'c'] }, seen: twice.length })")
+    assert.deepEqual(inputs[1], { file_path: 'a', range: { from: 1, tags: ['b', 'c'] }, seen: 12_000_000 })
+
+    const stored = await run("store('out', 'v'.repeat(7 * 1024 * 1024)); return { ok: true }")
+    assert.deepEqual([stored.returnValue, stored.storeOps?.length, stored.storeOpsError], [{ ok: true }, 1, undefined])
+  })
+
+  it('does not run out of memory by calling many tools, and returns an object as often as a value refers to it', async () => {
+    const inputs = []
+    const lines = []
+    const res = await pool.run({
+      code: `
+        for (let i = 0; i < 6000; i++) await tools.read({ file_path: 'f' + i })
+        for (let i = 0; i < 3000; i++) text({ line: i })
+        const shared = { a: 1, tags: ['x'] }
+        return Array.from({ length: 6000 }, () => shared)
+      `,
+      bindings: [{ path: ['read'], toolName: 'read' }],
+      onText: ev => lines.push(ev.value.line),
+      onToolCall: async ({ input }) => { inputs.push(input.file_path); return { value: 'ok' } },
+    }).result
+    assert.equal(res.status, 'completed', JSON.stringify(res.error))
+    assert.deepEqual(inputs, Array.from({ length: 6000 }, (_, i) => `f${i}`))
+    assert.deepEqual(lines, Array.from({ length: 3000 }, (_, i) => i))
+    assert.equal(res.returnValue.length, 6000)
+    assert.ok(res.returnValue.every(item => item.a === 1 && item.tags[0] === 'x'))
+  })
+
+  it('refuses a small value that needs gigabytes as JSON, wherever it leaves the script', async () => {
+    const make = 'let x = { v: 1 }; for (let i = 0; i < 40; i++) x = { l: x, r: x }; '
+    const run = (code, limits) => pool.run({
+      code: make + code,
+      bindings: [{ path: ['send'], toolName: 'send' }],
+      limits,
+      storeLimits: { maxEntryBytes: 64 * 1024 },
+      onToolCall: async () => assert.fail('the call must not be sent'),
+    }).result
+    const refused = `const of = fn => { try { fn(); return 'passed' } catch (e) { return e.name + ': ' + e.message } }; `
+    const [inside, returned] = await Promise.all([
+      run(refused + "return { tool: of(() => tools.send(x)), store: of(() => store('k', x)) }", { maxInflightInputBytes: 64 * 1024 }),
+      // Up to 64 MB may leave as a result, so on most machines the time limit comes first.
+      run('return x', { cpuMs: 1000 }),
+    ])
+    assert.equal(inside.status, 'completed', JSON.stringify(inside.error))
+    assert.match(inside.returnValue.tool, /^RangeError: In-flight tool input size \(more than 65536 bytes\) exceeds limit/)
+    assert.match(inside.returnValue.store, /^RangeError: Store entry "k" exceeds maxEntryBytes \(more than 65536\)/)
+    assert.equal(inside.storeOps?.length ?? 0, 0)
+    assert.equal(returned.status, 'failed')
+    assert.match(returned.error.message, /too large to leave the script|CPU step limit/)
+
+    const again = await run('return 1')
+    assert.equal(again.returnValue, 1)
+  })
+
+  it('takes a store entry of exactly the largest size', async () => {
+    const limits = { store: { maxEntryBytes: 64 } }
+    const size = value => Buffer.byteLength(JSON.stringify(value))
+    for (const value of ['a'.repeat(62), { k: 'b'.repeat(56) }, Array.from({ length: 21 }, () => 11), { fn: undefined, list: [null, true, { x: 'é'.repeat(20) }] }]) {
+      const fits = size(value) <= 64
+      const res = await pool.run({ code: `store('k', ${JSON.stringify(value)}); return 1`, storeLimits: limits.store, limits }).result
+      assert.equal(res.status, fits ? 'completed' : 'failed', `${size(value)} bytes: ${JSON.stringify(res.error)}`)
+    }
+  })
+
+  it('keeps store() writes of a script that ends near the heap limit', async () => {
+    const heapBytes = 8 * 1024 * 1024
+    let nearLimit = 0
+    for (const megabytes of [1, 2, 2.5, 3, 3.25, 3.5, 3.75]) {
+      const res = await pool.run({
+        code: `
+          store('out', 'v'.repeat(${Math.floor(megabytes * 1024 * 1024)}))
+          return 'ok'
+        `,
+        limits: { heapBytes },
+      }).result
+      if (res.status !== 'completed') continue
+      nearLimit = megabytes
+      assert.equal(res.storeOpsError ?? null, null)
+      assert.equal(res.storeOps?.length, 1, `${megabytes} MiB was lost without an error`)
+    }
+    assert.ok(nearLimit >= 2, `only ${nearLimit} MiB fitted`)
+  })
+
+  it('ends a script that put endless code where its result, its writes or its error are read', async () => {
+    const spin = '{ while (true) {} }'
+    const run = code => pool.run({
+      code,
+      bindings: [{ path: ['read'], toolName: 'read' }],
+      limits: { cpuMs: 150 },
+      onToolCall: async () => ({ value: { ok: true }, isExecuteResult: true }),
+      signal: AbortSignal.timeout(10_000),
+    }).result
+
+    // The writes are read after the script's limits are lifted, so none of its code may run there.
+    for (const trap of [
+      `Object.prototype.toJSON = () => ${spin}`,
+      `Array.prototype.toJSON = () => ${spin}`,
+      `Array.from = () => ${spin}`,
+      `Map.prototype.values = Map.prototype.forEach = () => ${spin}`,
+      `for (const field of ['op', 'json', 'desc', 'length', '0']) Object.defineProperty(Object.prototype, field, { get() ${spin}, set() {} })`,
+      `const set = Map.prototype.set; Map.prototype.set = function (key, value) { return set.call(this, key, value?.op ? { get op() ${spin} } : value) }`,
+    ]) {
+      for (const [end, status] of [['return 1', 'completed'], ['exit()', 'exited']]) {
+        const res = await run(`store('k', 1); ${trap}; store('late', 2); ${end}`)
+        assert.equal(res.status, status, `${trap}; ${end}: ${JSON.stringify(res.error)}`)
+        assert.deepEqual(res.storeOps, [
+          { op: 'set', key: 'k', json: '1', desc: '' },
+          { op: 'set', key: 'late', json: '2', desc: '' },
+        ], `${trap}; ${end}`)
+      }
+    }
+
+    // A result and a tool's answer can only be read by running such code, within the step limit.
+    for (const code of [
+      `return { toJSON() ${spin} }`,
+      `return { get value() ${spin} }`,
+      `Object.defineProperty(Object.prototype, 'then', { get() ${spin} }); await tools.read({}); return 1`,
+    ]) {
+      const res = await run(code)
+      assert.deepEqual([res.status, res.error?.origin], ['failed', 'interrupted'], `${code}: ${JSON.stringify(res)}`)
+      assert.match(res.error.message, /CPU step limit exceeded/i)
+    }
+
+    for (const code of [
+      `throw { get message() ${spin} }`,
+      `throw new Proxy({}, { get() ${spin} })`,
+      `throw { get message() { const kept = []; while (true) kept.push('x'.repeat(1000) + kept.length) } }`,
+    ]) {
+      const res = await run(code)
+      assert.equal(res.status, 'failed', `${code}: ${JSON.stringify(res)}`)
+    }
+
+    const healthy = await run('return (await tools.read({})).ok')
+    assert.deepEqual([healthy.status, healthy.returnValue], ['completed', true])
   })
 
   it('attributes 1-based line/column, settled tool, and toolUseId on uncaught errors', async () => {
