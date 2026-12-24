@@ -232,13 +232,12 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
     disposed = true
     await rt.ledger?.flush?.()
     await ctx.dispose()
-    if (ownsHome) {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-      if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    }
   }
   trackHostDispose(t, dispose)
   t.after(dispose)
+  if (ownsHome) {
+    cleanupDirsAfterHosts(t, ...(workRoot ? [dir] : [dir, wRoot]))
+  }
 
   const call = async (endpoint, payload = {}) => {
     const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
@@ -7280,7 +7279,7 @@ test('R18-P2-3: Bot self-targeted folder/http/github watches enforce Bot save-ti
   await h.rt.load()
 
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-r18-outside-'))
-  t.after(() => rmSync(outsideDir, { recursive: true, force: true }))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
 
   // 1) Self-targeted folder watch outside Bot b1's workspace MUST fail at save time
   await assert.rejects(
