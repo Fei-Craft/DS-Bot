@@ -83217,8 +83217,8 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.tooltipTime === b2.tooltipTime && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
@@ -83261,7 +83261,7 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         fold,
         textInteractionSource,
         lang,
-        time: Number.isFinite(time) ? time : void 0,
+        time: Number.isFinite(tooltipTime) ? tooltipTime : void 0,
         mentionTime: mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex],
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,

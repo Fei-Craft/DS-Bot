@@ -129,7 +129,8 @@ export function withTimeDividers(items: readonly ChatItem[], gapMs: number = TIM
       continue
     }
     if (time !== undefined) {
-      if (before === undefined || time - before >= gapMs) out.push({ kind: 'divider', time })
+      const afterDivider = out.length > 0 && out[out.length - 1]?.kind === 'divider'
+      if (!afterDivider && (before === undefined || time - before >= gapMs)) out.push({ kind: 'divider', time })
       before = time
     }
     out.push(item)

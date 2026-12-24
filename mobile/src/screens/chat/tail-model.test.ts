@@ -47,6 +47,12 @@ test('withTimeDividers adds desktop-style 30-minute time separators without dupl
   assert.equal(out[3].time, t0 + 31 * 60_000)
   assert.equal(out[5].time, t0 + 32 * 60_000, 'host part divider is kept once and resets the gap')
   assert.equal(out.filter(item => item.kind === 'divider').length, 3)
+  // A host divider followed by a >30m idle gap must not create two dividers back-to-back.
+  const afterIdle = withTimeDividers([
+    { kind: 'divider' as const, time: t0 },
+    { kind: 'bot' as const, text: 'later', time: t0 + 45 * 60_000 },
+  ])
+  assert.deepEqual(afterIdle.map(item => item.kind), ['divider', 'bot'])
 })
 
 test('the empty state waits for messages, tail cards and the stream all to be empty', () => {

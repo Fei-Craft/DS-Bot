@@ -1345,6 +1345,7 @@ const AssistantRow = memo(function AssistantRow({
       lang,
       fold: FOLD_HUGE,
       time: flat || row.streaming || hasImages || row.suppressTime ? undefined : row.time,
+      tooltipTime: Number.isFinite(row.time) ? row.time : undefined,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,

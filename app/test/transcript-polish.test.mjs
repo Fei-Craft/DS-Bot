@@ -13,7 +13,7 @@ const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-valu
 
 const stubs = {
   'cells.js': `
-    export const Bubbles = ({ texts, time }) => ({ type: 'bubbles', props: { texts, time, children: [
+    export const Bubbles = ({ texts, time, tooltipTime }) => ({ type: 'bubbles', props: { texts, time, tooltipTime, children: [
       ...(texts ?? []),
       ...(Number.isFinite(time) ? [{ type: 'div', props: { className: 'bt-utime', children: ['time:' + time] } }] : []),
     ] } })
@@ -294,6 +294,7 @@ test('SessionTranscript folds consecutive events, attaches ChangesCard with unif
     // exact time only as an empty hover strip title (no visible per-message clock).
     const bubbles = all(expandedTree, n => n.type === 'bubbles')[0]
     assert.equal(bubbles.props.time, undefined, 'assistant bubble suppresses intermediate time when followed by same-turn changes')
+    assert.equal(typeof bubbles.props.tooltipTime, 'number', 'assistant bubble keeps hover time even when trailing strip is suppressed')
     const changesGroup = all(expandedTree, n => n.props?.className === 'dsb-changes-group')[0]
     assert.ok(changesGroup, 'changes row renders inside .dsb-changes-group')
     assert.equal(all(changesGroup, n => n.type === 'button' && n.props?.['data-bt-changes'] === '').length, 1)
