@@ -591,7 +591,13 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
-      - run: npm test
+      - name: Run unit tests
+        env:
+          # test-node22 runs the full unsharded ds-bot suite inside a 25m job timeout;
+          # raise the per-batch cap above the 10m sharded default while still leaving
+          # headroom for the allowlisted batch if a clean test leaks an open handle.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1080000'
+        run: npm test
 
   release-milestone:
     name: Release milestone gate

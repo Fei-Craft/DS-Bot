@@ -404,6 +404,10 @@ describe('CI workflow separation and path classification', () => {
       assert.match(String(fetchStep.if || ''), /github\.event_name == 'pull_request'/u)
       assert.match(String(fetchStep.run || ''), /git fetch --no-tags --depth=1 origin "\$BASE_REF:refs\/remotes\/origin\/\$BASE_REF"/u)
     }
+    const linuxTestStep = testWf.jobs.test.steps.find((s) => String(s.run || '').includes('scripts/run-tests.mjs'))
+    assert.equal(linuxTestStep?.env?.TEST_SHARD_BATCH_TIMEOUT_MS, '480000', 'sharded Linux test job must cap batch timeout at 8m inside its 15m job timeout')
+    const node22TestStep = testWf.jobs['test-node22'].steps.find((s) => String(s.run || '').trim() === 'npm test')
+    assert.equal(node22TestStep?.env?.TEST_SHARD_BATCH_TIMEOUT_MS, '1080000', 'unsharded test-node22 job must raise batch timeout to 18m inside its 25m job timeout')
     assert.equal(testWf.jobs['app-package'], undefined)
     assert.equal(testWf.jobs['app-package-macos'], undefined)
     assert.equal(testWf.jobs['app-package-linux'], undefined)
