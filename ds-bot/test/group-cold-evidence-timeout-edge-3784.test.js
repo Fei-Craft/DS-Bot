@@ -1563,7 +1563,7 @@ test('P2 R2 (shared member semaphore): parallel room recoveries share the 4-perm
   assert.ok(h.getMaxConcurrentObservations() <= 4, `shared member read semaphore must cap concurrent member reads at 4 (got ${h.getMaxConcurrentObservations()})`)
 })
 
-test('Margo medium R2: native, extraRefSessions and member stages get independent budgets and retry reuses completed native scan (#3784)', async (t) => {
+test('Margo medium R2: native, extraRefSessions and member stages get independent budgets without cross-pass native cache (#3784)', async (t) => {
   const h = makeHarness(t)
   await h.rt.load()
   const oldSid = 'room-3784-old-ref-starve'
@@ -1577,11 +1577,11 @@ test('Margo medium R2: native, extraRefSessions and member stages get independen
     messageId: 'msg-stage-budget',
     eventSession: oldSid,
   })
-  // Pass 1: native succeeds (120ms), archived extraRef stalls (5000ms) and times out at 200ms stage budget.
-  // Pass 2: if native were re-read it would stall 5000ms and fail; cached native must be reused.
+  // Pass 1: native succeeds (120ms), archived extraRef stalls (5000ms) and times out at 220ms stage budget.
+  // Pass 2: native is read fresh under its own budget (10ms) rather than serving a cross-pass snapshot.
   h.observationPlans.set(h.roomSid, [
     { delayMs: 120, source: 'prepared' },
-    { delayMs: 5000, source: 'prepared' },
+    { delayMs: 10, source: 'prepared' },
   ])
   h.observationPlans.set(oldSid, [
     { delayMs: 5000, source: 'prepared' },
@@ -1597,10 +1597,254 @@ test('Margo medium R2: native, extraRefSessions and member stages get independen
 
   const secondOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
   assert.ok(secondOpened >= 1, 'retry must complete and open dispatch once archived/member stages have fresh budgets')
-  assert.equal(h.observationCounts.get(h.roomSid), 1, 'completed native scan must be reused on retry rather than re-read after post-native timeout')
+  assert.equal(h.observationCounts.get(h.roomSid), 2, 'retry must re-read current native evidence rather than reuse a cross-pass snapshot')
   await waitFor(
     () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(text)),
     2000,
-    'delivery after retry with reused native scan and fresh stage budgets',
+    'delivery after retry with fresh native scan and fresh stage budgets',
   )
+})
+
+test('Aria R2b (native freshness): new native user/message between retry passes must be re-read to supersede ledger seq (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const oldSid = 'room-3784-old-ref-freshness'
+  const { room, book } = installColdRoom(h, { parts: [{ sessionId: oldSid, endedAt: 1_733_000_000_000 }] })
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '账本待派发消息 seq 1（重试前已落盘 native）',
+    rpcId: 'rpc-r2b-stale-native',
+    messageId: 'msg-r2b-stale-native',
+    eventSession: oldSid,
+  })
+
+  // Pass 1: native reads [] and post-native extraRef stage times out, deferring the pass.
+  h.observationPlans.set(h.roomSid, { delayMs: 5, source: 'prepared' })
+  h.observationPlans.set(oldSid, [
+    { delayMs: 5000, source: 'prepared' },
+    { delayMs: 0, source: 'prepared' },
+  ])
+  scaleHistoryAbortTimeout(t, 150)
+
+  const firstOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(firstOpened, 0, 'pass 1 must defer on extraRef timeout')
+  assert.equal(h.observationCounts.get(h.roomSid), 1, 'pass 1 must have read native once')
+
+  // Before retry, the native user/message lands on the same roomSid while ledger records stay unchanged.
+  h.eventsBySession.set(h.roomSid, [{
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: {
+      id: 'msg-r2b-stale-native',
+      content: [{ type: 'text', text: '账本待派发消息 seq 1（重试前已落盘 native）' }],
+      source: { kind: 'user', rpcId: 'rpc-r2b-stale-native' },
+    },
+  }])
+  const recordsBeforeRetry = h.rt.ledger.records(book).length
+
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+
+  assert.ok(
+    (h.observationCounts.get(h.roomSid) ?? 0) >= 2,
+    `retry must re-read room native evidence rather than reuse stale pass-1 snapshot (counts=${h.observationCounts.get(h.roomSid)})`,
+  )
+  assert.ok(h.rt.ledger.records(book).length > recordsBeforeRetry, 'ledger must record native reconciliation on retry')
+  assert.equal(
+    h.rt.ledger.records(book).some(r => r.event === 'supersede' && r.targetSeq === 1),
+    true,
+    'native user/message already persisted on roomSid must supersede pending ledger seq 1 on retry',
+  )
+  assert.equal(
+    h.delivered.some(item => String(item.text ?? '').includes('账本待派发消息 seq 1')),
+    false,
+    'seq 1 must not be dispatched again once its native user/message is already persisted',
+  )
+})
+
+test('Margo R2b (single-pass budgets): native, extraRef and member stages each over 0.5x budget still complete in one pass (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const oldSid = 'room-3784-old-ref-single-pass'
+  const { admin, room, book } = installColdRoom(h, { parts: [{ sessionId: oldSid, endedAt: 1_733_000_000_000 }] })
+  const memberSid = room.sessions.b1
+  const text = '三个阶段各用六成预算累计超单阶段预算仍须单轮一次通过'
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text,
+    rpcId: 'rpc-single-pass-stages',
+    messageId: 'msg-single-pass-stages',
+    eventSession: oldSid,
+  })
+  h.observationPlans.set(h.roomSid, { delayMs: 180, source: 'prepared' })
+  h.observationPlans.set(oldSid, { delayMs: 180, source: 'prepared' })
+  h.observationPlans.set(memberSid, { delayMs: 180, source: 'prepared' })
+  scaleHistoryAbortTimeout(t, 300)
+
+  const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.ok(opened >= 1, `independent stage budgets must finish in a single pass without timeout deferral (opened=${opened})`)
+  assert.equal(h.abortedObservations.includes(h.roomSid), false, 'native stage must not abort')
+  assert.equal(h.abortedObservations.includes(oldSid), false, 'extraRef stage must not abort')
+  assert.equal(h.abortedObservations.includes(memberSid), false, 'member stage must not abort')
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(text)),
+    2000,
+    'delivery from single-pass staged recovery',
+  )
+})
+
+test('Aria R2b (allowRerun before timeout): timed-out entry A with needMore awaits entry B nextPromise instead of starting concurrent Pass 2 (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { admin, room, book } = installColdRoom(h)
+  const memberSid = room.sessions[admin.id]
+  // Seq 1 already consumed by member b1 so pass 1 marks it dispatched and pauses in reads === 0 ledger.written.
+  h.eventsBySession.set(memberSid, [{
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: {
+      content: [{ type: 'text', text: '已消费的 seq 1' }],
+      source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [1] },
+    },
+  }])
+  await queuePendingUserMessage(h.rt, book, { seq: 1, text: '已消费的 seq 1', rpcId: 'rpc-r2b-seq1', messageId: 'msg-r2b-seq1' })
+
+  const gateWritten = deferred()
+  const gateBRead = deferred()
+  let writtenPaused = false
+  const origWritten = h.rt.ledger.written.bind(h.rt.ledger)
+  h.rt.ledger.written = async (targetBook) => {
+    await origWritten(targetBook)
+    if (
+      !writtenPaused
+      && targetBook === book
+      && h.rt.ledger.records(book).some(record => record.event === 'dispatched' && record.targetSeq === 1)
+    ) {
+      writtenPaused = true
+      await gateWritten.promise
+    }
+  }
+  h.observationPlans.set(h.roomSid, [
+    { delayMs: 5, source: 'prepared' },
+    { wait: () => gateBRead.promise, source: 'prepared' },
+    { delayMs: 5, source: 'prepared' },
+  ])
+  scaleHistoryAbortTimeout(t, 200)
+
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  let firstSettled = false
+  first.finally(() => { firstSettled = true }).catch(() => {})
+  try {
+    await waitFor(() => writtenPaused, 1500, 'entry A to reach non-read ledger.written gap')
+    assert.equal(h.observationCounts.get(h.roomSid), 1, 'entry A pass 1 must have read room native once')
+
+    // Append new pending seq 2 during entry A pass so entry A has needMore=true (hadReads=true, ledger changed).
+    h.rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '超时缝隙新落盘的 seq 2',
+      rpcId: 'rpc-r2b-seq2',
+      messageId: 'msg-r2b-seq2',
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await origWritten(book)
+
+    // Let pass 1 budget (200ms) expire while entry A is parked in the non-read ledger.written gap.
+    await delay(260)
+    // Caller B arrives during reads === 0 and spawns entry B (setting entry A allowRerun=false, nextPromise=B).
+    const callerB = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+    await waitFor(
+      () => (h.observationCounts.get(h.roomSid) ?? 0) === 2,
+      1000,
+      'entry B to start its own cold room read',
+    )
+
+    // Release entry A's ledger.written; A must NOT start a concurrent timed-out Pass 2 and must await B.
+    gateWritten.resolve()
+    await delay(80)
+    assert.equal(
+      h.observationCounts.get(h.roomSid),
+      2,
+      'timed-out entry A with allowRerun=false must not start its own Pass 2 while entry B is in flight',
+    )
+    assert.equal(firstSettled, false, 'entry A promise must await entry B nextPromise before resolving')
+
+    gateBRead.resolve()
+    await Promise.all([first, callerB])
+  } finally {
+    gateWritten.resolve()
+    gateBRead.resolve()
+  }
+})
+
+test('Aria R2b (permit queue abort): member read queued behind full 4-permit semaphore exits immediately on signal abort (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const roomA = installColdRoom(h, { roomId: 'r3784-perm-a', memberCount: 5, mode: 'everyone' }).room
+  roomA.sessionId = 'room-sid-perm-a'
+  const roomB = installColdRoom(h, { roomId: 'r3784-perm-b', memberCount: 5, mode: 'everyone' }).room
+  roomB.sessionId = 'room-sid-perm-b'
+  h.rt.state.rooms = { [roomA.id]: roomA, [roomB.id]: roomB }
+  h.rt.indexSessions?.()
+
+  const gateA = deferred()
+  let aHolding = 0
+  for (const sid of Object.values(roomA.sessions)) {
+    h.observationPlans.set(sid, {
+      wait: async () => {
+        aHolding += 1
+        await gateA.promise
+      },
+      source: 'prepared',
+    })
+  }
+  await queuePendingUserMessage(h.rt, `group-${roomA.id}`, {
+    seq: 1,
+    text: '@all 甲房间占满四个成员读许可',
+    rpcId: 'rpc-perm-a',
+    messageId: 'msg-perm-a',
+  })
+  await queuePendingUserMessage(h.rt, `group-${roomB.id}`, {
+    seq: 1,
+    text: '@all 乙房间成员读在排队中必须随预算中止退出',
+    rpcId: 'rpc-perm-b',
+    messageId: 'msg-perm-b',
+  })
+
+  try {
+    const recoveryA = h.rt.recoverPendingRoomLedgerDispatches(roomA.id)
+    await waitFor(() => aHolding >= 4, 2000, 'room A to hold all 4 member read permits')
+    assert.equal(aHolding, 4, 'room A must hold exactly 4 member read permits before scaling timeout')
+
+    // Scale only after room A has acquired its permits (room A keeps its 20s budgets; room B gets 150ms).
+    scaleHistoryAbortTimeout(t, 150)
+    const startedAt = Date.now()
+    const recoveryB = h.rt.recoverPendingRoomLedgerDispatches(roomB.id)
+    const outcome = await Promise.race([
+      recoveryB.then(() => 'settled'),
+      delay(700).then(() => 'still-blocked'),
+    ])
+    assert.equal(
+      outcome,
+      'settled',
+      'room B recovery must exit as soon as its member budget aborts instead of waiting for room A permits',
+    )
+    assert.ok(Date.now() - startedAt < 650, 'queued permit waiters must reject on abort without draining holder permits')
+    gateA.resolve()
+    await Promise.all([recoveryA, recoveryB])
+
+    // Aborted queued waiters must not leak permit slots: a fresh room B recovery with room A gone runs cleanly.
+    h.observationPlans.set(h.roomSid, { delayMs: 0, source: 'prepared' })
+    const beforeCounts = Object.values(roomB.sessions).map(sid => h.observationCounts.get(sid) ?? 0)
+    await h.rt.recoverPendingRoomLedgerDispatches(roomB.id)
+    const afterCounts = Object.values(roomB.sessions).map(sid => h.observationCounts.get(sid) ?? 0)
+    assert.ok(
+      afterCounts.some((n, i) => n > beforeCounts[i]),
+      'after holders release, a fresh room B recovery must still be able to run member reads (no leaked permits)',
+    )
+  } finally {
+    gateA.resolve()
+  }
 })

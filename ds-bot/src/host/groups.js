@@ -1109,30 +1109,39 @@ export function install(rt) {
   const activeRoomLedgerRecoveries = new Map()
   const inFlightRoomLedgerRecoveries = new Map()
   const MAX_TIMED_OUT_PASS_RERUNS = 2
-  // Completed native cold scans reused only across interrupted post-native retries
-  // while the room ledger is unchanged; cleared once member stage gets through.
-  const completedNativeEvidenceCache = new Map()
-  const rememberCompletedNativeEvidence = (roomId, roomSid, evidence, ledger) => {
-    completedNativeEvidenceCache.delete(roomId)
-    if (completedNativeEvidenceCache.size >= 64) {
-      completedNativeEvidenceCache.delete(completedNativeEvidenceCache.keys().next().value)
-    }
-    completedNativeEvidenceCache.set(roomId, { roomSid, evidence, ledger })
-  }
-
   // Shared member receipt read semaphore across all concurrent recoveries in this host.
+  // Queued waiters honour readSignal so an aborted budget never waits on other rooms' holders.
   const memberReadPermits = { active: 0, queue: [] }
-  const withMemberReadPermit = async (work) => {
+  const withMemberReadPermit = async (readSignal, work) => {
+    if (readSignal?.aborted) throw evidenceAbortError(readSignal)
     if (memberReadPermits.active >= ROOM_MEMBER_RECEIPT_READ_CONCURRENCY) {
-      await new Promise(resolve => memberReadPermits.queue.push(resolve))
+      await new Promise((resolve, reject) => {
+        const entry = { onAbort: undefined, grant: undefined }
+        const cleanup = () => {
+          if (entry.onAbort !== undefined) readSignal?.removeEventListener('abort', entry.onAbort)
+        }
+        entry.onAbort = () => {
+          const index = memberReadPermits.queue.indexOf(entry)
+          if (index !== -1) memberReadPermits.queue.splice(index, 1)
+          cleanup()
+          reject(evidenceAbortError(readSignal))
+        }
+        entry.grant = () => {
+          cleanup()
+          resolve()
+        }
+        memberReadPermits.queue.push(entry)
+        if (readSignal?.aborted) entry.onAbort()
+      })
     }
+    if (readSignal?.aborted) throw evidenceAbortError(readSignal)
     memberReadPermits.active += 1
     try {
       return await work()
     } finally {
       memberReadPermits.active -= 1
       const next = memberReadPermits.queue.shift()
-      if (next !== undefined) next()
+      if (next !== undefined) next.grant()
     }
   }
 
@@ -2517,7 +2526,7 @@ export function install(rt) {
       let fileHandle
       let read
       try {
-        read = await withMemberReadPermit(() => withRecoveryRead(recoveryState, async () => {
+        read = await withMemberReadPermit(readSignal, () => withRecoveryRead(recoveryState, async () => {
           fileHandle = await persistence.open(sessionId, 'read', { signal: readSignal })
           return await fileHandle.read(0, undefined, { signal: readSignal })
         }))
@@ -2543,7 +2552,7 @@ export function install(rt) {
         return { persistedSeqs: [], unpersistedSeqs: seqList, error: evidenceAbortError(readSignal) }
       }
       try {
-        const evidence = await withMemberReadPermit(() => withRecoveryRead(recoveryState, () => (
+        const evidence = await withMemberReadPermit(readSignal, () => withRecoveryRead(recoveryState, () => (
           rt.readSessionEvidence(sessionId, readSignal, { preferPersisted: true })
         )))
         if (evidence?.status === 'ok' && evidence.persisted === true && Array.isArray(evidence.events)) {
@@ -2598,7 +2607,7 @@ export function install(rt) {
         entry = { status: 'error', sessionId, error: evidenceAbortError(readSignal), aborted: true }
       } else {
         try {
-          const evidence = await withMemberReadPermit(() => withRecoveryRead(recoveryState, () => (
+          const evidence = await withMemberReadPermit(readSignal, () => withRecoveryRead(recoveryState, () => (
             rt.readSessionEvidence(sessionId, readSignal, { preferPersisted: true })
           )))
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
@@ -13091,15 +13100,10 @@ export function install(rt) {
         if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: true })
         const roomSid = rt.sessionOfRoom(room)
         if (typeof roomSid === 'string' && roomSid !== '') {
-          const nativeLedgerBefore = ledgerQuickState(room.id)
-          const cachedNative = completedNativeEvidenceCache.get(room.id)
-          const reuseNative = cachedNative !== undefined && cachedNative.roomSid === roomSid && sameLedgerQuickState(cachedNative.ledger, nativeLedgerBefore)
           try {
-            const evidence = reuseNative
-              ? cachedNative.evidence
-              : await withRecoveryRead(recoveryState, () => (
-                rt.readSessionEvidence(roomSid, recoverySignal, { preferPersisted: true })
-              ))
+            const evidence = await withRecoveryRead(recoveryState, () => (
+              rt.readSessionEvidence(roomSid, recoverySignal, { preferPersisted: true })
+            ))
             if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
               clearPendingRoomLedgerRetry(room.id)
@@ -13107,7 +13111,6 @@ export function install(rt) {
             }
             if (evidence?.status === 'ok' && Array.isArray(evidence.events) && evidence.persisted === true) {
               cachedColdRoomEvidence = evidence
-              rememberCompletedNativeEvidence(room.id, roomSid, evidence, nativeLedgerBefore)
               scannedNativeEvents = true
               if (
                 !isStoppingRoom(room.id)
@@ -13574,7 +13577,6 @@ export function install(rt) {
         }))
       : { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map() }
     if (memberSignal.aborted) return deferRecoveryOnAbort()
-    completedNativeEvidenceCache.delete(room.id)
     if (marked > 0) {
       const book = bookOf(room.id)
       try {
@@ -14127,6 +14129,10 @@ export function install(rt) {
             || rt.readOnly?.() !== undefined
             || disposeAbort.signal.aborted
           ) break
+          if (!entry.allowRerun) {
+            if ((needMore || passSignal.aborted) && entry.nextPromise !== undefined) await entry.nextPromise
+            break
+          }
           if (passSignal.aborted) {
             // A timed-out pass only gets a fresh-budget rerun for newly merged live
             // agents or new pending work, bounded so repeated timeouts never spin.
@@ -14138,10 +14144,6 @@ export function install(rt) {
             break
           }
           if (!needMore) break
-          if (!entry.allowRerun) {
-            if (entry.nextPromise !== undefined) await entry.nextPromise
-            break
-          }
         }
         return total
       } finally {
