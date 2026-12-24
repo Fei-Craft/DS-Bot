@@ -6,6 +6,7 @@ import {
   buildOpenChatUrl,
   formatNoticeNotification,
   formatNoticePublicBody,
+  effectiveNotifyPrefs,
   iosNotificationId,
   isSilentSystemNotification,
   notificationTagFor,
@@ -97,13 +98,14 @@ export async function deliverSystemNotice(
     activeChat?: ChatTarget | null
     appActive?: boolean
     dedupe?: boolean
+    supportsChatDone?: boolean
   },
 ): Promise<boolean> {
   const isAndroid = Platform.OS === 'android' && isAndroidNotificationsAvailable()
   const isIos = Platform.OS === 'ios' && isIosNotificationsAvailable()
   if (!isAndroid && !isIos) return false
   return enqueueHostDelivery(options.hostId, async () => {
-    const prefs = readNotifyPrefsFromRecord(await readPrefs())
+    const prefs = effectiveNotifyPrefs(readNotifyPrefsFromRecord(await readPrefs()), options.supportsChatDone)
     const appActive = options.appActive ?? (AppState.currentState === 'active')
     const classified = shouldPostSystemNotification(notice, prefs, {
       appActive,

@@ -155,16 +155,24 @@ export function shouldPostSystemNotification(
   return info
 }
 
+export function effectiveNotifyPrefs(prefs: NotifyPrefs, supportsChatDone?: boolean): NotifyPrefs {
+  if (supportsChatDone === false && prefs.finalResultOnly) {
+    return { ...prefs, finalResultOnly: false }
+  }
+  return prefs
+}
+
 export function isSilentSystemNotification(notice: NoticeEntry, prefs: NotifyPrefs): boolean {
   const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
   return prefs.finalResultOnly && notice.kind === 'message' && !isRoom
 }
 
-export function shouldShowInAppBanner(notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+export function shouldShowInAppBanner(notice: NoticeEntry, prefs: NotifyPrefs, supportsChatDone?: boolean): boolean {
+  const effective = effectiveNotifyPrefs(prefs, supportsChatDone)
   const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
   if (isRoom) return true
-  if (notice.kind === 'done') return prefs.finalResultOnly
-  if (notice.kind === 'message') return !prefs.finalResultOnly
+  if (notice.kind === 'done') return effective.finalResultOnly
+  if (notice.kind === 'message') return !effective.finalResultOnly
   return true
 }
 

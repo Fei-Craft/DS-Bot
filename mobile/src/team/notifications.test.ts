@@ -5,6 +5,7 @@ import {
   androidNotificationStatus,
   buildOpenChatUrl,
   classifyNotice,
+  effectiveNotifyPrefs,
   formatNoticeNotification,
   formatNoticePublicBody,
   iosNotificationId,
@@ -204,6 +205,14 @@ test('finalResultOnly silences intermediate 1:1 messages, alerts on 1:1 done wit
   assert.equal(shouldShowInAppBanner(groupMsg, on), true)
   assert.equal(shouldShowInAppBanner(groupDone, off), true)
   assert.equal(shouldShowInAppBanner(approval, on), true)
+
+  // Older hosts without the chat-done capability fall back to normal audible replies and banners.
+  const olderHostPrefs = effectiveNotifyPrefs(on, false)
+  assert.equal(olderHostPrefs.finalResultOnly, false)
+  assert.equal(isSilentSystemNotification(dmMsg, olderHostPrefs), false)
+  assert.equal(shouldShowInAppBanner(dmMsg, on, false), true)
+  assert.equal(shouldShowInAppBanner(dmDone, on, false), false)
+  assert.equal(effectiveNotifyPrefs(on, true).finalResultOnly, true)
 
   // Done notice carries final reply text when preview is enabled, falling back to Finished when empty or hidden.
   setLang('en')

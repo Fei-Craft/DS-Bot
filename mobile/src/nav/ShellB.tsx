@@ -416,11 +416,13 @@ function NoticeBanner() {
   const hostIdRef = useRef<string>('')
   const hostNameRef = useRef<string | undefined>(undefined)
   const bootRef = useRef<string | undefined>(undefined)
+  const supportsChatDoneRef = useRef<boolean | undefined>(undefined)
   const fallbackId = (team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0])?.id
   fallbackRef.current = fallbackId
   hostIdRef.current = computer?.hostDeviceId ?? ''
   hostNameRef.current = computer?.name
   bootRef.current = hello?.boot
+  supportsChatDoneRef.current = hello ? hello.capabilities.includes('chat-done') : undefined
   useEffect(() => {
     const read = () => void readPrefs().then(prefs => {
       const parsed = readNotifyPrefsFromRecord(prefs)
@@ -460,11 +462,12 @@ function NoticeBanner() {
           activeChat: active,
           appActive: false,
           dedupe: true,
+          supportsChatDone: supportsChatDoneRef.current,
         })
         return
       }
       if (!banners.current) return
-      if (!shouldShowInAppBanner(entry, notifyPrefsRef.current)) return
+      if (!shouldShowInAppBanner(entry, notifyPrefsRef.current, supportsChatDoneRef.current)) return
       // The chat on screen already shows its own messages and cards.
       if (active?.kind === target.kind && active.id === target.id) return
       const mine = ++noticeSeq.current
