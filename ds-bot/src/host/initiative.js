@@ -140,7 +140,10 @@ export function install(rt) {
     if (typeof jobId !== 'string' || jobId === '' || !(ownWork(id) || isOwnScript(id, rootCallId))) return
     const bot = ownChatOf(id)
     const pace = bot.pace ??= {}
-    if (!pace.begun?.includes(jobId)) pace.begun = [...pace.begun ?? [], jobId]
+    if (pace.begun?.includes(jobId)) return
+    pace.begun = [...pace.begun ?? [], jobId]
+    // At once: its end can be waiting in the chat when a restart cuts this turn off.
+    save()
   }
 
   // Only the end of a command has to be looked up: a script tells whose it was, a Bot starts no

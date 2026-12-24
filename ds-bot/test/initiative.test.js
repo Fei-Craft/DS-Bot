@@ -489,6 +489,21 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.comeBack({ in_minutes: 5, for: 'See the build' })
     assert.equal(host.bot().pace.next.own, undefined)
   })
+  await t.test('also when a restart cuts off the turn that started it', async (t) => {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    // What was to be saved so far is, so only the command itself can have it saved again.
+    await host.rt.save()
+    const ends = host.job('j1')
+    const saved = () => JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+    await host.until(() => saved().bots.b.pace.begun?.includes('j1'), 'the command noted')
+    writeFileSync(join(host.home, 'cut-off.json'), JSON.stringify(saved()))
+    await host.close()
+    writeFileSync(join(host.home, 'state.json'), readFileSync(join(host.home, 'cut-off.json')))
+    const again = await start(t, { home: host.home })
+    await again.open('b', ends)
+    assert.equal(again.permission(), 'review')
+  })
   await t.test('what the user set up runs as the user set it up, and so does what it starts', async (t) => {
     const host = await start(t, { bot: FULL })
     await host.ownTurn()
