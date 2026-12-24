@@ -1979,15 +1979,16 @@ export function install(rt) {
       : undefined)
     const dshAgent = allowAgents && botId === undefined && room === undefined ? rt.agentOf?.(sessionId) : undefined
     if (botId === undefined && room === undefined && dshAgent === undefined) return undefined
-    const sessions = [
+    const currentSessions = [
       ...(dshAgent !== undefined ? [sessionId] : []),
       ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom?.(room)] : []),
       ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
       ...(room === undefined && botId !== undefined ? [rt.chatOf?.(botId)] : []),
       ...(taskOwner !== undefined ? [sessionId] : []),
-      ...(rt.partsOf?.(botId, room?.id) ?? []).map(part => part.sessionId),
-    ].filter(id => typeof id === 'string' && id !== '')
-    return { room, botId, dshAgent, sessions: [...new Set(sessions)].reverse() }
+    ]
+    const archivedSessions = (rt.partsOf?.(botId, room?.id) ?? []).map(part => part.sessionId).reverse()
+    const sessions = [...currentSessions, ...archivedSessions].filter(id => typeof id === 'string' && id !== '')
+    return { room, botId, dshAgent, sessions: [...new Set(sessions)] }
   }
 
   async function resolveFileTextAttachment(body, { allowAgents = true } = {}) {

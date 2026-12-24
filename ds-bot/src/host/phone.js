@@ -540,6 +540,20 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
         next[mapKey] = filtered.value
       }
     }
+    if (Array.isArray(next.approvalReviews)) {
+      const filteredReviews = next.approvalReviews.filter(entry => {
+        if (!entry || typeof entry !== 'object') return false
+        const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
+        const roomId = typeof entry.roomId === 'string' ? entry.roomId.trim() : ''
+        if (botId !== '' && !isRegisteredAgentKey(botId) && (isKnownTeamBot === undefined || isKnownTeamBot(botId) === true)) return true
+        if (roomId !== '' && !isRegisteredAgentKey(roomId) && (isKnownTeamRoom === undefined || isKnownTeamRoom(roomId) === true)) return true
+        return false
+      })
+      if (filteredReviews.length !== next.approvalReviews.length) {
+        ensureCopy()
+        next.approvalReviews = filteredReviews
+      }
+    }
   }
   if (next.work && typeof next.work === 'object') {
     let work = next.work

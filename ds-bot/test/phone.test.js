@@ -2098,7 +2098,21 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
     installPhone(rt)
     rt.phoneServe(async (endpoint) => {
       if (endpoint === 'hello') return { ok: true, value: { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] } }
-      if (endpoint === 'state') return { ok: true, value: { bots: [{ id: 'm1', sessionId: 'm1' }], rooms: [], agents: [{ id: 'a1', sessions: ['agent-s1'] }] } }
+      if (endpoint === 'state') {
+        return {
+          ok: true,
+          value: {
+            bots: [{ id: 'm1', sessionId: 'm1' }],
+            rooms: [],
+            agents: [{ id: 'a1', sessions: ['agent-s1'] }],
+            approvalReviews: [
+              { id: 'rev-bot', botId: 'm1', tool: 'read', outcome: 'allow' },
+              { id: 'rev-agent', tool: 'bash', outcome: 'deny' },
+              { id: 'rev-unknown', botId: 'a1', tool: 'bash', outcome: 'deny' },
+            ],
+          },
+        }
+      }
       return { ok: true, value: { endpoint } }
     })
     t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
@@ -2115,6 +2129,7 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
     const st = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
     assert.equal(st.ok, true)
     assert.deepEqual(st.value.agents, [], 'inherited DS_BOT_APP=1 under desktop profile must strip agents in state')
+    assert.deepEqual(st.value.approvalReviews.map(r => r.id), ['rev-bot'], 'browser state must filter non-team approvalReviews')
     for (const ep of ['add-agent', 'agent-chat', 'agent-session', 'stop-agent']) {
       const res = await browserLink.client.rpc('bot', { endpoint: ep, payload: { agentId: 'a1', sessionId: 'agent-s1' } })
       assert.equal(res.ok, false, `inherited DS_BOT_APP=1 under desktop profile must refuse ${ep}`)
