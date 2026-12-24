@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import * as ui from './dsh-primitives.js'
 import { fileChunks } from '../shared/file-chunks.js'
-import { presentedFileName } from '../shared/group-replies.js'
+import { presentedFileName } from '../shared/presented-files.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
 import { useSessionMentions } from './session-mentions.js'
@@ -9,13 +9,13 @@ import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/sec
 import { call } from './api.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, ImageIcon } from './icons.js'
-import { DeepViewFileRows } from './ui/deep-view-row.js'
+import { DeepViewFileRows } from './ui/file-rows.js'
 import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, clockTime, messageClock, stripLiveVoiceHeader } from './text.js'
+import { clockLabel, stripLiveVoiceHeader } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
 import { HoverTip } from './ui/hover.js'
@@ -389,8 +389,6 @@ function CopyButton({ text }) {
     h('button', { type: 'button', className: 'bt-tool', 'aria-label': label, onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon)))
 }
 
-const clock = time => (typeof time === 'number' ? clockTime(time) : undefined)
-
 // A message that came in over IM or the local API names its source: "via Telegram" or "via API · <Token>".
 export const viaOf = (source, roster) => {
   const rpcId = source?.rpcId
@@ -432,7 +430,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
   })
   return h(Fragment, null,
     attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages }) : null,
-    text !== '' || rest.length > 0 ? h('div', { className: 'bt-ubody', title: clock(data.time), 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
+    text !== '' || rest.length > 0 ? h('div', { className: 'bt-ubody', 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, body) : body,
       control,
       rest.map((block, index) => (ui.JsonBlock ? h(ui.JsonBlock, { key: index, label: t('Content'), payload: block }) : null))) : null,
@@ -453,7 +451,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
     interactive: true,
   })
   return h(Fragment, null,
-    h('div', { className: 'bt-uhost', title: clock(data.time), 'data-folded': folded || undefined, onClick },
+    h('div', { className: 'bt-uhost', 'data-folded': folded || undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, content) : content,
       control),
     referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
@@ -481,7 +479,7 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const text = prepared?.text ?? contentParts(data.content).text
   const mentionRefs = useSessionMentions(sessionId, text.includes('@') ? data.seq : undefined)
   const steering = node.kind === 'steering'
-  const sentAt = Number.isFinite(data.time) ? messageClock(data.time) : undefined
+  const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : undefined
   const via = projects
     ? ((apiName ? `api:${apiName}` : undefined) ?? viaOf(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq])
     : picked
@@ -519,11 +517,11 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   }
   const fold = { data, text, shown, folded, control, onClick: tapTools }
   return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt', sessionEventMessageId(data.seq)) },
-    h('div', { className: 'bt-ustack' },
+    h('div', { className: 'bt-ustack', title: timeTitle },
       prepared === undefined
         ? h(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs })
         : h(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, mentionRefs: shownMentionRefs }),
-      (sentAt || via) ? h('div', { className: 'bt-utime', title: clockLabel(data.time) }, ...(via ? [h(ViaTag, { key: 'via', via })] : []), sentAt) : null),
+      via ? h('div', { className: 'bt-utime' }, h(ViaTag, { via })) : null),
     text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyButton, { text: copyText })))
 }
 

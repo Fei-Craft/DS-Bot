@@ -23,6 +23,7 @@
     "check-lifecycle": "node scripts/check-lifecycle.mjs",
     "shot": "node scripts/shot.mjs",
     "icon": "node scripts/icon.mjs",
+    "first-load": "node scripts/first-load.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:strict": "node scripts/run-tests.mjs --no-force-exit"
   },
