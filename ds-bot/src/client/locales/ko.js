@@ -71,7 +71,7 @@ export const KO = {
   "Inherit global: {value}": "전역 설정 상속: {value}",
   "Inherit global (no limit)": "전역 설정 상속(제한 없음)",
   "This Bot uses its own token limit.": "이 Bot은 자체 토큰 한도를 사용합니다.",
-  "Stored value is ignored; clear it to inherit global.": "저장된 값이 하한보다 낮아 무시됩니다. 비우면 전역 설정을 상속합니다.",
+  "Stored value is ignored; clear it to inherit global.": "저장된 값이 유효하지 않아 무시됩니다. 비우면 전역 설정을 상속합니다.",
   "This Bot uses its own ratio.": "이 Bot은 자체 비율을 사용합니다.",
   'Code mode: {mode}': '코드 모드: {mode}',
   'Follow the profile setting (off unless enabled).': '프로필 설정을 따릅니다(활성화하지 않으면 끔).',
@@ -3998,7 +3998,7 @@ export const KO = {
 }
 
 export const HOST_ERRORS_KO = [
-  [/^Context check limit must be a whole number of at least 1024$/, "확인 토큰 한도는 1024 이상의 정수여야 합니다"],
+  [/^Context check limit must be a whole number of at least 32768$/, "확인 토큰 한도는 32768 이상의 정수여야 합니다"],
   [/^Context check ratio must be a number of at least 0.01 and below 1$/, "확인 비율은 0.01 이상 1 미만의 숫자여야 합니다"],
   [/^Only the user can change context rotation for (.+)$/, "$1의 컨텍스트 순환은 사용자만 변경할 수 있습니다"],
   [/^No model is available yet\. Add one in Settings\.$/, '아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요.'],

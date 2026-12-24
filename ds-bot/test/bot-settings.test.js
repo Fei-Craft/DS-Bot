@@ -553,4 +553,14 @@ test('Context rotation card edits per-Bot thresholds and shows inherited global 
     ['b', { checkTokens: null }],
     ['b', { checkRatio: null }],
   ]))
+
+  // Invalid stored values outside the lower-bound case still show the generic
+  // ignored hint; the minimum token cap itself is treated as an own value.
+  const boundary = render({ ...bot, checkTokens: 32_768, checkRatio: 2 })
+  const boundaryToken = boundary.find(node => node.type === InlineText && node.props.label === 'Check token limit')
+  const boundaryRatio = boundary.find(node => node.type === InlineText && node.props.label === 'Check ratio')
+  assert.equal(boundaryToken.props.value, '32768')
+  assert.equal(boundaryRatio.props.value, '2')
+  assert.equal(boundary.some(node => node.props?.hint === 'This Bot uses its own token limit.'), true)
+  assert.equal(boundary.some(node => node.props?.hint === 'Stored value is ignored; clear it to inherit global.'), true)
 })

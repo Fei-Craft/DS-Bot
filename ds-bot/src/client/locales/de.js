@@ -71,7 +71,7 @@ export const DE = {
   "Inherit global: {value}": "Global übernehmen: {value}",
   "Inherit global (no limit)": "Global übernehmen (kein Limit)",
   "This Bot uses its own token limit.": "Dieser Bot verwendet sein eigenes Token-Limit.",
-  "Stored value is ignored; clear it to inherit global.": "Der gespeicherte Wert liegt unter dem Minimum und wird ignoriert; leeren, um den globalen Wert zu übernehmen.",
+  "Stored value is ignored; clear it to inherit global.": "Der gespeicherte Wert ist ungültig und wird ignoriert; leeren, um den globalen Wert zu übernehmen.",
   "This Bot uses its own ratio.": "Dieser Bot verwendet sein eigenes Verhältnis.",
   'Code mode: {mode}': 'Code-Modus: {mode}',
   'Follow the profile setting (off unless enabled).': 'Folgt der Profileinstellung (aus, sofern nicht aktiviert).',
@@ -3998,7 +3998,7 @@ export const DE = {
 }
 
 export const HOST_ERRORS_DE = [
-  [/^Context check limit must be a whole number of at least 1024$/, "Die Token-Prüfgrenze muss eine ganze Zahl von mindestens 1024 sein"],
+  [/^Context check limit must be a whole number of at least 32768$/, "Die Token-Prüfgrenze muss eine ganze Zahl von mindestens 32768 sein"],
   [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Das Prüfverhältnis muss eine Zahl von mindestens 0.01 und unter 1 sein"],
   [/^Only the user can change context rotation for (.+)$/, "Nur der Benutzer kann die Kontextrotation von $1 ändern"],
   [/^No model is available yet\. Add one in Settings\.$/, 'Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu.'],

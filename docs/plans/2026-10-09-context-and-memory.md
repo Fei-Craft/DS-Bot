@@ -145,7 +145,7 @@ Bot 是长期的：用户和一个 Bot 聊几周、几个月，上下文一定�
 
 ## 变更
 
-- 2026-12-24：Bot 级阈值下限保护：`checkTokens` 最低 1024、`checkRatio` 最低 0.01（写入时校验；Bot 存量极小值忽略并回退继承全局，复制 Bot 时也不透传）；全局 `bot.config` 保留原有 `>0` / `(0,1)` 合法范围（极小值由检查线下限兜底）；`linesFor` 检查线设绝对下限 1024（不超过 hard），`midTurnSoftFor` 与 `calibratedRetainTokens` 同步使用下限；相关 host 错误文案补 zh/ja/ko/es/fr/de 本地化。
+- 2026-12-24：Bot 级阈值下限保护：`checkTokens` 最低 32768、`checkRatio` 最低 0.01（写入时校验；Bot 存量极小值忽略并回退继承全局，复制 Bot 时也不透传）；全局 `bot.config` 保留原有 `>0` / `(0,1)` 合法范围（极小值由检查线下限兜底）；`linesFor` 检查线设绝对下限 32768（不超过 hard，高于约 13k 的固定前缀/摘要开销），`midTurnSoftFor` 使用同一夹紧规则；预步骤软压缩成功/失败后须待 token 降回软线以下才重新武装，回合末原地压缩已提交但未达检查线且仍低于 hard 时不再无意义换段；`calibratedRetainTokens` 保持 `0.35 * check` 封顶；相关 host 错误文案与界面提示补 zh/ja/ko/es/fr/de 本地化（无效存量值提示改为通用“值无效，清空继承”）。
 - 2026-12-23：Bot 级上下文轮转阈值（#3529）：Bot 可单独设置 `checkTokens` / `checkRatio`，逐字段按 Bot > 全局 `bot.config` > 默认解析，空/未设继承全局；同一 Bot 的 own chat 与群成员会话用其生效值，群自身会话/无归属 session 用全局；mid-turn soft 跟随生效 token 上限；Bot 设置新增「Context rotation」卡片（留空=继承全局）。
 - 2026-12-03：未知模型窗口兜底值校正为 128,000；删除已退役的单 Bot `task_start` 按比例分叉说明；补充旧图按活图数量或上下文压力懒卸载以保护前缀缓存。
 - 2026-11-30：升级 `read_own_chat` 与 `chat-index.sqlite`（v6，#2717）：新增 `tool_lines` FTS5 工具调用/参数/文件路径/报错索引，补齐 `view: "overview"` 目录（含后台任务与所在群）、`view: "browse"` 按段翻页（可选穿插工具轨迹）、`view: "tools"`/`scope: "all"` 多维工具与文件/错误过滤、`around` + `offset` 超长消息续读、`task` 查询自有后台任务以及不可读段显式告警。

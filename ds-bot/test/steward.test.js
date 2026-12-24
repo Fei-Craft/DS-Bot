@@ -20,7 +20,7 @@ test('a model without a window counts as the default, and odd settings fall back
   }
   // Legacy global tiny ratios stay valid; the check-line floor keeps them usable.
   for (const checkRatio of [0.000001, 0.009]) {
-    assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 1_024, String(checkRatio))
+    assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 32_768, String(checkRatio))
   }
   // The check line never passes the hard line.
   assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.99 }).check, 95_000)
@@ -36,22 +36,23 @@ test('large windows have no default ceiling, and an explicit checkTokens caps th
   for (const checkTokens of [0, -1, 1.5, 'x', undefined]) {
     assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 793_600, String(checkTokens))
   }
-  // Legacy global caps below the per-Bot minimum still apply, floored to 1,024.
-  for (const checkTokens of [1, 1_023]) {
-    assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 1_024, String(checkTokens))
+  // Legacy global caps below the per-Bot minimum still apply, floored to 32,768.
+  for (const checkTokens of [1, 1_023, 32_767]) {
+    assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 32_768, String(checkTokens))
   }
 })
 
 test('tiny rotation thresholds keep a usable check floor and soft line', () => {
-  // A valid 1% share on a 100k window would be 1,000; the absolute floor raises
-  // it to 1,024. A tiny window still cannot exceed its hard line.
-  assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.01 }).check, 1_024)
-  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01 }).check, 9_960)
+  // A 1% share on a 100k window would be 1,000; the absolute floor raises it
+  // to 32,768, above the fixed prefix/checkpoint overhead. A tiny window still
+  // cannot exceed its hard line.
+  assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.01 }).check, 32_768)
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01 }).check, 32_768)
   assert.equal(linesFor({ window: 1_000, reserve: 400, checkRatio: 0.8 }).check, 570)
   // The smallest valid token cap binds and its mid-turn soft line follows the floor.
-  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 1_024 }).check, 1_024)
-  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 1_024 })
-  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.01, checkTokens: 1_024 }), 1_536)
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 }).check, 32_768)
+  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
+  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.01, checkTokens: 32_768 }), 49_152)
 })
 
 test('the steward\'s answer is read from its JSON, and nothing else counts', () => {

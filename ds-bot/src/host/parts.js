@@ -2776,6 +2776,7 @@ export function install(rt) {
     const after = tokensOf(agent.session) ?? before
     partBase.set(agent.id, after)
     deferredPrune.delete(agent.id)
+    if (outcome !== undefined) outcome.compacted = true
     if (inTurn && after < target && after >= lines.check) midTurnCondensed.add(agent.id)
     else midTurnCondensed.delete(agent.id)
     ctx.logger.info('ds-bot: %s condensed from %d to %d tokens (check line %d, hard line %d)', agent.id, before ?? -1, after ?? -1, lines.check, lines.hard)
@@ -3109,6 +3110,9 @@ export function install(rt) {
   // Parts whose mid-turn condensation succeeded below hard but stayed at or above check;
   // checkContext ignores the C/4 growth gate once when the turn finishes.
   const midTurnCondensed = new Set()
+  // A mid-turn soft condensation re-arms only after tokens fall back below the
+  // soft line; otherwise one committed pass could retrigger every step.
+  const softCondenseSpent = new Set()
   // Parts whose below-hard idle switch was deferred while live activity (jobs, approvals,
   // subagents, required waits) was active; checkContext/checkLocal bypasses the C/4 growth
   // gate once that live activity clears (or hard is crossed).
@@ -6627,7 +6631,9 @@ export function install(rt) {
       : { checkRatio: config.checkRatio, checkTokens: config.checkTokens }
     const midTurnSoft = midTurnSoftFor({ lines, checkRatio: effectiveCheck.checkRatio, checkTokens: effectiveCheck.checkTokens })
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
+    if (lines !== undefined && tokens !== undefined && tokens < midTurnSoft) softCondenseSpent.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
+    if (tokens < lines.hard && softCondenseSpent.has(agent.id)) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
@@ -6641,6 +6647,7 @@ export function install(rt) {
         : await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
       let afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
+        softCondenseSpent.delete(agent.id)
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
         else lowerPartBase(agent.id, afterPrune)
         return next()
@@ -6652,6 +6659,7 @@ export function install(rt) {
         if (fallback.pruned > 0) {
           afterPrune = tokensOf(agent.session)
           if (afterPrune !== undefined && afterPrune < midTurnSoft) {
+            softCondenseSpent.delete(agent.id)
             if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
             else lowerPartBase(agent.id, afterPrune)
             return next()
@@ -6663,6 +6671,11 @@ export function install(rt) {
         // Throttle further mid-turn retries below hard without suppressing the idle
         // checkContext pass when the turn ends (idle check can switch parts).
         midTurnCondensed.add(agent.id)
+        softCondenseSpent.add(agent.id)
+      } else {
+        const afterCondense = tokensOf(agent.session)
+        if (afterCondense !== undefined && afterCondense < midTurnSoft) softCondenseSpent.delete(agent.id)
+        else softCondenseSpent.add(agent.id)
       }
       return next()
     }
@@ -7124,6 +7137,7 @@ export function install(rt) {
     if (lines === undefined || tokens === undefined || tokens < lines.check) {
       if (tokens !== undefined && lines !== undefined && tokens < lines.check) {
         midTurnCondensed.delete(agent.id)
+        softCondenseSpent.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
         autoSwitchChains.delete(agent.id)
@@ -7185,6 +7199,15 @@ export function install(rt) {
         if (condensed !== false) {
           roomRetry.delete(agent.id)
           return
+        }
+        // A committed in-place compaction that still sits above the check line is
+        // not a failure: stay in this part instead of switching while below hard.
+        if (outcome.compacted) {
+          const after = tokensOf(agent.session)
+          if (after !== undefined && after < lines.hard) {
+            roomRetry.delete(agent.id)
+            return
+          }
         }
       }
       await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow })
@@ -9607,6 +9630,7 @@ export function install(rt) {
     roomRetry.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)
     midTurnCondensed.delete(sessionId)
+    softCondenseSpent.delete(sessionId)
     deferredSwitch.delete(sessionId)
     deferredPrune.delete(sessionId)
     folderRetry.delete(sessionId)

@@ -39,15 +39,20 @@ test('midTurnSoftFor lowers the soft line only when the token cap binds', () => 
 })
 
 test('midTurnSoftFor treats a floor-raised check line equal to the cap as binding', () => {
-  const atFloor = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 1_024 })
+  const atFloor = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
   assert.equal(atFloor.usable, 100_000)
   assert.equal(atFloor.hard, 95_000)
-  assert.equal(atFloor.check, 1_024)
-  assert.equal(midTurnSoftFor({ lines: atFloor, checkRatio: 0.01, checkTokens: 1_024 }), 1_536)
+  assert.equal(atFloor.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: atFloor, checkRatio: 0.01, checkTokens: 32_768 }), 49_152)
 
-  const aboveFloor = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.0103, checkTokens: 1_024 })
-  assert.equal(aboveFloor.check, 1_024)
-  assert.equal(midTurnSoftFor({ lines: aboveFloor, checkRatio: 0.0103, checkTokens: 1_024 }), 1_536)
+  const aboveFloor = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.0103, checkTokens: 32_768 })
+  assert.equal(aboveFloor.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: aboveFloor, checkRatio: 0.0103, checkTokens: 32_768 }), 49_152)
+
+  // Legal legacy global caps below the floor still bind at the floored check line.
+  const legacyCap = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 1_023 })
+  assert.equal(legacyCap.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: legacyCap, checkRatio: 0.8, checkTokens: 1_023 }), 49_152)
 })
 
 test('global legacy small thresholds stay valid and floored while Bot tiny overrides fall back', async () => {
@@ -55,13 +60,15 @@ test('global legacy small thresholds stay valid and floored while Bot tiny overr
     bots: { b1: bot('b1') }, owners: { s1: 'b1' }, global: { checkRatio: 0.005 },
   })
   assert.deepEqual(ratioRuntime.checkSettingsFor(session('s1')), { checkRatio: 0.005, checkTokens: undefined })
-  assert.equal((await ratioRuntime.linesForSession(session('s1'))).check, 4_980)
+  assert.equal((await ratioRuntime.linesForSession(session('s1'))).check, 32_768)
 
   const { contextRuntime: cappedRuntime } = makeRuntime({
     bots: { b1: bot('b1') }, owners: { s1: 'b1' }, global: { checkTokens: 500 },
   })
   assert.deepEqual(cappedRuntime.checkSettingsFor(session('s1')), { checkRatio: DEFAULT_CHECK_RATIO, checkTokens: 500 })
-  assert.equal((await cappedRuntime.linesForSession(session('s1'))).check, 1_024)
+  const cappedLines = await cappedRuntime.linesForSession(session('s1'))
+  assert.equal(cappedLines.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: cappedLines, checkRatio: DEFAULT_CHECK_RATIO, checkTokens: 500 }), 49_152)
 })
 
 test('checkSettingsFor resolves Bot overrides field by field above global config and defaults', async () => {

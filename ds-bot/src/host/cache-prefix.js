@@ -1,7 +1,6 @@
 // Prompt-cache prefix reuse markers, warm-cache heuristics, cache-aware pruning
 // and tail calibration, and session-scoped system-prompt pinning.
 import { createHash } from 'node:crypto'
-import { MIN_CHECK_TOKENS } from './steward.js'
 
 const prefixReusableCompactions = new WeakSet()
 
@@ -1068,8 +1067,7 @@ export function calibratedRetainTokens({
   const budgets = [maxRetainTokens]
   if (Number.isFinite(usable) && usable > 0) budgets.push(Math.floor(usable * 0.16))
   if (Number.isFinite(check) && check > 0) {
-    const floor = Math.min(Number.isFinite(usable) && usable > 0 ? usable : MIN_CHECK_TOKENS, MIN_CHECK_TOKENS)
-    budgets.push(Math.max(1, Math.floor(Math.max(floor, check) * 0.35)))
+    budgets.push(Math.max(1, Math.floor(check * 0.35)))
   }
   const targetReal = Math.min(...budgets)
   if (!Number.isFinite(targetReal) || targetReal <= 0) return 0

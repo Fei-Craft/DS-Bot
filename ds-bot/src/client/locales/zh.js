@@ -71,7 +71,7 @@ export const ZH = {
   "Inherit global: {value}": "继承全局：{value}",
   "Inherit global (no limit)": "继承全局（无上限）",
   "This Bot uses its own token limit.": "此 Bot 使用自己的 token 上限。",
-  "Stored value is ignored; clear it to inherit global.": "已保存的值低于下限，当前被忽略；清空后将继承全局。",
+  "Stored value is ignored; clear it to inherit global.": "已保存的值无效，当前被忽略；清空后将继承全局。",
   "This Bot uses its own ratio.": "此 Bot 使用自己的比例。",
   'Code mode: {mode}': '代码模式：{mode}',
   'Follow the profile setting (off unless enabled).': '跟随配置默认设置（未启用时关闭）。',
@@ -3480,7 +3480,7 @@ export const ZH = {
 // Host errors stay English, since Bots read them too; they are translated where the
 // interface shows them. Static ones go through ZH, these carry names or numbers.
 export const HOST_ERRORS = [
-  [/^Context check limit must be a whole number of at least 1024$/, "检查 token 上限必须是至少 1024 的整数"],
+  [/^Context check limit must be a whole number of at least 32768$/, "检查 token 上限必须是至少 32768 的整数"],
   [/^Context check ratio must be a number of at least 0.01 and below 1$/, "检查比例必须是大于等于 0.01 且小于 1 的数"],
   [/^Only the user can change context rotation for (.+)$/, "只有你能修改 $1 的上下文轮转"],
   [/^No model is available yet\. Add one in Settings\.$/, '还没有可用的模型，请在设置里添加。'],

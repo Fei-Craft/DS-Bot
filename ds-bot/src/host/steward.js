@@ -11,10 +11,11 @@ import { estimateTokens } from './text.js'
 // For a model that declares no window.
 export const DEFAULT_WINDOW = 128_000
 export const DEFAULT_CHECK_RATIO = 0.8
-// A check line below these bounds would be degenerate (0 or a handful of tokens),
-// forcing condensation on every step for any real prompt. Config and persisted
-// values outside the bounds are ignored.
-export const MIN_CHECK_TOKENS = 1_024
+// A check line below these bounds would be degenerate or sit inside the fixed
+// session prefix + checkpoint overhead (~13k tokens), forcing repeated in-place
+// condensation. Bot token caps must be at least 32,768 and the effective check
+// line is floored at 32,768; ratios below the floor are clamped by it.
+export const MIN_CHECK_TOKENS = 32_768
 export const MIN_CHECK_RATIO = 0.01
 export const isValidCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value >= MIN_CHECK_RATIO && value < 1
 export const isValidCheckTokens = value => Number.isSafeInteger(value) && value >= MIN_CHECK_TOKENS
@@ -52,7 +53,9 @@ export function midTurnSoftFor({ lines, checkRatio, checkTokens }) {
   // a check line raised to the floor and equal to a valid cap still counts as
   // binding (otherwise the soft line would jump straight to hard).
   const uncapped = Math.min(lines.hard, Math.max(floor, Math.floor(lines.usable * ratio)))
-  const binding = lines.check === cap && cap <= uncapped
+  // Compare against linesFor's floored result: a legacy global cap below the
+  // floor still lowers the effective line to the floor and must count as binding.
+  const binding = cap <= uncapped && lines.check === Math.max(floor, cap)
   if (!binding) return lines.hard
   return Math.min(lines.hard, Math.max(floor, Math.floor(lines.check * 1.5)))
 }
