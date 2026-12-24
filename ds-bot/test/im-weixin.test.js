@@ -1715,3 +1715,287 @@ test('WeChat sendMedia stop() during upload cleanup rejects retryably without se
   )
   assert.equal(sendMessageCalls, 0, 'sendmessage POST never ran after stop() during upload cleanup')
 })
+
+test('WeChat surfaces non-zero errcode even when ret is 0 across send, media, poll, check, notifystart, typing, and 429', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+
+  // 1) check(): { ret: 0, errcode: -14 } recognizes SESSION_EXPIRED even with get_updates_buf present;
+  //    { ret: 0, errcode: -2 }, { ret: -14, errcode: 0 }, string/non-numeric/boolean/array codes all fail;
+  //    { ret: '', errcode: '' } falls through to isUpdatesAnswer; { ret: 0, errcode: 0 } & { ret: '0', errcode: '0' } succeed.
+  fake.replies.updates = { ret: 0, errcode: -14, errmsg: 'session timeout', get_updates_buf: '' }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent === true && /session expired/i.test(error.message),
+  )
+  fake.replies.updates = { ret: -14, errcode: 0, errmsg: 'session timeout' }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent === true && /session expired/i.test(error.message),
+  )
+  fake.replies.updates = { ret: '0', errcode: '-14' }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent === true && /session expired/i.test(error.message),
+  )
+  fake.replies.updates = { ret: '', errcode: -14 }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent === true && /session expired/i.test(error.message),
+  )
+  for (const [reply, pattern] of [
+    [{ ret: 0, errcode: -2 }, /answered -2/],
+    [{ ret: 0, errcode: 'ERR_DENIED' }, /answered ERR_DENIED/],
+    [{ ret: 0, errcode: false }, /answered false/],
+    [{ ret: 0, errcode: [] }, /answered invalid/],
+  ]) {
+    fake.replies.updates = reply
+    await assert.rejects(
+      () => weixin.check(FIELDS, env(fake)),
+      error => error.permanent === true && pattern.test(error.message),
+    )
+  }
+  fake.replies.updates = { ret: '', errcode: '' }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent !== true && /unreadable/.test(error.message),
+  )
+  for (const okReply of [
+    { ret: 0, errcode: 0, msgs: [], get_updates_buf: 'c1' },
+    { ret: '0', errcode: '0', msgs: [], get_updates_buf: 'c1' },
+  ]) {
+    fake.replies.updates = okReply
+    const ok = await weixin.check(FIELDS, env(fake))
+    assert.equal(ok.account.name, 'WeChat')
+  }
+
+  // 2) request(): { ret: 0, errcode: 429 } and { ret: -1, errcode: 429 } trigger rate-limit with Retry-After.
+  for (const payload of [{ ret: 0, errcode: 429 }, { ret: -1, errcode: 429 }]) {
+    const rateEnv = {
+      ...env(fake),
+      fetch: async () => new Response(JSON.stringify(payload), { status: 200, headers: { 'retry-after': '4' } }),
+    }
+    await assert.rejects(
+      () => weixin.check(FIELDS, rateEnv),
+      error => error.permanent !== true && error.retryAfter === 4,
+    )
+  }
+
+  // 3) notifyStart(): { ret: 0, errcode: -14 } stops session startup with SESSION_EXPIRED without polling.
+  {
+    const startFake = await fakeIlink()
+    t.after(() => startFake.close())
+    startFake.replies.notifystartQueue = [{ ret: 0, errcode: -14, errmsg: 'session timeout' }]
+    const { env: watched, statuses } = tracked(startFake)
+    const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => handle.stop())
+    try {
+      const failed = await until(() => statuses.find(s => s.state === 'error'))
+      assert.match(String(failed?.error), /session expired/i)
+      assert.equal(startFake.calls.filter(c => c.path === '/ilink/bot/getupdates').length, 0, 'poll must not start when notifystart returns ret:0 errcode:-14')
+    } finally {
+      await handle.stop()
+      await startFake.close()
+    }
+  }
+
+  // 4) poll(): { ret: 0, errcode: -14 } emits SESSION_EXPIRED error once and stops cleanly (no malformed-msgs spin);
+  //    { ret: 401, errcode: -2 } and { ret: 403, errcode: -2 } preserve token refusal priority and stop polling once.
+  {
+    const pollFake = await fakeIlink()
+    t.after(() => pollFake.close())
+    pollFake.replies.updates = { ret: 0, errcode: -14, errmsg: 'session timeout' }
+    const { env: watched, statuses, warns } = tracked(pollFake)
+    const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => handle.stop())
+    try {
+      const failed = await until(() => statuses.find(s => s.state === 'error'))
+      assert.match(String(failed?.error), /session expired/i)
+      assert.equal(warns.some(line => /malformed message list/i.test(line)), false)
+      assert.equal(pollFake.calls.filter(c => c.path === '/ilink/bot/getupdates').length, 1)
+    } finally {
+      await handle.stop()
+      await pollFake.close()
+    }
+  }
+  for (const authCode of [401, 403]) {
+    const authFake = await fakeIlink()
+    t.after(() => authFake.close())
+    authFake.replies.updates = { ret: authCode, errcode: -2, errmsg: 'token refused' }
+    const { env: watched, statuses } = tracked(authFake)
+    const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => handle.stop())
+    try {
+      const failed = await until(() => statuses.find(s => s.state === 'error'))
+      assert.match(String(failed?.error), new RegExp(String(authCode)))
+      await new Promise(done => setTimeout(done, 80))
+      assert.equal(authFake.calls.filter(c => c.path === '/ilink/bot/getupdates').length, 1, `poll must stop after single ${authCode} refusal even with errcode:-2`)
+    } finally {
+      await handle.stop()
+      await authFake.close()
+    }
+  }
+
+  // 4b) startSession(): { ret: 0, errcode: 429 } with Retry-After honors server delay instead of immediate 10ms retry.
+  {
+    const retryFake = await fakeIlink()
+    t.after(() => retryFake.close())
+    retryFake.replies.updates = () => {
+      retryFake.replies.holdUpdates = true
+      return { ret: 0, errcode: 0, msgs: [], get_updates_buf: 'c1' }
+    }
+    const baseRetryEnv = env(retryFake)
+    const startTimes = []
+    let startAttempts = 0
+    const statuses = []
+    const rateStartEnv = {
+      ...baseRetryEnv,
+      log: { warn: () => {} },
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/ilink/bot/msg/notifystart')) {
+          startTimes.push(Date.now())
+          startAttempts += 1
+          if (startAttempts === 1) {
+            return new Response(JSON.stringify({ ret: 0, errcode: 429 }), {
+              status: 200,
+              headers: { 'content-type': 'application/json', 'retry-after': '1' },
+            })
+          }
+          return new Response(JSON.stringify({ ret: 0, errcode: 0 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return baseRetryEnv.fetch(url, init)
+      },
+    }
+    const handle = weixin.connect(FIELDS, rateStartEnv, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => handle.stop())
+    try {
+      await until(() => statuses.some(s => s.state === 'ready'))
+      assert.equal(startAttempts, 2)
+      assert.ok(startTimes[1] - startTimes[0] >= 700, `expected Retry-After delay >= 700ms before retry, got ${startTimes[1] - startTimes[0]}ms`)
+    } finally {
+      await handle.stop()
+      await retryFake.close()
+    }
+  }
+
+  // 5) send(), sendImage(), sendFile(), getuploadurl, typing: { ret: 0, errcode: ... } never silently succeeds.
+  const runtime = { cursor: 'c1', contextTokens: { u1: 'ct-1' } }
+  fake.replies.updates = () => {
+    fake.replies.holdUpdates = true
+    return { ret: 0, errcode: 0, msgs: [], get_updates_buf: 'c1' }
+  }
+  const baseEnv = env(fake, runtime)
+  const statuses = []
+  const uploadStub = () => new Response('', { status: 200, headers: { 'x-encrypted-param': 'enc-1' } })
+  const watched = {
+    ...baseEnv,
+    log: { warn: () => {} },
+    fetch: async (url, init) => {
+      if (String(url).startsWith(`${fake.base}cdn/upload`)) return uploadStub(url, init)
+      return baseEnv.fetch(url, init)
+    },
+  }
+  const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => handle.stop())
+  try {
+    await until(() => statuses.some(s => s.state === 'ready'))
+
+    // Healthy { ret: 0, errcode: 0 } send succeeds.
+    fake.replies['/ilink/bot/sendmessage'] = { ret: 0, errcode: 0, message_id: 'ok-1' }
+    const okSend = await handle.send({ key: 'u1', kind: 'direct' }, { text: 'hello ok' })
+    assert.ok(okSend.ids.includes('ok-1'))
+
+    // Refused send(): { ret: 0, errcode: -2 } must throw permanent (never silent loss).
+    fake.replies['/ilink/bot/sendmessage'] = { ret: 0, errcode: -2, errmsg: 'quota exhausted' }
+    await assert.rejects(
+      () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'dropped?' }),
+      error => error.permanent === true && /quota exhausted/.test(error.message),
+    )
+    // Empty errmsg falls back to the code instead of empty parens.
+    fake.replies['/ilink/bot/sendmessage'] = { ret: 0, errcode: -2, errmsg: '' }
+    await assert.rejects(
+      () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'empty errmsg' }),
+      error => error.permanent === true && /\(-2\)/.test(error.message),
+    )
+    // Transient vs permanent precedence when both ret and errcode are non-zero.
+    fake.replies['/ilink/bot/sendmessage'] = { ret: 0, errcode: -1, errmsg: 'busy' }
+    await assert.rejects(
+      () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'busy' }),
+      error => error.permanent === false && /busy/.test(error.message),
+    )
+    fake.replies['/ilink/bot/sendmessage'] = { ret: -1, errcode: -2, errmsg: 'blocked' }
+    await assert.rejects(
+      () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'blocked' }),
+      error => error.permanent === true && /blocked/.test(error.message),
+    )
+    fake.replies['/ilink/bot/sendmessage'] = { ret: -1, errcode: -14, errmsg: 'session timeout' }
+    await assert.rejects(
+      () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'expired-mixed' }),
+      error => error.permanent === true && /session expired/i.test(error.message),
+    )
+    statuses.length = 0
+
+    // sendImage() & sendFile(): getuploadurl { ret: 0, errcode: -14 } emits SESSION_EXPIRED error;
+    // getuploadurl { ret: 0, errcode: -2 } rejects permanently;
+    // sendmessage after upload { ret: 0, errcode: -2 } rejects permanently (never silent loss).
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    fake.replies['/ilink/bot/getuploadurl'] = { ret: 0, errcode: -14, errmsg: 'session timeout' }
+    await assert.rejects(
+      () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'a.png' }),
+      error => error.permanent === true && /session expired/i.test(error.message),
+    )
+    assert.ok(statuses.some(s => s.state === 'error' && /session expired/i.test(s.error)))
+    statuses.length = 0
+
+    fake.replies['/ilink/bot/getuploadurl'] = { ret: 0, errcode: -2, errmsg: 'upload denied' }
+    await assert.rejects(
+      () => handle.sendFile({ key: 'u1', kind: 'direct' }, { data: Buffer.from('abc'), name: 'a.txt' }),
+      error => error.permanent === true && /upload denied/.test(error.message),
+    )
+
+    fake.replies['/ilink/bot/getuploadurl'] = { ret: 0, errcode: 0, upload_param: 'up-param' }
+    fake.replies['/ilink/bot/sendmessage'] = { ret: 0, errcode: -2, errmsg: 'media refused' }
+    await assert.rejects(
+      () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'a.png' }),
+      error => error.permanent === true && /media refused/.test(error.message),
+    )
+    await assert.rejects(
+      () => handle.sendFile({ key: 'u1', kind: 'direct' }, { data: Buffer.from('abc'), name: 'a.txt' }),
+      error => error.permanent === true && /media refused/.test(error.message),
+    )
+    fake.replies['/ilink/bot/sendmessage'] = { ret: 0, errcode: -14, errmsg: 'session timeout' }
+    await assert.rejects(
+      () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'a.png' }),
+      error => error.permanent === true && /session expired/i.test(error.message),
+    )
+    assert.ok(statuses.some(s => s.state === 'error' && /session expired/i.test(s.error)))
+
+    // sendTypingStatus(): { ret: 0, errcode: -2 } evicts cached typing_ticket so next typing refreshes getconfig.
+    // getconfig error with stale ticket is not cached.
+    let getConfigCalls = 0
+    fake.replies['/ilink/bot/getconfig'] = () => {
+      getConfigCalls += 1
+      if (getConfigCalls === 1) return { ret: 0, errcode: -14, typing_ticket: 'stale-ticket' }
+      return { ret: 0, errcode: 0, typing_ticket: `tk-${getConfigCalls}` }
+    }
+    fake.replies['/ilink/bot/sendtyping'] = { ret: 0, errcode: -2 }
+    await handle.typing({ key: 'u1', kind: 'direct' })
+    assert.equal(getConfigCalls, 1, 'error getconfig must not cache stale typing ticket')
+    assert.equal(fake.calls.filter(c => c.path === '/ilink/bot/sendtyping').length, 0)
+    await handle.typing({ key: 'u1', kind: 'direct' })
+    assert.equal(getConfigCalls, 2)
+    assert.equal(fake.calls.filter(c => c.path === '/ilink/bot/sendtyping').length, 1)
+    // Because sendtyping returned { ret: 0, errcode: -2 }, ticket was evicted and next typing refetches getconfig.
+    fake.replies['/ilink/bot/sendtyping'] = { ret: 0, errcode: 0 }
+    await handle.typing({ key: 'u1', kind: 'direct' })
+    assert.equal(getConfigCalls, 3, 'failed sendtyping with ret:0 errcode:-2 must evict cached typing_ticket')
+    const lastTyping = fake.calls.filter(c => c.path === '/ilink/bot/sendtyping').at(-1)
+    assert.equal(lastTyping.params.typing_ticket, 'tk-3')
+  } finally {
+    await handle.stop()
+    await fake.close()
+  }
+})
