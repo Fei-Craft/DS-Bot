@@ -1981,6 +1981,14 @@ export function install(rt) {
           workerSends.set(runId, 'settled')
           flushWorkerIm()
         }
+        const park = () => {
+          if (!current()) return
+          try {
+            outbox.parkRoomIm(runId)
+          } catch (error) {
+            rt.warn('ds-bot: could not persist Worker IM retry: %s', error.message)
+          }
+        }
         workerSends.set(runId, 'queued')
         enqueueAfterStage(conn, saved.chatKey, {
           chat: { ...conn.chats[saved.chatKey], key: saved.chatKey },
@@ -1991,14 +1999,7 @@ export function install(rt) {
             return live !== undefined && live.enabled !== false
           },
           after: finish,
-          onPark: () => {
-            if (!current()) return
-            try {
-              outbox.parkRoomIm(runId)
-            } catch (error) {
-              rt.warn('ds-bot: could not persist Worker IM retry: %s', error.message)
-            }
-          },
+          onPark: park,
           // Only the in-memory job was evicted, not the user's receipt.
           onEvict: () => {
             if (!current()) return
@@ -2006,9 +2007,15 @@ export function install(rt) {
             manualWorkerRetries.add(conn.id)
           },
           onDrop: () => {
+            if (epoch !== runtimeEpoch || workerSends.get(runId) !== 'queued') return
+            workerSends.delete(runId)
             if (!current()) return
-            rt.warn('ds-bot: Worker IM receipt not confirmed; delivery dropped for run %s', runId)
-            finish()
+            // A dropped transport job is not a delivery confirmation. Only
+            // discard an invalid destination; never auto-repeat an unknown send.
+            if (!workerTarget(w)) return flushWorkerIm()
+            park()
+            manualWorkerRetries.add(conn.id)
+            rt.warn('ds-bot: Worker IM receipt awaiting manual retry for run %s', runId)
           },
         })
       }
