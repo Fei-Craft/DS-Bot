@@ -536,9 +536,8 @@ export function App({ initialTeam } = {}) {
     wide, activePanel: sidebarPanel?.key,
     onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
   })
-  const pinnedRoster = hooks.useRoster(snapshot => snapshot)
   const renderPinnedPluginRows = wide => h(SidebarPinnedRows, {
-    wide, roster: pinnedRoster, activePanel: sidebarPanel?.key,
+    wide, useRoster: hooks.useRoster, activePanel: sidebarPanel?.key,
     onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
   })
   const inClassicMode = surfaceMode === 'agent'

@@ -2,7 +2,7 @@
 // avatar primitives they can mount. The projection intentionally carries only what
 // a plugin needs to draw a Bot's real mark: identity, role flags and the resolved
 // look (shape/color/photo). Mutable team state and host paths never leave here.
-import { createElement as h } from 'react'
+import { createElement as h, isValidElement } from 'react'
 import { BotAvatar, BotMark } from '../../../ds-bot/src/client/mark.js'
 import { lookOf } from '../../../ds-bot/src/shared/characters.js'
 import { deepEqual, isMainOf } from '../../../ds-bot/src/client/sources.js'
@@ -24,7 +24,8 @@ function projectBot(roster, bot) {
     id: bot.id,
     name: typeof bot.name === 'string' && bot.name !== '' ? bot.name : bot.id,
     role: typeof bot.role === 'string' ? bot.role : '',
-    main: isMainOf(roster, bot.id),
+    main: isMainOf(roster, bot.id)
+      || (!Array.isArray(roster.mainBotIds) && (roster.mainBotId === bot.id || bot.main === true)),
     pinned: bot.pinned === true,
     color: look.color,
     avatar: Object.freeze(avatar),
@@ -106,12 +107,9 @@ function normalizeNativeBot(bot) {
 
 function renderIcon(icon, size) {
   if (icon === undefined || icon === null || icon === false) return null
-  if (typeof icon === 'function') return h(icon, { size })
-  if (typeof icon === 'object') {
-    if (icon.$$typeof === Symbol.for('react.element')) return icon
-    if (typeof icon.render === 'function') return h(icon, { size })
-  }
-  return icon
+  if (typeof icon === 'string' || typeof icon === 'number' || isValidElement(icon)) return icon
+  if (typeof icon === 'function' || typeof icon === 'object') return h(icon, { size })
+  return null
 }
 
 /**
@@ -140,7 +138,8 @@ export function StackedBotAvatar({ bot, icon, size = 36, state, live = false, ba
 export const botAvatarService = Object.freeze({
   /** Host Bot avatar (same mark/badges as chat rows). Accepts roster appearance objects. */
   BotAvatar: function HostBotAvatar(props) {
-    return h(BotAvatar, { ...props, bot: normalizeNativeBot(props.bot) })
+    const main = props.main === undefined && props.bot?.main === true ? true : props.main
+    return h(BotAvatar, { ...props, main, bot: normalizeNativeBot(props.bot) })
   },
   /** Static host Bot mark (no live animation layer). */
   BotMark: function HostBotMark(props) {

@@ -676,62 +676,136 @@ export function createDshClientLoader({
     return dispose
   }
 
-  const bindConversationService = (ctx, service) => {
-    const bound = { ...service }
-    for (const key of ['views', 'events', 'groups', 'interactions', 'userText']) {
-      const registry = service[key]
-      const wrapped = { ...registry }
-      for (const method of ['register', 'registerFallback', 'subscribe']) {
-        if (typeof registry[method] === 'function') {
-          wrapped[method] = (...args) => trackDisposer(ctx, registry[method](...args))
-        }
+  const withOverrides = (target, overrides) => new Proxy(Object.create(Object.getPrototypeOf(target)), {
+    get(_shell, property) {
+      if (Object.hasOwn(overrides, property)) return overrides[property]
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+    has(_shell, property) {
+      return Object.hasOwn(overrides, property) || Reflect.has(target, property)
+    },
+    ownKeys() {
+      return [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(overrides)])]
+    },
+    getOwnPropertyDescriptor(_shell, property) {
+      if (Object.hasOwn(overrides, property)) {
+        return { value: overrides[property], writable: true, enumerable: true, configurable: true }
       }
-      bound[key] = Object.freeze(wrapped)
-    }
-    return Object.freeze(bound)
-  }
-
-  const bindWorkspaceService = (ctx, service) => Object.freeze({
-    ...service,
-    whenAccess: (...args) => trackDisposer(ctx, service.whenAccess(...args)),
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, property)
+      if (!descriptor) return undefined
+      return {
+        ...descriptor,
+        configurable: true,
+        ...('writable' in descriptor ? { writable: true } : {}),
+      }
+    },
   })
 
-  const bindConfigFormsService = (ctx, service) => {
+  const inertConfigForm = Object.freeze({
+    getSnapshot: () => Object.freeze({
+      status: 'unavailable',
+      value: undefined,
+      base: undefined,
+      user: undefined,
+      revision: undefined,
+      writable: false,
+      error: 'Plugin context is disposed',
+    }),
+    subscribe: () => () => {},
+    retry: () => Promise.resolve(),
+    mutate: () => Promise.resolve(false),
+    set: () => Promise.resolve(false),
+    unset: () => Promise.resolve(false),
+    dispose: () => Promise.resolve(),
+  })
+
+  const bindConversationService = (ctx, service, isActive) => {
+    const overrides = Object.create(null)
+    for (const key of ['views', 'events', 'groups', 'interactions', 'userText']) {
+      const registry = service[key]
+      const registryOverrides = Object.create(null)
+      for (const method of ['register', 'registerFallback', 'subscribe']) {
+        if (typeof registry?.[method] !== 'function') continue
+        registryOverrides[method] = (...args) => {
+          if (!isActive()) return () => {}
+          return trackDisposer(ctx, registry[method](...args))
+        }
+      }
+      overrides[key] = withOverrides(registry, registryOverrides)
+    }
+    return withOverrides(service, overrides)
+  }
+
+  const bindWorkspaceService = (ctx, service, isActive) => {
+    const overrides = Object.create(null)
+    overrides.openSession = (...args) => {
+      if (!isActive()) return
+      return service.openSession(...args)
+    }
+    overrides.whenAccess = (...args) => {
+      if (!isActive()) return () => {}
+      return trackDisposer(ctx, service.whenAccess(...args))
+    }
+    return withOverrides(service, overrides)
+  }
+
+  const bindConfigFormsService = (ctx, service, isActive) => {
     const forms = new Map()
     const rawDeveloperTools = service.developerTools
-    const developerTools = rawDeveloperTools
-      ? Object.freeze({
-        ...rawDeveloperTools,
-        enabled: Object.freeze({
-          ...rawDeveloperTools.enabled,
-          subscribe: listener => trackDisposer(ctx, rawDeveloperTools.enabled.subscribe(listener)),
-        }),
+    const overrides = Object.create(null)
+    if (rawDeveloperTools?.enabled) {
+      const developerOverrides = Object.create(null)
+      developerOverrides.enabled = withOverrides(rawDeveloperTools.enabled, {
+        subscribe: (listener) => isActive()
+          ? trackDisposer(ctx, rawDeveloperTools.enabled.subscribe(listener))
+          : () => {},
       })
-      : rawDeveloperTools
-    return Object.freeze({
-      ...service,
-      describe() {
-        const face = service.describe()
-        return Object.freeze({
-          ...face,
-          subscribe: listener => trackDisposer(ctx, face.subscribe(listener)),
+      developerOverrides.setEnabled = (...args) => {
+        if (!isActive()) return Promise.reject(Object.assign(new Error('Plugin context is disposed'), { code: 'DSBOT_DISPOSED' }))
+        return rawDeveloperTools.setEnabled(...args)
+      }
+      overrides.developerTools = withOverrides(rawDeveloperTools, developerOverrides)
+    }
+    overrides.describe = () => {
+      const face = service.describe()
+      return withOverrides(face, {
+        subscribe: (listener) => isActive()
+          ? trackDisposer(ctx, face.subscribe(listener))
+          : () => {},
+      })
+    }
+    overrides.get = (id) => {
+      if (!isActive()) return inertConfigForm
+      let form = forms.get(id)
+      if (!form) {
+        const raw = service.get(id)
+        let disposing
+        const wrapped = withOverrides(raw, {
+          dispose: (...args) => {
+            if (forms.get(id) === wrapped) forms.delete(id)
+            if (disposing) return disposing
+            disposing = raw.dispose(...args)
+            return disposing
+          },
         })
-      },
-      get(id) {
-        let form = forms.get(id)
-        if (!form) {
-          form = service.get(id)
-          forms.set(id, form)
-          if (typeof form.dispose === 'function') ctx.effect(() => () => form.dispose())
-        }
-        return form
-      },
-      whileServed: (namespaces, register) => trackDisposer(ctx, service.whileServed(namespaces, register)),
-      ...(rawDeveloperTools ? { developerTools } : {}),
-    })
+        forms.set(id, wrapped)
+        if (typeof raw.dispose === 'function') ctx.effect(() => () => { void wrapped.dispose() })
+        form = wrapped
+      }
+      return form
+    }
+    overrides.whileServed = (namespaces, register) => {
+      if (!isActive()) return () => {}
+      return trackDisposer(ctx, service.whileServed(namespaces, register))
+    }
+    return withOverrides(service, overrides)
   }
 
   const createDshContext = (ctx, runtime, ownerId) => {
+    let fiberActive = true
+    ctx.effect(() => () => { fiberActive = false })
+    const isActive = () => fiberActive
     const rpc = createDshConnectionRpc(fetchImpl)
     const connectionState = createStaticObservable('connected')
     const connection = {
@@ -769,12 +843,12 @@ export function createDshClientLoader({
     const eventBus = new Map()
     // DSH native client services plugins commonly inject. Host-provided runtime
     // services (real desktop session navigation/settings) win; these local
-    // facades keep plugins mounting and functional when the host has not
-    // supplied its own implementation (and in standalone bridge tests).
-    const compatServices = new Map([
-      ['uiConversation', createDshConversationService()],
-      ['uiWorkspace', createDshWorkspaceService({})],
-      ['configForms', createDshConfigFormsService()],
+    // fallback factories are only instantiated when a plugin actually resolves
+    // a service the host has not supplied.
+    const compatFactories = new Map([
+      ['uiConversation', () => createDshConversationService()],
+      ['uiWorkspace', () => createDshWorkspaceService({})],
+      ['configForms', () => createDshConfigFormsService()],
     ])
     const localServices = new Map([
       ['slots', ctx.slots],
@@ -793,50 +867,62 @@ export function createDshClientLoader({
       toggleSidebar: () => {},
     }
 
-    const resolveLayout = () => runtime?.get?.('layout') ?? ctx.get?.('layout') ?? fallbackLayout
+    const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor'])
+    const isUnsafeKey = key => typeof key !== 'string'
+      || key === ''
+      || unsafeKeys.has(key)
+      || Object.hasOwn(Object.prototype, key)
+    const safeGet = (source, name) => {
+      try {
+        return source?.get?.(name)
+      } catch {
+        return undefined
+      }
+    }
+    const resolveLayout = () => safeGet(runtime, 'layout') ?? safeGet(ctx, 'layout') ?? fallbackLayout
     const scopedCompat = new Map()
 
     const resolveService = (name) => {
       if (name === 'layout') return resolveLayout()
       if (localServices.has(name)) return localServices.get(name)
-      if (compatServices.has(name)) {
+      if (typeof name === 'string' && compatFactories.has(name)) {
         if (scopedCompat.has(name)) return scopedCompat.get(name)
-        const raw = ctx.get?.(name) ?? runtime?.get?.(name) ?? compatServices.get(name)
+        const raw = safeGet(ctx, name) ?? safeGet(runtime, name) ?? compatFactories.get(name)()
         if (!raw || typeof raw !== 'object') return raw
         const bound = name === 'uiConversation'
-          ? bindConversationService(ctx, raw)
-          : (name === 'uiWorkspace' ? bindWorkspaceService(ctx, raw) : bindConfigFormsService(ctx, raw))
+          ? bindConversationService(ctx, raw, isActive)
+          : (name === 'uiWorkspace' ? bindWorkspaceService(ctx, raw, isActive) : bindConfigFormsService(ctx, raw, isActive))
         scopedCompat.set(name, bound)
         return bound
       }
       if (typeof name === 'string' && name.startsWith('remote.')) {
         const ns = name.slice('remote.'.length)
-        if (ns === '' || ns === '__proto__' || Object.hasOwn(Object.prototype, ns)) return undefined
+        if (isUnsafeKey(ns)) return undefined
         return remote[ns]
       }
       if (typeof name === 'string' && name.startsWith('uiSession.')) {
         const prop = name.slice('uiSession.'.length)
-        if (prop === '' || prop === '__proto__' || Object.hasOwn(Object.prototype, prop)) return undefined
-        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        if (isUnsafeKey(prop)) return undefined
+        const direct = safeGet(ctx, name) ?? safeGet(runtime, name)
         if (direct !== undefined) return direct
         const sessionService = resolveService('uiSession')
         if (sessionService && typeof sessionService === 'object' && Object.hasOwn(sessionService, prop)) {
-          return sessionService[prop]
+          try { return sessionService[prop] } catch { return undefined }
         }
         return undefined
       }
       if (typeof name === 'string' && name.includes('.')) {
-        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        const direct = safeGet(ctx, name) ?? safeGet(runtime, name)
         if (direct !== undefined) return direct
         const [base, ...rest] = name.split('.')
         let value = resolveService(base)
         for (const key of rest) {
-          if (value == null || key === '' || key === '__proto__' || Object.hasOwn(Object.prototype, key)) return undefined
-          value = value[key]
+          if (value == null || isUnsafeKey(key)) return undefined
+          try { value = value[key] } catch { return undefined }
         }
         return value
       }
-      return ctx.get?.(name) ?? runtime?.get?.(name)
+      return safeGet(ctx, name) ?? safeGet(runtime, name)
     }
 
     const logger = {

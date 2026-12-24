@@ -127,6 +127,8 @@ export function apply(ctx) {
 
 > **不要自己打包一份 React！** 请直接从 `const React = ctx.get('react')` 获取宿主提供的 React 实例与 Hooks（包含 `createElement`、`Fragment`、`useState`、`useEffect`、`useLayoutEffect`、`useMemo`、`useCallback`、`useRef`、`useSyncExternalStore`），避免多份 React 导致的 Hooks 冲突，也能让插件体积保持极小。
 
+> **服务清理**：标准 `dsh.client` 插件经兼容桥访问 `uiConversation`、`uiWorkspace`、`configForms` 时，注册项会自动绑定到插件生命周期。原生 DS Bot UI 插件若直接用 `ctx.get(...)` 读取这些服务，需要自行用 `ctx.effect(() => dispose)` 包裹返回的清理函数，并调用 `form.dispose()`。
+
 ### 2.4 注册 `sidebar.right.pane.tab` 与组件 Props 契约
 
 调用 `ctx.slot(...)` 注册一个侧边栏 App：

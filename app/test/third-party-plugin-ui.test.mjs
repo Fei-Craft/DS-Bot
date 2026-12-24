@@ -42,6 +42,7 @@ const entryCode = `
   } from './ui/src/slots.js'
   export { createLocale, setAppLocaleService } from './ui/src/locale.js'
   export { useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
+  export { engineCaches, publishEngineSettings, syncEngineSettingsView, updateEngineSettingsNamespace } from './ui/src/engine-settings/state.js'
   export {
     MAX_SIDEBAR_PINNED_ENTRIES,
     SidebarFooterActions,
@@ -1104,7 +1105,7 @@ test('Bot roster projection is read-only, resolves part ids, and dedupes unrelat
   const opened = []
   const services = mod.createDshSessionServices({
     shown: mod.createSource(null),
-    sessions: mod.createSource({ ids: [], byId: {} }),
+    sessions: mod.createSource({ ids: ['session-9'], byId: { 'session-9': { id: 'session-9' } } }),
     status: mod.createSource(new Map()),
     roster: rosterSource,
     fetchImpl: async () => { throw new Error('settings RPC must stay lazy') },
@@ -1158,6 +1159,16 @@ test('Bot roster projection is read-only, resolves part ids, and dedupes unrelat
 
   services.uiWorkspace.openSession({ sessionId: 'session-9' })
   assert.deepEqual(opened, ['session-9'])
+  assert.throws(
+    () => services.uiWorkspace.openSession({ sessionId: 'ghost-session' }),
+    error => error.code === 'DSBOT_UNKNOWN_SESSION',
+  )
+  assert.throws(
+    () => services.uiWorkspace.openSession({ parentSessionId: 'session-9', childSessionId: 'child-9' }),
+    error => error.code === 'DSBOT_UNSUPPORTED',
+  )
+  assert.deepEqual(opened, ['session-9'])
+  await assert.rejects(() => services.uiWorkspace.pickDirectory(), error => error.code === 'DSBOT_UNSUPPORTED')
   let cleaned = 0
   const disposeAccess = services.uiWorkspace.whenAccess('workspace-1', 'read', () => () => { cleaned += 1 })
   disposeAccess()
@@ -1210,12 +1221,22 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
   const opened = []
   const conversationService = mod.createDshConversationService()
   runtime.provide('uiConversation', conversationService)
-  runtime.provide('uiWorkspace', mod.createDshWorkspaceService({ openSession: id => opened.push(id) }))
+  class WorkspaceHost {
+    constructor(inner) { this.inner = inner }
+    openSession(id) { return this.inner.openSession(id) }
+    forkSession(id) { return this.inner.forkSession(id) }
+    whenAccess(...args) { return this.inner.whenAccess(...args) }
+  }
+  runtime.provide('uiWorkspace', new WorkspaceHost(mod.createDshWorkspaceService({ openSession: id => opened.push(id) })))
+  const throwingSession = {}
+  Object.defineProperty(throwingSession, 'explode', { get() { throw new Error('must stay contained') } })
+  runtime.provide('uiSession', throwingSession)
   const configForms = mod.createDshConfigFormsService({ call: callImpl })
   runtime.provide('configForms', configForms)
   let servedNames = null
   let servedDisposed = false
   const forms = []
+  let lateScope
   const dshLoader = mod.createDshClientLoader({
     targetGlobal: sandbox,
     fetchImpl,
@@ -1226,9 +1247,14 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
         return {
           apply(ctx) {
             ctx.inject(['uiConversation', 'uiWorkspace', 'configForms'], (scope) => {
+              lateScope = scope
               for (const name of ['uiConversation', 'uiWorkspace', 'configForms', 'configForms.developerTools', 'uiConversation.views']) {
                 if (scope.get(name) === undefined) throw new Error(`missing ${name}`)
                 assert.equal(scope.has(name), true)
+              }
+              for (const unsafe of ['configForms.__proto__', 'configForms.constructor', 'uiConversation.views.register.prototype', 'uiSession.explode']) {
+                assert.equal(scope.get(unsafe), undefined)
+                assert.equal(scope.has(unsafe), false)
               }
               assert.notEqual(scope.configForms, runtime.get('configForms'))
               assert.notEqual(scope.uiWorkspace, runtime.get('uiWorkspace'))
@@ -1333,10 +1359,26 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
   await runtime.get('configForms').get('ui-settings').set('enabled', false)
   await waitFor(() => dev.enabled.getSnapshot() === false)
 
+  // The bound form cache is per plugin and drops a form after manual disposal.
+  assert.equal(lateScope.configForms.get('ui-chat'), forms[0])
+  await forms[0].dispose()
+  const freshForm = lateScope.configForms.get('ui-chat')
+  assert.notEqual(freshForm, forms[0])
+  assert.equal(freshForm.getSnapshot().status, 'ready')
+
   mod.resetExternalUiPluginsForTest()
   assert.equal(servedDisposed, true)
   assert.equal(conversationService.views.get('plugin-target'), undefined)
   assert.equal(forms[0].getSnapshot().status, 'ready')
+  // Late callbacks from an unloaded plugin cannot mutate shared registries or create live forms.
+  lateScope.uiConversation.views.register({ target: 'late-view', create: () => ({}) })
+  assert.equal(conversationService.views.get('late-view'), undefined)
+  const lateForm = lateScope.configForms.get('ui-chat')
+  assert.equal(lateForm.getSnapshot().status, 'unavailable')
+  assert.equal(await lateForm.set('enterToSend', true), false)
+  lateScope.uiWorkspace.openSession('session-late')
+  assert.deepEqual(opened, ['session-9'])
+  await freshForm.dispose()
   await forms[0].dispose()
 })
 
@@ -1345,7 +1387,11 @@ test('DSH compat services cache observables and normalize workspace targets and 
   const h = mod.React.createElement
   const opened = []
   const workspace = mod.createDshWorkspaceService({ openSession: id => opened.push(id) })
-  workspace.openSession({ parentSessionId: 'parent-1', childSessionId: 'child-7' })
+  assert.throws(
+    () => workspace.openSession({ parentSessionId: 'parent-1', childSessionId: 'child-7' }),
+    error => error.code === 'DSBOT_UNSUPPORTED',
+  )
+  workspace.openSession({ sessionId: 'child-7' })
   assert.deepEqual(opened, ['child-7'])
   let cleaned = 0
   const disposeAccess = workspace.whenAccess('workspace-1', 'read', () => () => { cleaned += 1 })
@@ -1358,7 +1404,10 @@ test('DSH compat services cache observables and normalize workspace targets and 
   const ids = conversation.interactions.getSnapshot()
   assert.equal(conversation.interactions.getSnapshot(), ids)
   const routes = conversation.events.forEvent('one')
-  assert.equal(conversation.events.forEvent('two'), routes)
+  assert.notEqual(conversation.events.forEvent('two'), routes)
+  assert.equal(routes.size, 0)
+  routes.add('polluted')
+  assert.equal(conversation.events.forEvent('three').size, 0, 'event route sets must not be shared mutable state')
   const stopInteraction = conversation.interactions.register({ id: 'mention' })
   assert.deepEqual(Array.from(conversation.interactions.getSnapshot()), ['mention'])
   stopInteraction()
@@ -1381,6 +1430,11 @@ test('DSH compat services cache observables and normalize workspace targets and 
   const face = offline.describe()
   await face.ensure()
   assert.match(face.getSnapshot().error, /settings offline/)
+  const failedForm = offline.get('ui-chat')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(failedForm.getSnapshot().status, 'unavailable')
+  assert.match(failedForm.getSnapshot().error, /settings offline/)
+  assert.equal(face.acceptView, undefined, 'describe faces expose no shared-mirror write API')
 
   const snapshot = mod.projectBotRoster({
     ready: true, mainBotId: 'mesh',
@@ -1390,4 +1444,256 @@ test('DSH compat services cache observables and normalize workspace targets and 
   assert.match(labelled, /role="img" aria-label="Mesh"/)
   const decorative = mod.renderToStaticMarkup(h(mod.StackedBotAvatar, { bot: snapshot.byId.mesh, size: 36 }))
   assert.match(decorative, /aria-hidden="true"/)
+})
+
+test('configForms stays coherent with Engine settings writes and refuses secret-dropping mutations', async () => {
+  const { mod } = loadBundleModule()
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const namespaces = new Map([
+    ['ui-chat', { ns: 'ui-chat', revision: 3, value: { enterToSend: true }, base: { enterToSend: false }, user: { enterToSend: true }, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [] }],
+    ['svc', { ns: 'svc', revision: 1, value: { label: 'x', key: {} }, base: {}, user: { label: 'x' }, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [{ path: ['key', 'apiKey'], set: true }] }],
+  ])
+  const calls = []
+  const callImpl = async (endpoint, payload) => {
+    calls.push({ endpoint, payload: payload === undefined ? undefined : clone(payload) })
+    if (endpoint === 'engine-settings-list') {
+      return { available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: Array.from(namespaces.values()).map(clone) }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      const current = namespaces.get(payload.ns)
+      if (!current) throw Object.assign(new Error('unknown namespace'), { code: 'bot/not-found' })
+      if (payload.expectedRevision !== current.revision) throw Object.assign(new Error('stale revision'), { code: 'bot/stale' })
+      const value = clone(current.value ?? {})
+      for (const op of payload.ops ?? []) {
+        const field = op.path?.[0]
+        if (op.op === 'set') value[field] = op.value
+        else if (op.op === 'unset') delete value[field]
+      }
+      const next = { ...current, revision: current.revision + 1, value, user: value }
+      namespaces.set(payload.ns, next)
+      return clone(next)
+    }
+    throw new Error(`unexpected host endpoint ${endpoint}`)
+  }
+  mod.publishEngineSettings({ available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: Array.from(namespaces.values()).map(clone) })
+  const service = mod.createDshConfigFormsService({ call: callImpl })
+  assert.equal(service.developerTools.enabled.getSnapshot(), undefined, 'unloaded developer preference is unknown, not false')
+  const chat = service.get('ui-chat')
+  const svc = service.get('svc')
+  const waitFor = async (predicate) => {
+    for (let index = 0; index < 200; index += 1) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('timed out waiting for form state')
+  }
+  await waitFor(() => chat.getSnapshot().status === 'ready' && svc.getSnapshot().status === 'ready')
+  assert.equal(service.developerTools.enabled.getSnapshot(), undefined, 'missing ui-settings namespace keeps developer preference unavailable')
+  const describeFace = service.describe()
+  assert.equal(describeFace.acceptView, undefined)
+
+  // Engine settings UI updates the shared cache; an already mounted plugin form follows it.
+  const external = { ...namespaces.get('ui-chat'), revision: 4, value: { enterToSend: false }, user: { enterToSend: false } }
+  namespaces.set('ui-chat', external)
+  mod.updateEngineSettingsNamespace(clone(external))
+  assert.equal(chat.getSnapshot().value.enterToSend, false)
+  assert.equal(chat.getSnapshot().revision, 4)
+
+  // A plugin write updates the shared cache and mounted Engine settings state.
+  assert.equal(await chat.set('enterToSend', true), true)
+  assert.equal(mod.engineCaches.settings.namespaces.find(entry => entry.ns === 'ui-chat').value.enterToSend, true)
+  assert.equal(mod.engineCaches.settings.namespaces.find(entry => entry.ns === 'ui-chat').revision, 5)
+
+  // A redacted nested secret may not be silently removed by writing back a partial object.
+  const beforeSecret = calls.filter(call => call.endpoint === 'engine-settings-mutate').length
+  assert.equal(await svc.set('key', {}), false)
+  assert.equal(await svc.set('key', { apiKey: 'redacted-placeholder' }), true)
+  assert.equal(calls.filter(call => call.endpoint === 'engine-settings-mutate').length, beforeSecret + 1)
+
+  // Structured clone failures become rejected Promises instead of synchronous throws.
+  const bigintAttempt = svc.set('limit', 1n)
+  assert.equal(typeof bigintAttempt.then, 'function')
+  await assert.rejects(bigintAttempt, /BigInt/)
+  const circular = {}
+  circular.self = circular
+  await assert.rejects(svc.set('circular', circular), /circular/i)
+
+  // Callbacks without a cleanup function are still registered exactly once.
+  let registrations = 0
+  const stopServed = service.whileServed(['ui-chat'], () => { registrations += 1 })
+  assert.equal(registrations, 1)
+  assert.equal(await chat.set('enterToSend', false), true)
+  assert.equal(registrations, 1)
+  stopServed()
+  stopServed()
+
+  await chat.dispose()
+  assert.equal(await chat.set('limit', 1n), false, 'disposed forms refuse before cloning')
+  await svc.dispose()
+})
+
+test('configForms retries failed initial loads, recovers after internal write failures and accepts disposed in-flight writes', async () => {
+  const { mod } = loadBundleModule()
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const namespace = { ns: 'ui-chat', revision: 1, value: { enterToSend: true }, base: {}, user: { enterToSend: true }, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [] }
+  let listAttempts = 0
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const retrying = mod.createDshConfigFormsService({
+    call: async (endpoint) => {
+      if (endpoint === 'engine-settings-list') {
+        listAttempts += 1
+        if (listAttempts === 1) throw Object.assign(new Error('offline at startup'), { code: 'NETWORK' })
+        return { available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: [clone(namespace)] }
+      }
+      throw new Error(`unexpected ${endpoint}`)
+    },
+  })
+  const recovering = retrying.get('ui-chat')
+  await delay(0)
+  assert.equal(recovering.getSnapshot().status, 'unavailable')
+  assert.match(recovering.getSnapshot().error, /offline at startup/)
+  await delay(1150)
+  for (let index = 0; index < 100 && recovering.getSnapshot().status !== 'ready'; index += 1) await delay(10)
+  assert.equal(recovering.getSnapshot().status, 'ready')
+  assert.equal(recovering.getSnapshot().value.enterToSend, true)
+  await recovering.dispose()
+
+  let networkFailure = true
+  let releaseWrite
+  let hostRevision = 1
+  let hostValue = { enterToSend: true }
+  const service = mod.createDshConfigFormsService({
+    call: async (endpoint, payload) => {
+      if (endpoint === 'engine-settings-list') {
+        return { available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: [{ ...namespace, revision: hostRevision, value: clone(hostValue) }] }
+      }
+      if (endpoint === 'engine-settings-mutate') {
+        if (payload.ops?.[0]?.value === 'network') {
+          networkFailure = false
+          hostRevision += 1
+          hostValue = { enterToSend: false }
+          throw new Error('network dropped after commit')
+        }
+        if (payload.ops?.[0]?.value === 'wait') {
+          await new Promise(resolve => { releaseWrite = resolve })
+        }
+        hostRevision += 1
+        hostValue = { ...hostValue, ...Object.fromEntries((payload.ops ?? []).filter(op => op.op === 'set').map(op => [op.path[0], op.value])) }
+        return { ...namespace, revision: hostRevision, value: clone(hostValue), user: clone(hostValue) }
+      }
+      throw new Error(`unexpected ${endpoint}`)
+    },
+  })
+  const form = service.get('ui-chat')
+  for (let index = 0; index < 100 && form.getSnapshot().status !== 'ready'; index += 1) await delay(10)
+  // The host committed the first write before the transport failed. Rejection still recovers the revision.
+  assert.equal(networkFailure, true)
+  await assert.rejects(() => form.set('enterToSend', 'network'), /network dropped/)
+  assert.equal(form.getSnapshot().value.enterToSend, false)
+  assert.equal(form.getSnapshot().revision, 2)
+  // Disposing while a write is in flight must not drop the host's accepted view.
+  const pending = form.set('enterToSend', 'wait')
+  for (let index = 0; index < 100 && releaseWrite === undefined; index += 1) await delay(5)
+  assert.equal(typeof releaseWrite, 'function')
+  const disposing = form.dispose()
+  releaseWrite()
+  assert.equal(await pending, true)
+  await disposing
+  assert.equal(service.describe().getSnapshot().view.namespaces.find(entry => entry.ns === 'ui-chat').revision, 3)
+})
+
+test('conversation bindings follow view lifetime and resolve attachment and workspace images through the host', async () => {
+  const { mod } = loadBundleModule()
+  const imageCalls = []
+  const conversation = mod.createDshConversationService({
+    call: async (endpoint, payload) => {
+      imageCalls.push({ endpoint, payload: JSON.parse(JSON.stringify(payload)) })
+      if (endpoint === 'image') return { mime: 'image/png', data: 'QUFB' }
+      if (endpoint === 'markdown-image') return { mime: 'image/jpeg', bytes: 'QkJC' }
+      throw new Error(`unexpected ${endpoint}`)
+    },
+  })
+  const empty = Object.freeze({ title: 'Empty dashboard' })
+  const disposeView = conversation.views.register({ target: 'dash', create: () => ({ empty }) })
+  const sourceA = { sessionId: 's1', ctx: {} }
+  const sourceB = { sessionId: 's1', ctx: {} }
+  const bindingA = conversation.binding(sourceA)
+  assert.equal(conversation.binding(sourceA), bindingA)
+  assert.notEqual(conversation.binding(sourceB), bindingA, 'distinct Session bindings must not collide by session id')
+  bindingA.activate('dash')
+  assert.equal(bindingA.snapshot.getSnapshot().activeTargets.has('dash'), true)
+  assert.equal(bindingA.snapshot.getSnapshot().views.get('dash'), empty)
+  assert.equal(conversation.binding(sourceB).snapshot.getSnapshot().activeTargets.has('dash'), false)
+  disposeView()
+  assert.equal(bindingA.snapshot.getSnapshot().activeTargets.has('dash'), false, 'unregistered views leave activeTargets')
+  assert.equal(bindingA.snapshot.getSnapshot().views.get('dash'), undefined)
+
+  const attachment = { attachmentId: 'att-1', mediaType: 'image/png' }
+  const first = conversation.imageUrl('s1', attachment)
+  assert.equal(conversation.imageUrl('s1', attachment), first, 'concurrent attachment reads share one request')
+  assert.equal(await first, 'data:image/png;base64,QUFB')
+  assert.equal(conversation.peekImageUrl('s1', attachment), 'data:image/png;base64,QUFB')
+  assert.equal(conversation.peekImageUrl('other', attachment), undefined)
+  assert.deepEqual(imageCalls[0], { endpoint: 'image', payload: { sessionId: 's1', attachmentId: 'att-1', preview: true } })
+  const pathRef = { path: 'assets/pic.jpg', botId: 'mesh' }
+  assert.equal(await conversation.imageUrl('s1', pathRef), 'data:image/jpeg;base64,QkJC')
+  assert.deepEqual(imageCalls[1], { endpoint: 'markdown-image', payload: { sessionId: 's1', path: 'assets/pic.jpg', botId: 'mesh' } })
+  assert.equal(await conversation.imageUrl('s1', { url: 'blob:preview' }), 'blob:preview')
+  await assert.rejects(() => conversation.imageUrl('s1', { unknown: 'shape' }), error => error.code === 'DSBOT_UNSUPPORTED')
+  const failing = mod.createDshConversationService({ call: async () => ({}) })
+  await assert.rejects(() => failing.imageUrl('s1', { attachmentId: 'missing' }), error => error.code === 'DSBOT_IMAGE_UNAVAILABLE')
+})
+
+test('pinned rows route by slot key, preserve memo icons, resolve raw aliases and keep projected rosters idempotent', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const slots = mod.createSlotRegistry()
+  const MemoIcon = mod.React.memo(function MemoIcon({ size }) {
+    return h('svg', { 'data-memo-icon': '1', width: size, height: size })
+  })
+  const rawRoster = {
+    ready: true, mainBotIds: ['mesh'], mainBotId: 'mesh',
+    bots: [
+      { id: 'mesh', name: 'Mesh', role: 'Engineering delivery', color: 'deepseek', avatar: { shape: 'whale' } },
+      { id: 'other', name: 'Other', color: 'green', avatar: { shape: 'star', image: 'data:image/png;base64,AAAA' } },
+    ],
+  }
+  rawRoster.byId = { mesh: rawRoster.bots[0], 'mesh-part': rawRoster.bots[0], other: rawRoster.bots[1], 'other-part': rawRoster.bots[1] }
+  const projected = mod.projectBotRoster(rawRoster)
+  const reprojected = mod.projectBotRoster(projected)
+  assert.equal(reprojected.mainBotId, 'mesh')
+  assert.equal(reprojected.byId.mesh.main, true)
+  assert.equal(reprojected.byId.mesh.avatar.shape, 'whale')
+
+  let selected = null
+  slots.register({
+    name: mod.SIDEBAR_PINNED_SLOT,
+    id: 'hub-row', key: 'hub',
+    options: { label: 'Hub', preview: 'Live', icon: MemoIcon, botId: 'other-part' },
+    component: props => h(props.PinnedRow, props),
+  })
+  slots.register({
+    name: mod.SIDEBAR_PINNED_SLOT,
+    id: 'missing-bot', key: 'missing-bot',
+    options: { label: 'Missing', icon: MemoIcon, botId: 'does-not-exist' },
+    component: props => h(props.PinnedRow, props),
+  })
+  const html = mod.renderToStaticMarkup(h(mod.SidebarPinnedRows, {
+    registry: slots, wide: true, roster: rawRoster, activePanel: 'hub', onSelectPanel: id => { selected = id },
+  }))
+  assert.match(html, /data-plugin-pinned-id="hub-row"/)
+  assert.match(html, /data-memo-icon="1"/)
+  assert.match(html, /aria-current="page"/)
+  assert.match(html, /bt-mark-img"[^>]*src="data:image\/png;base64,AAAA"/)
+  assert.match(html, /data-plugin-pinned-id="missing-bot"/)
+  assert.equal((html.match(/data-shape=/g) ?? []).length, 1, 'an unresolved explicit botId does not fall back to the Main Bot')
+  const entry = slots.list(mod.SIDEBAR_PINNED_SLOT).find(item => item.id === 'hub-row')
+  assert.ok(entry)
+  const row = mod.PinnedPluginRow({
+    id: 'hub-row', label: 'Hub', preview: 'Live', icon: MemoIcon,
+    bot: projected.byId.other, active: true, onSelect: () => { selected = 'hub' },
+  })
+  assert.equal(row.props['aria-current'], 'page')
+  row.props.onClick({})
+  assert.equal(selected, 'hub')
 })

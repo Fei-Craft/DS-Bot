@@ -1,7 +1,7 @@
 // Lazy chunk: native pinned-plugin rows and the Bot appearance renderer they share
 // with UI plugins. Keeping this out of the eager bundle costs nothing for users
 // without third-party plugins.
-import { Fragment, createElement as h } from 'react'
+import { Fragment, createElement as h, useMemo } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { PinMarkIcon } from '../../../ds-bot/src/client/icons.js'
 import { projectBotRoster, StackedBotAvatar } from './bot-appearance.js'
@@ -16,7 +16,7 @@ import {
 function distinctRows(entries) {
   const seen = new Set()
   return entries.filter(entry => {
-    const id = entry.id ?? entry.order
+    const id = entry.key ?? entry.id ?? entry.order
     if (seen.has(id)) return false
     seen.add(id)
     return true
@@ -54,14 +54,15 @@ function resolvePinnedBot(roster, entry, rawRoster) {
   if (explicitBot && typeof explicitBot === 'object') return explicitBot
   const explicitId = options?.botId ?? meta?.botId ?? explicitBot
   if (typeof explicitId === 'string' && explicitId !== '' && explicitId !== 'main') {
-    let found = typeof roster?.get === 'function' ? roster.get(explicitId) : roster?.byId?.[explicitId]
+    let found = typeof rawRoster?.get === 'function' ? rawRoster.get(explicitId) : undefined
+    if (!found) found = typeof roster?.get === 'function' ? roster.get(explicitId) : roster?.byId?.[explicitId]
     if (!found) {
       const rawBot = rawRoster?.byId?.[explicitId]
         ?? rawRoster?.bots?.find?.(bot => bot?.id === explicitId || bot?.sessionId === explicitId || bot?.parts?.includes?.(explicitId))
       const canonicalId = rawBot && typeof rawBot === 'object' ? rawBot.id : rawBot
       if (typeof canonicalId === 'string') found = roster?.byId?.[canonicalId]
     }
-    if (found) return found
+    return found
   }
   if (roster?.mainBotId && roster.byId?.[roster.mainBotId]) return roster.byId[roster.mainBotId]
   return roster?.bots?.find(bot => bot?.main) ?? roster?.bots?.[0]
@@ -103,29 +104,40 @@ export function PinnedPluginRow({
  * Entries keep registration priority/order, are capped so plugins cannot crowd
  * out chats, and open the `main` slot panel keyed by their id by default.
  */
-export function SidebarPinnedRows({
+export function SidebarPinnedRows(props) {
+  if (typeof props.useRoster === 'function') return h(ConnectedPinnedRows, props)
+  return h(PinnedRowsContent, props)
+}
+
+function ConnectedPinnedRows({ useRoster, ...props }) {
+  const roster = useRoster(snapshot => snapshot)
+  return h(PinnedRowsContent, { ...props, roster })
+}
+
+function PinnedRowsContent({
   registry = slots, wide, activePanel, onSelectPanel, roster, limit = MAX_SIDEBAR_PINNED_ENTRIES,
 }) {
   const entries = useSlotEntries(registry, SIDEBAR_PINNED_SLOT)
+  // The host roster contains mutable team data; plugins only see this frozen projection.
+  const projected = useMemo(() => projectBotRoster(roster), [roster])
   if (entries.length === 0) return null
   const cap = Number.isInteger(limit) && limit >= 0 ? limit : MAX_SIDEBAR_PINNED_ENTRIES
   const visible = distinctRows(entries).slice(0, cap)
   if (visible.length === 0) return null
-  // The host roster contains mutable team data; plugins only see this frozen projection.
-  const projected = projectBotRoster(roster)
   const mainBot = projected.mainBotId && projected.byId[projected.mainBotId]
     ? projected.byId[projected.mainBotId]
     : (projected.bots.find(bot => bot?.main) ?? projected.bots[0])
   return h(Fragment, null, visible.map(entry => {
     const id = entry.id ?? entry.key ?? String(entry.order)
-    const active = activePanel === id
-    const select = () => onSelectPanel?.(id)
+    const routeId = entry.key ?? entry.id ?? String(entry.order)
+    const active = activePanel === routeId
+    const select = () => onSelectPanel?.(routeId)
     const label = resolveLabel(entry)
     const preview = resolveOption(entry, 'preview')
     const icon = entry?.options?.icon ?? entry?.meta?.icon
     const bot = resolvePinnedBot(projected, entry, roster)
     return h(SlotEntryView, {
-      key: id,
+      key: routeId,
       name: SIDEBAR_PINNED_SLOT,
       entry,
       registry,

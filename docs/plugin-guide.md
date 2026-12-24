@@ -127,6 +127,8 @@ Every registration made through `ctx` (`app/ui/src/plugin-runtime.js`) is tracke
 
 > **Do not bundle your own copy of React.** Use `const React = ctx.get('react')` (`createElement`, `Fragment`, `useState`, `useEffect`, `useLayoutEffect`, `useMemo`, `useCallback`, `useRef`, `useSyncExternalStore`) to avoid duplicate-React Hook errors and keep plugins lightweight.
 
+> **Service cleanup.** Standard `dsh.client` plugins resolved through the compatibility bridge have registrations from `uiConversation`, `uiWorkspace`, and `configForms` bound automatically to the plugin lifecycle. Native DS Bot UI plugins reading these services directly with `ctx.get(...)` must wrap returned disposers with `ctx.effect(() => dispose)` and call `form.dispose()` themselves.
+
 ### 2.4 Registering `sidebar.right.pane.tab` & Component Props
 
 Register your Side App tab on `sidebar.right.pane.tab`:

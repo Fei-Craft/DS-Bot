@@ -45,6 +45,7 @@ import { createClassicAdapter } from './classic-adapter.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 import { pruneFailedSends } from './failed-send-bar.js'
+import { pluginRuntime } from './plugin-runtime.js'
 import { slots } from './slots.js'
 
 export { publishDesktopAccountState, subscribeDesktopAccountState }
@@ -139,7 +140,11 @@ export function createTeam({ onPluginsChange } = {}) {
     dshSessionServices = createServices({
       shown, sessions, status, roster,
       loadTeamWorkspace: async () => (await call('folders'))?.team,
-      openSession: (id) => actions.openSession(id),
+      openSession: (id) => {
+        actions.closeSettings?.()
+        pluginRuntime.get?.('layout')?.closePanel?.()
+        return actions.openSession(id)
+      },
     })
     return dshSessionServices
   }
