@@ -179,6 +179,13 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
   }
 }
 
+// The path of the log is kept whole or left out: with a part of it, nobody finds the log.
+function capClosingLine(line, maxChars) {
+  const [, head, log] = /^(.*)( · log: .*\])$/s.exec(line) ?? [undefined, line, ']']
+  const end = maxChars - log.length >= 24 ? log : ']'
+  return Array.from(head).slice(0, maxChars - end.length).join('') + end
+}
+
 function capResultContent(result, maxChars) {
   if (!result || !Array.isArray(result.content)) return result
   const textBlocks = result.content.filter(block => block?.type === 'text')
@@ -197,11 +204,9 @@ function capResultContent(result, maxChars) {
     if (isValidJsonBody && bodyLen <= maxChars) {
       const remaining = maxChars - bodyLen - 1
       if (remaining >= 24) {
-        const closing = String(textBlocks.at(-1).text ?? '')
-        const trimmedClosing = Array.from(closing).slice(0, remaining - 1).join('') + ']'
         return {
           ...result,
-          content: [{ type: 'text', text: `${bodyText}\n${trimmedClosing}` }, ...nonText],
+          content: [{ type: 'text', text: `${bodyText}\n${capClosingLine(String(textBlocks.at(-1).text ?? ''), remaining)}` }, ...nonText],
         }
       }
       return {
