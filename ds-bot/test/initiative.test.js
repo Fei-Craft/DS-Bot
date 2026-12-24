@@ -311,6 +311,15 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     assert.equal(host.modes.get('b'), 'danger-full-access')
     assert.equal(host.bot().pace.held, undefined)
   })
+  await t.test('but not while a script of that work still runs', async (t) => {
+    const host = await start(t, { bot: FULL, times: { lostMs: 30 } })
+    await host.ownTurn()
+    host.script('s1')
+    host.rt.live.get('b').turn = undefined
+    await host.until(() => host.bot().pace.turn === undefined, 'the turn given up')
+    assert.equal(host.modes.get('b'), 'workspace-write')
+    assert.equal(host.guard('bash', {}, 's1'), undefined, 'the script goes on')
+  })
   await t.test('in its own chat only', async (t) => {
     const host = await start(t, { bot: FULL })
     host.rt.chatOwners.set('job', 'b')
@@ -1150,30 +1159,34 @@ test('without presets to give Full access back by, work nobody asked for does no
 })
 
 test('a return of its own that is switched off while the Bot is being woken is not put back', async (t) => {
-  const host = await start(t)
-  await host.ownTurn()
-  await host.comeBack({ in_minutes: 60, for: 'See the build' })
-  host.end('b')
-  const { deliver } = host.rt
-  let open
-  let waking = false
-  host.rt.deliver = (options) => {
-    host.gate.wait = new Promise((resolve) => { open = resolve })
-    waking = true
-    return deliver(options)
+  for (const writes of [false, true]) {
+    const host = await start(t)
+    await host.ownTurn()
+    await host.comeBack({ in_minutes: 60, for: 'See the build' })
+    host.end('b')
+    const { deliver } = host.rt
+    let open
+    let waking = false
+    host.rt.deliver = (options) => {
+      host.gate.wait = new Promise((resolve) => { open = resolve })
+      waking = true
+      return deliver(options)
+    }
+    host.bot().pace.next.at = Date.now()
+    await host.until(() => waking, 'the Bot being woken')
+    host.bot().initiative = false
+    // Their words make the turn theirs, not what it was set for.
+    if (writes) host.open('b', host.userWrites('b', 'One more thing'))
+    const { pace } = host.bot()
+    const put = []
+    host.bot().pace = new Proxy(pace, { set: (target, key, value) => { put.push(key); target[key] = value; return true } })
+    host.gate.wait = undefined
+    open()
+    await host.until(() => host.bot().pace.turn === undefined, 'the turn called off')
+    await delay(30)
+    assert.deepEqual(put.filter(key => key === 'next' || key === 'owed'), [])
+    assert.equal(host.started('come-back').length, 0)
   }
-  host.bot().pace.next.at = Date.now()
-  await host.until(() => waking, 'the Bot being woken')
-  host.bot().initiative = false
-  const { pace } = host.bot()
-  const put = []
-  host.bot().pace = new Proxy(pace, { set: (target, key, value) => { put.push(key); target[key] = value; return true } })
-  host.gate.wait = undefined
-  open()
-  await host.until(() => host.bot().pace.turn === undefined, 'the turn called off')
-  await delay(30)
-  assert.deepEqual(put.filter(key => key === 'next' || key === 'owed'), [])
-  assert.equal(host.started('come-back').length, 0)
 })
 
 test('a script keeps whose it is after the turn that started it', async (t) => {

@@ -235,6 +235,13 @@ export function install(rt) {
     syncPermission(id)
   }
 
+  // Its turn is over. A script that goes on here is still at that work, until the next turn opens.
+  function leaveAlone(bot, id) {
+    if (bot.pace?.alone !== true || scriptsOf(id).some(run => run.own)) return false
+    delete bot.pace.alone
+    return true
+  }
+
   // The user wrote in the Bot's chat. A turn the Bot started itself is theirs from here on.
   function initiativeUserWrote(botId) {
     const bot = rt.botOf(botId)
@@ -292,11 +299,7 @@ export function install(rt) {
     let changed = false
     if (!nextRuns && rt.chatOf(bot.id) === id) {
       changed = dropEnded(bot, id)
-      // A script that goes on here is still at that work, until the next turn opens.
-      if (bot.pace?.alone === true && !scriptsOf(id).some(run => run.own)) {
-        delete bot.pace.alone
-        changed = true
-      }
+      if (leaveAlone(bot, id)) changed = true
       // Given back at once: what is made from the chat meanwhile starts out as the user set it.
       queueMicrotask(() => syncPermission(id))
     }
@@ -421,7 +424,7 @@ export function install(rt) {
     const pace = bot.pace
     if (pace?.turn !== turn) return
     delete pace.turn
-    if (turn.own === true && !enabled(bot)) return
+    if ((turn.own === true || turn.back?.own === true) && !enabled(bot)) return
     if (turn.back !== undefined) pace.next ??= { ...turn.back, at: turn.joined === true ? turn.back.at : at }
     else if (turn.joined !== true) pace.owed = true
     lastAt.set(bot.id, Date.now())
@@ -445,7 +448,7 @@ export function install(rt) {
         // It ran in a part of the chat that has moved on since, or it never ran. One that
         // starts later all the same is still marked as the Bot's own.
         delete pace.turn
-        delete pace.alone
+        leaveAlone(bot, rt.chatOf(bot.id))
         syncPermission(rt.chatOf(bot.id))
         save()
         continue
