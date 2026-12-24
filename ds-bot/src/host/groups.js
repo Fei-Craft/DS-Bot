@@ -452,6 +452,27 @@ export function alignGroupSessionLines(sessionLines, kept) {
   return undefined
 }
 
+// The stable identity of a queued room post, shared by the stop and delete previews
+// and by the queue stamping. A post has no single required id: relay posts carry an
+// exchangeId, room inbox entries a message/rpc id, ledger-bound posts a dispatch seq
+// and `holdForNextRound` posts a `logged` seq or a freshly stamped `queueId`.
+const postIdentityOf = (post) => {
+  if (typeof post?.exchangeId === 'string' && post.exchangeId !== '') return `exchange:${post.exchangeId}`
+  if (typeof post?.reportId === 'string' && post.reportId !== '') return `report:${post.reportId}`
+  if (typeof post?.messageId === 'string' && post.messageId !== '') return `message:${post.messageId}`
+  if (typeof post?.rpcId === 'string' && post.rpcId !== '') return `rpc:${post.rpcId}`
+  if (Number.isInteger(post?.ledgerDispatchSeq)) return `seq:${post.ledgerDispatchSeq}`
+  if (Number.isInteger(post?.logged)) return `logged:${post.logged}`
+  if (typeof post?.queueId === 'string' && post.queueId !== '') return `queue:${post.queueId}`
+  return undefined
+}
+// Last resort for a post that carries none of the ids above: content plus its bot,
+// which is stable for the same post but tells two identical-looking posts apart.
+const postDigestOf = (post) => {
+  const shape = [post?.botId ?? null, post?.name ?? null, post?.text ?? null, post?.goal ?? null, post?.goalId ?? null, post?.route?.reportId ?? null]
+  return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 16)
+}
+
 export function install(rt) {
   const { ctx } = rt
 
@@ -6523,6 +6544,7 @@ export function install(rt) {
     recordRoundOnReports,
     settleRoomReports,
     stopRoomReports,
+    listActiveReports,
   } = roomReports
 
   // Dedicated group-owned adoption monitors for `queued` / `running` room_work deliveries
@@ -8873,7 +8895,16 @@ export function install(rt) {
 
   const holdForNextRound = async (room, posts) => {
     const gen = roomStopGen.get(room.id) ?? 0
-    const stamped = posts.map(post => (post && typeof post === 'object' && !Number.isInteger(post.stopGen) ? { ...post, stopGen: gen } : post))
+    const stamped = posts.map(post => {
+      if (!post || typeof post !== 'object') return post
+      let next = post
+      if (!Number.isInteger(next.stopGen)) next = { ...next, stopGen: gen }
+      // A queued post that carries none of the relay/ledger ids still needs a stable
+      // identity for the stop receipt. `laterPosts` is an in-memory Map, so a random
+      // per-enqueue id needs no migration and does not change once stamped.
+      if (typeof next.queueId !== 'string' || next.queueId === '') next = { ...next, queueId: randomUUID() }
+      return next
+    })
     laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...stamped])
     // Wait for any round still in `roomProgress` (including a closed/aborted round draining
     // its in-flight turns) or currently finalizing; its `runRoundFrom` finally block will
@@ -11467,21 +11498,22 @@ export function install(rt) {
     const waitingSlotBotIds = [...new Set((round?.slots ?? [])
       .filter(slot => slot?.status === 'waiting' && slot.id !== undefined && slot.id !== keepBotId)
       .map(slot => slot.id))].sort()
-    const postKey = post => {
-      if (typeof post?.exchangeId === 'string' && post.exchangeId !== '') return `exchange:${post.exchangeId}`
-      if (typeof post?.reportId === 'string' && post.reportId !== '') return `report:${post.reportId}`
-      if (typeof post?.messageId === 'string' && post.messageId !== '') return `message:${post.messageId}`
-      if (typeof post?.rpcId === 'string' && post.rpcId !== '') return `rpc:${post.rpcId}`
-      if (Number.isInteger(post?.ledgerDispatchSeq)) return `seq:${post.ledgerDispatchSeq}`
-      return undefined
+    const digestCounts = new Map()
+    const keyOfPost = (post) => {
+      const key = postIdentityOf(post)
+      if (key !== undefined) return key
+      const base = `digest:${postDigestOf(post)}`
+      const ordinal = (digestCounts.get(base) ?? 0) + 1
+      digestCounts.set(base, ordinal)
+      return `${base}:${ordinal}`
     }
     const queuedPosts = []
     const seen = new Set()
     const addPosts = list => {
       for (const post of list ?? []) {
         if (!isBotPendingPost(post)) continue
-        const key = postKey(post)
-        if (key === undefined || seen.has(key)) continue
+        const key = keyOfPost(post)
+        if (seen.has(key)) continue
         seen.add(key)
         queuedPosts.push({ key, botId: post.botId })
       }
@@ -11489,6 +11521,42 @@ export function install(rt) {
     addPosts(laterPosts.get(room.id))
     addPosts(rt.roomInbox?.get(room.id))
     for (const byRoom of inflightDequeuedPosts.values()) addPosts(byRoom.get(room.id))
+    // `cancelRoomQueues` also removes cancellable messages from the live room Session's
+    // own inbox; those never enter `roomInbox`/`laterPosts`. Only a live agent can be
+    // read synchronously: a cold room's agent is resolved asynchronously by the stop
+    // path, so `inboxUnknown` reports that the list could not look there.
+    const goalRelays = []
+    const seenGoalRelays = new Set()
+    const liveRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    const inboxUnknown = liveRoomAgent?.inbox === undefined
+    if (liveRoomAgent?.inbox !== undefined) {
+      for (const lane of [liveRoomAgent.inbox.nextStep, liveRoomAgent.inbox.nextTurn]) {
+        for (const message of Array.from(lane ?? [])) {
+          const src = message?.source
+          if (src?.kind !== SOURCE_KIND) continue
+          if (!((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))) continue
+          const key = postIdentityOf(src) ?? `inbox:${message.id}`
+          if (src.role === 'goal') {
+            if (seenGoalRelays.has(key)) continue
+            seenGoalRelays.add(key)
+            goalRelays.push({ key, botId: src.botId })
+          } else if (!seen.has(key)) {
+            seen.add(key)
+            queuedPosts.push({ key, botId: src.botId ?? src.senderBotId })
+          }
+        }
+      }
+    }
+    // `stopRoomWork` settles active reports (`stopRoomReports`); the inside-room stop
+    // path leaves them alone, so only a full-room stop lists them.
+    let reports = []
+    if (keepBotId === undefined) {
+      try {
+        reports = (listActiveReports?.(room.id) ?? [])
+          .map(report => ({ id: report.id, botId: report.botId, status: report.status }))
+          .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      } catch { reports = [] }
+    }
     const invites = keepBotId === undefined
       ? [...externalInviteExchanges.entries()].filter(([, invite]) => invite.roomId === room.id).map(([exchangeId]) => exchangeId)
       : []
@@ -11511,11 +11579,36 @@ export function install(rt) {
       members,
       works,
       queuedPosts: queuedPosts.sort((a, b) => a.key.localeCompare(b.key)),
+      goalRelays: goalRelays.sort((a, b) => a.key.localeCompare(b.key)),
+      inboxUnknown,
+      reports,
       invites: invites.sort(),
       dispatchSeqs: dispatchSeqs.sort((a, b) => a - b),
     }
   }
   rt.roomStopPreview = roomStopPreview
+  // The keys of the bot posts currently queued in the room inbox, for the delete preview.
+  rt.roomQueuedPostKeys = (roomId) => {
+    const digestCounts = new Map()
+    const keys = []
+    for (const post of rt.roomInbox?.get(roomId) ?? []) {
+      if (!isBotPendingPost(post)) continue
+      let key = postIdentityOf(post)
+      if (key === undefined) {
+        const base = `digest:${postDigestOf(post)}`
+        const ordinal = (digestCounts.get(base) ?? 0) + 1
+        digestCounts.set(base, ordinal)
+        key = `${base}:${ordinal}`
+      }
+      keys.push(key)
+    }
+    return [...new Set(keys)].sort()
+  }
+  // Invite exchanges the groups layer tracks in memory, for the delete preview.
+  rt.roomInviteExchangeIds = (roomId) => [...externalInviteExchanges.entries()]
+    .filter(([, invite]) => invite.roomId === roomId)
+    .map(([exchangeId]) => exchangeId)
+    .sort()
 
   async function stopMemberWork(roomId, botId, { wake = true, scope } = {}) {
     await rt.load()

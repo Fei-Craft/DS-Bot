@@ -194,6 +194,16 @@ const impactOf = (rt, tool, args, exec) => {
             lines.push(`withdraws ${name}'s pending secret request ${secretId}`)
           }
         }
+        for (const relay of preview.goalRelays ?? []) addFact(`goalrelay:${relay.key}`)
+        if ((preview.goalRelays ?? []).length > 0) {
+          const names = [...new Set(preview.goalRelays.map(relay => rt.botOf?.(relay.botId)?.name ?? relay.botId).filter(Boolean))]
+          lines.push(`cancels ${preview.goalRelays.length} queued goal relay${preview.goalRelays.length === 1 ? '' : 's'}${names.length > 0 ? ` (${names.join(', ')})` : ''}`)
+        }
+        for (const report of preview.reports ?? []) addFact(`report:${report.id}`)
+        if ((preview.reports ?? []).length > 0) {
+          const names = [...new Set(preview.reports.map(report => rt.botOf?.(report.botId)?.name ?? report.botId).filter(Boolean))]
+          lines.push(`stops ${preview.reports.length} active group report${preview.reports.length === 1 ? '' : 's'}${names.length > 0 ? ` (${names.join(', ')})` : ''}`)
+        }
         for (const post of preview.queuedPosts) addFact(`post:${post.key}`)
         if (preview.queuedPosts.length > 0) {
           lines.push(`cancels ${preview.queuedPosts.length} queued group post${preview.queuedPosts.length === 1 ? '' : 's'} waiting to be delivered`)
@@ -241,10 +251,31 @@ const impactOf = (rt, tool, args, exec) => {
     if (room !== undefined) {
       lines.push(`deletes the group chat "${room.name}"`)
       addFact(`room:${room.id}`)
-      for (const id of [...(room.members ?? [])].sort()) addFact(`member:${id}`)
-      const works = rt.roomStopPreview?.(room.id)?.works ?? []
-      for (const work of works) addFact(`work:${work.workId}`)
-      if (works.length > 0) lines.push(`ends ${works.length} active room work${works.length === 1 ? '' : 's'}`)
+      // `deleteRoomInner` cleans far more than delegation works: every coord work of
+      // every kind (reports and chains included), open call children, archived
+      // sessions, pending secret requests, queued inbox posts, external invites and
+      // the goal. The delete preview reads that surface from the same sources.
+      const del = rt.roomDeletePreview?.(room.id)
+      if (del === undefined) {
+        for (const id of [...(room.members ?? [])].sort()) addFact(`member:${id}`)
+        const works = rt.roomStopPreview?.(room.id)?.works ?? []
+        for (const work of works) addFact(`work:${work.workId}`)
+        if (works.length > 0) lines.push(`ends ${works.length} active room work${works.length === 1 ? '' : 's'}`)
+      } else {
+        addFact(del.goal === null ? 'goal:none' : `goal:${del.goal}`)
+        for (const id of del.members) addFact(`member:${id}`)
+        for (const sid of del.sessionIds) addFact(`session:${sid}`)
+        if (del.sessionIds.length > 0) lines.push(`archives ${del.sessionIds.length} session${del.sessionIds.length === 1 ? '' : 's'}`)
+        for (const id of del.works) addFact(`work:${id}`)
+        if (del.works.length > 0) lines.push(`ends ${del.works.length} active coordination work${del.works.length === 1 ? '' : 's'}`)
+        for (const key of del.queuedPostKeys) addFact(`post:${key}`)
+        if (del.queuedPostKeys.length > 0) lines.push(`drops ${del.queuedPostKeys.length} queued group post${del.queuedPostKeys.length === 1 ? '' : 's'}`)
+        for (const id of del.secretRequestIds) addFact(`secret:${id}`)
+        if (del.secretRequestIds.length > 0) lines.push(`cancels ${del.secretRequestIds.length} pending secret request${del.secretRequestIds.length === 1 ? '' : 's'}`)
+        for (const id of del.inviteIds) addFact(`invite:${id}`)
+        if (del.inviteIds.length > 0) lines.push(`ends ${del.inviteIds.length} external invite${del.inviteIds.length === 1 ? '' : 's'}`)
+        if (del.goal !== null) lines.push(`ends goal "${del.goalTitle ?? ''}"`)
+      }
     } else {
       lines.push(`deletes the group chat ${args?.group ?? ''}`.trim())
     }

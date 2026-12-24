@@ -1632,6 +1632,8 @@ export interface HostRuntime {
   roomBusy: any
   /** @owner src/host/groups.js */
   roomDelegationsView: any
+  /** @owner src/host/roster.js */
+  roomDeletePreview: any
   /** @owner src/host/secrets.js */
   roomFileTextMask: any
   /** @owner src/host/groups.js */
@@ -1640,6 +1642,8 @@ export interface HostRuntime {
   roomHasImOrigin: any
   /** @owner src/host/turns.js */
   roomInbox: any
+  /** @owner src/host/groups.js */
+  roomInviteExchangeIds: any
   /** @owner src/host/groups.js */
   roomLedgerGen: any
   /** @owner src/host/mobile.js */
@@ -1654,6 +1658,8 @@ export interface HostRuntime {
   roomOwners: any
   /** @owner src/host/turns.js */
   roomProgress: any
+  /** @owner src/host/groups.js */
+  roomQueuedPostKeys: any
   /** @owner src/host/room-reports.js */
   roomRelayDiscarded: any
   /** @owner src/host/room-reports.js */

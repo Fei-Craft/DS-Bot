@@ -1891,6 +1891,61 @@ export function install(rt) {
     return remembered
   }
 
+  // Read-only: everything deleting this room would remove or settle, read from the same
+  // sources `deleteRoomInner` uses (coord works of every kind, open call children, the
+  // archived sessions, pending secret requests, queued inbox posts, invites, goal).
+  // The tool gate lists this; nothing is changed here.
+  const roomDeletePreview = (roomId) => {
+    const room = rt.roomOf?.(roomId)
+    if (room === undefined) return undefined
+    const sessionIds = new Set([
+      rt.sessionOfRoom(room),
+      ...(room.parts ?? []).map(segment => segment?.sessionId),
+      ...Object.values(room.sessions ?? {}),
+      ...Object.values(room.segments ?? {}).flat().map(segment => segment?.sessionId),
+      ...(Array.isArray(room.pendingArchiveSessions) ? room.pendingArchiveSessions : []),
+    ].filter(sid => typeof sid === 'string' && sid !== ''))
+    for (const sid of pendingDeleteRoomSessions.get(room.id) ?? []) if (typeof sid === 'string' && sid !== '') sessionIds.add(sid)
+    let works = []
+    let inviteIds = []
+    try {
+      const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (db && !db.isClosed?.()) {
+        const ids = new Set()
+        for (const work of db.listWorks({ roomId: room.id, activeOnly: true, limit: 1000 })) ids.add(work.workId)
+        for (const call of db.listCalls({ status: 'open', limit: 1000 })) {
+          if (call.roomId === room.id) ids.add(call.childWorkId)
+        }
+        works = [...ids].filter(id => typeof id === 'string' && id !== '').sort()
+        for (const invite of db.listExternalGroupInvites?.(room.id, { active: true, limit: 1000 }) ?? []) {
+          inviteIds.push(invite.workId ?? `invite:${room.id}:${invite.postSeq}:${invite.botId}`)
+        }
+      }
+    } catch { /* an unreadable coordination db means the preview cannot list it */ }
+    for (const id of rt.roomInviteExchangeIds?.(room.id) ?? []) inviteIds.push(id)
+    const secretRequestIds = []
+    for (const requests of Object.values(state.secretRequests ?? {})) {
+      if (!Array.isArray(requests)) continue
+      for (const request of requests) {
+        if (request?.roomId !== room.id || !sessionIds.has(request.sessionId)) continue
+        if (request.status !== 'pending' && request.answerPending !== true) continue
+        if (typeof request.id === 'string' && request.id !== '') secretRequestIds.push(request.id)
+      }
+    }
+    return {
+      roomId: room.id,
+      roomName: room.name,
+      goal: room.goal === undefined ? null : `${room.goal.id}:${room.goal.revision}:${room.goal.status}`,
+      goalTitle: room.goal?.title,
+      members: [...new Set(room.members ?? [])].sort(),
+      sessionIds: [...sessionIds].sort(),
+      works,
+      queuedPostKeys: rt.roomQueuedPostKeys?.(room.id) ?? [],
+      inviteIds: [...new Set(inviteIds)].sort(),
+      secretRequestIds: [...new Set(secretRequestIds)].sort(),
+    }
+  }
+
   async function deleteRoomInner(room) {
     // Fence the deletion with the current team write lease up front: a read-only host
     // or one that lost the state lock must fail before archiving any Session or
@@ -2422,7 +2477,7 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,
+    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, roomDeletePreview, deletingBots: deleting,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })
