@@ -450,17 +450,20 @@ async function commitKeys(stage, planned, rollback) {
   }
 }
 
-async function copyNewEntries(fromDir, toDir, created) {
+async function copyNewEntries(fromDir, toDir, created, signal) {
+  signal?.throwIfAborted()
   await cp(fromDir, toDir, {
     recursive: true,
     force: false,
     filter: async (source) => {
+      signal?.throwIfAborted()
       const rel = relative(fromDir, source)
       const target = rel === '' ? toDir : join(toDir, rel)
       if (created !== undefined) {
         const exists = await lstat(target).then(() => true, () => false)
         if (!exists) created.push(target)
       }
+      signal?.throwIfAborted()
       return true
     },
   })
@@ -668,8 +671,9 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     await moveSessionDirs(stage, to, sessions, signal, rollback)
     signal?.throwIfAborted()
     if (existsSync(join(stage, 'attachments'))) {
-      await copyNewEntries(join(stage, 'attachments'), join(to, 'attachments'), rollback.attachmentsCreated)
+      await copyNewEntries(join(stage, 'attachments'), join(to, 'attachments'), rollback.attachmentsCreated, signal)
     }
+    signal?.throwIfAborted()
     if (backupPath === undefined) await rm(targetBot, { recursive: true, force: true })
     await rename(join(stage, 'bot'), targetBot)
     rollback.botSwapped = true

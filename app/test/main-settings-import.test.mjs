@@ -3,7 +3,7 @@
 // existing team untouched, and confirming stops the Host, runs ImportFlow on the start window,
 // backs up the prior bot folder, copies the DSH team, and relaunches cleanly.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -45,7 +45,18 @@ test('Settings Locations import status, confirmation cancel, and full backup + I
   win.webContents.mainFrame.url = win.url
   const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
 
-  // 1. Read-only import status reports the detected DSH team.
+  // 1. Read-only import status reports the detected DSH team, but ignores a symlink alias to dataDir.
+  const dataAlias = join(home, 'dsh-alias-to-data')
+  symlinkSync(dataDir, dataAlias, process.platform === 'win32' ? 'junction' : 'dir')
+  process.env.DSH_HOME = dataAlias
+  try {
+    assert.deepEqual(await state.ipc.get('ds-bot:import-status')(event), { available: false, fixed: false })
+    assert.equal(await state.ipc.get('ds-bot:import-team')(event, workspace), false)
+  } finally {
+    process.env.DSH_HOME = dsh
+    rmSync(dataAlias, { recursive: true, force: true })
+  }
+
   const status = await state.ipc.get('ds-bot:import-status')(event)
   assert.deepEqual(status, { available: true, from: dsh, bots: 2, rooms: 1, fixed: false })
 

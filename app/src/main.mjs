@@ -35,7 +35,7 @@ import {
   writeUpdateHandoffMarker,
 } from './single-instance.mjs'
 import { attachContextMenu } from './context-menu.mjs'
-import { disk } from './copy-tree.mjs'
+import { disk, real } from './copy-tree.mjs'
 import { configureIdentity } from './legacy.mjs'
 import { hostPort } from './host-port.mjs'
 import { captureStdio, flushBeforeQuit, LogFile } from './logs.mjs'
@@ -2015,7 +2015,7 @@ function detectDshTeam() {
   if (places?.dataDir === undefined) return undefined
   try {
     const from = userDshHome()
-    if (resolve(from) === resolve(places.dataDir)) return undefined
+    if (real(from) === real(places.dataDir)) return undefined
     return findTeam(from)
   } catch (error) {
     console.error('DS Bot: could not inspect DeepSeek Harness team:', error)
@@ -2081,14 +2081,9 @@ async function runImportFromSettings(offer, workspace) {
     mainWindow?.hide()
     startWindow.open('moving')
     await stopHost()
-    const relaunchSelf = () => {
-      relaunching = true
-      writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
-      app.relaunch()
-    }
     const sizes = await teamSizes(offer.from, offer.team).catch((error) => { console.error(error); return { sessions: 0 } })
     if (signal.aborted) {
-      if (!quitRequestedDuringCopy && !shell.isSessionEnding()) relaunchSelf()
+      if (!quitRequestedDuringCopy && !shell.isSessionEnding()) relaunchApp()
       return
     }
     const flow = new ImportFlow({
@@ -2123,11 +2118,11 @@ async function runImportFromSettings(offer, workspace) {
           ? ` (backed up replaced sessions to ${summary.backupSessions})`
           : ''
       console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}${backupNote}`)
-      if (!quitRequestedDuringCopy && !shell.isSessionEnding()) relaunchSelf()
+      if (!quitRequestedDuringCopy && !shell.isSessionEnding()) relaunchApp()
     } else if (!quitRequestedDuringCopy && !shell.isSessionEnding()) {
       // Host is stopped and mainWindow is hidden; on skipped, gone, or closing the start window,
       // relaunch cleanly into the untouched team unless an explicit app quit was requested.
-      relaunchSelf()
+      relaunchApp()
     }
   })()
   try {
