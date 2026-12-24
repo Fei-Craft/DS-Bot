@@ -74,6 +74,7 @@
 | [Bot 插件体系与面板](2026-11-22-bot-plugins.md) | DS Bot 统一插件运行时、互斥槽位、按 Bot 开关、独立插件面板、可替换浏览器插件与插件收录仓库目录 |
 | [电脑操控](2026-11-04-computer-use.md) | 按 Bot 四档权限、应用授权与禁碰清单、应用/前台租约与顶部指示条 |
 | [连接器](2026-11-04-connectors.md) | 通用连接器引擎、OAuth 浏览器登录、自定义 MCP 服务器与邮箱集成 |
+| [Microsoft 邮件（Outlook）](2026-12-14-microsoft-mail-provider.md) | 无密钥公开客户端 PKCE 登录 Outlook/Hotmail/Live/Microsoft 365；Graph 负责搜索、读信、会话、附件与收发；入口始终可见，未配置时提供应用内 Entra 引导与安全 Client ID 保存（无需重启）；设置见 [microsoft-mail.md](../microsoft-mail.md) |
 | [内置 X 连接器](2026-12-09-x-connector.md) | 基于 Grok CLI 与 X Platform API 的内置 X 连接器接入与凭据边界（英文） |
 | [代码模式 v2（独立脚本沙箱）](2026-12-09-code-mode-v2.md) | 独立脚本沙箱 Worker、工具桥接与执行编排 |
 | [代码模式检查脚本定时任务](2026-12-09-code-mode-schedules.md) | 结合代码模式沙箱的低成本定时检查脚本调度（英文） |

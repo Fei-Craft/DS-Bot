@@ -112,6 +112,14 @@ MIT License, Copyright (c) Upstash
 
   MIT license text: see the DeepSeek Harness section above.
 
+Microsoft and Outlook (https://www.microsoft.com)
+The Microsoft four-pane logo is a trademark of Microsoft Corporation.
+
+  - ds-bot/src/client/connector-marks.js draws the official Microsoft
+    four-pane logo (MslearnMark) to name the Microsoft Learn connector and
+    the Outlook/Microsoft mailbox provider. Source: Microsoft's official
+    brand logo (https://www.microsoft.com). Owner: Microsoft Corporation.
+
 Microsoft Playwright (https://github.com/microsoft/playwright) and
 Playwright MCP (https://github.com/microsoft/playwright-mcp)
 Apache License, Version 2.0, Copyright (c) Microsoft Corporation

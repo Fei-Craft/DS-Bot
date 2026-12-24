@@ -325,7 +325,7 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
   const mail = data.mail ?? { accounts: [] }
   const accounts = mail.accounts ?? []
   const mailbox = {
-    id: 'mail', name: t('Mailbox'), category: 'work', about: t('QQ, 163, 126, Gmail, iCloud, and other IMAP mail'),
+    id: 'mail', name: t('Mailbox'), category: 'work', about: t('QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail'),
     state: accounts.length > 0 ? 'ready' : (mail.pending?.length ?? 0) > 0 ? 'connecting' : 'off',
     account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t('{count} accounts', { count: accounts.length }) : null,
   }
@@ -347,7 +347,7 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
 
   const mailCard = () => h('div', { className: 'bt-set-card bt-connectors-card' },
     accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
-    (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
+    (mail.pending ?? []).map(p => h(MailPending, { key: `${p.provider ?? 'google'}:${p.address ?? ''}`, pending: p })),
     h(MailCatalogRow, { mail, actions, readOnly }),
     h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly }))
   if (only !== null && (view?.kind ?? view) !== 'custom') {
@@ -377,7 +377,7 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
         count === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No connectors connected'))) : null,
         rows.map(app => h(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
         accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
-        (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
+        (mail.pending ?? []).map(p => h(MailPending, { key: `${p.provider ?? 'google'}:${p.address ?? ''}`, pending: p })),
         h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
   }
   if (view === 'custom' || view?.kind === 'custom') {

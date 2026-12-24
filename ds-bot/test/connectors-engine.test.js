@@ -50,6 +50,15 @@ const AS = {
   grant_types_supported: ['authorization_code', 'refresh_token'],
   code_challenge_methods_supported: ['S256'],
 }
+const GOOGLE_AS = {
+  issuer: 'https://accounts.google.com',
+  authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+  token_endpoint: 'https://oauth2.googleapis.com/token',
+  response_types_supported: ['code'],
+  grant_types_supported: ['authorization_code', 'refresh_token'],
+  code_challenge_methods_supported: ['S256'],
+  token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
+}
 const notFound = () => new Response('not found', { status: 404 })
 
 const { imapOptions } = await import('../src/host/connectors/mail/transport.js')
@@ -2513,7 +2522,7 @@ test('Google sign-in without an address still reaches the browser flow', async (
   const home = teamHome()
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
-    if (String(url).includes('oauth-authorization-server')) return json(AS)
+    if (String(url).includes('oauth-authorization-server') || String(url).includes('openid-configuration')) return json(GOOGLE_AS)
     return notFound()
   } } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
@@ -2536,13 +2545,15 @@ test('Google loopback catches a rejected sign-in callback instead of an unhandle
   const home = teamHome()
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
-    if (String(url).includes('oauth-authorization-server')) return json(AS)
+    if (String(url).includes('oauth-authorization-server') || String(url).includes('openid-configuration')) return json(GOOGLE_AS)
     return notFound()
   } } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
   const view = await rt.connectorEndpoint('mail-account-add', { address: addressAt('gmail.com'), google: true })
-  const callback = new URL(view.pending[0].url).searchParams.get('redirect_uri')
+  const auth = new URL(view.pending[0].url)
+  const callback = new URL(auth.searchParams.get('redirect_uri'))
+  callback.search = `?state=${auth.searchParams.get('state')}`
   await fetch(callback) // No code: googleCode rejects.
   await new Promise(resolve => setImmediate(resolve))
   assert.ok((await rt.diagnostics.entries()).some(row => /mail Google sign-in failed/.test(row.text)))
@@ -2564,8 +2575,8 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
     const u = String(url)
-    if (u.includes('oauth-authorization-server')) return json(AS)
-    if (u === 'https://as.test/token') return json({ access_token: 'tok-aaaa', refresh_token: 'ref-bbbb', expires_in: 3600, token_type: 'Bearer' })
+    if (u.includes('oauth-authorization-server') || u.includes('openid-configuration')) return json(GOOGLE_AS)
+    if (u === GOOGLE_AS.token_endpoint) return json({ access_token: 'tok-aaaa', refresh_token: 'ref-bbbb', expires_in: 3600, token_type: 'Bearer' })
     if (u.includes('userinfo')) return json({ email: address })
     return notFound()
   } } })
@@ -2580,7 +2591,7 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
   const bad = await fetch(callback)
   assert.equal(bad.status, 200)
   await new Promise(resolve => setImmediate(resolve))
-  assert.ok((await rt.diagnostics.entries()).some(row => /not for this attempt/.test(row.text)))
+  assert.ok((await rt.diagnostics.entries()).some(row => /sign-in callback rejected: state does not match/.test(row.text)))
   const storedRefresh = Promise.withResolvers()
   const secretEndpoint = rt.secretEndpoint
   t.mock.method(rt, 'secretEndpoint', (endpoint, body) => {
@@ -3151,8 +3162,8 @@ test('Google sign-in requests offline consent, trusts userinfo email, merges re-
   let tokenReply = { access_token: 'tok-new', refresh_token: 'ref-new', expires_in: 3600, token_type: 'Bearer' }
   const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
     const u = String(url)
-    if (u.includes('oauth-authorization-server')) return json(AS)
-    if (u === 'https://as.test/token') return json(tokenReply)
+    if (u.includes('oauth-authorization-server') || u.includes('openid-configuration')) return json(GOOGLE_AS)
+    if (u === GOOGLE_AS.token_endpoint) return json(tokenReply)
     if (u.includes('userinfo')) return json({ email: realEmail.toUpperCase() })
     return notFound()
   } } })
@@ -3242,8 +3253,8 @@ test('Google upgrade invalidates concurrent IMAP sessions and keeps PASSWORD sec
         }),
         fetch: async (url) => {
           const u = String(url)
-          if (u.includes('oauth-authorization-server')) return json(AS)
-          if (u === 'https://as.test/token') return json({ access_token: 'tok-g', refresh_token: 'ref-g', token_type: 'Bearer' })
+          if (u.includes('oauth-authorization-server') || u.includes('openid-configuration')) return json(GOOGLE_AS)
+          if (u === GOOGLE_AS.token_endpoint) return json({ access_token: 'tok-g', refresh_token: 'ref-g', token_type: 'Bearer' })
           if (u.includes('userinfo')) return json({ email: collidingA })
           return notFound()
         },
