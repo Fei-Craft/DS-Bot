@@ -169,6 +169,9 @@ function startEnv({
   const rt = createRuntime(ctx, {
     home,
     pluginFetch: fakeCatalogFetch(catalog, killList),
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
   })
   if (readOnly) rt.readOnly = () => readOnly
 

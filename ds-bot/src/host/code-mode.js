@@ -142,7 +142,7 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
             .map(tool => [tool.name, tool]),
         )
       }
-      let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script')
+      let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script' && toolName !== 'browser_exec')
       if (mode === 'hybrid' || mode === 'script') {
         entries = entries.filter(([, tool]) => isProgramTool(tool, mode))
       }
@@ -209,7 +209,7 @@ export class CodeModeExecutor {
       },
       reject: (toolName, nested) => {
         if (nested) {
-          if (toolName === 'run_code' || toolName === 'wait_for_script') {
+          if (toolName === 'run_code' || toolName === 'wait_for_script' || toolName === 'browser_exec') {
             return {
               code: 'CODE_MODE_RECURSION',
               message: `${toolName} cannot be called inside a running script.`,
@@ -219,6 +219,12 @@ export class CodeModeExecutor {
         }
         if (toolName === 'run_code' || toolName === 'wait_for_script') return undefined
         if (this.config.mode === 'code-only') {
+          if (toolName === 'browser_exec') {
+            return {
+              code: 'UNKNOWN_TOOL',
+              message: 'Tool "browser_exec" is not available in code-only mode. Batch browser actions inside run_code using the bound browser_* tools (e.g. tools.browser_open, tools.browser_snapshot, tools.browser_click).',
+            }
+          }
           return {
             code: 'UNKNOWN_TOOL',
             message: `Tool "${toolName}" is not directly callable in code-only mode. Call it inside run_code via tools.${toolName}(args).`,
