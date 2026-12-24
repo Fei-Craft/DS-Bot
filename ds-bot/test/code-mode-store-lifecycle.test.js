@@ -141,6 +141,11 @@ test('a store follows the write lease, reloads what another host saved, and stay
   assert.equal(store.get('k'), undefined, 'the other host removed the file')
 
   put('mine again')
+  writeFileSync(filePath, '')
+  store.reload()
+  assert.equal(store.get('k'), undefined, 'the file holds nothing')
+
+  put('mine again')
   store.destroy()
   assert.throws(() => put('late script'), /Nothing was saved/)
   assert.equal(store.get('k'), undefined)

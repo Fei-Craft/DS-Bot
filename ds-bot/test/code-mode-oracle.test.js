@@ -147,6 +147,7 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     assert.match(await ask('list_issues'), /- mcp\.github\.list_issues \(mcp__github__list_issues\): List issues[\s\S]*DOC list/)
     assert.doesNotMatch(await ask({ query: 'issue', unlock: false }), /DOC/)
     assert.match(await ask({ query: 'issue', limit: 1 }), /^Found 1 of 2 /)
+    assert.match(await ask({ query: 'issue', limit: 0 }), /^Found 1 of 2 /, 'the same bounds as at top level')
     assert.equal(await ask({ query: 'zebra' }), 'No tools matched "zebra". Available namespaces: core, mcp.github.')
   })
 

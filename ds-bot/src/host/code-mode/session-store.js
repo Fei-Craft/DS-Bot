@@ -155,7 +155,8 @@ export class ScriptSessionStore {
     }
     try {
       const raw = readFileSync(this.filePath, 'utf8')
-      if (raw.trim().length > 0) this.restore(JSON.parse(raw), { persist: false })
+      if (raw.trim().length === 0) this._reset()
+      else this.restore(JSON.parse(raw), { persist: false })
     } catch (error) {
       this._onPersistError?.('load', error)
     }

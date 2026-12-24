@@ -362,7 +362,7 @@ const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
   function tool_search(input) {
     const args = input !== null && typeof input === 'object' ? input : { query: input }
     const query = String(args.query ?? '').trim()
-    const limit = Number.isInteger(args.limit) ? args.limit : 10
+    const limit = Math.max(1, Math.min(25, Number.isInteger(args.limit) ? args.limit : 10))
     const { matches, total } = searchTools(query, { limit, namespace: args.namespace })
     if (matches.length === 0) {
       const namespaces = Array.from(new Set(ALL_TOOLS.map(entry => entry.namespace))).sort(cmpCodeUnit)
