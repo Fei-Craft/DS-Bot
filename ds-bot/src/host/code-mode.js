@@ -1023,6 +1023,7 @@ export class CodeModeExecutor {
                 if (outcome.lateErrors) {
                   ledger.recordLateErrors(self.redactSecrets(outcome.lateErrors.join('; ')))
                 }
+                if (outcome.droppedTimers) ledger.recordDroppedTimers(outcome.droppedTimers)
                 if (outcome.storeOpsError) {
                   ledger.recordStoreWarning(outcome.storeOpsError)
                 } else {
