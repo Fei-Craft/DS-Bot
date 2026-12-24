@@ -237,6 +237,21 @@ export function install(rt) {
   }
 
   let activeMounted = null
+  // Overlapping slot mounts share one channel: a Bot stays `controlling` until every
+  // mounted plugin that has tools in flight for it has drained them.
+  const controllingOwners = new Map()
+  const setMountControlling = (owner, botId, active) => {
+    if (typeof rt.browserChannel?.setControlling !== 'function') return
+    let owners = controllingOwners.get(botId)
+    if (active) {
+      if (!owners) { owners = new Set(); controllingOwners.set(botId, owners) }
+      owners.add(owner)
+    } else if (owners) {
+      owners.delete(owner)
+      if (owners.size === 0) controllingOwners.delete(botId)
+    }
+    rt.browserChannel.setControlling(botId, (controllingOwners.get(botId)?.size ?? 0) > 0)
+  }
   rt.browserFrame = undefined
   // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
   // pre-step middleware even when Bot Browser is mounted at startup.
@@ -254,6 +269,7 @@ export function install(rt) {
   function mountToolsWithHost(host, { toolDefs, openSession }) {
     const resolvedOpenSession = openSession ?? (rt.config.browserWorkerIsolation === false ? openBotBrowser : undefined)
     const mounted = {}
+    const controllingOwner = {}
     mountBrowserPlugin(rt.ctx, {
       api: mounted,
       toolDefs,
@@ -273,6 +289,9 @@ export function install(rt) {
         onHold: (botId, hold) => rt.browserChannel.setHold(botId, hold && handoffHold(rt, botId, hold)),
         subscribeHolds: listener => rt.browserChannel.subscribeHolds?.(listener),
       } : {}),
+      // Only tools driving the app's sidebar pane lock that pane; a standalone browser
+      // window (e.g. DSH Desktop without the app pane relay) never locks the sidebar.
+      ...(controlsAppPane ? { setControlling: (botId, active) => setMountControlling(controllingOwner, botId, active) } : {}),
       onPreStep: fn => {
         preStepHooks.add(fn)
         rt.browserPreStep = dispatchBrowserPreStep

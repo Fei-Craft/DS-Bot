@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
+import { browserAddress, createBotBrowsers, getControllingSnapshot, PREVIEW_SCRIPT, serveBrowserReads, setControlling, useBrowserControlling } from '../src/client/bot-browsers.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -814,4 +814,381 @@ test('serveBrowserReads reports an open refusal as an error result, not a silent
   assert.equal(failed.length, 1)
   assert.equal(failed[0].ok, false)
   assert.match(String(failed[0].error), /no browser panel/i)
+})
+
+test('controlling and holds sync bridge.setLocked, serveBrowserReads updates and releases locks on stop', async () => {
+  assert.equal(typeof setControlling, 'function')
+  assert.equal(typeof useBrowserControlling, 'function')
+  const desktop = fakeDesktop()
+  const lockCalls = []
+  desktop.bridge.setLocked = (botId, locked) => { lockCalls.push([botId, locked]) }
+  const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })
+
+  browsers.setControlling({ a: true })
+  assert.deepEqual(browsers.controlling.getSnapshot(), { a: true })
+  assert.deepEqual(lockCalls.at(-1), ['a', true])
+  const countAfterLock = lockCalls.filter(([id, locked]) => id === 'a' && locked).length
+
+  // User hold unlocks immediately; clearing hold while still controlling re-locks.
+  browsers.setHolds({ a: { by: 'user', reason: 'takeover' } })
+  assert.deepEqual(lockCalls.at(-1), ['a', false])
+  browsers.setHolds({})
+  assert.deepEqual(lockCalls.at(-1), ['a', true])
+  assert.equal(lockCalls.filter(([id, locked]) => id === 'a' && locked).length, countAfterLock + 1)
+
+  // Holds alone (no controlling) never lock, and clearing controlling unlocks.
+  browsers.setControlling({})
+  assert.deepEqual(lockCalls.at(-1), ['a', false])
+  browsers.setHolds({ b: { by: 'bot', reason: 'sign in' } })
+  assert.ok(!lockCalls.some(([id, locked]) => id === 'b' && locked === true))
+  browsers.setHolds({})
+  browsers.dispose()
+
+  // serveBrowserReads drives setHolds + setControlling from { requests, holds, controlling } and releases on stop.
+  const d2 = fakeDesktop()
+  const calls2 = []
+  d2.bridge.setLocked = (botId, locked) => { calls2.push([botId, locked]) }
+  const b2 = createBotBrowsers({ bridge: d2.bridge, createSource, storage: d2.storage, document: d2.doc })
+  const polls = []
+  const post = (endpoint, payload, signal) => new Promise((resolve, reject) => {
+    polls.push(resolve)
+    signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+  })
+  const stop = serveBrowserReads({ browsers: b2, post, clientId: 'lock-w1' })
+  await tick()
+  polls.at(-1)({ requests: [], holds: {}, controlling: { a: true, b: true } })
+  await tick(); await tick()
+  assert.deepEqual(b2.controlling.getSnapshot(), { a: true, b: true })
+  assert.ok(calls2.some(([id, locked]) => id === 'a' && locked))
+  assert.ok(calls2.some(([id, locked]) => id === 'b' && locked))
+
+  polls.at(-1)({ requests: [], holds: { b: { by: 'bot' } }, controlling: { a: true } })
+  await tick(); await tick()
+  assert.ok(calls2.filter(([id]) => id === 'b').at(-1)[1] === false, 'hold on b releases b native lock')
+
+  stop()
+  assert.equal(calls2.filter(([id]) => id === 'a').at(-1)[1], false, 'stopping browser-wait releases remaining native locks')
+  b2.dispose()
+
+  // Backward compatible bridge without setLocked never throws, and dispose releases direct locks.
+  const d3 = fakeDesktop()
+  const b3 = createBotBrowsers({ bridge: d3.bridge, createSource, storage: d3.storage, document: d3.doc })
+  b3.setControlling({ z: true })
+  b3.setHolds({ z: { by: 'user' } })
+  b3.dispose()
+
+  const d4 = fakeDesktop()
+  const calls4 = []
+  d4.bridge.setLocked = (botId, locked) => { calls4.push([botId, locked]) }
+  const b4 = createBotBrowsers({ bridge: d4.bridge, createSource, storage: d4.storage, document: d4.doc })
+  b4.setControlling({ q: true })
+  b4.dispose()
+  assert.deepEqual(calls4.filter(([id]) => id === 'q').at(-1), ['q', false])
+})
+
+test('createBrowserController unlocks immediately on Take over / Stop, blocks UI mutations while locked, and releases on stop()', async () => {
+  const created = []
+  const closed = []
+  const lockCalls = []
+  const heldBridge = []
+  const bridge = {
+    setLocked: (botId, locked) => { lockCalls.push([botId, locked]) },
+    views: {
+      subscribe() { return () => {} },
+      async sync(botId) {
+        return created.filter(item => item.botId === botId).map(item => ({
+          botId, tabId: item.tabId, url: 'https://a.example/', title: 'A', live: true, loading: false,
+        }))
+      },
+      async create(botId, tabId) { created.push({ botId, tabId }) },
+      async place() {},
+      async navigate() { return true },
+      async command() {},
+      async focus() {},
+      async read() { return { url: 'https://a.example/' } },
+      async close(botId, tabId) { closed.push(tabId) },
+      async hold(botId, held) { heldBridge.push([botId, held]) },
+    },
+  }
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'browser', inbox: false, renaming: false, tab: null, panelYield: false })
+  const polls = []
+  const call = (endpoint, payload, signal) => {
+    if (endpoint === 'browser-takeover') return Promise.resolve({ ok: true })
+    if (endpoint === 'browser-stop') return Promise.resolve({ ok: true })
+    if (endpoint !== 'browser-wait') return Promise.resolve(true)
+    return new Promise((resolve, reject) => {
+      polls.push(resolve)
+      signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    })
+  }
+  const ctl = createBrowserController({
+    bridge, call,
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+  })
+  const stop = ctl.start()
+  const inst = ctl.browsers
+  const t1 = inst.openTab('a')
+  const t2 = inst.openTab('a')
+  inst.activate('a', t1)
+  await tick(); await tick()
+
+  // Host reports controlling for 'a' -> native shield locked.
+  polls.at(-1)({ requests: [], holds: {}, controlling: { a: true } })
+  await tick(); await tick()
+  assert.ok(ctl.browserControlling.getSnapshot().a === true)
+  assert.deepEqual(lockCalls.filter(([id]) => id === 'a').at(-1), ['a', true])
+
+  // UI-facing actions are refused while locked (no tab switch, close, new tab, navigate or back command).
+  assert.equal(ctl.actions.browserNewTab('a'), null)
+  ctl.actions.browserActivate('a', t2)
+  await ctl.actions.browserCloseTab('a', t2)
+  assert.equal(await ctl.actions.browserNavigate(t1, 'https://evil.example/'), false)
+  ctl.actions.browserCommand(t1, 'back')
+  assert.equal(inst.tabs.getSnapshot().a.active, t1)
+  assert.deepEqual(inst.tabs.getSnapshot().a.ids, [t1, t2])
+  assert.equal(closed.length, 0)
+  assert.equal(ctl.actions.browserPick('a', t2), undefined)
+
+  // Take over succeeds -> bridge.setLocked(a, false) at once, local controlling cleared, actions work again.
+  await ctl.actions.browserTakeover('a')
+  assert.ok(heldBridge.some(([id, held]) => id === 'a' && held === true))
+  assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], false)
+  assert.equal(inst.controlling.getSnapshot().a, undefined)
+  ctl.actions.browserActivate('a', t2)
+  assert.equal(inst.tabs.getSnapshot().a.active, t2)
+
+  // Re-controlling then browserStop -> also releases native lock immediately.
+  inst.setControlling({ a: true })
+  assert.deepEqual(lockCalls.filter(([id]) => id === 'a').at(-1), ['a', true])
+  await ctl.actions.browserStop('a')
+  assert.deepEqual(heldBridge.at(-1), ['a', true])
+  assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], false)
+
+  // Lock again and stop the controller -> stop releases the shield.
+  inst.setControlling({ a: true })
+  assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], true)
+  stop()
+  assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], false)
+})
+
+test('sendLock caches only confirmed locks and retries after false, throw or reject; browserGiveBack forces reconcileLocks', async () => {
+  const desktop = fakeDesktop()
+  const calls = []
+  let mode = 'syncFalse'
+  const resolvers = []
+  desktop.bridge.setLocked = (botId, locked) => {
+    calls.push([botId, locked])
+    if (mode === 'syncFalse') return false
+    if (mode === 'reject') return Promise.reject(new Error('ipc refused'))
+    if (mode === 'deferredFalse') return new Promise(resolve => resolvers.push(resolve))
+    return true
+  }
+  const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })
+
+  // Synchronous false reply must not be cached as applied: next reconcile re-sends.
+  const mapA = { a: true }
+  browsers.setControlling(mapA)
+  assert.equal(calls.filter(([id]) => id === 'a').length, 1)
+  browsers.reconcileLocks('a')
+  assert.equal(calls.filter(([id]) => id === 'a').length, 2, 'false reply was not cached so reconcile retries')
+
+  // Confirmed true is cached (deduped); bridge bridge replies sync true here.
+  mode = 'syncTrue'
+  browsers.reconcileLocks('a')
+  const afterConfirmed = calls.length
+  browsers.setHolds({})
+  assert.equal(calls.length, afterConfirmed, 'confirmed lock stays cached')
+
+  // Rejected promise clears cache entry without unhandled rejection; later reconcile re-sends.
+  mode = 'reject'
+  browsers.setControlling({ b: true })
+  await tick(); await tick()
+  assert.equal(calls.filter(([id]) => id === 'b').length, 1)
+  mode = 'syncTrue'
+  browsers.reconcileLocks('b')
+  assert.equal(calls.filter(([id]) => id === 'b').length, 2)
+
+  // Out-of-order stale false from an older seq must not clear a newer confirmed entry (isolated Bot).
+  const cCalls = []
+  const cResolvers = []
+  let cMode = 'defer'
+  const dC = fakeDesktop()
+  dC.bridge.setLocked = (botId, locked) => {
+    cCalls.push([botId, locked])
+    if (cMode === 'defer') return new Promise(resolve => cResolvers.push(resolve))
+    return true
+  }
+  const bC = createBotBrowsers({ bridge: dC.bridge, createSource, storage: dC.storage, document: dC.doc })
+  bC.setControlling({ c: true })
+  bC.reconcileLocks('c')
+  assert.equal(cResolvers.length, 2)
+  cMode = 'syncTrue'
+  bC.reconcileLocks('c') // 3rd call resolves true immediately and caches true
+  assert.equal(cCalls.length, 3)
+  cResolvers[0](false)
+  cResolvers[1](false)
+  await tick()
+  bC.setHolds({}) // non-forced sync must still dedupe on cached true from seq 3
+  assert.equal(cCalls.length, 3, 'stale false replies did not evict newer confirmed lock')
+  bC.dispose()
+
+  // browserGiveBack calls reconcileLocks after bridge.views.hold(botId, false).
+  const b2Desktop = fakeDesktop()
+  const b2Calls = []
+  b2Desktop.bridge.setLocked = (botId, locked) => { b2Calls.push([botId, locked]); return true }
+  const holdFlags = []
+  b2Desktop.bridge.views = {
+    subscribe() { return () => {} },
+    async hold(botId, held) { holdFlags.push([botId, held]) },
+  }
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'details' })
+  const ctl = createBrowserController({
+    bridge: b2Desktop.bridge,
+    call: endpoint => Promise.resolve(endpoint === 'browser-give-back' ? { ok: true } : { requests: [], holds: {}, controlling: {} }),
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+  })
+  const inst = ctl.browsers
+  inst.setHolds({ a: { by: 'user' } })
+  inst.setControlling({ a: true })
+  let reconciled = 0
+  const origReconcile = inst.reconcileLocks
+  inst.reconcileLocks = (botId) => { reconciled += 1; return origReconcile(botId) }
+  await ctl.actions.browserGiveBack('a')
+  assert.equal(reconciled, 1)
+  assert.deepEqual(holdFlags.at(-1), ['a', false])
+  assert.ok(b2Calls.length > 0)
+  ctl.browsers.dispose()
+})
+
+test('user browserOpenUrl respects lock (with post-ready recheck), host open_browser is unaffected, and locked browserPick observes active tab only', async () => {
+  const created = []
+  const navigated = []
+  const closed = []
+  const results = []
+  const polls = []
+  const bridge = {
+    setLocked: () => true,
+    views: {
+      subscribe() { return () => {} },
+      async sync(botId) { return created.filter(v => v.botId === botId).map(v => ({ ...v, title: '', live: true, loading: false })) },
+      async create(botId, tabId) { created.push({ botId, tabId, url: 'about:blank' }) },
+      async place() {},
+      async navigate(botId, tabId, url) { navigated.push([botId, tabId, url]); return true },
+      async command() {},
+      async focus() {},
+      async read() { return { url: 'https://x/' } },
+      async close(botId, tabId) { closed.push(tabId) },
+      async hold() {},
+    },
+  }
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'details' })
+  const call = (endpoint, payload, signal) => {
+    if (endpoint === 'browser-result') { results.push(payload); return Promise.resolve(true) }
+    if (endpoint !== 'browser-wait') return Promise.resolve({ ok: true })
+    return new Promise((resolve, reject) => {
+      polls.push(resolve)
+      signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    })
+  }
+  const ctl = createBrowserController({
+    bridge, call,
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+  })
+  const stop = ctl.start()
+  const inst = ctl.browsers
+  const t1 = inst.openTab('a')
+  await tick(); await tick()
+  inst.activate('a', t1)
+
+  // Lock Bot 'a': user chat local-preview link browserOpenUrl is refused without opening a tab.
+  inst.setControlling({ a: true })
+  const tabCount = inst.tabs.getSnapshot().a.ids.length
+  assert.equal(await ctl.actions.browserOpenUrl('a', 'https://user-link.example/'), false)
+  assert.equal(inst.tabs.getSnapshot().a.ids.length, tabCount)
+  assert.equal(ui.getSnapshot().view, 'details')
+
+  // Post-ready double check: unlocked at entry, becomes locked while awaiting browsers.ready().
+  inst.setControlling({})
+  inst.ready = async () => { inst.setControlling({ a: true }); return inst }
+  assert.equal(await ctl.actions.browserOpenUrl('a', 'https://race.example/'), false)
+  assert.equal(inst.tabs.getSnapshot().a.ids.length, tabCount)
+  delete inst.ready
+
+  // Host automation open_browser (via serveBrowserReads openUrl -> openBrowserUrlResult without user flag) still opens.
+  polls.at(-1)({ requests: [{ id: 'host-open-1', botId: 'a', open: true, url: 'https://host-auto.example/' }], holds: {}, controlling: { a: true } })
+  for (let i = 0; i < 8; i++) await tick()
+  assert.deepEqual(results.find(r => r.id === 'host-open-1'), { id: 'host-open-1', ok: true, opened: true })
+  assert.ok(navigated.some(([, , u]) => u === 'https://host-auto.example/'))
+
+  // While still locked: browserPick on non-active tab refused; on already-active tab allowed to switch view to browser.
+  const activeTab = inst.tabs.getSnapshot().a.active
+  const otherTab = inst.tabs.getSnapshot().a.ids.find(id => id !== activeTab)
+  assert.ok(otherTab && otherTab !== activeTab)
+  ui.set(s => ({ ...s, view: 'details' }))
+  ctl.actions.browserPick('a', otherTab)
+  for (let i = 0; i < 4; i++) await tick()
+  assert.equal(inst.tabs.getSnapshot().a.active, activeTab)
+  assert.equal(ui.getSnapshot().view, 'details')
+
+  ctl.actions.browserPick('a', activeTab)
+  for (let i = 0; i < 4; i++) await tick()
+  assert.equal(inst.tabs.getSnapshot().a.active, activeTab)
+  assert.equal(ui.getSnapshot().view, 'browser')
+
+  stop()
+})
+
+test('serveBrowserReads ignores late responses after stop/abort and disposed instances never clobber newer shared controlling state', async () => {
+  const desktop = fakeDesktop()
+  const lockCalls = []
+  desktop.bridge.setLocked = (botId, locked) => { lockCalls.push([botId, locked]); return true }
+  const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })
+  const resolvers = []
+  const posted = []
+  let waits = 0
+  const post = (endpoint, payload) => {
+    if (endpoint !== 'browser-wait') { posted.push([endpoint, payload]); return Promise.resolve(true) }
+    waits += 1
+    // Ignores AbortSignal: simulates a host response arriving after stop() or timeout abort.
+    return new Promise(resolve => resolvers.push(resolve))
+  }
+  const stop = serveBrowserReads({ browsers, post, clientId: 'late-w' })
+  await tick()
+  assert.equal(waits, 1)
+  browsers.setControlling({ a: true })
+  stop()
+  assert.equal(waits, 1, 'no new poll after stop')
+  const callsAfterStop = lockCalls.length
+
+  resolvers[0]({ requests: [{ id: 'late-1', botId: 'a' }], holds: { a: { by: 'user' } }, controlling: { lateBot: true } })
+  await tick(); await tick()
+  assert.deepEqual(browsers.holds.getSnapshot(), {}, 'late response must not write holds after stop')
+  assert.deepEqual(browsers.controlling.getSnapshot(), { a: true }, 'late response must not overwrite controlling after stop')
+  assert.equal(lockCalls.length, callsAfterStop, 'late response must not call setLocked after stop')
+  assert.equal(posted.filter(([ep]) => ep === 'browser-result').length, 0, 'late requests not dispatched after stop')
+  browsers.dispose()
+
+  // Old disposed instance cannot overwrite or wipe a newer instance's module-level controlling state.
+  const b1 = createBotBrowsers({ bridge: fakeDesktop().bridge, createSource, storage: fakeDesktop().storage, document: fakeDesktop().doc })
+  b1.setControlling({ oldBot: true })
+  assert.deepEqual(getControllingSnapshot(), { oldBot: true })
+  const b2 = createBotBrowsers({ bridge: fakeDesktop().bridge, createSource, storage: fakeDesktop().storage, document: fakeDesktop().doc })
+  b2.setControlling({ newBot: true })
+  assert.deepEqual(getControllingSnapshot(), { newBot: true })
+  b1.dispose()
+  assert.deepEqual(getControllingSnapshot(), { newBot: true }, 'stale dispose must not clear newer shared state')
+  b1.setControlling({ staleWrite: true })
+  b1.setHolds({ oldBot: { by: 'user' } })
+  assert.deepEqual(getControllingSnapshot(), { newBot: true }, 'disposed publishControlling is a no-op')
+  b2.dispose()
+  assert.deepEqual(getControllingSnapshot(), {}, 'active owner dispose clears shared state')
 })

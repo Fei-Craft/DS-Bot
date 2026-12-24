@@ -25,6 +25,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
       this.zoomMode = null
       this.closedCount = 0
       this.closedOptions = []
+      this.focusCount = 0
       this.audioMuted = undefined
       this.cdpCalls = []
       this.debugger = Object.assign(new EventEmitter(), {
@@ -56,7 +57,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     async executeJavaScript(script) { return script }
     setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
     close(options) { this.closedCount += 1; this.closedOptions.push(options) }
-    focus() {}
+    focus() { this.focusCount += 1 }
   }
   class WebContentsView {
     constructor(options) {
@@ -66,6 +67,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     }
     setBounds(bounds) { this.bounds = bounds }
     setVisible(visible) { this.visible = visible }
+    setBackgroundColor(color) { this.backgroundColor = color }
   }
   const guests = {
     storageFor(key) { return { partition: `persist:${key}` } },
@@ -73,9 +75,23 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
   }
   const added = []
   const removed = []
-  let window = { webContents: { getZoomFactor: () => zoom }, contentView: { addChildView(view) { added.push(view) }, removeChildView(view) { removed.push(view) } } }
+  const children = []
+  const makeContentView = () => ({
+    addChildView(view) {
+      added.push(view)
+      const at = children.indexOf(view)
+      if (at !== -1) children.splice(at, 1)
+      children.push(view)
+    },
+    removeChildView(view) {
+      removed.push(view)
+      const at = children.indexOf(view)
+      if (at !== -1) children.splice(at, 1)
+    },
+  })
+  let window = { webContents: { getZoomFactor: () => zoom }, contentView: makeContentView() }
   const manager = new BotViews({ window: () => window, WebContentsView, guests, origin: () => 'http://127.0.0.1:43117', statePath, onChange: change => changes.push(change), ...extra })
-  return { manager, handlers, views, changes, added, removed, setWindow: (next) => { window = next }, setZoom: (value) => { zoom = value } }
+  return { manager, handlers, views, changes, added, removed, children, makeContentView, setWindow: (next) => { window = next }, setZoom: (value) => { zoom = value } }
 }
 
 test('pane placement converts CSS pixels to window DIPs at the current page zoom', t => {
@@ -2043,4 +2059,243 @@ test('diagnosticViews captures attached, visible, failed-navigation, and torn-do
   assert.equal(afterClose[0].attached, false)
   assert.equal(afterClose[0].recentlyAttached, true)
   assert.match(formatDiagnosticViews(afterClose), /recently-attached/u)
+})
+
+test('setLocked lazily overlays one transparent shield above the visible tab and blocks human focus without blocking CDP', async t => {
+  const { manager, views, children } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'A', url: 'https://example.com/' })
+  // Locking a tab that is not on screen yet creates no shield view.
+  assert.equal(manager.setLocked('a', true), true)
+  assert.equal(views.length, 1)
+  const rect = { left: 120, top: 48, width: 640, height: 420 }
+  manager.place('A', rect, true)
+  assert.equal(views.length, 2)
+  const target = views[0]
+  const shield = views[1]
+  assert.equal(shield.webContents.focusCount, 0, 'locking an unfocused tab never steals focus onto the shield')
+
+  assert.equal(shield.backgroundColor, '#00000000')
+  assert.equal(shield.options.webPreferences.sandbox, true)
+  assert.equal(shield.options.webPreferences.nodeIntegration, false)
+  assert.equal(shield.options.webPreferences.contextIsolation, true)
+  assert.equal(shield.options.webPreferences.webviewTag, false)
+  assert.equal(shield.options.webPreferences.plugins, false)
+  assert.equal(shield.options.webPreferences.navigateOnDragDrop, false)
+  assert.equal(shield.options.webPreferences.disableDialogs, true)
+  assert.equal(shield.options.webPreferences.partition, undefined)
+  const loadedUrl = shield.webContents.loadedUrls[0]
+  assert.match(loadedUrl, /^data:text\/html/)
+  const html = decodeURIComponent(loadedUrl.split(',')[1])
+  assert.match(html, /background:transparent/)
+  assert.match(html, /contextmenu/)
+  assert.match(html, /wheel/)
+  assert.equal(shield.webContents.listeners('context-menu').length, 1)
+  assert.equal(shield.webContents.windowOpenHandler({ url: 'https://evil.example/' }).action, 'deny')
+  let navPrevented = false
+  shield.webContents.emit('will-navigate', { preventDefault() { navPrevented = true } })
+  assert.equal(navPrevented, true)
+
+  assert.equal(shield.visible, true)
+  assert.deepEqual(shield.bounds, { x: 120, y: 48, width: 640, height: 420 })
+  assert.equal(children.at(-1), shield, 'shield is the topmost child view')
+
+  // Bounds follow place() moves.
+  manager.place('A', { left: 20, top: 30, width: 500, height: 300 }, true)
+  assert.deepEqual(shield.bounds, { x: 20, y: 30, width: 500, height: 300 })
+
+  // User focus on the tab is redirected to the shield; focus events on target cannot leak OS keys.
+  await manager.operate('a', 'focus', { tabId: 'A' })
+  assert.equal(target.webContents.focusCount, 0)
+  assert.ok(shield.webContents.focusCount >= 1)
+  const focusBefore = shield.webContents.focusCount
+  target.webContents.focused = true
+  target.webContents.emit('focus')
+  assert.ok(shield.webContents.focusCount > focusBefore)
+  target.webContents.focused = false
+
+  // CDP/read operations and Bot navigation still work underneath the shield.
+  assert.equal(await manager.operate('a', 'read', { tabId: 'A', script: '1+1' }), '1+1')
+  assert.equal(await manager.navigateActiveView('back', { x: 25, y: 35 }), true, 'side-button swallowed while locked')
+
+  // Unlock removes the shield from the window without destroying it, ready for reuse.
+  manager.setLocked('a', false)
+  assert.equal(shield.visible, false)
+  assert.equal(children.includes(shield), false)
+  assert.equal(children.at(-1), target)
+  assert.equal(manager.setLocked('', true), false)
+})
+
+test('shield follows tab switches, re-tops over new child views, hides under cover/hidden/pause, and moves across window release/attach', async t => {
+  const { manager, views, children, setWindow } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'A', url: 'https://a.example/' })
+  manager.create('a', { tabId: 'B', url: 'https://b.example/' })
+  manager.place('B', { left: 0, top: 0, width: 200, height: 100 }, false)
+  manager.place('A', { left: 10, top: 20, width: 400, height: 300 }, true)
+  manager.setLocked('a', true)
+  const shield = views[2]
+  assert.equal(shield.bounds.x, 10)
+  assert.equal(children.at(-1), shield)
+
+  // Switch visible tab: shield covers the new active tab and is re-topped above views added while shield existed.
+  manager.create('a', { tabId: 'C', url: 'https://c.example/' })
+  manager.place('A', null, false)
+  manager.place('B', { left: 30, top: 40, width: 500, height: 200 }, true)
+  assert.equal(shield.visible, true)
+  assert.deepEqual(shield.bounds, { x: 30, y: 40, width: 500, height: 200 })
+  assert.equal(children.at(-1), shield)
+
+  manager.cover(true)
+  assert.equal(shield.visible, false)
+  assert.equal(children.includes(shield), false)
+  manager.cover(false)
+  assert.equal(shield.visible, true)
+  assert.equal(children.at(-1), shield)
+
+  manager.setWindowHidden(true)
+  assert.equal(shield.visible, false)
+  manager.setWindowHidden(false)
+  assert.equal(shield.visible, true)
+
+  manager.setSystemPaused(true)
+  assert.equal(shield.visible, false)
+  manager.setSystemPaused(false)
+  assert.equal(shield.visible, true)
+
+  // Window goes away and a new one arrives: shield joins the new window above the live tab.
+  const nextChildren = []
+  const nextWin = {
+    webContents: { getZoomFactor: () => 1 },
+    contentView: {
+      addChildView(v) { const i = nextChildren.indexOf(v); if (i !== -1) nextChildren.splice(i, 1); nextChildren.push(v) },
+      removeChildView(v) { const i = nextChildren.indexOf(v); if (i !== -1) nextChildren.splice(i, 1) },
+    },
+  }
+  manager.release()
+  assert.equal(children.includes(shield), false)
+  assert.equal(shield.visible, false)
+  setWindow(nextWin)
+  manager.attach(nextWin)
+  assert.equal(shield.visible, true)
+  assert.equal(nextChildren.at(-1), shield)
+  assert.deepEqual(shield.bounds, { x: 30, y: 40, width: 500, height: 200 })
+})
+
+test('hold lifts the lock and shield immediately; close, forget, and dispose clean up the shield view', async t => {
+  const f = fixture()
+  const { manager, views, children } = f
+  manager.create('a', { tabId: 'A', url: 'https://a.example/' })
+  manager.place('A', { left: 0, top: 0, width: 300, height: 200 }, true)
+  assert.equal(manager.setLocked('a', false), true)
+  assert.equal(views.length, 1, 'unlocking never creates a shield')
+
+  manager.setLocked('a', true)
+  const shield = views[1]
+  assert.equal(shield.visible, true)
+  await manager.hold('a', true)
+  assert.equal(shield.visible, false)
+  assert.equal(children.includes(shield), false)
+  await manager.hold('a', false)
+  assert.equal(shield.visible, false, 'give-back does not resurrect a deleted lock without a new setLocked')
+
+  manager.setLocked('a', true)
+  assert.equal(shield.visible, true)
+  await manager.close('a', 'A')
+  assert.equal(shield.visible, false)
+  assert.equal(children.includes(shield), false)
+
+  manager.create('a', { tabId: 'A2', url: 'https://a2.example/' })
+  manager.place('A2', { left: 5, top: 5, width: 300, height: 200 }, true)
+  manager.setLocked('a', true)
+  assert.equal(shield.visible, true)
+  assert.equal(children.at(-1), shield)
+  await manager.forget('a')
+  assert.equal(shield.visible, false)
+  assert.equal(children.includes(shield), false)
+
+  manager.create('b', { tabId: 'B1', url: 'https://b1.example/' })
+  manager.place('B1', { left: 0, top: 0, width: 320, height: 200 }, true)
+  manager.setLocked('b', true)
+  assert.equal(shield.visible, true)
+  manager.dispose()
+  assert.equal(shield.webContents.closedCount, 1, 'dispose closes shield webContents')
+  assert.equal(manager.setLocked('b', true), false, 'disposed manager refuses new locks')
+})
+
+test('shield never steals composer focus on lock or window activation, forwards app shortcuts, restores focus when detached, and reports held locks', async t => {
+  let mainFocusCalls = 0
+  const shortcuts = []
+  const contentView = {
+    children: [],
+    addChildView(v) { const i = this.children.indexOf(v); if (i !== -1) this.children.splice(i, 1); this.children.push(v) },
+    removeChildView(v) { const i = this.children.indexOf(v); if (i !== -1) this.children.splice(i, 1) },
+  }
+  const win = Object.assign(new EventEmitter(), {
+    isFocused: () => true,
+    isVisible: () => true,
+    isMinimized: () => false,
+    webContents: { getZoomFactor: () => 1, isDestroyed: () => false, focus: () => { mainFocusCalls += 1 } },
+    contentView,
+  })
+  const { manager, views, setWindow } = fixture({
+    onInputShortcut: input => { shortcuts.push(input); return input.key === 'k' && input.control === true },
+  })
+  t.after(() => manager.dispose())
+  setWindow(win)
+
+  manager.create('a', { tabId: 'A', url: 'https://example.com/' })
+  manager.place('A', { left: 10, top: 20, width: 400, height: 300 }, true)
+  const target = views[0].webContents
+  let targetFocused = false
+  target.isFocused = () => targetFocused
+  target.focus = () => { targetFocused = true }
+
+  // 1. Locking while main composer holds focus must NOT move focus onto the shield.
+  manager.setLocked('a', true)
+  const shield = views[1].webContents
+  let shieldFocusCalls = 0
+  let shieldFocused = false
+  shield.focus = () => { shieldFocusCalls += 1; shieldFocused = true; targetFocused = false }
+  shield.isFocused = () => shieldFocused
+  assert.equal(shieldFocusCalls, 0, 'setLocked(true) does not focus shield when composer has focus')
+  win.emit('focus')
+  assert.equal(shieldFocusCalls, 0, 'window reactivation with composer focused does not focus shield')
+
+  // 2. App shortcuts pass through onInputShortcut; other keys are still swallowed.
+  let kPrevented = false
+  shield.emit('before-input-event', { preventDefault() { kPrevented = true } }, { type: 'keyDown', key: 'k', control: true })
+  assert.equal(kPrevented, true)
+  assert.equal(shortcuts.length, 1)
+  let aPrevented = false
+  shield.emit('before-input-event', { preventDefault() { aPrevented = true } }, { type: 'keyDown', key: 'a' })
+  assert.equal(aPrevented, true)
+  assert.equal(shortcuts.length, 2)
+
+  // Explicit target focus request while locked redirects native focus to the shield.
+  await manager.operate('a', 'focus', { tabId: 'A' })
+  assert.equal(shieldFocusCalls, 1)
+  assert.equal(shieldFocused, true)
+  assert.equal(targetFocused, false)
+  assert.equal(target.focusCount ?? 0, 0)
+
+  // 3. Removing a focused shield hands focus back to the main window webContents.
+  const mainFocusBefore = mainFocusCalls
+  manager.setLocked('a', false)
+  assert.equal(contentView.children.includes(views[1]), false)
+  assert.ok(mainFocusCalls > mainFocusBefore, 'detach of focused shield returns focus to main window')
+
+  // Target already focused when setLocked arrives: lock immediately parks focus on shield.
+  targetFocused = true
+  shieldFocused = false
+  manager.setLocked('a', true)
+  assert.equal(shieldFocusCalls, 2)
+  assert.equal(shieldFocused, true)
+  assert.equal(targetFocused, false)
+
+  // 5. setLocked returns false when held prevents applying a lock; unlock still returns true.
+  await manager.hold('b', true)
+  assert.equal(manager.setLocked('b', true), false)
+  assert.equal(manager.setLocked('b', false), true)
+  await manager.hold('b', false)
 })

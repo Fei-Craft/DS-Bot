@@ -64,7 +64,7 @@ export function RunStats({ bot, part, running, actions }) {
 
 // The Bot's browser inside the details page: its tabs as small window cards in the
 // desktop apps, a pointer there on web.
-function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) {
+function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages, browserLocked = false }) {
   const state = useBrowserTabs(map => map[bot.id] ?? EMPTY_TABS)
   const pages = useBrowserPages(map => map)
   useEffect(() => { actions.browserEnsure?.(bot.id) }, [bot.id])
@@ -89,8 +89,9 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
     state.ids.map((tabId, index) => {
       const page = pages[tabId] ?? {}
       const label = page.title || shortUrl(page.url) || t('New tab')
+      const cardLocked = browserLocked && tabId !== state.active
       return h('div', { key: tabId, className: 'bt-bcard', 'data-active': state.active === tabId || undefined, style: { animationDelay: `${index * 30}ms` } },
-        h('button', { type: 'button', className: 'bt-bcard-shot', 'aria-label': t('Open {title}', { title: label }), title: page.url, onClick: () => actions.browserPick(sessionId, tabId) },
+        h('button', { type: 'button', className: 'bt-bcard-shot', 'aria-label': t('Open {title}', { title: label }), title: page.url, disabled: cardLocked, onClick: () => { if (!cardLocked) actions.browserPick(sessionId, tabId) } },
           page.excerpt
             ? h('span', { className: 'bt-bcard-preview' },
                 h('span', { className: 'bt-bcard-ptitle' }, label),
@@ -98,14 +99,15 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
             : h('span', { className: 'bt-bcard-blank' }, h(GlobeIcon), h('span', null, label))),
         h('button', {
           type: 'button', className: 'bt-bcard-x', 'aria-label': t('Close tab'), title: t('Close tab'),
-          onClick: () => { void actions.browserCloseTab(bot.id, tabId) },
+          disabled: browserLocked,
+          onClick: () => { if (!browserLocked) void actions.browserCloseTab(bot.id, tabId) },
         }, '×'),
         h('div', { className: 'bt-bcard-row' },
           h(Favicon, { src: page.favicon, className: 'bt-bcard-fav' }),
           h('span', { className: 'bt-bcard-title' }, label),
           page.url ? h('span', { className: 'bt-bcard-host' }, hostOf(page.url)) : null))
     }),
-    h('button', { type: 'button', className: 'bt-bcard-new', style: { animationDelay: `${state.ids.length * 30}ms` }, onClick: () => actions.browserNewTab(sessionId) }, h(PlusIcon), t('New tab')))
+    h('button', { type: 'button', className: 'bt-bcard-new', style: { animationDelay: `${state.ids.length * 30}ms` }, disabled: browserLocked, onClick: () => { if (!browserLocked) actions.browserNewTab(sessionId) } }, h(PlusIcon), t('New tab')))
 }
 
 // A saved value shows as soon as it is typed and until the host has answered, so the
@@ -233,7 +235,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
   ]
 }
 
-export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, browserLocked = false }) {
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const owner = roster.byId[sessionId]
   const part = owner ? currentPart(owner) : sessionId
@@ -401,5 +403,5 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
         h(ScheduleSummary, { key: 'routines', bot, actions }),
       ] : null,
-      bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null)]
+      bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages, browserLocked }) : null)]
 }

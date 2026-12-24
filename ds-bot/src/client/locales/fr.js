@@ -944,6 +944,7 @@ export const FR = {
   "Copy of its cookies": "Copie de ses cookies",
   "No browsers found": "Aucun navigateur trouvé",
   "The Bot controls this browser": "Le Bot contrôle ce navigateur",
+  "The Bot is controlling this browser (read-only)": "Le Bot contrôle ce navigateur (lecture seule)",
   "waits for the computer": "attend que l’ordinateur soit libre",
   "You control this browser": "Vous contrôlez ce navigateur",
   "The Bot handed this browser to you: {reason}": "Le Bot vous a confié ce navigateur : {reason}",

@@ -1920,7 +1920,7 @@ export function install(rt) {
           if (clientId === '') return fail('A browser poll needs a clientId', 'bot/invalid')
           await rt.load()
           const requests = await rt.browserChannel.wait(clientId, rt.browserOpen(body.open), signal)
-          return ok({ requests, holds: rt.browserChannel.holdSnapshot() })
+          return ok({ requests, holds: rt.browserChannel.holdSnapshot(), controlling: rt.browserChannel.controllingSnapshot?.() ?? {} })
         }
         case 'browser-result':
           if (rt.browserChannel === undefined) return fail('Bot browsers are off on this host', 'bot/browser-off')
@@ -1931,6 +1931,7 @@ export function install(rt) {
           const botId = String(body.botId ?? '')
           if (!rt.botOf(botId)) return fail('Unknown Bot', 'bot/not-found')
           // Taking over a handoff keeps its reason, note, and call, so its card stays up.
+          rt.browserChannel.setControlling?.(botId, false)
           const asked = rt.browserChannel.holdOf(botId)
           rt.browserChannel.setHold(botId, asked?.callId !== undefined
             ? { by: 'user', reason: asked.reason, note: asked.note, callId: asked.callId, ...(typeof asked.rootCallId === 'string' && asked.rootCallId !== '' ? { rootCallId: asked.rootCallId } : {}), ...(Number.isFinite(asked.at) ? { at: asked.at } : {}), ...(asked.sessionId !== undefined ? { sessionId: asked.sessionId } : {}) }
@@ -1948,7 +1949,8 @@ export function install(rt) {
           const hold = rt.browserChannel.holdOf(botId)
           if (hold === null) return fail('This browser is not held', 'bot/forbidden')
           if (body.callId !== undefined && body.callId !== hold.callId) return fail('This handoff is no longer open', 'bot/stale')
-          // Claim the hold before queueing so a second answer is refused.
+          // Claim the hold before queueing so a second answer is refused. Giving back
+          // restores any still-running tool's controlling lease via subscribeHolds.
           rt.browserChannel.setHold(botId, null)
           if (hold.callId === undefined) return ok(true)
           try {
@@ -1984,6 +1986,7 @@ export function install(rt) {
           for (const room of Object.values(rt.state.rooms ?? {})) {
             if (room.members?.includes(botId)) await rt.stopMemberWork?.(room.id, botId)
           }
+          rt.browserChannel?.setControlling?.(botId, false)
           rt.browserChannel?.setHold(botId, { by: 'user', reason: 'stopped', note: 'The user is controlling this browser.' })
           return ok(true)
         }

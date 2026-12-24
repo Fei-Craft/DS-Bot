@@ -7,7 +7,9 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
+import { useSyncExternalStore } from 'react'
 import { setEntry, sharedMap } from './shared-map.js'
+import { createSource as createObservable } from './sources.js'
 import { STORAGE } from './storage.js'
 
 let readPageScriptPromise
@@ -144,6 +146,26 @@ export function browserAddress(input) {
 /**
  * @param {{ bridge: any, createSource: (initial:any) => any, storage?: Storage, document?: Document }} options
  */
+const EMPTY_CONTROLLING = {}
+const normalizeRecord = value => (value && typeof value === 'object' ? value : EMPTY_CONTROLLING)
+const sharedControlling = createObservable(EMPTY_CONTROLLING)
+let sharedOwner = null
+const identity = value => value
+
+/** Window-level Bot browser control map (`{ [botId]: true }`), fed by `browser-wait`. */
+export function setControlling(value) {
+  sharedControlling.set(normalizeRecord(value))
+}
+
+export function getControllingSnapshot() {
+  return sharedControlling.getSnapshot()
+}
+
+export function useBrowserControlling(selector = identity) {
+  const read = () => selector(sharedControlling.getSnapshot())
+  return useSyncExternalStore(sharedControlling.subscribe, read, read)
+}
+
 export function createBotBrowsers({ bridge, createSource, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   /** @type {Map<string, any>} tabId -> guest entry */
   const views = new Map()
@@ -155,6 +177,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   // Per tab: { url, title, favicon, loading, canGoBack, canGoForward, error, live, readAt?, excerpt }
   const pages = createSource({})
   const holds = createSource({})
+  const controlling = createSource({})
   // Per Bot, what survives a reload: { tabs: [{id,url,title}], active }. Another window
   // saves its own Bots' tabs into the same object.
   const store = sharedMap(STORE_KEY, storage)
@@ -170,6 +193,47 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   let resizeLater = 0
   let disposed = false
   let serial = 0
+  // Native read-only lock mirrors host `controlling` minus user/bot holds. sentLocks caches
+  // only applied requests: a `false` reply or rejection drops the entry so the next sync
+  // retries. Every exit path (dispose, poll stop, pagehide) releases shields.
+  const instanceToken = {}
+  const sentLocks = new Map()
+  const lockSeq = new Map()
+  const sendLock = (botId, locked, force = false) => {
+    if (!botId || (!force && sentLocks.get(botId) === locked)) return
+    const seq = (lockSeq.get(botId) ?? 0) + 1
+    lockSeq.set(botId, seq)
+    sentLocks.set(botId, locked)
+    const failed = () => { if (lockSeq.get(botId) === seq) sentLocks.delete(botId) }
+    const settled = (result) => { if (result === false) failed() }
+    try {
+      const pending = bridge.setLocked?.(botId, locked)
+      if (pending && typeof pending.then === 'function') pending.then(settled, failed)
+      else settled(pending)
+    } catch { failed() }
+  }
+  const lockFor = botId => Boolean(controlling.getSnapshot()[botId] && !holds.getSnapshot()[botId]?.by)
+  const syncLocks = () => {
+    if (disposed) return
+    const holdMap = holds.getSnapshot()
+    const ctrlMap = controlling.getSnapshot()
+    for (const botId of new Set([...Object.keys(ctrlMap), ...Object.keys(holdMap), ...sentLocks.keys()])) {
+      sendLock(botId, Boolean(ctrlMap[botId] && !holdMap[botId]?.by))
+    }
+  }
+  const releaseLocks = () => {
+    for (const botId of new Set([...sentLocks.keys(), ...Object.keys(controlling.getSnapshot())])) sendLock(botId, false, true)
+  }
+  const offHoldLocks = holds.subscribe(syncLocks)
+  const offControllingLocks = controlling.subscribe(syncLocks)
+  globalThis.window?.addEventListener?.('pagehide', releaseLocks)
+  const publishControlling = (next) => {
+    if (disposed) return
+    const map = normalizeRecord(next)
+    controlling.set(map)
+    sharedOwner = instanceToken
+    if (sharedControlling.getSnapshot() !== map) sharedControlling.set(map)
+  }
   const makeGuest = guestFactory ?? (bridge.views
     ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge, botId, tabId), appView: true })
     : ({ document }) => ({ element: document.createElement('webview'), appView: false }))
@@ -681,6 +745,12 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     })
     save(botId, undefined)
     seen.delete(botId)
+    sendLock(botId, false)
+    if (controlling.getSnapshot()[botId]) {
+      const next = { ...controlling.getSnapshot() }
+      delete next[botId]
+      publishControlling(next)
+    }
     // The desktop app keeps a Bot's logins on disk; they go with the Bot.
     await bridge.forget?.(`bot:${botId}`)?.catch(error => console.warn('[ds-bot] browser forget', error))
   }
@@ -689,7 +759,29 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     tabs,
     pages,
     holds,
-    setHolds(value) { holds.set(value && typeof value === 'object' ? value : {}) },
+    controlling,
+    setHolds(value) { if (disposed) return; holds.set(normalizeRecord(value)) },
+    setControlling: publishControlling,
+    setLocked(botId, locked) { if (!disposed) sendLock(botId, Boolean(locked), true) },
+    /** Recompute and force-send a Bot's lock from latest controlling and holds. */
+    reconcileLocks(botId) {
+      if (disposed) return
+      if (botId) sendLock(botId, lockFor(botId), true)
+      else syncLocks()
+    },
+    /** Immediate native unlock on Take over / Stop before the next poll lands. */
+    unlockBot(botId) {
+      if (disposed) return
+      sendLock(botId, false, true)
+      const current = controlling.getSnapshot()
+      if (current[botId]) {
+        const next = { ...current }
+        delete next[botId]
+        publishControlling(next)
+      }
+    },
+    releaseLocks,
+    botIdOfTab: tabId => owner.get(tabId),
     /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
     ensureTabs,
     openTab,
@@ -794,6 +886,14 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     },
     dispose() {
       disposed = true
+      offHoldLocks()
+      offControllingLocks()
+      releaseLocks()
+      globalThis.window?.removeEventListener?.('pagehide', releaseLocks)
+      if (sharedOwner === instanceToken) {
+        sharedOwner = null
+        if (Object.keys(sharedControlling.getSnapshot()).length > 0) sharedControlling.set(EMPTY_CONTROLLING)
+      }
       clearTimeout(resizeLater)
       for (const entry of views.values()) {
         if (entry.appView) void bridge.views.place(entry.tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false)
@@ -864,7 +964,9 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
       }, POLL_TIMEOUT_MS)
       try {
         const response = await post('browser-wait', { clientId, open }, current.signal)
+        if (stopped || current.signal.aborted) return
         browsers.setHolds?.(response?.holds)
+        browsers.setControlling?.(response?.controlling)
         failures = 0
         const requests = Array.isArray(response) ? response : response?.requests
         for (const request of Array.isArray(requests) ? requests : []) void answer(request)
@@ -901,5 +1003,6 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
     offTabs()
     poll?.abort()
     stopBackoff?.()
+    browsers.releaseLocks?.()
   }
 }

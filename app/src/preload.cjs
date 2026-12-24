@@ -803,6 +803,7 @@ function browserBridge() {
     acquire: key => ipcRenderer.invoke('ds-bot:browser-acquire', String(key)),
     release: lease => ipcRenderer.invoke('ds-bot:browser-release', String(lease)),
     forget: key => ipcRenderer.invoke('ds-bot:browser-forget', String(key)),
+    setLocked: (botId, locked) => ipcRenderer.invoke('ds-bot:browser-lock', String(botId), locked === true),
     views: {
       create: (botId, tabId, url) => ipcRenderer.invoke('ds-bot:browser-view-create', String(botId), String(tabId), typeof url === 'string' ? url : undefined),
       sync: botId => ipcRenderer.invoke('ds-bot:browser-view-sync', String(botId)),

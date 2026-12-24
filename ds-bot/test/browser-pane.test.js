@@ -731,7 +731,7 @@ test('ImportCard disables Close and ignores Escape while apply is busy, but stil
   menuInst.unmount()
 })
 
-test('BrowserView hides takeover bar in read-only mode, shows external-window notice for external plugins, and keeps takeover for sidebar-controlled plugins', () => {
+test('BrowserView takeover bar follows three states, external/read-only plugin notices, and keeps existing paneMode fallbacks', () => {
   const h = createHarness()
   const { BrowserView, browserPaneMode } = h.exports
   const bot = { id: 'chief', name: 'Chief' }
@@ -769,19 +769,54 @@ test('BrowserView hides takeover bar in read-only mode, shows external-window no
   assert.match(textOf(roTree), /Import cookies/)
   roInst.unmount()
 
-  // 2. Sidebar-controlled built-in Bot Browser: shows takeover banner with Take over & Stop.
-  const paneInst = h.mount(BrowserView, {
+  // 2a. Sidebar-controlled built-in Bot Browser when Bot is idle: no false Bot-control banner, toolbar free.
+  const idleInst = h.mount(BrowserView, {
     bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+  })
+  const idleTree = idleInst.render()
+  assert.equal(allNodes(idleTree, n => n.props?.className === 'bt-browser-takeover').length, 0)
+  assert.doesNotMatch(textOf(idleTree), /The Bot controls this browser/)
+  assert.doesNotMatch(textOf(idleTree), /Take over/)
+  idleInst.unmount()
+
+  // 2b. Bot controlling (controlling truthy, no hold): role=status read-only strip + Take over / Stop, toolbar locked.
+  const richPages = (sel) => sel({ 'tab-1': { url: 'https://example.com/', title: '', loading: false, canGoBack: true, canGoForward: true, error: null } })
+  const paneInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages: richPages, hold: null, controlling: { chief: true },
     browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
   })
   const paneTree = paneInst.render()
   const paneBanner = allNodes(paneTree, n => n.props?.className === 'bt-browser-takeover')[0]
   assert.ok(paneBanner)
   assert.equal(paneBanner.props['data-external'], undefined)
-  assert.match(textOf(paneBanner), /The Bot controls this browser/)
-  assert.ok(allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Take over').length === 1)
-  assert.ok(allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Stop').length === 1)
+  assert.equal(paneBanner.props.role, 'status')
+  assert.equal(paneBanner.props['data-locked'], '')
+  assert.doesNotMatch(textOf(paneBanner), /The Bot controls this browser/)
+  const takeBtn = allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Take over')[0]
+  const stopBtn = allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Stop')[0]
+  assert.ok(takeBtn && stopBtn)
+  assert.notEqual(takeBtn.props.disabled, true)
+  assert.notEqual(stopBtn.props.disabled, true)
+  for (const label of ['Back', 'Forward', 'New browser tab', 'Import cookies']) {
+    assert.equal(allNodes(paneTree, n => n.type === 'button' && n.props?.['aria-label'] === label)[0].props.disabled, true, `${label} locked`)
+  }
+  assert.equal(allNodes(paneTree, n => n.props?.['aria-label'] === 'Address')[0].props.disabled, true)
   paneInst.unmount()
+
+  // 2c. User hold and bot handoff both unlock even when controlling is still truthy.
+  for (const [hold, text] of [[{ by: 'user', reason: 'takeover' }, /You control this browser/], [{ by: 'bot', reason: 'Sign in' }, /The Bot handed this browser to you: Sign in/]]) {
+    const heldInst = h.mount(BrowserView, {
+      bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages: richPages, hold, controlling: { chief: true },
+      browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+    })
+    const heldTree = heldInst.render()
+    assert.match(textOf(heldTree), text)
+    assert.equal(allNodes(heldTree, n => n.type === 'button' && textOf(n) === 'Give back').length, 1)
+    assert.equal(allNodes(heldTree, n => n.type === 'button' && textOf(n) === 'Take over').length, 0)
+    assert.equal(allNodes(heldTree, n => n.props?.['aria-label'] === 'Address')[0].props.disabled, false)
+    heldInst.unmount()
+  }
 
   // 3. External window plugin (e.g. Ego Lite): no takeover banner; shows external-window notice + Switch button.
   const extInst = h.mount(BrowserView, {
@@ -835,6 +870,183 @@ test('BrowserView hides takeover bar in read-only mode, shows external-window no
   assert.equal(browserPaneMode({ active: 'provider:custom-pane', controlsPane: true }).windowMode, 'pane')
   assert.equal(browserPaneMode({ active: 'provider:custom-pane', controlsPane: true }).isExternal, false)
   assert.equal(browserPaneMode({ active: 'dsh:dsh-ego-browser', activeName: 'My Ego', customName: true }).activeLabel, 'My Ego')
+})
+
+test('BrowserView read-only Bot lock disables controls, cancels picker & import, and unlocks on hold or idle', async () => {
+  const h = createHarness()
+  const { BrowserView } = h.exports
+  const bot = { id: 'b1', name: 'Bot' }
+  const page = { url: 'http://localhost:4321/app', title: 'App', loading: false, canGoBack: true, canGoForward: true, error: null }
+  const useBrowserPages = sel => sel({ 'tab-1': page })
+  const nav = []
+  const cmds = []
+  const newTabs = []
+  const previews = []
+  const execs = []
+  const actions = {
+    browserShow() {},
+    browserFocus() {},
+    browserNavigate: async (tabId, url) => { nav.push([tabId, url]); return true },
+    browserCommand: (tabId, name) => cmds.push([tabId, name]),
+    browserNewTab: id => newTabs.push(id),
+    browserTakeover: async () => ({}),
+    browserStop: async () => ({}),
+    browserGiveBack: async () => ({}),
+    browserPreview: (tabId, opts) => { previews.push(opts); return Promise.resolve(true) },
+    browserExecute: (tabId, script) => {
+      execs.push(script)
+      return script.length < 2000 ? Promise.resolve(null) : new Promise(() => {})
+    },
+    browserImport: {
+      sources: async () => [],
+      cancel: async () => {},
+      paste: async () => ({}),
+    },
+  }
+  const base = {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+  }
+  const findBtn = (t, label) => allNodes(t, n => n.type === 'button' && (n.props?.['aria-label'] === label || textOf(n) === label))[0]
+  const inst = h.mount(BrowserView, base)
+  let tree = inst.render()
+  assert.ok(findBtn(tree, 'Pick element'))
+  assert.notEqual(findBtn(tree, 'New browser tab').props.disabled, true)
+  assert.equal(findBtn(tree, 'Back').props.disabled, false)
+  assert.equal(findBtn(tree, 'Import cookies').props.disabled, false)
+
+  // Open import flow, then lock: import flow must be cancelled and controls locked.
+  findBtn(tree, 'Import cookies').props.onClick()
+  inst.render(base)
+  tree = inst.render(base)
+  assert.ok(allNodes(tree, n => n.props?.className === 'bt-import-card').length > 0, 'import menu open before lock')
+  inst.render({ ...base, controlling: { b1: true } })
+  tree = inst.render({ ...base, controlling: { b1: true } })
+  assert.equal(allNodes(tree, n => n.props?.className === 'bt-import-card').length, 0, 'lock cancels open import flow')
+  assert.equal(allNodes(tree, n => n.props?.className === 'bt-browser-preview-bar').length, 0, 'preview tools bar hidden while locked')
+  assert.equal(findBtn(tree, 'Pick element'), undefined)
+  assert.equal(findBtn(tree, 'Preview tools'), undefined)
+  for (const label of ['Back', 'Forward', 'New browser tab', 'Import cookies']) {
+    assert.equal(findBtn(tree, label).props.disabled, true, `${label} disabled while Bot controls`)
+  }
+  assert.equal(findBtn(tree, 'Reload').props.disabled, true)
+  const address = allNodes(tree, n => n.props?.['aria-label'] === 'Address')[0]
+  assert.equal(address.props.disabled, true)
+
+  const before = cmds.length
+  findBtn(tree, 'Back').props.onClick()
+  findBtn(tree, 'Forward').props.onClick()
+  findBtn(tree, 'Reload').props.onClick()
+  findBtn(tree, 'New browser tab').props.onClick()
+  findBtn(tree, 'Import cookies').props.onClick()
+  address.props.onFocus({ target: { select() {} } })
+  address.props.onChange({ target: { value: 'evil.example' } })
+  const form = allNodes(tree, n => n.type === 'form' && n.props?.className === 'bt-browser-address')[0]
+  form.props.onSubmit({ preventDefault() {} })
+  assert.equal(cmds.length, before)
+  assert.equal(newTabs.length, 0)
+  assert.deepEqual(nav, [])
+
+  // Picker started before lock is cancelled (native picking turned off + script cancel).
+  inst.unmount()
+  const pickInst = h.mount(BrowserView, { ...base, controlling: false })
+  let pickTree = pickInst.render()
+  findBtn(pickTree, 'Pick element').props.onClick()
+  pickTree = pickInst.render()
+  assert.ok(allNodes(pickTree, n => n.props?.['data-picking'] === true).length > 0, 'picker running before lock')
+  pickInst.render({ ...base, controlling: { b1: true } })
+  pickInst.render({ ...base, controlling: { b1: true } })
+  assert.ok(previews.some(p => p && p.picking === false), 'cancelPick disables native picking on lock')
+
+  // Transition locked -> user hold -> idle: both release the lock UI.
+  const held = pickInst.render({ ...base, hold: { by: 'user', reason: 'takeover' }, controlling: { b1: true } })
+  assert.equal(findBtn(held, 'Back').props.disabled, false)
+  assert.match(textOf(held), /You control this browser/)
+  const idle = pickInst.render({ ...base, hold: null, controlling: {} })
+  assert.equal(findBtn(idle, 'Back').props.disabled, false)
+  assert.notEqual(findBtn(idle, 'New browser tab').props.disabled, true)
+  assert.equal(allNodes(idle, n => n.props?.className === 'bt-browser-takeover').length, 0)
+  pickInst.unmount()
+})
+
+test('PanelStrip read-only lock disables browser tab switch/close/plus-new-tab while keeping Details, Side chat and panel close usable', () => {
+  const h = createHarness()
+  const { PanelStrip } = h.exports
+  const activated = []
+  const closed = []
+  const viewed = []
+  const sideOpened = []
+  const closedPanel = []
+  const actions = {
+    browserActivate: (id, tabId) => activated.push(tabId),
+    browserCloseTab: (id, tabId) => closed.push(tabId),
+    openSideChat: (subject, id) => sideOpened.push(id),
+    closePanel: () => closedPanel.push(true),
+    canOpenTerminal: () => false,
+    canOpenFiles: () => true,
+    openFiles: () => {},
+    browserNewTab: () => closed.push('new'),
+  }
+  const props = {
+    bot: { id: 'b1', name: 'Bot' }, subject: 'b1', browserOwner: 'b1',
+    view: 'browser', ids: ['t1', 't2'], active: 't1',
+    sides: [{ id: 's1', entries: [{ question: 'Hi' }] }], side: null,
+    canBrowse: true, actions,
+    onView: v => viewed.push(v),
+    useBrowserPages: sel => sel({ t1: { title: 'One' }, t2: { title: 'Two' } }),
+  }
+  // User is on Details (view !== 'browser'): active tab 't1' may be viewed; 't2' switch and both closes stay disabled.
+  const inst = h.mount(PanelStrip, { ...props, view: 'details', browserLocked: true })
+  let tree = inst.render()
+  const browserWraps = allNodes(tree, n => n.props?.['data-tab'] !== undefined)
+  assert.equal(browserWraps.length, 2)
+  const activeButtons = allNodes(browserWraps[0], n => n.type === 'button')
+  assert.notEqual(activeButtons[0].props.disabled, true)
+  assert.equal(activeButtons[1].props.disabled, true)
+  activeButtons[0].props.onClick()
+  activeButtons[0].props.onAuxClick({ button: 1, preventDefault() {} })
+  activeButtons[1].props.onClick()
+  assert.deepEqual(viewed, ['browser'])
+  assert.deepEqual(activated, [])
+  assert.deepEqual(closed, [])
+
+  const otherButtons = allNodes(browserWraps[1], n => n.type === 'button')
+  for (const btn of otherButtons) {
+    assert.equal(btn.props.disabled, true)
+    btn.props.onClick()
+    btn.props.onAuxClick?.({ button: 1, preventDefault() {} })
+  }
+  assert.deepEqual(activated, [])
+  assert.deepEqual(closed, [])
+  assert.deepEqual(viewed, ['browser'])
+
+  const detailsTab = allNodes(tree, n => n.type === 'button' && n.props?.className?.includes('bt-ptab-bot'))[0]
+  assert.notEqual(detailsTab.props.disabled, true)
+  detailsTab.props.onClick()
+  assert.deepEqual(viewed, ['browser', 'details'])
+  const sideWrap = allNodes(tree, n => n.props?.['data-side'] === 's1')[0]
+  const sideTab = allNodes(sideWrap, n => n.props?.role === 'tab')[0]
+  assert.notEqual(sideTab.props.disabled, true)
+  sideTab.props.onClick()
+  assert.deepEqual(sideOpened, ['s1'])
+  const closePanelBtn = allNodes(tree, n => n.props?.['aria-label'] === 'Close panel')[0]
+  assert.notEqual(closePanelBtn.props.disabled, true)
+  closePanelBtn.props.onClick()
+  assert.deepEqual(closedPanel, [true])
+
+  const menu = allNodes(tree, n => Array.isArray(n.props?.items) && typeof n.props?.['aria-label'] === 'string')[0]
+  assert.ok(menu)
+  assert.equal(menu.props.items.some(item => item.key === 'new-tab' || item.key === 'browser'), false)
+  assert.equal(menu.props.items.some(item => item.key === 'side' || item.key === 'files'), true)
+
+  tree = inst.render({ ...props, browserLocked: false })
+  const wrap0 = allNodes(tree, n => n.props?.['data-tab'] !== undefined)[0]
+  const tabBtn0 = allNodes(wrap0, n => n.props?.role === 'tab')[0]
+  assert.equal(tabBtn0.props.disabled, false)
+  tabBtn0.props.onClick()
+  assert.deepEqual(activated, ['t1'])
+  assert.deepEqual(viewed, ['browser', 'details', 'browser'])
+  inst.unmount()
 })
 
 test('PanelStrip uses tab.title ?? tab.label tooltip, supports tab context menu (Close / Close Others / Close to Right), and BrowserView renders Open in system browser', () => {

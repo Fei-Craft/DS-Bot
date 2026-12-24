@@ -199,7 +199,7 @@ export function createTeam({ onPluginsChange } = {}) {
       })
     },
   })
-  const { hasBrowser, browserHolds, browserPages, browserTabs } = browserCtrl
+  const { hasBrowser, browserHolds, browserControlling, browserPages, browserTabs } = browserCtrl
 
   const updateCtrl = createUpdateController({ call, update })
 
@@ -1425,6 +1425,7 @@ export function createTeam({ onPluginsChange } = {}) {
     useRegistry: bindSelect(registry),
     useComputer: bindSelect(computer),
     useBrowserHolds: bindSelect(browserHolds),
+    useBrowserControlling: bindSelect(browserControlling),
     useBrowserPages: bindSelect(browserPages),
     useBrowserTabs: bindSelect(browserTabs),
     useBotCompletions: bindSelect(botCompletions),
