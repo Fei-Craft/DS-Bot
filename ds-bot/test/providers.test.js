@@ -9,6 +9,7 @@ import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { install as installModels } from '../src/host/models.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
+import { install as installContextRuntime } from '../src/host/context-runtime.js'
 import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
 
@@ -2371,4 +2372,167 @@ test('boot-time repairRoutes self-heals oversized maxTokens idempotently across 
   await rt.providersView()
   assert.deepEqual(writes, [])
   assert.equal(clearedWindows, beforeSecond)
+})
+
+const dirtyRelayUser = () => ({
+  providers: {
+    relay: {
+      api: 'openai-completions',
+      baseURL: 'https://relay.example/v1',
+      compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+      models: [{ id: 'm', contextWindow: 128_000, maxTokens: 128_000 }],
+    },
+  },
+})
+
+const countingRuntime = (rt, counts) => ({
+  settingsSections: () => rt.ctx.get('settings').describe({ redactSecrets: true }),
+  rawPiAiInherited: () => { counts.raw += 1; return undefined },
+  clearWindowCache: () => { counts.cleared += 1 },
+})
+
+const pauseMutate = (rt) => {
+  const settings = rt.ctx.get('settings')
+  const originalMutate = settings.mutate.bind(settings)
+  const state = { attempts: 0, release: undefined, entered: Promise.resolve(), gate: undefined }
+  state.gate = new Promise((resolve) => { state.release = resolve })
+  state.entered = new Promise((resolve) => { state.enteredResolve = resolve })
+  settings.mutate = async (...args) => {
+    state.attempts += 1
+    state.enteredResolve()
+    await state.gate
+    return originalMutate(...args)
+  }
+  return { state, originalMutate }
+}
+
+test('repairStoredRoutes reads settings and raw inherited config at most once per round for N=0/1/10/100 providers', async () => {
+  for (const count of [0, 1, 10, 100]) {
+    const user = { providers: {} }
+    const catalog = {}
+    for (let index = 0; index < count; index += 1) {
+      const id = 'gw' + index
+      user.providers[id] = { apiKeyEnv: 'GW_' + index + '_KEY' }
+      catalog[id] = ['m' + index]
+    }
+    const { rt, writes } = dsh({ user, catalog })
+    const baseGet = rt.ctx.get
+    let describes = 0
+    let rawReads = 0
+    const rawRows = [{
+      entry: { options: { id: 'llm-pi-ai' } },
+      inherited: { providers: Object.fromEntries(Object.keys(user.providers).map(id => [id, { baseURL: 'https://' + id + '.example/v1' }])) },
+    }]
+    rt.ctx.get = name => {
+      if (name === 'settings') {
+        const settings = baseGet(name)
+        return { ...settings, describe: (...args) => { describes += 1; return settings.describe(...args) } }
+      }
+      if (name === 'configEditor') return { configuration: () => { rawReads += 1; return rawRows } }
+      return baseGet(name)
+    }
+    rt.contextRuntime = installContextRuntime(rt)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(writes, [], 'N=' + count + ' fixture repairs cleanly')
+    describes = 0
+    rawReads = 0
+    rt.contextRuntime.clearWindowCache()
+    await rt.providersView()
+    assert.ok(describes <= 1, 'N=' + count + ' settings reads per round: ' + describes)
+    assert.ok(rawReads <= 1, 'N=' + count + ' raw inherited reads per round: ' + rawReads)
+    assert.ok(describes + rawReads <= 2, 'N=' + count + ' total config reads per round: ' + (describes + rawReads))
+  }
+})
+
+test('20 concurrent repairRoutes callers share one repair round', async () => {
+  const { rt, writes } = dsh({ user: dirtyRelayUser() })
+  const counts = { raw: 0, cleared: 0 }
+  rt.contextRuntime = countingRuntime(rt, counts)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(writes.length, 1, 'boot repair self-heals the dirty route once')
+  writes.length = 0
+  counts.raw = 0
+  const views = await Promise.all(Array.from({ length: 20 }, () => rt.providersView()))
+  assert.equal(views.length, 20)
+  assert.equal(counts.raw, 1, 'twenty concurrent callers must run a single repair round')
+  assert.deepEqual(writes, [], 'the shared round writes nothing once repaired')
+})
+
+test('a config change during an active repair triggers exactly one trailing rerun', async () => {
+  const { rt, listeners } = dsh({ user: dirtyRelayUser() })
+  const counts = { raw: 0, cleared: 0 }
+  rt.contextRuntime = countingRuntime(rt, counts)
+  const { state, originalMutate } = pauseMutate(rt)
+  const view = rt.providersView()
+  await state.entered
+  assert.equal(state.attempts, 1)
+  // Another writer changes the section while the repair's mutate is in flight.
+  await originalMutate('llm-pi-ai', [{
+    op: 'set',
+    path: ['providers', 'relay', 'models'],
+    value: [{ id: 'm2', contextWindow: 128_000, maxTokens: 128_000 }],
+  }], 0)
+  listeners.get('settings/document-updated')('llm-pi-ai')
+  state.release()
+  await view
+  assert.equal(state.attempts, 2, 'the stale first write fails and one trailing round repairs m2')
+  assert.equal(counts.raw, 2, 'exactly one trailing repair round ran')
+  const models = rt.ctx.get('settings').describe().find(section => section.ns === 'llm-pi-ai').user.providers.relay.models
+  assert.deepEqual(models, [{ id: 'm2', contextWindow: 128_000 }])
+})
+
+test('a new request during an active repair sets one trailing rerun', async () => {
+  const { rt } = dsh({ user: dirtyRelayUser() })
+  const counts = { raw: 0, cleared: 0 }
+  rt.contextRuntime = countingRuntime(rt, counts)
+  const { state } = pauseMutate(rt)
+  const first = rt.providersView()
+  await state.entered
+  const second = rt.providersView()
+  state.release()
+  await Promise.all([first, second])
+  assert.equal(state.attempts, 1, 'the trailing round sees the repaired config and does not write again')
+  assert.equal(counts.raw, 2, 'one trailing repair round served the request that arrived mid-round')
+})
+
+test('a repair failure allows a subsequent retry to succeed', async () => {
+  const { rt, writes } = dsh({ user: dirtyRelayUser() })
+  const counts = { raw: 0, cleared: 0 }
+  rt.contextRuntime = countingRuntime(rt, counts)
+  const settings = rt.ctx.get('settings')
+  const originalMutate = settings.mutate.bind(settings)
+  let attempts = 0
+  settings.mutate = async (...args) => {
+    attempts += 1
+    if (attempts === 1) throw new Error('transient repair failure')
+    return originalMutate(...args)
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(attempts, 1)
+  assert.equal(writes.length, 0, 'failed repair writes nothing')
+  const dirty = rt.ctx.get('settings').describe().find(section => section.ns === 'llm-pi-ai').user.providers.relay.models
+  assert.equal(dirty[0].maxTokens, 128_000, 'failed repair leaves the dirty value for retry')
+  await rt.providersView()
+  assert.equal(attempts, 2)
+  assert.equal(writes.length, 1)
+  const repaired = rt.ctx.get('settings').describe().find(section => section.ns === 'llm-pi-ai').user.providers.relay.models
+  assert.deepEqual(repaired, [{ id: 'm', contextWindow: 128_000 }])
+})
+
+test('a provider write waits for an active repair and sees the repaired config', async () => {
+  const { rt } = dsh({ user: dirtyRelayUser() })
+  const counts = { raw: 0, cleared: 0 }
+  rt.contextRuntime = countingRuntime(rt, counts)
+  const { state } = pauseMutate(rt)
+  const view = rt.providersView()
+  await state.entered
+  const added = rt.addProvider({ provider: 'moonshotai' })
+  state.release()
+  const result = await Promise.all([view, added])
+  assert.ok(result[1].providers.some(provider => provider.id === 'moonshotai'))
+  const sections = rt.ctx.get('settings').describe()
+  const providers = sections.find(section => section.ns === 'llm-pi-ai').user.providers
+  assert.ok(providers.moonshotai, 'write made after the repair persisted')
+  assert.deepEqual(providers.relay.models, [{ id: 'm', contextWindow: 128_000 }], 'repair result was present before the write')
+  assert.equal(counts.raw, 3, 'the writer waited for the active round, triggered one trailing round, and its resulting view ran one fresh round')
 })

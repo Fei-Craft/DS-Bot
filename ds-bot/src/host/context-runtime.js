@@ -199,6 +199,43 @@ export function install(rt) {
   const providerSnapshots = new Map()
   const knownSettingsProviders = new Set()
   let deepseekSnapshot
+  // Settings reads are expensive (schema validation + redaction) and were re-run for
+  // every route lookup, repair row and catalog entry. Share one snapshot per config
+  // epoch; any settings/adapter write or explicit invalidation bumps the epoch.
+  let configEpoch = 1
+  let settingsSectionsCache
+  let rawPiAiInheritedCache
+  let snapshotProvidersCache
+  const fingerprintCache = new Map()
+
+  const bumpConfigEpoch = () => {
+    configEpoch += 1
+    settingsSectionsCache = undefined
+    rawPiAiInheritedCache = undefined
+    snapshotProvidersCache = undefined
+    fingerprintCache.clear()
+  }
+
+  // Callers share one cached config snapshot per epoch, so hand out a frozen
+  // copy: an in-place edit by one reader can never poison every later reader
+  // (and the live settings/configEditor objects stay untouched).
+  const deepFreeze = (value, seen = new WeakSet()) => {
+    if (value === null || typeof value !== 'object' || seen.has(value)) return value
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) deepFreeze(item, seen)
+    } else {
+      for (const key of Object.keys(value)) deepFreeze(value[key], seen)
+    }
+    return Object.freeze(value)
+  }
+  const frozenCopy = value => {
+    try {
+      return deepFreeze(structuredClone(value))
+    } catch {
+      return undefined
+    }
+  }
 
   const modelRouteKey = (provider, model) => (
     typeof provider === 'string' && provider !== '' && typeof model === 'string' && model !== ''
@@ -220,11 +257,18 @@ export function install(rt) {
   }
 
   const describeSettingsSections = () => {
+    if (settingsSectionsCache !== undefined && settingsSectionsCache.epoch === configEpoch) {
+      return settingsSectionsCache.value
+    }
     if (typeof ctx?.get !== 'function') return undefined
     try {
       const settings = ctx.get('settings')
       const described = typeof settings?.describe === 'function' ? settings.describe({ redactSecrets: true }) : undefined
-      return Array.isArray(described) ? described : undefined
+      if (!Array.isArray(described)) return undefined
+      const snapshot = frozenCopy(described)
+      if (snapshot === undefined) return described
+      settingsSectionsCache = { epoch: configEpoch, value: snapshot }
+      return snapshot
     } catch {
       return undefined
     }
@@ -235,12 +279,21 @@ export function install(rt) {
   )
 
   const rawPiAiInheritedOf = () => {
+    // Cached entry marks a completed read: `value: undefined` means the raw
+    // inherited config was read and has no llm-pi-ai row, so it is not re-read.
+    if (rawPiAiInheritedCache !== undefined && rawPiAiInheritedCache.epoch === configEpoch) {
+      return rawPiAiInheritedCache.value
+    }
     if (typeof ctx?.get !== 'function') return undefined
     try {
       const editor = ctx.get('configEditor')
       const rows = typeof editor?.configuration === 'function' ? editor.configuration() : undefined
       const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === 'llm-pi-ai') : undefined
-      return row?.inherited && typeof row.inherited === 'object' ? row.inherited : undefined
+      const value = row?.inherited && typeof row.inherited === 'object' ? row.inherited : undefined
+      const snapshot = value === undefined ? undefined : frozenCopy(value)
+      if (value !== undefined && snapshot === undefined) return value
+      rawPiAiInheritedCache = { epoch: configEpoch, value: snapshot }
+      return snapshot
     } catch {
       return undefined
     }
@@ -348,6 +401,12 @@ export function install(rt) {
   }
 
   const snapshotSettingsProviders = (described = describeSettingsSections(), rawInherited = rawPiAiInheritedOf()) => {
+    const cacheable = Array.isArray(described)
+      && described === settingsSectionsCache?.value
+      && settingsSectionsCache?.epoch === configEpoch
+      && rawPiAiInheritedCache?.epoch === configEpoch
+      && rawInherited === rawPiAiInheritedCache?.value
+    if (cacheable && snapshotProvidersCache?.epoch === configEpoch) return snapshotProvidersCache.snap
     if (!Array.isArray(described)) return { hasSettings: false, piAi: new Map(), deepseek: undefined }
     const piAi = new Map()
     const piAiSection = piAiSectionOf(described)
@@ -374,7 +433,9 @@ export function install(rt) {
           base: dsSection.base ?? null,
         })
       : undefined
-    return { hasSettings: true, piAi, deepseek }
+    const snap = { hasSettings: true, piAi, deepseek }
+    if (cacheable) snapshotProvidersCache = { epoch: configEpoch, snap }
+    return snap
   }
 
   const rememberSettingsSnapshot = (provider, described, rawInherited) => {
@@ -392,6 +453,15 @@ export function install(rt) {
   }
 
   const providerFingerprint = (provider, model, route, described = describeSettingsSections(), rawInherited = undefined) => {
+    const rawMatches = rawInherited === undefined
+      || (rawPiAiInheritedCache?.epoch === configEpoch && rawInherited === rawPiAiInheritedCache.value)
+    const cacheKey = Array.isArray(described) && rawMatches
+      ? `${configEpoch}\u0000${provider}\u0000${model}\u0000${typeof route?.baseURL === 'string' ? route.baseURL : ''}`
+      : undefined
+    if (cacheKey !== undefined) {
+      const cached = fingerprintCache.get(cacheKey)
+      if (cached !== undefined) return cached
+    }
     const parts = []
     if (typeof route?.baseURL === 'string' && route.baseURL !== '') parts.push(`route:${route.baseURL}`)
     if (Array.isArray(described)) {
@@ -429,7 +499,9 @@ export function install(rt) {
         }
       }
     }
-    return parts.join('|')
+    const fingerprint = parts.join('|')
+    if (cacheKey !== undefined) fingerprintCache.set(cacheKey, fingerprint)
+    return fingerprint
   }
 
   function routeGeneration(route) {
@@ -553,6 +625,7 @@ export function install(rt) {
   // while clearing and bumping route generations for modified/removed providers
   // and any non-settings adapters.
   function reconcileLearnedCeilings({ namespace, adaptersUpdated = false } = {}) {
+    bumpConfigEpoch()
     const snap = snapshotSettingsProviders()
     if (!snap.hasSettings) {
       clearLearnedCeiling()
@@ -970,6 +1043,7 @@ export function install(rt) {
   }
 
   function clearWindowCache() {
+    bumpConfigEpoch()
     windowCache.clear()
     catalogWindowCache.clear()
   }
@@ -1004,8 +1078,12 @@ export function install(rt) {
     forget,
     prune,
     clearWindowCache,
+    settingsSections: () => describeSettingsSections(),
+    rawPiAiInherited: () => rawPiAiInheritedOf(),
   }
 
+  ctx.on?.('settings/document-updated', () => { bumpConfigEpoch() })
+  ctx.on?.('llm/adapters-updated', () => { bumpConfigEpoch() })
   rt.contextRuntime = contextRuntime
   return contextRuntime
 }

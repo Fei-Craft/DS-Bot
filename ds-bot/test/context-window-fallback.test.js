@@ -1476,3 +1476,124 @@ test('isSyntheticPiAiDefaultWindow does not cache empty discovery, normalizes mo
   assert.equal(newlyAdded.source, 'model-declared')
   assert.equal(discoverCalls, 4)
 })
+
+test('config snapshot cache reads once per epoch, invalidates on events/writes, and isolates caller mutation', () => {
+  let describeReads = 0
+  let rawReads = 0
+  const liveSections = [{
+    ns: 'llm-pi-ai',
+    revision: 1,
+    value: { providers: { gateway: { baseURL: 'https://a.example/v1', defaultContextWindow: 200_000 } } },
+    user: { providers: { gateway: { baseURL: 'https://a.example/v1' } } },
+    base: {},
+  }]
+  let inherited = { providers: { gateway: { baseURL: 'https://a.example/v1', defaultContextWindow: 200_000 } } }
+  const services = {
+    settings: {
+      describe: () => { describeReads += 1; return structuredClone(liveSections) },
+      mutate: async () => {},
+    },
+    configEditor: {
+      configuration: () => {
+        rawReads += 1
+        return [{ entry: { options: { id: 'llm-pi-ai' } }, inherited }]
+      },
+    },
+  }
+  const ctx = fakeContext({ services })
+  const rt = { ctx, config: {}, state: {} }
+  const cr = installContextRuntime(rt)
+  const route = { provider: 'gateway', model: 'm1', baseURL: 'https://a.example/v1' }
+  const first = cr.captureRouteEpoch(route)
+  assert.ok(first?.fingerprint)
+  const snapshot = cr.settingsSections()
+  const raw = cr.rawPiAiInherited()
+  assert.equal(describeReads, 1, 'one settings read serves the first route capture')
+  assert.equal(rawReads, 1, 'one raw config read serves the first route capture')
+  assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot[0]), 'shared settings snapshot is immutable')
+  assert.ok(Object.isFrozen(raw) && Object.isFrozen(raw.providers.gateway), 'shared raw snapshot is immutable')
+  assert.equal(Object.isFrozen(liveSections), false, 'live settings objects stay untouched')
+  assert.throws(() => { snapshot[0].value.baseURL = 'https://corrupt.example/v1' }, TypeError)
+  assert.equal(cr.settingsSections(), snapshot, 'same epoch returns the same snapshot')
+  assert.equal(cr.rawPiAiInherited(), raw, 'same epoch returns the same raw snapshot')
+  assert.deepEqual(cr.captureRouteEpoch(route), first)
+  assert.equal(describeReads, 1)
+  assert.equal(rawReads, 1)
+
+  liveSections[0].value.providers.gateway.baseURL = 'https://b.example/v1'
+  inherited = { providers: { gateway: { baseURL: 'https://b.example/v1', defaultContextWindow: 200_000 } } }
+  ctx.emit('settings/document-updated', 'llm-pi-ai')
+  const second = cr.captureRouteEpoch(route)
+  assert.equal(describeReads, 2, 'settings event invalidates the settings snapshot')
+  assert.equal(rawReads, 2, 'settings event invalidates the raw snapshot')
+  assert.notEqual(second.fingerprint, first.fingerprint, 'a config change is visible after invalidation')
+
+  ctx.emit('llm/adapters-updated')
+  cr.captureRouteEpoch(route)
+  assert.equal(describeReads, 3, 'adapter event invalidates the settings snapshot')
+  assert.equal(rawReads, 3, 'adapter event invalidates the raw snapshot')
+
+  cr.clearWindowCache()
+  cr.captureRouteEpoch(route)
+  assert.equal(describeReads, 4, 'explicit write invalidation bumps the epoch')
+  assert.equal(rawReads, 4)
+})
+
+test('raw config cache distinguishes a completed absent read from an unread cache', () => {
+  let rawReads = 0
+  let describeReads = 0
+  const services = {
+    settings: {
+      describe: () => { describeReads += 1; return [] },
+      mutate: async () => {},
+    },
+    configEditor: { configuration: () => { rawReads += 1; return [] } },
+  }
+  const ctx = fakeContext({ services })
+  const cr = installContextRuntime({ ctx, config: {}, state: {} })
+  assert.equal(cr.rawPiAiInherited(), undefined)
+  assert.equal(cr.rawPiAiInherited(), undefined)
+  assert.equal(rawReads, 1, 'reading an absent llm-pi-ai row is cached, not re-read')
+  assert.deepEqual(cr.settingsSections(), [])
+  assert.deepEqual(cr.settingsSections(), [])
+  assert.equal(describeReads, 1, 'an empty settings list is also cached')
+  ctx.emit('settings/document-updated', 'llm-pi-ai')
+  assert.equal(cr.rawPiAiInherited(), undefined)
+  assert.equal(rawReads, 2, 'invalidation clears the absent sentinel')
+})
+
+test('hot captureRouteEpoch reuses the epoch snapshot with P95 under 5 ms', () => {
+  let describeReads = 0
+  let rawReads = 0
+  const providers = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [
+    'gw-' + index,
+    { baseURL: 'https://gw-' + index + '.example/v1', defaultContextWindow: 200_000 },
+  ]))
+  const services = {
+    settings: {
+      describe: () => {
+        describeReads += 1
+        return [{ ns: 'llm-pi-ai', revision: 1, value: { providers }, user: { providers }, base: {} }]
+      },
+      mutate: async () => {},
+    },
+    configEditor: { configuration: () => { rawReads += 1; return [{ entry: { options: { id: 'llm-pi-ai' } }, inherited: { providers } }] } },
+  }
+  const ctx = fakeContext({ services })
+  const cr = installContextRuntime({ ctx, config: {}, state: {} })
+  const route = { provider: 'gw-42', model: 'm1', baseURL: 'https://gw-42.example/v1' }
+  cr.captureRouteEpoch(route)
+  describeReads = 0
+  rawReads = 0
+  const samples = []
+  for (let index = 0; index < 500; index += 1) {
+    const started = performance.now()
+    cr.captureRouteEpoch(route)
+    samples.push(performance.now() - started)
+  }
+  samples.sort((a, b) => a - b)
+  const p95 = samples[Math.min(samples.length - 1, Math.ceil(samples.length * 0.95) - 1)]
+  assert.equal(describeReads, 0, 'hot path never re-reads settings within one epoch')
+  assert.equal(rawReads, 0, 'hot path never re-reads raw config within one epoch')
+  assert.ok(p95 < 5, 'captureRouteEpoch P95 must be under 5 ms (got ' + p95.toFixed(3) + ' ms)')
+})
