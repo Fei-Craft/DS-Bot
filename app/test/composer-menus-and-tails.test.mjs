@@ -1392,6 +1392,7 @@ test('ErrorToast renders semantic tones as status without Feedback Details butto
   }
 })
 
+let directNewPartSeq = 0
 function mountDirectNewPartComposer({ sessionId = 'S1', enterToSend, queuedBySession = {}, running = false } = {}) {
   storageMap.clear()
   forgetKeptFiles()
@@ -1400,12 +1401,13 @@ function mountDirectNewPartComposer({ sessionId = 'S1', enterToSend, queuedBySes
   const steered = []
   const newPartCalls = []
   const notices = []
-  const bot = { id: 'b1', name: 'Chief', sessionId: 'S1', parts: ['S1', 'S2'] }
+  const botId = `b-np-${++directNewPartSeq}`
+  const bot = { id: botId, name: 'Chief', sessionId: 'S1', parts: ['S1', 'S2'] }
   const roster = {
     ready: true,
     prefs: { enterToSend },
     bots: [bot],
-    byId: { b1: bot, S1: bot, S2: bot },
+    byId: { [botId]: bot, S1: bot, S2: bot },
     rooms: [],
     roomsById: {},
   }
@@ -1439,12 +1441,14 @@ function mountDirectNewPartComposer({ sessionId = 'S1', enterToSend, queuedBySes
     useSessionQueues: s => s(queuedBySession),
   })
   const inst = mount(Composer, makeProps(sessionId))
+  const settlePending = () => { for (const call of newPartCalls) call.deferred.resolve({ ok: true }) }
   return {
     inst, bot, roster, sent, steered, newPartCalls, notices, makeProps, actions,
     mountAnother: sid => mount(Composer, makeProps(sid)),
+    settlePending,
     type: (value, selectionStart = value.length) => composerInput(inst.render()).props.onChange({ target: { value, selectionStart } }),
     press: (key = 'Enter', mods = {}) => composerInput(inst.render()).props.onKeyDown({ key, preventDefault() {}, stopPropagation() {}, ...mods }),
-    close: () => { inst.unmount(); storageMap.clear(); forgetKeptFiles() },
+    close: () => { settlePending(); inst.unmount(); storageMap.clear(); forgetKeptFiles() },
   }
 }
 
@@ -1572,4 +1576,63 @@ test('Margo 77e11084c553: clicking Send with /new menu highlighting cmd:new-part
   tree = env.inst.render()
   assert.equal(env.newPartCalls.length, 1, 'clicking Send must execute highlighted /new-part')
   assert.deepEqual(env.sent, [], 'literal /new must never be sent as a normal chat message')
+})
+
+test('P1 R2b: /new-part rejection after user typed a new draft in S2 keeps user input and still surfaces error', async (t) => {
+  const env = mountDirectNewPartComposer({ sessionId: 'S1' })
+  t.after(env.close)
+  env.type('/new-part')
+  composerSend(env.inst.render()).props.onClick()
+  await tick()
+  assert.equal(env.newPartCalls.length, 1)
+
+  env.bot.sessionId = 'S2'
+  env.inst.render(env.makeProps('S2'))
+  await tick()
+  composerInput(env.inst.render()).props.onChange({ target: { value: 'new draft in S2', selectionStart: 16 } })
+  env.inst.render()
+  await tick()
+
+  env.newPartCalls[0].deferred.reject(new Error('codex quota exploded'))
+  await tick()
+  await tick()
+  const tree = env.inst.render()
+  assert.equal(composerInput(tree).props.value, 'new draft in S2', 'new user input in S2 must never be overwritten by late command failure')
+  assert.match(textOf(tree), /codex quota exploded/, 'RPC error must still be shown even when draft revision changed')
+})
+
+test('P1 R2b: /new-part with attachment restores command text, keeps attachment and shows error across S1->S2 switch and remount', async (t) => {
+  // A) Same Composer instance rollover S1->S2 in the same tick while attachment refusal is in flight.
+  const env = mountDirectNewPartComposer({ sessionId: 'S1' })
+  t.after(env.close)
+  const fileInput = all(env.inst.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
+  fileInput.props.onChange({ target: { files: [{ name: 'note.txt', size: 12, type: 'text/plain' }], value: '' } })
+  env.inst.render()
+  env.type('/new-part')
+  composerSend(env.inst.render()).props.onClick()
+  env.bot.sessionId = 'S2'
+  env.inst.render(env.makeProps('S2'))
+  await tick()
+  await tick()
+  let tree = env.inst.render()
+  assert.equal(composerInput(tree).props.value, '/new-part', 'command text must be restored into live S2 even with attachment still staged')
+  assert.equal(all(tree, n => n.props?.className === 'dsb-attach-chip').length, 1, 'original attachment must remain staged without duplication')
+  assert.match(textOf(tree), /attachments/, 'attachment refusal error must be displayed on live S2')
+
+  // B) Remount a fresh Composer on the same chat while command validation/RPC is in flight.
+  const env2 = mountDirectNewPartComposer({ sessionId: 'S1' })
+  const fileInput2 = all(env2.inst.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
+  fileInput2.props.onChange({ target: { files: [{ name: 'memo.txt', size: 20, type: 'text/plain' }], value: '' } })
+  env2.inst.render()
+  env2.type('/new-part')
+  composerSend(env2.inst.render()).props.onClick()
+  env2.inst.unmount()
+  const remounted = env2.mountAnother('S1')
+  t.after(() => { remounted.unmount(); storageMap.clear(); forgetKeptFiles() })
+  remounted.render()
+  await tick()
+  tree = remounted.render()
+  assert.equal(composerInput(tree).props.value, '/new-part', 'remounted live composer must receive restored /new-part text')
+  assert.equal(all(tree, n => n.props?.className === 'dsb-attach-chip').length, 1, 'remounted composer must retain exactly one attachment')
+  assert.match(textOf(tree), /attachments/, 'attachment refusal error must be displayed on remounted instance')
 })

@@ -2014,11 +2014,15 @@ export const Composer = memo(function Composer({
         if (errMsg) setError(errMsg)
         return
       }
-      if (!originDraftId || draftRevision(originDraftId) !== clearedDraftRev) return
       const live = liveDraftsByChat.get(originChatKey)
-      if (live?.isEmpty?.()) {
-        live.restoreCommand({ text: effectiveLine, quotes: stagedQuotes, items, errMsg })
-      } else {
+      if (live) {
+        if (errMsg) live.noteError?.(errMsg)
+        if (originDraftId && draftRevision(originDraftId) === clearedDraftRev && live.isTextEmpty?.()) {
+          live.restoreCommand({ text: effectiveLine, quotes: stagedQuotes, items })
+        }
+        return
+      }
+      if (originDraftId && draftRevision(originDraftId) === clearedDraftRev) {
         saveCommandDraft(effectiveLine)
       }
     }
@@ -2641,15 +2645,24 @@ export const Composer = memo(function Composer({
       isEmpty: () => (textRef.current ?? '') === ''
         && (quotesRef.current ?? []).length === 0
         && (attachmentsRef.current ?? []).length === 0,
-      restoreCommand({ text: nextText, quotes: nextQuotes = [], items: nextItems = [], errMsg = null }) {
+      isTextEmpty: () => (textRef.current ?? '') === '',
+      restoreCommand({ text: nextText, quotes: nextQuotes = [], items: nextItems = [] }) {
         const scopeId = draftScopeIdRef.current
+        const currentItems = attachmentsRef.current ?? []
+        const mergedItems = nextItems.map((item) => {
+          const existing = currentItems.find(cur => cur.file === item.file || cur.id === item.id)
+          if (existing) return existing
+          const copy = { ...item, id: `att-${++seqRef.current}` }
+          if (copy.previewUrl) ownedUrlsRef.current.add(copy.previewUrl)
+          return copy
+        })
         textRef.current = nextText
         quotesRef.current = nextQuotes
-        attachmentsRef.current = nextItems
+        attachmentsRef.current = mergedItems
         setText(nextText)
         setCaret(nextText.length)
         setQuotes(nextQuotes)
-        setAttachments(nextItems)
+        setAttachments(mergedItems)
         if (scopeId) {
           if (hydratedChatRef.current === scopeId) skipNextSaveRef.current = true
           writeDraft({
@@ -2657,10 +2670,9 @@ export const Composer = memo(function Composer({
             part: sessionIdRef.current,
             text: nextText,
             quotes: nextQuotes,
-            files: draftFilesOf(nextItems),
+            files: draftFilesOf(mergedItems),
           })
         }
-        if (errMsg) setError(errMsg)
       },
       restoreFailed({ text: restoreText, quotes: restoreQuotes, items: restoreItems, draft: failedDraft, errMsg, pendingSend }) {
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
