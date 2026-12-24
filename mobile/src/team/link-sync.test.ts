@@ -2093,7 +2093,7 @@ test('useTeamLink maps bot/read-only errors to a short localized message without
     },
     async onCallBotState() {
       throw Object.assign(
-        new Error('The Bot team in /Users/alice/team is open in another dsh (pid 4821 on host).'),
+        new Error('The Bot team in /Users/<user>/team is open in another dsh (pid 4821 on host).'),
         { code: 'bot/read-only' },
       )
     },
