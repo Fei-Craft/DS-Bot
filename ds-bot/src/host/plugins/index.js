@@ -8160,9 +8160,12 @@ function oversizedConsentMessage(hashError) {
           const store = pluginStore()
           let storeMutated = false
           let shouldReapply = false
+          const isSysPkg = SYSTEM_BUNDLES.has(cleanPkg) || Boolean(bundle && isSystemBundle(bundle, catalogEntries))
           if (res.application === 'restart-required') {
-            enforcementDisabled.delete(cleanPkg)
-            pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+            if (!isSysPkg) {
+              enforcementDisabled.delete(cleanPkg)
+              pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+            }
           } else if (res.application === 'applied') {
             const current = (await refreshBundles()).get(cleanPkg)
             if (current?.enabled === true) {
@@ -8396,10 +8399,20 @@ function oversizedConsentMessage(hashError) {
         const app = res?.application ?? res?.outcome
         if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
           clearBlockedStatusForKeys([targetId, ...(pkgName ? consentKeysForBundle(pkgName, peekCatalog().entries) : [])])
-          if (pkgName) {
+          const isSysPkg = Boolean(pkgName && (SYSTEM_BUNDLES.has(pkgName) || (backingBundle && isSystemBundle(backingBundle, catalogEntries))))
+          if (pkgName && !isSysPkg) {
             if (app === 'restart-required') {
-              enforcementDisabled.delete(pkgName)
-              pendingRestartPackages.set(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              if (!deferUnmask) {
+                const current = (await refreshBundles()).get(pkgName) ?? null
+                const afterPlugins = typeof pm.listPlugins === 'function'
+                  ? await Promise.resolve(pm.listPlugins()).catch(() => [])
+                  : []
+                const { hasEnabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
+                if (!hasEnabledSibling || pendingRestartPackages.has(pkgName)) {
+                  enforcementDisabled.delete(pkgName)
+                  pendingRestartPackages.set(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+                }
+              }
             } else if (app === 'applied') {
               const current = (await refreshBundles()).get(pkgName)
               if (!current || current.enabled === true) {

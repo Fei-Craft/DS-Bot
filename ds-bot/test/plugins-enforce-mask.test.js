@@ -3897,3 +3897,78 @@ test('R19-P2-2: standalone loader entry absent from listBundles unmasks cleanly 
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_standalone_tool'), false)
 })
+
+test('R20-P1: restart-required enable of a disabled sibling entry preserves running sibling entries and skips system bundles', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r20-p1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r20-multi-sibling-pkg'
+  const entryA = 'entry:r20-a'
+  const entryB = 'entry:r20-b'
+  const sysEntry = 'entry:r20-sys'
+  const calls = []
+  const rowStates = { [entryA]: true, [entryB]: false, [sysEntry]: false }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const sysBundle = {
+    ...makeBundle('@deepseek-ai/ds-bot', dir, true),
+    official: true,
+    availability: 'installation',
+    removable: false,
+    rows: [{ entryId: sysEntry, moduleName: '@deepseek-ai/ds-bot/sched' }],
+  }
+  const pm = makePluginManager([bundle, sysBundle], calls, {
+    disableApplication: 'applied',
+    enableApplication: 'restart-required',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, moduleName: `${pkg}/a`, enabled: rowStates[entryA] },
+    { entryId: entryB, moduleName: `${pkg}/b`, enabled: rowStates[entryB] },
+    { entryId: sysEntry, moduleName: '@deepseek-ai/ds-bot/sched', enabled: rowStates[sysEntry] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id in rowStates) rowStates[id] = Boolean(enabled)
+    return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r20_tool_a'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  let mountedCount = 0
+  let disposedCount = 0
+  const unregister = h.rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:r20-native-a',
+    name: 'R20 Native A',
+    packageName: pkg,
+    mount() {
+      mountedCount += 1
+      return { dispose() { disposedCount += 1 } }
+    },
+  }))
+  t.after(unregister)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(mountedCount, 1)
+  assert.equal(disposedCount, 0)
+
+  // Enabling non-HMR entryB (restart-required) while entryA is already running must NOT
+  // mark pkg in pendingRestartPackages, tear down entryA's mount, or mask r20_tool_a.
+  const enB = await h.call('engine-plugins-toggle-plugin', { id: entryB, enabled: true })
+  assert.equal(enB.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'enabling non-HMR sibling while entryA runs must not set package-level pendingRestart')
+  assert.equal(disposedCount, 0, 'running sibling native mount must not be torn down')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r20_tool_a'), false, 'running sibling tool must remain unmasked')
+
+  // Enabling a system bundle entry with restart-required must not pollute pendingRestartPackages.
+  const enSys = await h.call('engine-plugins-toggle-plugin', { id: sysEntry, enabled: true })
+  assert.equal(enSys.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'system bundle entry must not pollute pendingRestartPackages')
+})
