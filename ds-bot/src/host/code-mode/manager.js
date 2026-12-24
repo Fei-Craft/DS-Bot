@@ -132,6 +132,7 @@ export class ScriptRunManager {
     this.onBackgroundComplete = onBackgroundComplete
     this.onNotify = onNotify
     this.runs = new Map()
+    this.disposed = false
   }
 
   runKey(sessionId, toolCallId) {
@@ -335,6 +336,8 @@ export class ScriptRunManager {
     run.notify = notify
 
     this.runs.set(key, run)
+    // Code Mode was switched off, or the Bot deleted, while the script was still being checked.
+    if (this.disposed) this.#stopRun(run, 'Manager disposed')
 
     let resolveStarted
     const startedPromise = new Promise(r => {
@@ -396,13 +399,14 @@ export class ScriptRunManager {
       }
     }
 
-    if (!startInBackground) {
+    const inBackground = startInBackground && !run.disposed
+    if (!inBackground) {
       run.activeWaiters += 1
     }
 
     void runExecution()
 
-    if (startInBackground) {
+    if (inBackground) {
       await startedPromise
       return this.snapshotRunning(run)
     }
@@ -533,27 +537,24 @@ export class ScriptRunManager {
   disposeSession(sessionId) {
     for (const [key, run] of this.runs.entries()) {
       if (run.sessionId !== sessionId) continue
-      run.disposed = true
-      run.notifiedBackgroundComplete = true
-      if (run.status === 'running') {
-        run.killRequested = true
-        run.controller.abort(new Error('Session disposed'))
-      }
-      run.ledger?.close?.()
+      this.#stopRun(run, 'Session disposed')
       this.runs.delete(key)
     }
   }
 
-  disposeAll() {
-    for (const run of this.runs.values()) {
-      run.disposed = true
-      run.notifiedBackgroundComplete = true
-      if (run.status === 'running') {
-        run.killRequested = true
-        run.controller.abort(new Error('Manager disposed'))
-      }
-      run.ledger?.close?.()
+  #stopRun(run, reason) {
+    run.disposed = true
+    run.notifiedBackgroundComplete = true
+    if (run.status === 'running') {
+      run.killRequested = true
+      run.controller.abort(new Error(reason))
     }
+    run.ledger?.close?.()
+  }
+
+  disposeAll() {
+    this.disposed = true
+    for (const run of this.runs.values()) this.#stopRun(run, 'Manager disposed')
     this.runs.clear()
   }
 }

@@ -256,6 +256,7 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
     this._disposed = false
+    this._openBatches = 0
     // Resolves once this executor is disposed and its last script has ended.
     const settled = Promise.withResolvers()
     this.settled = settled.promise
@@ -1059,9 +1060,7 @@ export class CodeModeExecutor {
               set.delete(hook)
               if (set.size === 0) self.activeApprovalHooks.delete(sessionId)
               self.#releaseHookWaits(hook)
-              if (self._disposed && self.liveApprovalHooks.size === 0) {
-                self.#finalizeApprovalDisposal()
-              }
+              self.#finalizeWhenDone()
               if (logWork.size > 0) await Promise.allSettled(logWork)
               ledger.close()
             }
@@ -1258,6 +1257,16 @@ export class CodeModeExecutor {
   }
 
   async execute(input) {
+    this._openBatches += 1
+    try {
+      return await this.#executeBatch(input)
+    } finally {
+      this._openBatches -= 1
+      this.#finalizeWhenDone()
+    }
+  }
+
+  async #executeBatch(input) {
     const refuseClosedTurn = (kind) => {
       const err = new Error(`Refused to append ${kind} outside an open turn/step`)
       err.code = 'CODE_MODE_CLOSED_TURN'
@@ -1309,6 +1318,11 @@ export class CodeModeExecutor {
     return executeToolBatch(input, pipeline, () => input.maxParallelToolCalls ?? 10)
   }
 
+  // A script that is still being checked has no hook yet: its batch counts for it.
+  #finalizeWhenDone() {
+    if (this._disposed && this._openBatches === 0 && this.liveApprovalHooks.size === 0) this.#finalizeApprovalDisposal()
+  }
+
   #finalizeApprovalDisposal() {
     this._disposeApproval?.()
     this._disposeApproval = undefined
@@ -1335,9 +1349,7 @@ export class CodeModeExecutor {
     // preserved), keep approval pause listeners attached until the last live run settles so
     // surviving runs never unpause or time out prematurely while awaiting user approval.
     // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
-    if (this.liveApprovalHooks.size === 0) {
-      this.#finalizeApprovalDisposal()
-    }
+    this.#finalizeWhenDone()
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
     if (this.ownsSessionStore) {

@@ -403,6 +403,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       const prefixes = rt.connectorOffFor?.(rt.selfOf?.(id)) ?? []
       return prefixes.length === 0 ? tools : tools.filter(tool => !prefixes.some(prefix => prefix && tool.name.startsWith(prefix)))
     }
+    // With Code Mode on, the tools cannot be listed where the mask of tools.js would hide these.
+    const filterPluginTools = tools => {
+      const botId = rt.selfOf?.(id)
+      const blocked = botId ? rt.pluginToolBlockerFor?.(botId) : undefined
+      return blocked === undefined ? tools : tools.filter(tool => !blocked(tool.name))
+    }
     const hadManager = managers.has(id)
     const manager = getSessionManager(id)
     const effectiveConfig = { ...config, mode }
@@ -421,7 +427,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     try {
       const policyFingerprint = policyFingerprintFor(id)
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
-        filterTools: tools => filterConnectorTools(filterTools(tools)),
+        filterTools: tools => filterPluginTools(filterConnectorTools(filterTools(tools))),
         filterConnectorTools,
         policyFingerprint: () => policyFingerprintFor(id),
         workerPool: getWorkerPool(),

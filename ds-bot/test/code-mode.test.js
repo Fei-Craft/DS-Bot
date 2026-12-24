@@ -309,6 +309,61 @@ test('Bot code-mode omits an agent-scoped MCP tool while its connector prefix is
   assert.equal(disabled.tools.some(tool => tool.name === name), false)
 })
 
+test('a Bot in Code Mode is not told of the tools of a plugin that is off for it', async t => {
+  const { ctx, agent } = await boot(t)
+  const botScope = createScope(ctx, agent)
+  agent.ctx = botScope.ctx
+  t.after(() => botScope.dispose())
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(child) {
+      for (const name of ['mcp__notes__search', 'mcp__unrelated__search']) {
+        child.tools.register(defineTool({
+          name, description: name, parameters: {},
+          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+          execute: async () => 'ok',
+        }))
+      }
+    },
+  })
+  let off = false
+  const asked = []
+  const fiber = ctx.plugin({
+    inject: codeMode.inject,
+    apply(child) {
+      const rt = {
+        ctx: child, isBotSession: id => id === agent.session.id, selfOf: () => 'bot', onSaved: () => () => {},
+        pluginToolBlockerFor: botId => { asked.push(botId); return name => off && name.startsWith('mcp__notes__') },
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({ mode: 'layered' }) })
+      rt.scopeCodeMode(agent)
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+  const promptOf = async () => (await ctx.systemPrompt.assemble({ agent, scope: agent })).sections
+  const sdkOf = sections => sections.find(section => section.name === 'tools:code-mode').text
+  const names = async () => {
+    const batch = await ctx.tools.selectExecutor(agent).execute({
+      calls: [{ type: 'tool-call', id: `names-${off}`, name: 'run_code', arguments: JSON.stringify({ code: 'return ALL_TOOLS.map(tool => tool.name)' }) }],
+      agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal,
+    })
+    return batch.results[0].result.content[0].text
+  }
+  const before = sdkOf(await promptOf())
+  assert.match(before, /mcp\.notes/)
+  assert.match(await names(), /mcp__notes__search/)
+
+  off = true
+  assert.match(await names(), /mcp__unrelated__search/)
+  assert.doesNotMatch(await names(), /mcp__notes__search/)
+  const sections = await promptOf()
+  // The prompt the provider has cached stays; the change is told after it.
+  assert.equal(sdkOf(sections), before)
+  assert.match(sections.find(section => section.name === 'mcp:__dsbot_added_tools__').text, /mcp__notes__search|mcp\.notes/)
+  assert.deepEqual([...new Set(asked)], ['bot'])
+})
+
 test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoids unhandled rejections', async t => {
   const { ctx, register } = await boot(t)
   register('read')

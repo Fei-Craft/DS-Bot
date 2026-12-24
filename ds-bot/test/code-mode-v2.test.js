@@ -1049,7 +1049,37 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   assert.equal(resumed.results[0].result.isError, true, textOf(resumed))
   assert.match(textOf(resumed), /1500 ?ms|timed out|time limit/i)
 
+  // The mode changes while the script is still being checked, before it runs.
+  const pool = ctx.tools.selectExecutor(agent).workerPool
+  const check = pool.runDryRun
+  const heldCheck = async function (...args) {
+    reached.resolve()
+    await new Promise(resolve => { release = resolve })
+    return check.apply(this, args)
+  }
+  pool.runDryRun = heldCheck
+  const checked = await runAcrossSwitch('switch-3', 'await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("checked")', 'hybrid', 'layered')
+  pool.runDryRun = check
+  assert.equal(checked.results[0].result.isError, false, textOf(checked))
+  assert.match(textOf(checked), /checked/)
+
   const later = await runAcrossSwitch('switch-2', 'await tools.mcp.test.hold({}); await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("finished")', 'hybrid', 'layered')
   assert.equal(later.results[0].result.isError, false, textOf(later))
   assert.match(textOf(later), /finished/)
+
+  // Switched off while the script is being checked: it ends like one that was running.
+  pool.runDryRun = heldCheck
+  reached = Promise.withResolvers()
+  const stopped = ctx.tools.selectExecutor(agent).execute({
+    calls: [call('run_code', { code: '// @script: {"startInBackground": true}\nwhile (true) await new Promise(r => setTimeout(r, 20))' }, 'switch-4')],
+    agent,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  await reached.promise
+  bot.codeMode = 'off'
+  rt.scopeCodeMode(agent)
+  release()
+  assert.match(textOf(await stopped), /\[Script cancelled/)
+  assert.equal(pool._active.size, 0, 'nothing is left running that nobody can stop')
 })

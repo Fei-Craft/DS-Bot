@@ -4153,12 +4153,20 @@ function oversizedConsentMessage(hashError) {
     }
   }
 
-  function isPluginToolBlockedForBot(botId, toolName) {
-    if (!toolName) return false
+  // For a whole list of tools: working out the rules is what costs time.
+  function pluginToolBlockerFor(botId) {
     const rules = pluginDeniedRules(botId)
-    if (rules.scopedDenied.has(toolName) || rules.exact.includes(toolName)) return true
-    if (rules.protectedTools.has(toolName) || rules.activeOwnedTools.has(toolName)) return false
-    return rules.prefixes.some(prefix => prefix && toolName.startsWith(prefix))
+    const exact = new Set(rules.exact)
+    return toolName => {
+      if (!toolName) return false
+      if (rules.scopedDenied.has(toolName) || exact.has(toolName)) return true
+      if (rules.protectedTools.has(toolName) || rules.activeOwnedTools.has(toolName)) return false
+      return rules.prefixes.some(prefix => prefix && toolName.startsWith(prefix))
+    }
+  }
+
+  function isPluginToolBlockedForBot(botId, toolName) {
+    return toolName ? pluginToolBlockerFor(botId)(toolName) : false
   }
 
   function browserSurfaceFor(id, controlsPane) {
@@ -7386,6 +7394,7 @@ function oversizedConsentMessage(hashError) {
   rt.pluginDeniedRules = pluginDeniedRules
   rt.isBridgedPluginPromptSection = isBridgedPluginPromptSection
   rt.isPluginToolBlockedForBot = isPluginToolBlockedForBot
+  rt.pluginToolBlockerFor = pluginToolBlockerFor
   rt.reconcilePlugins = reconcileAll
   rt.onPluginsStoreSync = onPluginsStoreSync
 }
