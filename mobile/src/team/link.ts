@@ -231,15 +231,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const markReadOnly = (client: typeof clientRef.current, failure: unknown) => {
     const code = (failure as { code?: unknown } | null)?.code
     if (code !== 'bot/read-only' && code !== 'READ_ONLY') return
+    if (clientRef.current !== client) return
     // Record read-only BEFORE releasing any queue so queued writes immediately abort
     // without hitting the wire, and void older in-flight replies so a stale reply
     // cannot clear read-only before a fresh full state arrives.
     readOnly.current = true
     rebuild()
-    if (clientRef.current === client) {
-      setTeam(prev => (prev === null || prev.readOnly ? prev : { ...prev, readOnly: t(READ_ONLY_COPY) }))
-      pollRef.current()
-    }
+    setTeam(prev => (prev === null || prev.readOnly ? prev : { ...prev, readOnly: t(READ_ONLY_COPY) }))
+    pollRef.current()
   }
 
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {

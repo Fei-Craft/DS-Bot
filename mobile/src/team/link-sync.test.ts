@@ -2195,3 +2195,66 @@ test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.r
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.ok(rawStateCalls > rawCallsBefore, 'stage-upload-* bot/read-only refusal immediately triggers a fresh state poll')
 })
+
+test('useTeamLink ignores stale client bot/read-only refusal after reconnect without poisoning readOnly or forcing rebuild', async (t) => {
+  let opens = 0
+  let stateCalls = 0
+  let rejectStaleWrite: ((err: unknown) => void) | undefined
+  let releaseFirstNewWrite: (() => void) | undefined
+  const newClientWriteSinces: number[] = []
+  let newClientWrites = 0
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    async onStateCall() {
+      stateCalls += 1
+      return opens === 1
+        ? { revision: 1, bots: [{ id: 'b1', name: 'Chief', model: 'm0' }] }
+        : { revision: 2, bots: [{ id: 'b1', name: 'Chief', model: 'm0' }] }
+    },
+    async onCallBotState(endpoint, _payload, state) {
+      if (endpoint === 'dismiss-blocked') {
+        return await new Promise((_, reject) => { rejectStaleWrite = reject })
+      }
+      newClientWrites += 1
+      newClientWriteSinces.push((state as { since?: number })?.since ?? -999)
+      if (newClientWrites === 1) {
+        await new Promise<void>(resolve => { releaseFirstNewWrite = resolve })
+      }
+      return { value: true, state: { revision: 2 + newClientWrites, bots: [{ id: 'b1', name: 'Chief', model: `m${newClientWrites}` }] } }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 1)
+
+  // Start a write on client 1 and hold it in flight across a reconnect to client 2.
+  const staleWrite = h.render().call('dismiss-blocked', { botId: 'b1', at: 100 })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(rejectStaleWrite, 'stale write on client 1 is in flight')
+
+  h.dropLink()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(opens, 2)
+  assert.equal(h.render().team?.revision, 2)
+  assert.equal(h.render().team?.readOnly, undefined)
+  const stateCallsAfterReconnect = stateCalls
+
+  // Late bot/read-only refusal from client 1 must not mutate client 2's readOnly or force rebuild.
+  rejectStaleWrite!(Object.assign(new Error('stale read-only'), { code: 'bot/read-only' }))
+  await assert.rejects(staleWrite, (err: any) => err?.code === 'bot/read-only')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.readOnly, undefined, 'stale client refusal must not mark new client team.readOnly')
+  assert.equal(stateCalls, stateCallsAfterReconnect, 'stale client refusal must not trigger a poll on the new client')
+
+  // Verify on client 2 that neither rebuild() (since === -1) nor readOnly.current === true was poisoned:
+  // two serialized optimistic writes on the same bot must both succeed and use incremental since === 2.
+  const w1 = h.render().call('set-bot-model', { id: 'b1', model: 'm1' })
+  const w2 = h.render().call('set-bot-model', { id: 'b1', model: 'm2' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(releaseFirstNewWrite, 'first optimistic write on client 2 is in flight')
+  releaseFirstNewWrite!()
+  await Promise.all([w1, w2])
+  assert.equal(newClientWrites, 2, 'queued optimistic write on client 2 must not abort with READ_ONLY')
+  assert.equal(newClientWriteSinces[0], 2, 'stale client refusal must not call rebuild() and reset since to -1 on client 2')
+})
