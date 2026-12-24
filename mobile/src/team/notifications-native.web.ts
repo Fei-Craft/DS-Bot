@@ -63,6 +63,7 @@ export const postIosLocalNotification = async (_params: {
   publicBody: string
   deepLink: string
   urgent: boolean
+  silent?: boolean
 }) => false
 export const cancelIosLocalNotifications = async (_prefix: string) => {}
 export const clearIosBadge = async () => {}

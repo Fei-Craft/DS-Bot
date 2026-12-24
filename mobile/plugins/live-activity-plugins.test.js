@@ -324,7 +324,10 @@ test('iOS Swift and Objective-C bridge files implement full Wire Contract A with
   }
 
   assert.match(objcBridge, /RCT_EXTERN_MODULE\(DsBotLiveActivity,\s*NSObject\)/)
+  assert.match(objcBridge, /silent:\(BOOL\)silent/)
   assert.match(swiftBridge, /@objc\(DsBotLiveActivity\)/)
+  assert.match(swiftBridge, /@objc\(notifyLocal:title:body:publicBody:deepLink:urgent:silent:resolver:rejecter:\)/)
+  assert.match(swiftBridge, /content\.interruptionLevel = \.passive/)
   assert.match(swiftBridge, /func requiresMainQueueSetup\(\) -> Bool \{\s*return true\s*\}/)
   assert.match(swiftBridge, /if Thread\.isMainThread \{/)
   // Never reference @objc optional UNUserNotificationCenterDelegate methods as unapplied closures.

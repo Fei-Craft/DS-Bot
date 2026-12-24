@@ -6,6 +6,8 @@ import {
   buildOpenChatUrl,
   formatNoticeNotification,
   formatNoticePublicBody,
+  iosNotificationId,
+  isSilentSystemNotification,
   notificationTagFor,
   readNotifyPrefsFromRecord,
   shouldPostSystemNotification,
@@ -127,6 +129,7 @@ export async function deliverSystemNotice(
       preview: prefs.preview,
       hostName: multiHost ? options.hostName : undefined,
     })
+    const silent = isSilentSystemNotification(notice, prefs)
     if (isIos) {
       const targetKind = classified.target.kind === 'room' ? 'room' : 'bot'
       const deepLink = buildOpenChatUrl({
@@ -135,7 +138,7 @@ export async function deliverSystemNotice(
         ...(options.hostId ? { hostId: options.hostId } : {}),
       })
       const publicBody = formatNoticePublicBody(notice)
-      const id = `${classified.tag}:${typeof notice.seq === 'number' ? notice.seq : Date.now()}`
+      const id = iosNotificationId(classified, notice, prefs)
       return postIosLocalNotification({
         id,
         title: copy.title,
@@ -143,6 +146,7 @@ export async function deliverSystemNotice(
         publicBody,
         deepLink,
         urgent: classified.channel === 'needs_you',
+        silent,
       })
     }
     return postNativeNotification({
@@ -153,6 +157,7 @@ export async function deliverSystemNotice(
       targetKind: classified.target.kind === 'room' ? 'room' : 'bot',
       targetId: classified.target.id,
       hostId: options.hostId,
+      silent,
     })
   })
 }

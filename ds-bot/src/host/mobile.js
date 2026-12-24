@@ -643,6 +643,7 @@ export function install(rt) {
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
 
+  const chatTurns = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
@@ -660,9 +661,22 @@ export function install(rt) {
       ) roomChanged(room.id)
       return
     }
-    if (event.type !== 'assistant/message') return
     const botId = rt.chatOwners.get(id)
-    if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
+    if (botId === undefined || rt.taskOwners?.has(id)) return
+    if (event.type === 'turn/end') {
+      const tracked = chatTurns.get(id)
+      chatTurns.delete(id)
+      if (tracked === undefined) return
+      if (event.data?.turn !== undefined && tracked.turn !== undefined && event.data.turn !== tracked.turn) return
+      const turn = event.data?.turn ?? tracked.turn
+      if (turn !== undefined && (state.exchangeTurns[id] ?? []).includes(turn)) return
+      const reasonKind = event.data?.reason?.kind
+      if (reasonKind === 'aborted' || reasonKind === 'error') return
+      botNotice(botId, { kind: 'done', sessionId: id, text: tracked.lastText })
+      return
+    }
+    if (event.type !== 'assistant/message') return
+    if ((state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
     const liveEntry = rt.live?.get(id)
     const info = liveEntry?.info
     const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
@@ -675,7 +689,10 @@ export function install(rt) {
       .join('\n')
       .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
-    if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
+    if (text !== '' && text !== HANDOFF_ACK) {
+      botNotice(botId, { kind: 'message', sessionId: id, text })
+      chatTurns.set(id, { turn: event.data?.turn, lastText: text })
+    }
   })
 
   let liveTimer
@@ -693,6 +710,7 @@ export function install(rt) {
   ctx.effect(() => () => {
     for (const timer of roomTimers.values()) clearTimeout(timer)
     roomTimers.clear()
+    chatTurns.clear()
     clearTimeout(liveTimer)
     liveTimer = undefined
     offApproval?.()

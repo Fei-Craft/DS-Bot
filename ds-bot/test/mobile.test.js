@@ -434,6 +434,50 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
   assert.equal(notices[3].text, 'Ship it?')
 })
 
+test('a 1:1 Bot turn emits a turn-end done notice carrying the final message text, skipping aborted, error, hidden, and empty turns', async (t) => {
+  const { call, emit, rt, stop } = start()
+  t.after(stop)
+  const { writer } = await team(call)
+  const { boot, seq } = (await call('hello', {})).value
+  const chat = rt.chatOf(writer.id)
+
+  // Multi-step turn: two progress messages then final reply + completed turn/end.
+  await emit(chat, { type: 'assistant/message', data: { turn: 10, message: { content: [{ type: 'text', text: 'Checking logs…' }] } } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 10, message: { content: [{ type: 'text', text: 'All tests passed.' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 10, reason: { kind: 'completed' } } })
+
+  // Aborted turn does not emit done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 11, message: { content: [{ type: 'text', text: 'Halfway there' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 11, reason: { kind: 'aborted' } } })
+
+  // Error turn does not emit done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 12, message: { content: [{ type: 'text', text: 'Trying again' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 12, reason: { kind: 'error' } } })
+
+  // Hidden [PASS] turn emits neither message nor done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 13, message: { content: [{ type: 'text', text: '[PASS]' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 13, reason: { kind: 'completed' } } })
+
+  // Bot-to-bot exchange turn emits neither message nor done.
+  rt.state.exchangeTurns[chat] = [14]
+  await emit(chat, { type: 'assistant/message', data: { turn: 14, message: { content: [{ type: 'text', text: 'Internal handoff' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 14, reason: { kind: 'completed' } } })
+
+  // Mismatched turn/end after an unclosed turn does not leak stale text.
+  await emit(chat, { type: 'assistant/message', data: { turn: 15, message: { content: [{ type: 'text', text: 'Unclosed turn' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 16, reason: { kind: 'completed' } } })
+
+  const { notices } = (await call('notices', { boot, since: seq })).value
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.sessionId, notice.text]), [
+    ['message', writer.id, chat, 'Checking logs…'],
+    ['message', writer.id, chat, 'All tests passed.'],
+    ['done', writer.id, chat, 'All tests passed.'],
+    ['message', writer.id, chat, 'Halfway there'],
+    ['message', writer.id, chat, 'Trying again'],
+    ['message', writer.id, chat, 'Unclosed turn'],
+  ])
+})
+
 const photo = pixel => `data:image/png;base64,${PNG.sync.write({ width: 1, height: 1, data: Buffer.from(pixel) }).toString('base64')}`
 const legacySvg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`
 

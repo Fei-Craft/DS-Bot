@@ -305,6 +305,19 @@ export function NotificationsSettings({ navigation }: any) {
                     label={t('Replies & completions')}
                     end={<Switch value={prefs.replies} onValueChange={on => void updatePref({ notifyReplies: on ? 'on' : 'off' })} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
                   />
+                  {prefs.replies ? (
+                    <>
+                      <Row
+                        label={t('Final result only')}
+                        end={<Switch value={prefs.finalResultOnly} onValueChange={on => void updatePref({ notifyFinalResultOnly: on ? 'on' : 'off' })} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
+                      />
+                      <View style={styles.noteRow}>
+                        <Text style={[typeScale.small, { color: p.ink2 }]}>
+                          {t('Deliver intermediate 1:1 messages silently and only alert when the Bot finishes.')}
+                        </Text>
+                      </View>
+                    </>
+                  ) : null}
                   <Row
                     label={t('Group messages')}
                     end={<Switch value={prefs.groups} onValueChange={on => void updatePref({ notifyGroups: on ? 'on' : 'off' })} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
