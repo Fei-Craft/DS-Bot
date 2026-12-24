@@ -1039,3 +1039,74 @@ test('[R2-5] (#3726) Margo 7a84fa0d271f: stale recovery exiting after stop compl
   assert.equal(delivered.length, 1, 'stale recovery abort after stop completion must re-arm current-gen recovery for uncancelled pending work')
   assert.ok(delivered[0].includes('post-stop stale-exit C'))
 })
+
+test('[R2b-1] (#3726) stale G0 abortStaleRecovery must not delete cold-reconstruction marker written by newer gen G1', async (t) => {
+  const { rt, ctx, agents } = await createColdRoomHarness(t)
+  const g0Gate = Promise.withResolvers()
+  const g0Started = Promise.withResolvers()
+  let roomReads = 0
+  let mode = 'initial'
+
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') {
+      roomReads += 1
+      if (mode === 'initial') {
+        mode = 'g0-held'
+        g0Started.resolve()
+        return g0Gate.promise
+      }
+      if (mode === 'g1-cold-error') {
+        return { status: 'error', error: new Error('G1 cold evidence unreadable') }
+      }
+      if (mode === 'verify-cold-error') {
+        return { status: 'error', error: new Error('G1 cold evidence unreadable (verify stop)') }
+      }
+      return { status: 'ok', events: [], persisted: true }
+    }
+    return { status: 'ok', events: [], persisted: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => {
+    g0Gate.resolve({ status: 'ok', events: [], persisted: true })
+    t.mock.timers.reset()
+  })
+
+  // 1. G0 recovery enters cold readSessionEvidence('r1') and blocks (gen = 0).
+  const g0Recovery = rt.recoverPendingRoomLedgerDispatches('r1')
+  await g0Started.promise
+
+  // 2. stopRoomWork runs to completion while G0 is still in flight, bumping roomStopGen to 1.
+  await rt.stopRoomWork('r1')
+  const gen1 = rt.roomStopGenOf('r1')
+  assert.ok(gen1 >= 1)
+
+  // 3. Give the room an idle agent WITHOUT snapshotEvents so G1 takes the cold read path,
+  //    whose error branch writes the room's cold-reconstruction marker under gen 1.
+  const { agent: idleAgent } = await ctx.sessionController.resolveAgent('r1')
+  assert.equal(idleAgent.status, 'idle')
+  idleAgent.session.snapshotEvents = undefined
+  agents.set('r1', idleAgent)
+  mode = 'g1-cold-error'
+  const readsBeforeG1 = roomReads
+  await rt.recoverPendingRoomLedgerDispatches('r1', undefined, { stopGen: gen1 })
+  assert.ok(roomReads > readsBeforeG1, 'G1 must have executed the cold evidence read and recorded its cold marker')
+
+  // 4. Release stale G0: it exits via recoveryStale() -> abortStaleRecovery().
+  mode = 'ok'
+  g0Gate.resolve({ status: 'ok', events: [], persisted: true })
+  await g0Recovery
+  await loopTurn(5)
+
+  // 5. External oracle: stopRoomWork's hadPendingColdReconstruction flag turns an unreadable
+  //    cold evidence read into a reported failure. If G0 wrongly deleted G1's cold marker,
+  //    this stop will NOT see the marker and will NOT throw the cold-evidence failure.
+  // Remove the temporary idle agent so the verification stop re-enters the cold boundary path.
+  agents.delete('r1')
+  mode = 'verify-cold-error'
+  await assert.rejects(
+    rt.stopRoomWork('r1'),
+    /G1 cold evidence unreadable/,
+    'newer gen G1 cold marker must survive stale G0 abortStaleRecovery so stopRoomWork still observes pending cold reconstruction',
+  )
+})

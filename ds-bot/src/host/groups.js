@@ -1015,7 +1015,13 @@ export function install(rt) {
   const sessionTurnWaiters = new Map()
   const inFlightRecoveredDispatches = new Map()
   const failedRoomLedgerHandovers = new Map()
-  const pendingColdRoomReconstructions = new Set()
+  const pendingColdRoomReconstructions = new Map()
+  const notePendingColdRoomReconstruction = (roomId, stopGen) => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    const markerGen = Number.isInteger(stopGen) ? stopGen : 0
+    const existing = pendingColdRoomReconstructions.get(roomId)
+    if (existing === undefined || markerGen >= existing) pendingColdRoomReconstructions.set(roomId, markerGen)
+  }
   const permanentlyUnverifiablePendingSeqs = new Map()
   const markPermanentlyUnverifiablePendingSeq = (room, seq, reason) => {
     if (room === undefined || !Number.isInteger(seq)) return
@@ -3956,7 +3962,7 @@ export function install(rt) {
           break
         }
       }
-      if (hasDeferredAsyncRelay) pendingColdRoomReconstructions.add(room.id)
+      if (hasDeferredAsyncRelay) notePendingColdRoomReconstruction(room.id, entryStopGen)
     }
     if (orphanedEntries.length === 0) {
       if (fullScan && !hasDeferredAsyncRelay) pendingColdRoomReconstructions.delete(room.id)
@@ -4003,7 +4009,7 @@ export function install(rt) {
       if (!confirmed) {
         hadFailure = true
         noteBlockedOrigin(ev)
-        pendingColdRoomReconstructions.add(room.id)
+        notePendingColdRoomReconstruction(room.id, entryStopGen)
         schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
         break
       }
@@ -4060,7 +4066,7 @@ export function install(rt) {
           if (roomGone() || stopSuperseded()) break
           hadFailure = true
           noteBlockedOrigin(ev)
-          pendingColdRoomReconstructions.add(room.id)
+          notePendingColdRoomReconstruction(room.id, entryStopGen)
           schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
           rt.warn?.('ds-bot: cold reconstruction of orphaned native turn for %s failed: %s', room.id, error?.message ?? error)
           break
@@ -4070,7 +4076,7 @@ export function install(rt) {
           if (roomGone() || stopSuperseded()) break
           hadFailure = true
           noteBlockedOrigin(ev)
-          pendingColdRoomReconstructions.add(room.id)
+          notePendingColdRoomReconstruction(room.id, entryStopGen)
           schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
           break
         }
@@ -4134,7 +4140,7 @@ export function install(rt) {
       return created
     }
     if (hadFailure) {
-      pendingColdRoomReconstructions.add(room.id)
+      notePendingColdRoomReconstruction(room.id, entryStopGen)
       schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
     } else if (!hadConcurrentInFlight && fullScan && !hasDeferredAsyncRelay) {
       pendingColdRoomReconstructions.delete(room.id)
@@ -9436,7 +9442,7 @@ export function install(rt) {
               return
             }
             if (openingFailed && (holder.userIdentities.size > 0 || remainingLater.some(post => post?.botId === undefined && post?.kickoff !== true))) {
-              pendingColdRoomReconstructions.add(room.id)
+              notePendingColdRoomReconstruction(room.id, holder.stopGen)
             }
             if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: holder.stopGen })
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
@@ -12839,11 +12845,17 @@ export function install(rt) {
         pendingColdRoomReconstructions.delete(room.id)
         clearPendingRoomLedgerRetry(room.id)
       } else if (isStoppingRoom(room.id)) {
+        if ((pendingColdRoomReconstructions.get(room.id) ?? -Infinity) <= entryStopGen) {
+          pendingColdRoomReconstructions.delete(room.id)
+        }
         clearPendingRoomLedgerRetry(room.id)
       } else {
-        // Stop already completed while this stale recovery was in flight: never leave a
-        // stale cold-reconstruction marker orphaned; re-arm under current gen if work remains.
-        pendingColdRoomReconstructions.delete(room.id)
+        // Stop already completed while this stale recovery was in flight: only clear a
+        // cold-reconstruction marker written by our own generation (never a newer gen's),
+        // then re-arm under current gen if uncancelled work or G1 cold marker remains.
+        if (pendingColdRoomReconstructions.get(room.id) === entryStopGen) {
+          pendingColdRoomReconstructions.delete(room.id)
+        }
         const currentGen = roomStopGen.get(room.id) ?? 0
         if (hasPendingRoomLedgerWork(room) || deferredRoomLedgerRetryGen.get(room.id) === currentGen) {
           schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
@@ -13033,7 +13045,7 @@ export function install(rt) {
               || (evidence?.status === 'ok' && evidence.persisted !== true)
               || (evidence?.status === 'not_found' && hasDurableSessionReader && evidence.persisted !== true)
             ) {
-              pendingColdRoomReconstructions.add(room.id)
+              notePendingColdRoomReconstruction(room.id, entryStopGen)
               schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because room session evidence is not durably readable: %s', room.id, evidence?.error?.message ?? evidence?.status ?? 'unpersisted')
             } else if (evidence?.status === 'not_found') {
@@ -13042,7 +13054,7 @@ export function install(rt) {
             }
           } catch (error) {
             if (recoveryStale()) return abortStaleRecovery()
-            pendingColdRoomReconstructions.add(room.id)
+            notePendingColdRoomReconstruction(room.id, entryStopGen)
             schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
             rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because reading room session evidence failed: %s', room.id, error?.message ?? error)
           }
@@ -13182,7 +13194,7 @@ export function install(rt) {
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
-              pendingColdRoomReconstructions.add(room.id)
+              notePendingColdRoomReconstruction(room.id, entryStopGen)
               schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               return 0
             }
@@ -13209,7 +13221,7 @@ export function install(rt) {
           } else if (evidence?.status === 'not_found') {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session absence is not persisted', room.id)
-              pendingColdRoomReconstructions.add(room.id)
+              notePendingColdRoomReconstruction(room.id, entryStopGen)
               schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               return 0
             }
@@ -13692,7 +13704,7 @@ export function install(rt) {
           // FIFO slot and defer `batch` until it becomes ready or terminates.
           if (laterChanged) laterPosts.set(room.id, boundEntries.map(entry => entry.post))
           if (prefix.some(entry => entry.post?.botId === undefined && entry.post?.kickoff !== true && !Number.isInteger(entry.seq))) {
-            pendingColdRoomReconstructions.add(room.id)
+            notePendingColdRoomReconstruction(room.id, entryStopGen)
           }
           schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
           return 0
