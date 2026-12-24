@@ -13,7 +13,7 @@ const { outputFiles } = await build({
       "export { AppAccessCard } from './src/client/approval-card.js'",
       "export { PendingHandoff } from './src/client/handoff-card.js'",
       "export { PendingQuestion, QuestionCard } from './src/client/questions.js'",
-      "export { ESCAPE_PRIORITY, useEscape } from './src/client/overlay-hooks.js'",
+      "export { ESCAPE_PRIORITY, hasEscapeLayer, useEscape } from './src/client/overlay-hooks.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
@@ -112,10 +112,16 @@ function loadHarness() {
   }
 
   const activeModals = []
+  const activeDialogs = []
   const document = {
     activeElement: { tagName: 'BODY' },
     querySelector: () => null,
-    querySelectorAll: selector => (selector.includes('aria-modal') ? activeModals : []),
+    querySelectorAll: (selector) => {
+      const results = []
+      if (selector.includes('aria-modal') || selector.includes('alertdialog')) results.push(...activeModals)
+      if (selector.includes('role="dialog"')) results.push(...activeDialogs)
+      return results
+    },
     addEventListener: (type, fn, capture) => add(docListeners, type, fn, capture),
     removeEventListener: (type, fn, capture) => remove(docListeners, type, fn, capture),
   }
@@ -191,7 +197,7 @@ function loadHarness() {
     }
   }
 
-  return { ...mod.exports, mount, dispatchKey, react, focusedLog, activeModals }
+  return { ...mod.exports, mount, dispatchKey, react, focusedLog, activeModals, activeDialogs }
 }
 
 const all = (node, match) => {
@@ -318,8 +324,8 @@ test('QuestionCard displays step pager, preserves drafts when stepping back, and
 
   // Header shows Question 1 of 3 with Previous disabled and Next enabled.
   assert.ok(textOf(tree).includes('Question 1 of 3'))
-  const prevBtn = () => all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Previous question')[0]
-  const nextBtn = () => all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next question')[0]
+  const prevBtn = () => all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Go to previous question')[0]
+  const nextBtn = () => all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Go to next question')[0]
   assert.equal(prevBtn().props.disabled, true)
   assert.equal(nextBtn().props.disabled, false)
 
@@ -381,7 +387,7 @@ test('PendingQuestion (ask_user) stays compact without a Question 1 of 1 pager',
   })
   const tree = inst.render()
   assert.equal(textOf(tree).includes('Question 1 of 1'), false)
-  assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Previous question').length, 0)
+  assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Go to previous question').length, 0)
   inst.unmount()
 })
 
@@ -625,6 +631,107 @@ test('background DeepViewActions inline confirm yields Escape to foreground pale
   assert.equal(esc2.defaultPrevented, true)
   inst.render({ paletteOpen: false })
   assert.equal(h.hasActiveInlineConfirm(), false)
+  inst.unmount()
+})
+
+test('background DeepViewActions inline confirm yields Escape to foreground role="dialog" without aria-modal', () => {
+  const h = loadHarness()
+  let sheetClosed = 0
+  const fakeSheetDialog = { contains: () => false, closest: () => null }
+
+  function Host({ sheetOpen }) {
+    h.useEscape(() => { sheetClosed += 1 }, sheetOpen, { priority: h.ESCAPE_PRIORITY.DIALOG })
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'full',
+        label: 'Full access',
+        variant: 'danger',
+        confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+        onClick: () => {},
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, { sheetOpen: false })
+  const tree1 = inst.render({ sheetOpen: false })
+  all(tree1, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  inst.render({ sheetOpen: false })
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Open a foreground role="dialog" (no aria-modal="true", e.g. ExchangeDialog sheet / VoiceMode stage).
+  h.activeDialogs.push(fakeSheetDialog)
+  inst.render({ sheetOpen: true })
+
+  const esc1 = h.dispatchKey('Escape')
+  assert.equal(esc1.defaultPrevented, true)
+  assert.equal(sheetClosed, 1)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Once the dialog closes, Escape cancels the inline confirm bar.
+  h.activeDialogs.length = 0
+  inst.render({ sheetOpen: false })
+  const esc2 = h.dispatchKey('Escape')
+  assert.equal(esc2.defaultPrevented, true)
+  inst.render({ sheetOpen: false })
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  inst.unmount()
+})
+
+test('QuestionCard respects enterToSend=false and supports Cmd/Ctrl+Enter', () => {
+  const h = loadHarness()
+  const submitted = []
+  const pending = {
+    key: 'q-enter-pref',
+    kind: 'question',
+    sessionId: 'bot-1',
+    questions: [
+      { id: 'q1', question: 'Step 1?', options: ['A', 'B'] },
+      { id: 'q2', question: 'Step 2?', options: ['C', 'D'] },
+    ],
+    answer: async (payload) => { submitted.push(payload) },
+    dismiss: async () => {},
+  }
+  const inst = h.mount(h.QuestionCard, { sessionId: 'bot-1', matched: pending, actions: {}, enterToSend: false })
+  let tree = inst.render()
+  all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Draft 1' } })
+  tree = inst.render()
+
+  // Plain Enter must not preventDefault or advance when enterToSend is false.
+  let plainPrevented = false
+  all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() { plainPrevented = true } })
+  assert.equal(plainPrevented, false)
+  tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 1 of 2'))
+
+  // Cmd/Ctrl+Enter advances even when enterToSend is false.
+  let modPrevented = false
+  all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', metaKey: true, shiftKey: false, preventDefault() { modPrevented = true } })
+  assert.equal(modPrevented, true)
+  tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 2 of 2'))
+
+  // Empty Enter on final step does not jump back to Q1.
+  all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', ctrlKey: true, shiftKey: false, preventDefault() {} })
+  tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 2 of 2'))
+  assert.deepEqual(submitted, [])
+  inst.unmount()
+})
+
+test('hasEscapeLayer skips layers whose when predicate returns false', () => {
+  const h = loadHarness()
+  let eligible = false
+  function Host() {
+    h.useEscape(() => {}, true, { priority: h.ESCAPE_PRIORITY.INLINE_ACTION, when: () => eligible })
+    return null
+  }
+  const inst = h.mount(Host, {})
+  inst.render()
+  assert.equal(h.hasEscapeLayer(), false)
+  eligible = true
+  assert.equal(h.hasEscapeLayer(), true)
+  eligible = false
+  assert.equal(h.hasEscapeLayer(), false)
   inst.unmount()
 })
 

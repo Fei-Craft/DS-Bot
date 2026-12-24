@@ -176,6 +176,8 @@ export const DE = {
   'Question {current} of {total}': 'Frage {current} von {total}',
   'Previous question': 'Vorherige Frage',
   'Next question': 'Nächste Frage',
+  'Go to previous question': 'Zur vorherigen Frage wechseln',
+  'Go to next question': 'Zur nächsten Frage wechseln',
   'Minimize': 'Minimieren',
   'Expand': 'Ausklappen',
   'Withdraw to input': 'In das Eingabefeld zurückziehen',

@@ -176,6 +176,8 @@ export const JA = {
   'Question {current} of {total}': '質問 {current} / {total}',
   'Previous question': '前の質問',
   'Next question': '次の質問',
+  'Go to previous question': '前の質問へ移動',
+  'Go to next question': '次の質問へ移動',
   'Minimize': '最小化',
   'Expand': '展開',
   'Withdraw to input': '入力欄に戻す',

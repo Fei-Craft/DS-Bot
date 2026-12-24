@@ -126,8 +126,8 @@ export function DeepViewStepPager({
   if (total <= 1) return null
   const safeIndex = Math.max(0, Math.min(index, total - 1))
   const text = label ?? t('Question {current} of {total}', { current: safeIndex + 1, total })
-  const prevText = prevLabel ?? t('Previous question')
-  const nextText = nextLabel ?? t('Next question')
+  const prevText = prevLabel ?? t('Go to previous question')
+  const nextText = nextLabel ?? t('Go to next question')
   return h('div', { className: ['bt-q-pager', className].filter(Boolean).join(' ') },
     h('span', { className: 'bt-q-step' }, text),
     h('div', { className: 'bt-q-nav' },

@@ -303,15 +303,16 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
   const handleCustomSubmit = () => {
     if (busy || readOnly) return
     const latestDrafts = stepper.draftsRef.current
+    const latestCurrentReady = isStepDraftReady(latestDrafts[safeIndex])
     if (total === 1) {
-      if (isStepDraftReady(latestDrafts[safeIndex])) void submitDrafts(latestDrafts)
+      if (latestCurrentReady) void submitDrafts(latestDrafts)
       return
     }
     if (latestDrafts.every(isStepDraftReady) && (allVisited || safeIndex === total - 1)) {
       void submitDrafts(latestDrafts)
     } else if (safeIndex < total - 1) {
-      setIndex(safeIndex + 1)
-    } else {
+      if (latestCurrentReady) setIndex(safeIndex + 1)
+    } else if (latestCurrentReady) {
       const firstOpen = latestDrafts.findIndex(item => !isStepDraftReady(item))
       if (firstOpen >= 0) setIndex(firstOpen)
     }

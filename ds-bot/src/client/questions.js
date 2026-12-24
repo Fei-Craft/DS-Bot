@@ -379,7 +379,7 @@ function QuestionStepView({
   }))
 }
 
-export function QuestionCard({ sessionId, matched, actions }) {
+export function QuestionCard({ sessionId, matched, actions, enterToSend = true }) {
   const pending = matched
   const requestId = blockingQuestionId(pending)
   const effectiveSessionId = sessionId ?? pending.sessionId
@@ -482,7 +482,7 @@ export function QuestionCard({ sessionId, matched, actions }) {
       submitAll(latestDrafts)
     } else if (safeIndex < total - 1) {
       if (latestCurrentReady) stepper.setIndex(safeIndex + 1)
-    } else {
+    } else if (latestCurrentReady) {
       const firstOpen = latestDrafts.findIndex(item => !isStepDraftReady(item))
       if (firstOpen >= 0) stepper.setIndex(firstOpen)
     }
@@ -563,7 +563,8 @@ export function QuestionCard({ sessionId, matched, actions }) {
       ownAnswer: {
         value: draft.custom,
         row: 'row',
-        enterToSend: true,
+        enterToSend,
+        allowModEnter: true,
         canSubmit: currentReady,
         onChange: (value) => {
           noteCustomDraft(question, safeIndex, value)

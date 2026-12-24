@@ -288,8 +288,16 @@ export const ESCAPE_PRIORITY = {
 export const CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION
 
 const escapeLayers = []
+const topEscapeLayer = () => {
+  let top = null
+  for (const layer of escapeLayers) {
+    if (layer.whenRef?.current && !layer.whenRef.current()) continue
+    if (top === null || layer.priority >= top.priority) top = layer
+  }
+  return top
+}
 export function hasEscapeLayer() {
-  return escapeLayers.length > 0
+  return topEscapeLayer() !== null
 }
 
 // True when Settings owns the active keyboard modal layer (not covered by another
@@ -306,14 +314,6 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
     return false
   }
   return true
-}
-const topEscapeLayer = () => {
-  let top = null
-  for (const layer of escapeLayers) {
-    if (layer.whenRef?.current && !layer.whenRef.current()) continue
-    if (top === null || layer.priority >= top.priority) top = layer
-  }
-  return top
 }
 export function topEscapePriority() {
   const top = topEscapeLayer()

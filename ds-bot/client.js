@@ -218,6 +218,8 @@ var init_zh = __esm({
       "Question {current} of {total}": "第 {current} / {total} 题",
       "Previous question": "上一题",
       "Next question": "下一题",
+      "Go to previous question": "切换到上一题",
+      "Go to next question": "切换到下一题",
       "Minimize": "收起",
       "Expand": "展开",
       "Withdraw to input": "撤回到输入框",
@@ -4543,6 +4545,8 @@ var init_ja = __esm({
       "Question {current} of {total}": "質問 {current} / {total}",
       "Previous question": "前の質問",
       "Next question": "次の質問",
+      "Go to previous question": "前の質問へ移動",
+      "Go to next question": "次の質問へ移動",
       "Minimize": "最小化",
       "Expand": "展開",
       "Withdraw to input": "入力欄に戻す",
@@ -9261,6 +9265,8 @@ var init_ko = __esm({
       "Question {current} of {total}": "질문 {current} / {total}",
       "Previous question": "이전 질문",
       "Next question": "다음 질문",
+      "Go to previous question": "이전 질문으로 이동",
+      "Go to next question": "다음 질문으로 이동",
       "Minimize": "최소화",
       "Expand": "펼치기",
       "Withdraw to input": "입력창으로 되돌리기",
@@ -14024,6 +14030,8 @@ var init_es = __esm({
       "Question {current} of {total}": "Pregunta {current} de {total}",
       "Previous question": "Pregunta anterior",
       "Next question": "Siguiente pregunta",
+      "Go to previous question": "Ir a la pregunta anterior",
+      "Go to next question": "Ir a la siguiente pregunta",
       "Minimize": "Minimizar",
       "Expand": "Expandir",
       "Withdraw to input": "Devolver al campo de entrada",
@@ -18787,6 +18795,8 @@ var init_fr = __esm({
       "Question {current} of {total}": "Question {current} sur {total}",
       "Previous question": "Question précédente",
       "Next question": "Question suivante",
+      "Go to previous question": "Aller à la question précédente",
+      "Go to next question": "Aller à la question suivante",
       "Minimize": "Réduire",
       "Expand": "Déplier",
       "Withdraw to input": "Renvoyer dans la saisie",
@@ -23505,6 +23515,8 @@ var init_de = __esm({
       "Question {current} of {total}": "Frage {current} von {total}",
       "Previous question": "Vorherige Frage",
       "Next question": "Nächste Frage",
+      "Go to previous question": "Zur vorherigen Frage wechseln",
+      "Go to next question": "Zur nächsten Frage wechseln",
       "Minimize": "Minimieren",
       "Expand": "Ausklappen",
       "Withdraw to input": "In das Eingabefeld zurückziehen",
@@ -47504,8 +47516,16 @@ var ESCAPE_PRIORITY = {
 };
 var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
 var escapeLayers = [];
+var topEscapeLayer = () => {
+  let top = null;
+  for (const layer of escapeLayers) {
+    if (layer.whenRef?.current && !layer.whenRef.current()) continue;
+    if (top === null || layer.priority >= top.priority) top = layer;
+  }
+  return top;
+};
 function hasEscapeLayer() {
-  return escapeLayers.length > 0;
+  return topEscapeLayer() !== null;
 }
 function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? null : document) {
   if (dialog && dialog.isConnected === false) return false;
@@ -47519,14 +47539,6 @@ function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? nu
   }
   return true;
 }
-var topEscapeLayer = () => {
-  let top = null;
-  for (const layer of escapeLayers) {
-    if (layer.whenRef?.current && !layer.whenRef.current()) continue;
-    if (top === null || layer.priority >= top.priority) top = layer;
-  }
-  return top;
-};
 function topEscapePriority() {
   const top = topEscapeLayer();
   return top === null ? -Infinity : top.priority;
@@ -48293,6 +48305,18 @@ function normalizeConfirm(confirm, item) {
     variant: confirm.variant ?? (item.variant === "danger" ? "danger" : "primary")
   };
 }
+function inlineConfirmOwnsKeyboard(bar, doc = typeof document === "undefined" ? null : document) {
+  if (bar && bar.isConnected === false) return false;
+  if (!doc || typeof doc.querySelectorAll !== "function") return true;
+  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"]')) {
+    if (modal === bar) continue;
+    if (bar && typeof bar.contains === "function" && bar.contains(modal)) continue;
+    if (bar && typeof modal.contains === "function" && modal.contains(bar)) continue;
+    if (typeof modal.closest === "function" && modal.closest("[data-leaving]")) continue;
+    return false;
+  }
+  return true;
+}
 function assignRef(ref, node) {
   if (typeof ref === "function") ref(node);
   else if (ref && typeof ref === "object") ref.current = node;
@@ -48326,7 +48350,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
   }, []);
   useEscape(cancelConfirm, Boolean(activeEntry), {
     priority: ESCAPE_PRIORITY.INLINE_ACTION,
-    when: () => settingsOwnsKeyboard(confirmBarRef.current)
+    when: () => inlineConfirmOwnsKeyboard(confirmBarRef.current)
   });
   (0, import_react10.useEffect)(() => {
     if (!activeEntry) return void 0;
@@ -49472,8 +49496,8 @@ function DeepViewStepPager({
   if (total <= 1) return null;
   const safeIndex = Math.max(0, Math.min(index, total - 1));
   const text = label ?? t("Question {current} of {total}", { current: safeIndex + 1, total });
-  const prevText = prevLabel ?? t("Previous question");
-  const nextText2 = nextLabel ?? t("Next question");
+  const prevText = prevLabel ?? t("Go to previous question");
+  const nextText2 = nextLabel ?? t("Go to next question");
   return (0, import_react14.createElement)(
     "div",
     { className: ["bt-q-pager", className].filter(Boolean).join(" ") },
@@ -54327,7 +54351,7 @@ function QuestionStepView({
     })
   );
 }
-function QuestionCard({ sessionId, matched, actions }) {
+function QuestionCard({ sessionId, matched, actions, enterToSend = true }) {
   const pending = matched;
   const requestId = blockingQuestionId(pending);
   const effectiveSessionId = sessionId ?? pending.sessionId;
@@ -54421,7 +54445,7 @@ function QuestionCard({ sessionId, matched, actions }) {
       submitAll(latestDrafts);
     } else if (safeIndex < total - 1) {
       if (latestCurrentReady) stepper.setIndex(safeIndex + 1);
-    } else {
+    } else if (latestCurrentReady) {
       const firstOpen = latestDrafts.findIndex((item) => !isStepDraftReady(item));
       if (firstOpen >= 0) stepper.setIndex(firstOpen);
     }
@@ -54507,7 +54531,8 @@ function QuestionCard({ sessionId, matched, actions }) {
       ownAnswer: {
         value: draft.custom,
         row: "row",
-        enterToSend: true,
+        enterToSend,
+        allowModEnter: true,
         canSubmit: currentReady,
         onChange: (value) => {
           noteCustomDraft(question, safeIndex, value);
@@ -122469,13 +122494,15 @@ function InteractionTail({ ctx }) {
   const apv = interactionApprovalOf(raw);
   const drawn = ctx.use.cards((state) => apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false);
   const botName = ctx.use.roster((r) => ctx.botId ? r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? "" : "");
+  const enterToSend = ctx.use.roster((r) => sendsOnEnter(r?.prefs));
   const question = interactionQuestionOf(raw);
   if (question) {
     return (0, import_react133.createElement)(QuestionCard, {
       key: raw?.key ?? blockingQuestionId(question),
       sessionId: ctx.sessionId,
       matched: question,
-      actions: ctx.actions
+      actions: ctx.actions,
+      enterToSend
     });
   }
   if (apv && !drawn) {

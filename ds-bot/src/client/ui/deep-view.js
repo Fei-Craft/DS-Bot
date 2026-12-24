@@ -8,7 +8,7 @@
 import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon, WarnIcon } from '../icons.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
-import { ESCAPE_PRIORITY, settingsOwnsKeyboard, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 export { DeepViewRow, IntoTranscript } from './deep-view-row.js'
 export { DeepViewFileRows } from './file-rows.js'
@@ -431,6 +431,19 @@ function normalizeConfirm(confirm, item) {
   }
 }
 
+function inlineConfirmOwnsKeyboard(bar, doc = typeof document === 'undefined' ? null : document) {
+  if (bar && bar.isConnected === false) return false
+  if (!doc || typeof doc.querySelectorAll !== 'function') return true
+  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"]')) {
+    if (modal === bar) continue
+    if (bar && typeof bar.contains === 'function' && bar.contains(modal)) continue
+    if (bar && typeof modal.contains === 'function' && modal.contains(bar)) continue
+    if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
+    return false
+  }
+  return true
+}
+
 function assignRef(ref, node) {
   if (typeof ref === 'function') ref(node)
   else if (ref && typeof ref === 'object') ref.current = node
@@ -468,7 +481,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
 
   useEscape(cancelConfirm, Boolean(activeEntry), {
     priority: ESCAPE_PRIORITY.INLINE_ACTION,
-    when: () => settingsOwnsKeyboard(confirmBarRef.current),
+    when: () => inlineConfirmOwnsKeyboard(confirmBarRef.current),
   })
 
   useEffect(() => {

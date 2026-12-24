@@ -169,6 +169,8 @@ export const ZH = {
   'Question {current} of {total}': '第 {current} / {total} 题',
   'Previous question': '上一题',
   'Next question': '下一题',
+  'Go to previous question': '切换到上一题',
+  'Go to next question': '切换到下一题',
   'Minimize': '收起',
   'Expand': '展开',
   'Withdraw to input': '撤回到输入框',

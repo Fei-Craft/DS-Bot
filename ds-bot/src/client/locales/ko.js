@@ -176,6 +176,8 @@ export const KO = {
   'Question {current} of {total}': '질문 {current} / {total}',
   'Previous question': '이전 질문',
   'Next question': '다음 질문',
+  'Go to previous question': '이전 질문으로 이동',
+  'Go to next question': '다음 질문으로 이동',
   'Minimize': '최소화',
   'Expand': '펼치기',
   'Withdraw to input': '입력창으로 되돌리기',
