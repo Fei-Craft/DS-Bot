@@ -114,7 +114,7 @@ export function memberWorkIslandModel({ sessionId, roster, work = NO_WORK, compu
       room,
       items,
       expandable,
-      dotTone: asks.length > 0 ? 'star' : 'green',
+      dotTone: asks.length > 0 ? 'star' : 'accent',
       waiting,
       doing,
       count: expandable ? items.length : null,
@@ -138,7 +138,7 @@ export function memberWorkIslandModel({ sessionId, roster, work = NO_WORK, compu
     bot,
     groups,
     expandable,
-    dotTone: 'green',
+    dotTone: 'accent',
     waiting: '',
     doing,
     count: expandable ? groups.length : null,
@@ -409,7 +409,8 @@ export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, 
     h('span', { className: 'bt-apv-dot', 'aria-hidden': true }),
     h('span', { className: 'bt-apv-label' }, label),
     approvals.length > 1 ? h('span', { className: 'bt-apv-count' }, approvals.length) : null,
-    bots.length > 0 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },
+    // One Bot is named in the label already.
+    bots.length > 1 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },
       bots.slice(0, FACES_MAX).map(bot => h('span', { key: bot.id, className: 'bt-goal-face' },
         h(BotMark, { bot, size: 18, state: 'alert' }))),
       bots.length > FACES_MAX ? h('span', { className: 'bt-goal-more' }, `+${bots.length - FACES_MAX}`) : null) : null,
@@ -424,14 +425,11 @@ export function useMemberWork(room, useWork, useComputer) {
 }
 
 export const MEMBER_CSS = `
-.bt-mw-island-bar{min-height:30px;padding:4px 14px;font-size:12px;line-height:16px}
-.bt-mw-island-bar .bt-island-pod-dot{width:8px;height:8px}
-.bt-mw-island-bar .bt-island-pod-label{font-weight:400;color:var(--bt-ink-2)}
 .bt-mw-island-bar .bt-goal-faces{margin-left:0}
 .bt-mw-island-bar[aria-expanded=true] .bt-goal-faces{display:none}
 .bt-mw-bar-text{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%}
 .bt-mw-bar-text>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-mw-ask{color:var(--bt-warn)}
+.bt-mw-ask{color:var(--bt-ink);font-weight:500}
 .bt-mw-bar-text>.bt-mw-ask{flex:0 1 auto}
 .bt-mw-dot{flex:none;color:var(--bt-ink-3)}
 .bt-mw-doing{flex:0 1 auto}

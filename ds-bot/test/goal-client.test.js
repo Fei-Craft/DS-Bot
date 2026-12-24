@@ -83,13 +83,12 @@ const running = (over = {}) => ({
   constraints: ['rule one'], stages: stages(), current: 1, ...over,
 })
 
-test('goalView reads an active goal into bar label, segments, faces and stage rows', () => {
+test('goalView reads an active goal into bar label, faces and stage rows', () => {
   const view = goalView(running(), { roster: team(), roomWork: [{ botId: 'c', since: 1 }] })
   assert.equal(view.status, 'active')
   assert.equal(view.barLabel, 'Second')
   assert.equal(view.number, 2)
   assert.equal(view.count, 4)
-  assert.deepEqual(view.segments, ['done', 'current', 'todo', 'todo'])
   // c is reported pending but at work in this room, so its face animates.
   assert.deepEqual(plain(view.faces.map(face => [face.bot.name, face.working])), [['Flint', true], ['Prism', true]])
   assert.equal(view.stages[1].kind, 'current')
@@ -104,7 +103,6 @@ test('goalView covers every status the bar can hold', () => {
   assert.equal(goalView(running({ status: 'drafting', stages: [], current: -1 }), { roster }).barLabel, 'Aligning the goal with you')
   const checking = running({ stages: stages({ status: 'active', tasks: [{ botId: 'b', task: 'do b', status: 'reported' }, { botId: 'c', task: 'do c', status: 'done' }] }) })
   const checkingView = goalView(checking, { roster })
-  assert.deepEqual(checkingView.segments, ['done', 'checking', 'todo', 'todo'])
   assert.equal(checkingView.stages[1].kind, 'current')
   assert.equal(checkingView.barLabel, 'Checking · Second')
   const passed = running({ stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 })
@@ -116,17 +114,14 @@ test('goalView covers every status the bar can hold', () => {
   const paused = goalView(running({ status: 'paused' }), { roster })
   assert.equal(paused.barLabel, 'Paused · Second')
   assert.equal(paused.number, 2)
-  assert.deepEqual(paused.segments, ['done', 'paused', 'todo', 'todo'])
   const complete = goalView(running({ status: 'complete', stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 }), { roster })
   assert.equal(complete.barLabel, 'Goal reached')
   assert.equal(complete.number, 4)
   const stoppedView = goalView(running({ status: 'stopped' }), { roster })
   assert.equal(stoppedView.number, 1)
   assert.equal(goalView(running({ status: 'drafting', stages: [], current: -1 }), { roster }).number, undefined)
-  assert.deepEqual(complete.segments, ['done', 'done', 'done', 'done'])
   const stopped = goalView(running({ status: 'stopped' }), { roster })
   assert.equal(stopped.barLabel, 'Stopped')
-  assert.deepEqual(stopped.segments, ['done', 'todo', 'todo', 'todo'])
 })
 
 test('goalEventText writes one transcript line per goal event', () => {
@@ -220,7 +215,7 @@ test('an active goal wraps the pill in the island: title, count and the stage ba
   assert.equal(find(island, 'bt-goal-panel'), null)
 })
 
-test('the open island draws a stepper, the current stage and the goal controls, no chips', () => {
+test('the open island lists the stages by name, unfolds the current one and offers the goal controls, no chips', () => {
   const node = renderHeader(team(running()), { goalOpen: 'r1' })
   const panel = find(node, 'bt-goal-panel')
   assert.ok(panel)
@@ -229,9 +224,11 @@ test('the open island draws a stepper, the current stage and the goal controls, 
   const content = text(panel)
   assert.equal(content.includes('Pause'), true)
   assert.equal(content.includes('Stop'), true)
-  // The title line anchors the selected stage even when it is the current one.
-  assert.equal(text(find(panel, 'bt-goal-btitle')), 'Second')
-  assert.equal(find(panel, 'bt-goal-back'), null)
+  const open = all(panel, 'bt-goal-step').filter(step => step.props['aria-expanded'] === true)
+  assert.deepEqual(open.map(text), ['Second'])
+  assert.deepEqual(plain(all(panel, 'bt-goal-stage').map(stage => stage.props['data-step'])), ['passed', 'current', 'upcoming', 'upcoming'])
+  // The list names the stage, so the row above it says only the state.
+  assert.equal(text(find(node, 'bt-goal-bar')).includes('Second'), false)
   assert.equal(content.includes('Sent back by Chief: tighten the scope'), true)
   assert.equal(content.includes('do b'), true)
   assert.equal(content.includes('Done when: a2'), true)
@@ -247,13 +244,12 @@ test('a passed stage shows its evidence and the rework line grows with the count
   react.useState = initial => [initial === 1 ? 0 : initial, () => {}]
   try {
     const passed = find(renderHeader(team(running()), { goalOpen: 'r1' }), 'bt-goal-panel')
-    assert.equal(text(find(passed, 'bt-goal-btitle')), 'First')
+    assert.deepEqual(all(passed, 'bt-goal-step').filter(step => step.props['aria-expanded'] === true).map(text), ['First'])
     assert.equal(text(passed).includes('Evidence: first evidence'), true)
-    assert.equal(text(passed).includes('Back to current stage'), true)
   } finally { react.useState = original }
 })
 
-test('a stage other than the current one gets a title line and a way back', () => {
+test('another stage unfolds under its own row while the current one stays marked', () => {
   // The realm's useState is inert, so the selection hook is seeded to stage 3
   // while the goal's current stays at 1 — the panel renders the non-current case.
   const original = react.useState
@@ -261,8 +257,9 @@ test('a stage other than the current one gets a title line and a way back', () =
   try {
     const node = renderHeader(team(running()), { goalOpen: 'r1' })
     const panel = find(node, 'bt-goal-panel')
-    assert.equal(text(find(panel, 'bt-goal-btitle')), 'Third')
-    assert.equal(text(find(panel, 'bt-goal-back')), 'Back to current stage')
+    const steps = all(panel, 'bt-goal-step')
+    assert.deepEqual(steps.filter(step => step.props['aria-expanded'] === true).map(text), ['Third'])
+    assert.deepEqual(steps.filter(step => step.props['aria-current'] === 'step').map(text), ['Second'])
     const rows = all(panel, 'bt-goal-task')
     assert.equal(rows.length, 1)
     assert.equal(rows[0].props['data-task'], 'pending')
@@ -369,14 +366,16 @@ test('Escape and outside clicks while composing clear compose and open together'
   assert.deepEqual(calls, ['compose', 'open'])
 })
 
-test('the segment track shrinks for many stages instead of overflowing the bar', () => {
-  const css = goal.GOAL_CSS
-  assert.match(css, /\.bt-goal-segs\{[^}]*flex:0 1 auto[^}]*min-width:0/)
-  assert.match(css, /\.bt-goal-segs i\{[^}]*width:14px[^}]*min-width:3px/)
-  assert.match(css, /\.bt-goal-segs i\[data-seg=current\]\{[^}]*width:20px/)
-  const many = Array.from({ length: 20 }, (_, i) => ({ title: `S${i + 1}`, acceptance: 'x', status: 'pending', tasks: [], reworks: 0 }))
-  const node = renderHeader(team(running({ stages: many, current: 3 })), {}, { rooms: { r1: [] }, bots: {}, approvals: [] })
-  const segs = find(node, 'bt-goal-segs')
-  assert.ok(segs)
-  assert.equal(segs.children.length, 20)
+test('the ring says how far the goal is, and turns into a check once it is reached', () => {
+  const ring = state => find(renderHeader(team(running(state)), {}, { rooms: { r1: [] }, bots: {}, approvals: [] }), 'bt-goal-ring')
+  const share = (node) => { const [on, all] = find(node, 'bt-goal-ring-arc').props.strokeDasharray.split(' ').map(Number); return on / all }
+  // Stage 1 of 4 passed and stage 2 under way.
+  assert.ok(Math.abs(share(ring({})) - 0.375) < 1e-9)
+  assert.equal(find(ring({ status: 'drafting', stages: [], current: -1 }), 'bt-goal-ring-arc'), null)
+  assert.equal(find(ring({ status: 'complete', stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 }), 'bt-goal-ring-track'), null)
+})
+
+test('the closed bar shows only the members at work; the pill already shows everyone', () => {
+  const node = renderHeader(team(running()), {}, { rooms: { r1: [] }, bots: {}, approvals: [] })
+  assert.equal(all(node, 'bt-goal-face').length, 1)
 })

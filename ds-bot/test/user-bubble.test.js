@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { ACCENT_INKS, INKS, luminance } from '../src/shared/inks.js'
+import { ACCENT_INKS, ACCENTS, INKS, luminance } from '../src/shared/inks.js'
 import { allThemes, shellTokens, themeCss } from '../src/client/themes.js'
 
 // The browser bundle holds every style sheet ds-bot installs; the bundle test
@@ -102,7 +102,7 @@ test('the accent ink is the more readable of the two inks for every accent', () 
     for (const dark of [false, true]) cases.push([`${id} ${dark ? 'dark' : 'light'}`, allThemes()[id], undefined, dark])
   }
   for (const ink of ACCENT_INKS) {
-    for (const dark of [false, true]) cases.push([`${ink} ${dark ? 'dark' : 'light'}`, allThemes().deepseek, INKS[ink][0], dark])
+    for (const dark of [false, true]) cases.push([`${ink} ${dark ? 'dark' : 'light'}`, allThemes().deepseek, ACCENTS[ink][0], dark])
   }
   for (const [name, theme, accent, dark] of cases) {
     const vars = varsOf(theme, accent, dark)
@@ -117,9 +117,12 @@ test('the accent ink is the more readable of the two inks for every accent', () 
 test('a preset accent takes its dark value in dark mode; a custom accent stays the same', () => {
   for (const [id, theme] of Object.entries(allThemes())) {
     for (const ink of ACCENT_INKS) {
-      const [light, dark] = INKS[ink]
+      const [light, dark] = ACCENTS[ink]
       assert.equal(varsOf(theme, light, false)['--bt-accent'], light)
       assert.equal(varsOf(theme, light, true)['--bt-accent'], dark, `${id} ${ink}`)
+      // Teams that saved a preset before ACCENTS hold the ink's light value.
+      assert.equal(varsOf(theme, INKS[ink][0], false)['--bt-accent'], light)
+      assert.equal(varsOf(theme, INKS[ink][0], true)['--bt-accent'], dark)
       const ratio = contrast(dark, theme.dark.bg)
       assert.ok(ratio >= 3, `${id} ${ink}: ${dark} on ${theme.dark.bg} is ${ratio.toFixed(2)}:1`)
     }

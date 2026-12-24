@@ -2,7 +2,7 @@
 // (ds-bot/src/client/themes.js) and the phone app (mobile/src/ui/tokens.ts). Pure
 // data and color math only: no DOM, no Node APIs, no React, so Metro, React Native,
 // react-native-web and Node all import it as is.
-import { ACCENT_INKS, INKS, inkName, isHex, luminance } from './inks.js'
+import { ACCENTS, accentPreset, INKS, inkName, isHex, luminance } from './inks.js'
 import { cleanTheme, contrast, USER_THEME } from './appearance.js'
 
 // The five built-in themes: eight colors per mode. Desktop-only extras (the serif
@@ -50,13 +50,15 @@ export const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.
 // A preset accent is saved as its light value; in dark mode it takes the preset's
 // dark value, as Bot names do, so Charcoal does not vanish on a dark background. A
 // custom accent is the same in both modes. A preset is matched the way Settings marks it.
-export const darkAccent = (accent) => {
-  const ink = ACCENT_INKS.find(id => INKS[id][0] === accent)
-  return ink === undefined ? accent : INKS[ink][1]
+const presetAccent = (accent, at) => {
+  const preset = accentPreset(accent)
+  return preset === undefined ? accent : ACCENTS[preset][at]
 }
+export const lightAccent = accent => presetAccent(accent, 0)
+export const darkAccent = accent => presetAccent(accent, 1)
 
 /** The accent a mode shows: the team's accent when one is picked, else the theme's. */
-export const accentIn = (theme, modeName, accent) => (modeName === 'dark' ? darkAccent(accent) : accent) ?? theme[modeName].accent
+export const accentIn = (theme, modeName, accent) => (modeName === 'dark' ? darkAccent(accent) : lightAccent(accent)) ?? theme[modeName].accent
 
 // A Bot's color as names and marks draw it, the desktop's rule (shared/inks.js): a
 // named ink has a light and a dark value, a renamed legacy id (kimi, zai, …) resolves

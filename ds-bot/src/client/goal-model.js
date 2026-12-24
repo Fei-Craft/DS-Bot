@@ -17,7 +17,7 @@ export const canSetGoal = (room, roster) => hasGoalAdmin(room, roster)
   && room.goal?.status !== 'active' && room.goal?.status !== 'paused'
 
 // What the island and panel draw, as plain data: goal + live room work in, the
-// capsule number, the bar's label, the stage segments, the faces and the
+// capsule number, the bar's label, the faces and the
 // panel's stage rows out.
 export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   if (goal === null || goal === undefined) return null
@@ -40,10 +40,11 @@ export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
               : current === undefined ? t('Final check')
                 : checking ? t('Checking · {title}', { title: current.title })
                   : current.title
-  const segments = stages.map((stage, i) => (stage.status === 'passed' ? 'done'
-    : i === at && goal.status === 'paused' ? 'paused'
-      : i === at && goal.status === 'active' ? (checking ? 'checking' : 'current')
-        : 'todo'))
+  // The state alone, for the open pod whose list already names the stage.
+  const stateLabel = goal.status === 'paused' ? t('Paused')
+    : goal.status === 'active' && goal.idle === true ? t('Waiting for you')
+      : current !== undefined ? t('Stages')
+        : barLabel
   // A member at work in this room shows as working even before its task does.
   const working = new Set((roomWork ?? []).map(entry => entry.botId))
   const seen = new Set()
@@ -69,7 +70,7 @@ export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   }))
   return {
     status: goal.status, idle: goal.idle === true, title: goal.title ?? '',
-    number, count, segments, barLabel, faces, stages: stageViews,
+    number, count, barLabel, stateLabel, faces, stages: stageViews,
   }
 }
 

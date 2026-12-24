@@ -3,7 +3,7 @@ import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/cha
 import { createSource } from './sources.js'
 import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.js'
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
-import { accentIn, accentInk, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, rgba, resolveThemes } from '../shared/theme-palette.js'
+import { accentIn, accentInk, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, lightAccent, rgba, resolveThemes } from '../shared/theme-palette.js'
 
 export { accentIn, darkAccent }
 
@@ -189,7 +189,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
 // `html body` outranks the base sheet's `body` rules without !important.
-export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, accent ?? theme.light.accent))}}
+export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
 ${theme.css ?? ''}`
 // `surfaces` replaces the base and sidebar fills, so a background shows through DSH's frame too.

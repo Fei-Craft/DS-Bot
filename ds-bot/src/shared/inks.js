@@ -12,6 +12,17 @@ export const INKS = {
 // above is the text color. Aurora is the first star mascot's gradient.
 export const GRADIENTS = { aurora: [[0, '#A4FFB0'], [0.42, '#00F0E4'], [1, '#2E9EF7']] }
 export const ACCENT_INKS = ['deepseek', 'charcoal', 'graphite', 'rose', 'sky', 'tangerine', 'cobalt']
+// The accent presets (light, dark). A Bot's character can be loud; an accent is on every
+// screen, so past the brand blue the hues share one lightness and chroma per mode, and
+// white text reads on each light value.
+export const ACCENTS = {
+  deepseek: INKS.deepseek, charcoal: ['#202225', '#E7E8EB'], graphite: ['#586478', '#A4AEC2'],
+  rose: ['#D43665', '#F17993'], sky: ['#007DA4', '#54C1E3'], tangerine: ['#CC541C', '#F59359'],
+  cobalt: ['#204CA4', '#639AE4'],
+}
+// The preset a saved accent names. Teams saved the light value, and before ACCENTS that
+// was the ink's (LEGACY: INKS light values), so both spell the same preset.
+export const accentPreset = accent => ACCENT_INKS.find(id => ACCENTS[id][0] === accent || INKS[id][0] === accent)
 // Renamed ink ids still found in saved Bots and Bot-to-Bot replies (LEGACY: old id → new id).
 const LEGACY_INKS = { kimi: 'charcoal', zai: 'graphite', minimax: 'rose', stepfun: 'sky', mimo: 'tangerine', qwen: 'cobalt' }
 export const isHex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)
