@@ -110,7 +110,8 @@ export async function findReceivedAttachment(rt, session, botId, signal, matchEv
     for await (const event of rt.eventsBackwards(part.sessionId, signal, remainingPages, read, part.throughSeq)) {
       if (signal?.aborted) return undefined
       if (Number.isInteger(part.throughSeq) && (!Number.isInteger(event?.seq) || event.seq > part.throughSeq)) continue
-      const found = await matchEvent(event, rootLive ?? session)
+      const deriveSession = part.sessionId === root.sessionId ? rootLive : undefined
+      const found = await matchEvent(event, deriveSession)
       if (found !== undefined) return found
     }
     const used = Number.isInteger(read.pages) && read.pages >= 0

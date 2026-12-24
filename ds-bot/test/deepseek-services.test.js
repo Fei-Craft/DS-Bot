@@ -666,6 +666,76 @@ test('#3542 R2: read_document attachment_id matches path scope across compaction
   }
 })
 
+test('#3542 R2b: attachment_id never applies current or child image/offload projection to foreign part seqs', async (t) => {
+  const earlierRef = { attachmentId: 'sha256:earlier-upload', name: 'earlier.pdf' }
+  const coldRootRef = { attachmentId: 'sha256:root-cold-upload', name: 'cold-root.pdf' }
+  const earlierUpload = { seq: 3, type: 'user/message', data: { content: [{ type: 'file', attachment: earlierRef }] } }
+  const coldRootUpload = { seq: 3, type: 'user/message', data: { content: [{ type: 'file', attachment: coldRootRef }] } }
+  const attachments = {
+    async* readFileStream(ref) {
+      assert.ok(ref === earlierRef || ref === coldRootRef, `must stream the real received ref, got ${ref?.attachmentId}`)
+      yield new Uint8Array(Buffer.from('%PDF-1.7'))
+    },
+  }
+  const stubOcr = () => stubFetch(t, () => json({
+    id: 'ocr-proj', object: 'ocr.result', created: 1, purpose: 'text_recognition', page_count: 1,
+    pages: [{ index: 0, text: 'unprojected real upload text', finish_reason: 'stop' }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  }))
+
+  // 1. Current part has an image/offload projection at seq 3; earlier part seq 3 is the real file upload.
+  {
+    const session = {
+      id: 'bot1-part2',
+      surface: { nodes: [] },
+      eventAt: () => undefined,
+      deriveEventMessage: event => event?.seq === 3
+        ? { content: [{ type: 'image', attachment: { attachmentId: 'sha256:proj-other', name: 'other.png' } }] }
+        : { content: event?.data?.content ?? [] },
+    }
+    const { rt } = setup({ keys: { DEEPSEEK_API_KEY: 'sk-1' }, attachments, sessions: { 'bot1-part2': 'bot1' }, prefs: { deepseekServices: { ocr: true } } })
+    rt.partsOfThread = () => [{ sessionId: 'bot1-part1', throughSeq: 40 }, { sessionId: 'bot1-part2' }]
+    rt.eventsBackwards = async function* (sid) {
+      if (sid === 'bot1-part1') yield earlierUpload
+    }
+    const calls = stubOcr()
+    const out = await readTool(rt).execute({ attachment_id: earlierRef.attachmentId }, exec(session, { agent: { id: 'bot1-part2', session } }))
+    assert.match(out, /unprojected real upload text/, 'earlierParts upload must not be masked by current-part seq projection')
+    assert.equal(calls.length, 1)
+  }
+
+  // 2. Cold root (rootLive === undefined) has upload at seq 3; child session has a projection at seq 3.
+  {
+    const childSession = {
+      id: 'child1',
+      header: { origin: 'subagent', parentSession: 'bot1' },
+      surface: { nodes: [] },
+      eventAt: () => undefined,
+      deriveEventMessage: event => event?.seq === 3
+        ? { content: [{ type: 'image', attachment: { attachmentId: 'sha256:child-proj', name: 'child.png' } }] }
+        : { content: event?.data?.content ?? [] },
+    }
+    const { rt } = setup({
+      keys: { DEEPSEEK_API_KEY: 'sk-1' }, attachments,
+      sessions: { bot1: 'bot1' }, bots: { bot1: { id: 'bot1' } },
+      prefs: { deepseekServices: { ocr: true } },
+    })
+    // No live root session: resolveLiveAgent returns undefined so rootLive stays undefined.
+    rt.resolveLiveAgent = async () => undefined
+    rt.readSessionHeader = async id => id === 'child1' ? { parentSession: 'bot1' } : undefined
+    rt.eventsBackwards = async function* (sid) {
+      if (sid === 'bot1') yield coldRootUpload
+    }
+    const calls = stubOcr()
+    const out = await readTool(rt).execute(
+      { attachment_id: coldRootRef.attachmentId },
+      exec(childSession, { agent: { id: 'child1', session: childSession } }),
+    )
+    assert.match(out, /unprojected real upload text/, 'cold root history upload must not be masked by child session seq projection')
+    assert.equal(calls.length, 1)
+  }
+})
+
 test('read_document refuses an attachment_id that is not in the calling session', async (t) => {
   const attachments = { async* readFileStream() { yield new Uint8Array([1]) } }
   const { rt } = setup({ keys: { DEEPSEEK_API_KEY: 'sk-1' }, attachments, sessions: { bot1: 'bot1' }, prefs: { deepseekServices: { ocr: true } } })
