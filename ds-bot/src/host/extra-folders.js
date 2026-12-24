@@ -34,9 +34,8 @@ export function install(rt) {
   const onLocalAgent = bot => !['model', undefined].includes(rt.engineOfBot?.(bot))
   // A group's own Session only relays and has none.
   const extraDirsOfSession = (sessionId) => {
-    const botId = sessionId === undefined ? undefined : rt.selfOf(sessionId)
-    if (botId === undefined) return []
-    return extraDirsOf({ botId, roomId: rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId })
+    const owner = liveOwnerOf(sessionId)
+    return owner === undefined ? [] : extraDirsOf(owner)
   }
   // The Bot and group a Session works for now. An archived segment or a part being
   // switched has no live owner: its group may no longer be in the live indexes, so its
@@ -46,9 +45,13 @@ export function install(rt) {
     if (rt.pastOwners?.has(sessionId) === true) return undefined
     if (rt.state?.switching && Object.hasOwn(rt.state.switching, sessionId)) return undefined
     const group = rt.groupOwners?.get(sessionId)
-    const botId = rt.chatOwners?.get(sessionId) ?? group?.botId
+    const task = rt.taskOwners?.get(sessionId)
+    const botId = rt.chatOwners?.get(sessionId) ?? group?.botId ?? task?.botId
+      ?? (rt.chatOwners === undefined ? rt.selfOf?.(sessionId) : undefined)
     if (botId === undefined) return undefined
-    return { botId, roomId: group?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId }
+    const roomId = group?.roomId ?? task?.roomId
+    if (roomId !== undefined && rt.roomOf(roomId) === undefined) return undefined
+    return { botId, roomId }
   }
   const sameOwner = (a, b) => a !== undefined && b !== undefined && a.botId === b.botId && a.roomId === b.roomId
 
@@ -98,7 +101,7 @@ export function install(rt) {
     const trackedSessions = new Map()
     const sessionGens = new WeakMap()
     const syncStates = new Map()
-    const disposedSessions = new WeakSet()
+    const disposedAgents = new WeakSet()
 
     const safeDispose = (dispose) => {
       try {
@@ -127,9 +130,15 @@ export function install(rt) {
     }
 
     const clearWritableRoots = (agent) => {
+      if (agent !== undefined && agent !== null) disposedAgents.add(agent)
       const session = agent?.session
       if (!session) return
-      disposedSessions.add(session)
+      // Mark only the disposed Agent object, never the reusable Session. Skip tearing down
+      // state/handles already taken over by a newer Agent on the same Session.
+      const state = syncStates.get(session)
+      if (state !== undefined && state.agent !== agent) return
+      const entry = trackedSessions.get(session)
+      if (state === undefined && entry !== undefined && entry.agent !== agent) return
       invalidateSession(session)
     }
 
@@ -153,22 +162,21 @@ export function install(rt) {
       for (const session of matched) invalidateSession(session)
     }
 
-    const isStale = (session, gen) => disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen
+    const isStale = (agent, session, gen) => disposed || (agent !== undefined && disposedAgents.has(agent)) || sessionGens.get(session) !== gen
 
     const syncWritableRootsOnce = async (agent, session, sessionId, gen) => {
       if (!rt.hasLoaded?.()) {
         await rt.load()
-        if (isStale(session, gen)) return
+        if (isStale(agent, session, gen)) return
       }
-      const groupOwner = rt.groupOwners.get(sessionId)
-      const taskOwner = rt.taskOwners?.get(sessionId)
-      const botId = rt.chatOwners.get(sessionId) ?? groupOwner?.botId ?? taskOwner?.botId
+      const owner = liveOwnerOf(sessionId)
+      const botId = owner?.botId
       const bot = botId === undefined ? undefined : rt.botOf(botId)
       if (bot === undefined || bot.private === true || onLocalAgent(bot)) {
         releaseSessionRoots(session)
         return
       }
-      const roomId = groupOwner?.roomId ?? taskOwner?.roomId
+      const roomId = owner.roomId
       const room = rt.roomOf(roomId)
       if (roomId !== undefined && room === undefined) {
         releaseSessionRoots(session)
@@ -208,15 +216,15 @@ export function install(rt) {
       const allowed = []
       for (const physical of physicalCandidates) {
         const guarded = await rt.guarded(physical)
-        if (isStale(session, gen)) return
+        if (isStale(agent, session, gen)) return
         if (guarded) continue
         const clashed = await rt.privateClash?.(physical, clashOpts)
-        if (isStale(session, gen)) return
+        if (isStale(agent, session, gen)) return
         if (clashed) continue
         if (physicalWritableDir(physical) !== physical) continue
         allowed.push(physical)
       }
-      if (isStale(session, gen)) return
+      if (isStale(agent, session, gen)) return
 
       const allowedSet = new Set(allowed)
       let entry = trackedSessions.get(session)
@@ -253,7 +261,7 @@ export function install(rt) {
     const syncWritableRoots = (agent) => {
       const session = agent?.session
       const sessionId = session?.id ?? agent?.id
-      if (!session || sessionId === undefined || disposed || disposedSessions.has(session)) return Promise.resolve()
+      if (!session || sessionId === undefined || disposed || disposedAgents.has(agent)) return Promise.resolve()
       const existing = syncStates.get(session)
       if (existing !== undefined) {
         existing.agent = agent
@@ -267,11 +275,11 @@ export function install(rt) {
             state.dirty = false
             const currentAgent = state.agent
             const currentSessionId = session.id ?? currentAgent?.id
-            if (currentSessionId === undefined || disposed || disposedSessions.has(session)) return
+            if (currentSessionId === undefined || disposed || disposedAgents.has(currentAgent)) return
             const gen = (sessionGens.get(session) ?? 0) + 1
             sessionGens.set(session, gen)
             await syncWritableRootsOnce(currentAgent, session, currentSessionId, gen)
-            if (isStale(session, gen)) return
+            if (disposed || sessionGens.get(session) !== gen) return
           } while (state.dirty)
         } finally {
           if (syncStates.get(session) === state) syncStates.delete(session)
@@ -404,9 +412,11 @@ export function install(rt) {
   }
 
   const sectionFor = (sessionId, agent) => {
+    const owner = liveOwnerOf(sessionId)
+    if (owner === undefined) return ''
     const extras = extraDirsOfSession(sessionId)
     if (extras.length === 0) return ''
-    const bot = sessionId === undefined ? undefined : rt.botOf(rt.selfOf(sessionId))
+    const bot = rt.botOf(owner.botId)
     if (bot !== undefined && onLocalAgent(bot)) {
       const cap = rt.localAgentCapability?.(bot)
       const note = cap?.engineKind === 'claude'

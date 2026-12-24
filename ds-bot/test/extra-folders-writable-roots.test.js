@@ -794,3 +794,137 @@ test('bot-extra-folders prompt tracks ctx.inject(["sandboxPolicy"]) activation a
   assert.match(disposedText, /sandbox_permissions/)
   assert.ok(disposedText.includes('When the sandbox denies'), disposedText)
 })
+
+test('idle-unload agent/disposed on a reusable Session lets a new Agent re-register writable roots while blocking stale old-agent sync', async (t) => {
+  const env = await startSandboxTeam()
+  t.after(env.stop)
+
+  assert.equal((await env.call('update-bot', { id: 'b', extraDirs: [env.project] })).ok, true)
+  await env.emitCreated('b')
+  const session = env.agentOf('b').session
+  const firstAgent = env.agentOf('b')
+  assert.deepEqual(env.sandboxPolicy.resolve({ session }).additionalWritableRoots, [env.project])
+
+  // 1. Sequential idle-unload then resume with a NEW Agent object sharing the same live Session.
+  env.ctx.emit('agent/disposed', { agent: firstAgent })
+  assert.equal(env.sandboxPolicy.resolve({ session }).additionalWritableRoots, undefined, 'agent/disposed must release old handles synchronously')
+
+  const resumedAgent = { ...firstAgent }
+  assert.equal(resumedAgent.session, session, 'agents.resume reuses the exact same Session object')
+  env.agents.set('b', resumedAgent)
+  await env.ctx.emitAsync('agent/created', { agent: resumedAgent })
+  assert.deepEqual(env.sandboxPolicy.resolve({ session }).additionalWritableRoots, [env.project], 'new Agent on resumed Session must re-register writable roots')
+  await env.runFirstAttemptFileTool('b', { name: 'write', filePath: join(env.project, 'after-idle-unload.txt'), content: 'resumed' })
+  assert.equal(readFileSync(join(env.project, 'after-idle-unload.txt'), 'utf8'), 'resumed')
+
+  // 2. In-flight old-agent sync paused inside rt.guarded, then agent/disposed fires and a new Agent registers on the same Session:
+  //    releasing the old gate later must not overwrite, dispose, or pollute the new Agent's roots.
+  env.ctx.emit('agent/disposed', { agent: resumedAgent })
+  assert.equal(env.sandboxPolicy.resolve({ session }).additionalWritableRoots, undefined)
+
+  const origGuarded = env.rt.guarded.bind(env.rt)
+  let gateArmed = true
+  let gateEntered = false
+  let releaseGate = null
+  env.rt.guarded = async (dir, ...rest) => {
+    if (gateArmed && dir === env.project) {
+      gateArmed = false
+      gateEntered = true
+      await new Promise(resolve => { releaseGate = resolve })
+    }
+    return origGuarded(dir, ...rest)
+  }
+  t.after(() => { env.rt.guarded = origGuarded })
+
+  const staleAgent = { ...firstAgent }
+  const staleSyncPromise = env.ctx.emitAsync('agent/created', { agent: staleAgent })
+  const deadline = Date.now() + 2_000
+  while (!gateEntered && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(gateEntered, true, 'old-agent sync must enter guarded() gate')
+
+  env.ctx.emit('agent/disposed', { agent: staleAgent })
+  const newestAgent = { ...firstAgent }
+  env.agents.set('b', newestAgent)
+  await env.ctx.emitAsync('agent/created', { agent: newestAgent })
+  assert.deepEqual(env.sandboxPolicy.resolve({ session }).additionalWritableRoots, [env.project])
+
+  releaseGate()
+  await staleSyncPromise
+  await new Promise(resolve => setTimeout(resolve, 20))
+  env.rt.guarded = origGuarded
+
+  assert.deepEqual(env.sandboxPolicy.resolve({ session }).additionalWritableRoots, [env.project], 'late old-agent sync after dispose must not clobber new Agent roots')
+  await env.runFirstAttemptFileTool('b', { name: 'write', filePath: join(env.project, 'after-late-stale-sync.txt'), content: 'fresh' })
+  assert.equal(readFileSync(join(env.project, 'after-late-stale-sync.txt'), 'utf8'), 'fresh')
+})
+
+test('archived group segments, switching segments, and deleted-room tasks omit extra-folder prompts and reject danger-full-access retries', async (t) => {
+  const env = await startSandboxTeam()
+  t.after(env.stop)
+
+  assert.equal((await env.call('update-bot', { id: 'b', extraDirs: [env.project] })).ok, true)
+  env.rt.state.rooms.r1.extraDirs = [env.shared]
+  await env.rt.save()
+  await env.emitCreated('gb')
+
+  const sectionText = (id) => env.ctx.sections.get('bot-extra-folders').text({ agent: env.agentOf(id) })
+  // Run real tools/execute (populating escalating map) and dispatch only through extra-folders'
+  // own approval/request listener with a sentinel next so real UI approval cards are never opened.
+  const runExtraFoldersGate = (sessionId, targetPath) => {
+    const agent = env.agentOf(sessionId)
+    const exec = {
+      name: 'write',
+      arguments: { file_path: targetPath, content: 'x', sandbox_permissions: 'danger-full-access', justification: 'extra folder' },
+      callId: `call-esc-${sessionId}-${Math.random().toString(36).slice(2)}`,
+      agent,
+    }
+    const efListener = (env.ctx.listeners.get('approval/request') ?? []).find(fn => String(fn).includes('escalating.get(callKey('))
+    assert.ok(efListener, 'extra-folders approval/request listener must be registered')
+    return chain(env.ctx.listeners.get('tools/execute') ?? [], () =>
+      efListener({ agent, toolName: 'write', callId: exec.callId, reason: 'escalate sandbox to danger-full-access: extra folder' }, async () => 'delegated-to-approver'))(exec)
+  }
+
+  assert.match(sectionText('gb'), /## Your extra folders/)
+  assert.ok(sectionText('gb').includes(env.shared))
+  assert.ok(sectionText('b').includes(env.project))
+  assert.equal(await runExtraFoldersGate('b', join(env.project, 'active-allowed.txt')), 'allowed-once', 'positive control: active session inside bot.extraDirs auto-allows escalation')
+
+  // 1. Archive group segment 'gb' into pastOwners (removed from groupOwners; rt.selfOf still resolves to 'b').
+  delete env.rt.state.rooms.r1.sessions.b
+  env.rt.state.rooms.r1.segments = { b: [{ sessionId: 'gb' }] }
+  await env.rt.save()
+  assert.equal(env.rt.pastOwners.get('gb')?.botId, 'b')
+  assert.equal(env.rt.selfOf('gb'), 'b')
+
+  assert.equal(sectionText('gb'), '', 'archived segment prompt must not advertise group or bot extra folders')
+  const escBotDir = await runExtraFoldersGate('gb', join(env.project, 'archived-low-esc.txt'))
+  const escRoomDir = await runExtraFoldersGate('gb', join(env.shared, 'archived-room-esc.txt'))
+  assert.equal(escBotDir, 'delegated-to-approver', 'archived segment danger-full-access retry into bot.extraDirs must not be auto-approved')
+  assert.equal(escRoomDir, 'delegated-to-approver', 'archived segment danger-full-access retry into room.extraDirs must not be auto-approved')
+  await assert.rejects(
+    () => env.runFirstAttemptFileTool('gb', { name: 'write', filePath: join(env.project, 'archived-first-attempt.txt'), content: 'no' }),
+    { code: 'FS_SANDBOX_DENIED' },
+  )
+
+  // 2. Deleted room on a task session (roomId !== undefined && room === undefined): no bot.extraDirs fallback prompt or auto-allow.
+  const orphanTask = 'orphan-prompt-task'
+  env.rt.chatOwners.set(orphanTask, 'b')
+  env.rt.taskOwners.set(orphanTask, { botId: 'b', taskId: 'task-orphan-prompt', roomId: 'r1' })
+  delete env.rt.state.rooms.r1
+  assert.equal(sectionText(orphanTask), '', 'deleted-room task session prompt must not fall back to bot.extraDirs')
+  const escOrphan = await runExtraFoldersGate(orphanTask, join(env.project, 'orphan-low-esc.txt'))
+  assert.equal(escOrphan, 'delegated-to-approver', 'deleted-room task escalation into bot.extraDirs must not be auto-approved via past/chat fallback')
+
+  // 3. Segment mid-switch: prompt and covered() both align to inactive ownership (empty prompt, not auto-allowed).
+  const prevSwitching = env.rt.state.switching
+  env.rt.state.switching = { ...(prevSwitching ?? {}), b: { to: 'b-next' } }
+  try {
+    assert.equal(sectionText('b'), '', 'switching segment prompt must be empty')
+    const escSwitch = await runExtraFoldersGate('b', join(env.project, 'switching-low-esc.txt'))
+    assert.equal(escSwitch, 'delegated-to-approver')
+  } finally {
+    if (prevSwitching === undefined) delete env.rt.state.switching
+    else env.rt.state.switching = prevSwitching
+  }
+  assert.ok(sectionText('b').includes(env.project), 'active Bot prompt restores once switching ends')
+})
