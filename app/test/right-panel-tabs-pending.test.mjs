@@ -316,3 +316,46 @@ test('the lazy panel restores workspace tabs and skips a preview that no longer 
   workspace.menuItems[0].onPick()
   assert.deepEqual(selected, ['plugin:tools'])
 })
+
+const builders = label => ({
+  buildWorkspaceTabs: () => [{ id: 'files', label }],
+  buildWorkspacePluginMenuItems: () => [],
+})
+
+test('a fresh demand gets new import URLs after a bounded retry burst', async () => {
+  const calls = []
+  const panel = { tabs: ['files'], tab: 'files' }
+  const ui = { view: 'workspace', rightPanel: panel }
+  const app = mountApp(async attempt => {
+    calls.push(attempt)
+    if (attempt < 3) throw new Error('offline')
+    return builders('recovered')
+  }, { ui })
+  for (let i = 0; i < 4; i++) { app.render(); await flush() }
+  assert.deepEqual(calls, [0, 1, 2])
+  ui.rightPanel = null
+  app.render()
+  ui.rightPanel = panel
+  app.render()
+  await flush()
+  assert.equal(app.workspaceOf(app.render()).tabs[0].label, 'recovered')
+  assert.deepEqual(calls, [0, 1, 2, 3])
+})
+
+test('late completion of a discarded request cannot replace the builders on remount', async () => {
+  const requests = []
+  const panel = { tabs: ['files'], tab: 'files' }
+  const ui = { view: 'workspace', rightPanel: panel }
+  const app = mountApp(() => new Promise(resolve => requests.push(resolve)), { ui })
+  app.render()
+  ui.rightPanel = null
+  app.render()
+  ui.rightPanel = panel
+  app.render()
+  requests[1](builders('current'))
+  await flush()
+  assert.equal(app.workspaceOf(app.render()).tabs[0].label, 'current')
+  requests[0](builders('obsolete'))
+  await flush()
+  assert.equal(app.workspaceOf(app.remount(app.rawWorkspace())).tabs[0].label, 'current')
+})

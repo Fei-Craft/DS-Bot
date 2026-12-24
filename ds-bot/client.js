@@ -40660,14 +40660,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     const temporary = fileView && origins.get(priorSubject)?.closed;
     const prior = origins.get(subject);
     const snapshot = { view, side: side2, tab: state.tab, task: state.task, panelYield };
-    if (!prior) {
+    if (!details || !prior) {
       origins.set(subject, restore ? snapshot : {
         closed: !details || temporary,
         view: "details",
         panelYield: temporary ? false : panelYield
       });
     } else if (prior.closed && restore && (["workspace", "browser"].includes(view) || view === "side" && side2)) {
-      origins.set(subject, { ...snapshot, closed: true });
+      origins.set(subject, { ...snapshot, closed: true, browser: prior.browser || view === "browser" });
     }
     return {
       details: sessionId,
@@ -40926,13 +40926,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         if (remaining) return { ...next, ...showFileTab(state, snap, state.details, remaining) };
         const hasDetails = Boolean(snap.byId[state.details] || snap.roomsById?.[state.details]);
         let view = isRestorableView(state, snap, previous) ? previous.view : "details";
+        const collapseIfEmpty = previous?.closed && !(previous.browser && liveBrowser(state));
         if (view === "details" && (previous?.closed || !hasDetails)) {
           if (liveWorkspace(state)) view = "workspace";
-          else if (!previous?.closed && liveBrowser(state)) view = "browser";
+          else if (!collapseIfEmpty && liveBrowser(state)) view = "browser";
           else return { ...closedPanel(next), panelYield: false };
         }
         return {
           ...next,
+          // The lazy builder may still filter every tab. Scope the fallback to this list.
+          collapseEmptyTabs: collapseIfEmpty && view === "workspace" ? state.rightPanel.tabs : null,
           view,
           tab: view === "details" ? previous?.tab ?? null : null,
           side: view === "side" ? previous.side : null,
@@ -128872,10 +128875,11 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       return;
     }
     if (pane.view !== "workspace" || hasWs) return;
-    if (canBrowse && tabState.ids.length > 0) actions.setPanelView("browser");
+    if (pane.collapseEmpty) actions.closePanel?.();
+    else if (canBrowse && tabState.ids.length > 0) actions.setPanelView("browser");
     else if (hasSubjectDetails) actions.setPanelView("details");
     else actions.closePanel?.();
-  }, [leaving, workspace, pane.view, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp]);
+  }, [leaving, workspace, pane.view, pane.collapseEmpty, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp]);
   (0, import_react146.useEffect)(() => {
     if (view !== "browser" || leaving) void actions.browserShow?.(null);
   }, [view, leaving]);

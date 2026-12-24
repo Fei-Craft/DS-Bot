@@ -1257,10 +1257,11 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
       return
     }
     if (pane.view !== 'workspace' || hasWs) return
-    if (canBrowse && tabState.ids.length > 0) actions.setPanelView('browser')
+    if (pane.collapseEmpty) actions.closePanel?.()
+    else if (canBrowse && tabState.ids.length > 0) actions.setPanelView('browser')
     else if (hasSubjectDetails) actions.setPanelView('details')
     else actions.closePanel?.()
-  }, [leaving, workspace, pane.view, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp])
+  }, [leaving, workspace, pane.view, pane.collapseEmpty, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp])
   // The guest leaves the screen while the details view is up, and on close.
   useEffect(() => {
     if (view !== 'browser' || leaving) void actions.browserShow?.(null)

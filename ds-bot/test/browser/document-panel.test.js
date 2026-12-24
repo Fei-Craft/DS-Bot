@@ -18,6 +18,7 @@ test('Classic keeps a pending workspace until its last tab really disappears', a
         import * as builders from '../app/ui/src/right-panel-tabs.js'
         const root = createRoot(document.getElementById('root'))
         const actions = {
+          browserEnsure: () => {}, browserShow: () => {},
           closePanel: () => window.events.push('closed'),
           setPanelView: view => window.events.push(view),
         }
@@ -25,20 +26,21 @@ test('Classic keeps a pending workspace until its last tab really disappears', a
           window.finishLoad = () => resolve(builders)
         }))
         const empty = select => select({})
-        function Frame({ open }) {
+        function Frame({ open, stale }) {
           useEffect(() => { window.events.push(open ? 'mounted' : 'empty') }, [open])
           return h(Panel, {
-            pane: { id: 'classic', view: 'workspace' }, room: 960,
-            roster: { byId: {}, roomsById: {} }, actions,
-            useBrowserTabs: empty, useBrowserPages: empty,
+            pane: { id: 'classic', view: 'workspace', collapseEmpty: stale }, room: 960,
+            roster: { browser: true, byId: {}, roomsById: {} }, actions,
+            useBrowserTabs: select => select(stale ? { classic: { ids: ['kept'], active: 'kept' } } : {}), useBrowserPages: empty,
             workspace: {
-              panel: open ? { tabs: ['files'], tab: 'files' } : null,
+              browserId: stale ? 'classic' : null,
+              panel: stale ? { tabs: ['plugin:gone', 'preview:gone', 'changes'], tab: 'changes' } : open ? { tabs: ['files'], tab: 'files' } : null,
               hasSubjectDetails: false, render: id => 'Workspace: ' + id,
             },
           })
         }
         window.events = []
-        window.openPanel = open => root.render(h(Frame, { open }))
+        window.openPanel = (open, stale = false) => root.render(h(Frame, { open, stale }))
         window.openPanel(true)
       `,
     },
@@ -69,5 +71,10 @@ test('Classic keeps a pending workspace until its last tab really disappears', a
   await page.evaluate(() => window.openPanel(false))
   await page.waitForFunction(() => window.events.includes('empty'))
   assert.ok((await page.evaluate(() => window.events)).includes('closed'))
+  // A retained but unvisited browser must not reopen a temporary workspace
+  // when every raw tab is filtered out by the loaded builders.
+  await page.evaluate(() => { window.events = []; window.openPanel(true, true) })
+  await page.waitForFunction(() => window.events.includes('closed') || window.events.includes('browser'))
+  assert.deepEqual(await page.evaluate(() => window.events.filter(event => event !== 'mounted')), ['closed'])
   assert.deepEqual(errors, [])
 })

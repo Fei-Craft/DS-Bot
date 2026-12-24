@@ -30,22 +30,34 @@ const EMPTY_LIST = Object.freeze([])
 
 export function createBotPanel(loadTabs = loadRightPanelTabs) {
   let loaded = null
+  // Chromium caches failed import URLs even after the panel unmounts.
+  let nextAttempt = 0
   return function BotPanel({ workspace, ...props }) {
     const { panel, pluginEntries = EMPTY_LIST, hasSubjectDetails, localeVersion, onSelect } = workspace ?? {}
     const needsTabs = Boolean(panel?.tab || panel?.tabs?.length || pluginEntries.length)
     const [mod, setMod] = useState(loaded)
-    const [attempt, setAttempt] = useState(0)
     useEffect(() => {
       if (!needsTabs || mod !== null) return undefined
       let active = true
-      void loadTabs(attempt).then(next => {
-        loaded = next
-        if (active) setMod(next)
-      }).catch(() => {
-        if (active && attempt < 2) setAttempt(value => value + 1)
-      })
+      const load = async () => {
+        for (let remaining = 3; active && remaining > 0; remaining--) {
+          let next
+          try {
+            next = loaded ?? await loadTabs(nextAttempt++)
+          } catch {
+            // Keep placeholders after this burst until tabs are needed again.
+            continue
+          }
+          if (active) {
+            loaded = next
+            setMod(next)
+          }
+          return
+        }
+      }
+      void load()
       return () => { active = false }
-    }, [needsTabs, mod, attempt])
+    }, [needsTabs, mod])
     const tabs = useMemo(
       () => mod ? mod.buildWorkspaceTabs(panel, pluginEntries, { hasSubjectDetails })
         : needsTabs ? pendingWorkspaceTabs(panel, pluginEntries) : EMPTY_LIST,

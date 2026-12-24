@@ -452,3 +452,46 @@ test('dismissing an inbox over a document keeps its original panel', async () =>
   actions.closeSideAppTab('bot1', reader.key)
   assert.equal(ui.getSnapshot().tab, 'permissions')
 })
+
+test('reopening from a surface that cleared the panel forgets the old Details tab', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'details', tab: 'permissions' })
+  const reader = await actions.openSideApp('bot1', card)
+  ui.set(state => ({ ...state, details: null, view: 'details', rightPanel: null, tab: null }))
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, null)
+})
+
+test('a temporary document remembers an explicit browser visit after another sibling closes', async () => {
+  for (const alive of [true, false]) {
+    const { actions, ui } = sideAppBench(async () => ({}), {}, { hasOpenBrowserTabs: () => alive })
+    const reader = await actions.openSideApp('bot1', card)
+    actions.setPanelView('browser')
+    actions.activateSideApp('bot1', reader.key)
+    ui.set(state => ({ ...state, rightPanel: { tabs: ['files'], tab: 'files' } }))
+    actions.setPanelView('workspace')
+    actions.activateSideApp('bot1', reader.key)
+    ui.set(state => ({ ...state, rightPanel: null }))
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().details, alive ? 'bot1' : null)
+    if (alive) assert.equal(ui.getSnapshot().view, 'browser')
+  }
+})
+
+test('a temporary workspace may still collapse when the lazy builder filters every raw tab', async () => {
+  for (const visited of [false, true]) {
+    const { actions, ui } = sideAppBench(async () => ({}), {}, { hasOpenBrowserTabs: () => true })
+    const reader = await actions.openSideApp('bot1', card)
+    if (visited) {
+      actions.setPanelView('browser')
+      actions.activateSideApp('bot1', reader.key)
+    }
+    const tabs = ['plugin:gone', 'preview:gone', 'changes']
+    ui.set(state => ({ ...state, rightPanel: { tabs, tab: tabs[0] } }))
+    actions.setPanelView('workspace')
+    actions.activateSideApp('bot1', reader.key)
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().view, 'workspace')
+    assert.equal(ui.getSnapshot().collapseEmptyTabs === tabs, !visited)
+  }
+})
