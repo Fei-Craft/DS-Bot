@@ -213,19 +213,27 @@ function ContextRotationCard({ bot, roster, readOnly, save }) {
   const defaults = roster?.contextDefaults ?? { checkRatio: 0.8, checkTokens: null }
   const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens >= 1024
   const ownRatio = typeof bot.checkRatio === 'number' && Number.isFinite(bot.checkRatio) && bot.checkRatio >= 0.01 && bot.checkRatio < 1
+  const rawTokens = bot.checkTokens !== undefined && bot.checkTokens !== null && bot.checkTokens !== ''
+  const rawRatio = bot.checkRatio !== undefined && bot.checkRatio !== null && bot.checkRatio !== ''
+  const ignoredTokens = rawTokens && !ownTokens
+  const ignoredRatio = rawRatio && !ownRatio
   const tokenHint = ownTokens
     ? t('This Bot uses its own token limit.')
-    : defaults.checkTokens === null
-      ? t('Inherit global (no limit)')
-      : t('Inherit global: {value}', { value: String(defaults.checkTokens) })
+    : ignoredTokens
+      ? t('Stored value is ignored; clear it to inherit global.')
+      : defaults.checkTokens === null
+        ? t('Inherit global (no limit)')
+        : t('Inherit global: {value}', { value: String(defaults.checkTokens) })
   const ratioHint = ownRatio
     ? t('This Bot uses its own ratio.')
-    : t('Inherit global: {value}', { value: String(defaults.checkRatio) })
+    : ignoredRatio
+      ? t('Stored value is ignored; clear it to inherit global.')
+      : t('Inherit global: {value}', { value: String(defaults.checkRatio) })
   return h(Card, { title: t('Context rotation') },
     h(Row, { label: t('Check token limit'), hint: tokenHint },
       h(InlineText, {
         label: t('Check token limit'),
-        value: ownTokens ? String(bot.checkTokens) : '',
+        value: ownTokens || ignoredTokens ? String(bot.checkTokens) : '',
         placeholder: t('Inherit global'),
         disabled: readOnly,
         onSave: value => save({ checkTokens: String(value ?? '').trim() === '' ? null : String(value).trim() }),
@@ -233,7 +241,7 @@ function ContextRotationCard({ bot, roster, readOnly, save }) {
     h(Row, { label: t('Check ratio'), hint: ratioHint },
       h(InlineText, {
         label: t('Check ratio'),
-        value: ownRatio ? String(bot.checkRatio) : '',
+        value: ownRatio || ignoredRatio ? String(bot.checkRatio) : '',
         placeholder: t('Inherit global'),
         disabled: readOnly,
         onSave: value => save({ checkRatio: String(value ?? '').trim() === '' ? null : String(value).trim() }),

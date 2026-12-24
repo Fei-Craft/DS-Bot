@@ -538,4 +538,19 @@ test('Context rotation card edits per-Bot thresholds and shows inherited global 
   const inherited = render(bot)
   assert.equal(inherited.some(node => node.props?.hint === 'Inherit global: 40000'), true)
   assert.equal(inherited.some(node => node.props?.hint === 'Inherit global: 0.8'), true)
+
+  // A persisted below-minimum value is shown as ignored so the user can clear it.
+  writes.length = 0
+  const legacy = render({ ...bot, checkTokens: 1_000, checkRatio: 0.005 })
+  const legacyToken = legacy.find(node => node.type === InlineText && node.props.label === 'Check token limit')
+  const legacyRatio = legacy.find(node => node.type === InlineText && node.props.label === 'Check ratio')
+  assert.equal(legacyToken.props.value, '1000')
+  assert.equal(legacyRatio.props.value, '0.005')
+  assert.equal(legacy.filter(node => node.props?.hint === 'Stored value is ignored; clear it to inherit global.').length, 2)
+  legacyToken.props.onSave('')
+  legacyRatio.props.onSave('')
+  assert.equal(JSON.stringify(writes), JSON.stringify([
+    ['b', { checkTokens: null }],
+    ['b', { checkRatio: null }],
+  ]))
 })

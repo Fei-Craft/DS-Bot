@@ -71,6 +71,7 @@ export const FR = {
   "Inherit global: {value}": "Hériter du réglage global : {value}",
   "Inherit global (no limit)": "Hériter du réglage global (sans limite)",
   "This Bot uses its own token limit.": "Ce Bot utilise sa propre limite de tokens.",
+  "Stored value is ignored; clear it to inherit global.": "La valeur enregistrée est inférieure au minimum et ignorée ; effacez-la pour hériter du réglage global.",
   "This Bot uses its own ratio.": "Ce Bot utilise son propre ratio.",
   'Code mode: {mode}': 'Mode code : {mode}',
   'Follow the profile setting (off unless enabled).': 'Suit le réglage du profil (désactivé sauf activation).',

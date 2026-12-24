@@ -15,8 +15,12 @@ test('a model without a window counts as the default, and odd settings fall back
   assert.equal(linesFor({ window: 0 }).window, DEFAULT_WINDOW)
   // A reply that would take the whole window still leaves half of it.
   assert.equal(linesFor({ window: 100_000, reserve: 200_000 }).usable, 50_000)
-  for (const checkRatio of [0, 1, 1.5, -1, 0.000001, 0.009, 'x', undefined]) {
+  for (const checkRatio of [0, 1, 1.5, -1, 'x', undefined]) {
     assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 80_000, String(checkRatio))
+  }
+  // Legacy global tiny ratios stay valid; the check-line floor keeps them usable.
+  for (const checkRatio of [0.000001, 0.009]) {
+    assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 1_024, String(checkRatio))
   }
   // The check line never passes the hard line.
   assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.99 }).check, 95_000)
@@ -29,8 +33,12 @@ test('large windows have no default ceiling, and an explicit checkTokens caps th
   // A smaller window is not raised to an explicit ceiling.
   assert.equal(linesFor({ window: 200_000, reserve: 8_000, checkRatio: 0.8, checkTokens: 380_000 }).check, 153_600)
   // Invalid checkTokens values leave the check line uncapped.
-  for (const checkTokens of [0, -1, 1, 1023, 1.5, 'x', undefined]) {
+  for (const checkTokens of [0, -1, 1.5, 'x', undefined]) {
     assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 793_600, String(checkTokens))
+  }
+  // Legacy global caps below the per-Bot minimum still apply, floored to 1,024.
+  for (const checkTokens of [1, 1_023]) {
+    assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 1_024, String(checkTokens))
   }
 })
 

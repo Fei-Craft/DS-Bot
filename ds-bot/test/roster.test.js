@@ -3070,6 +3070,19 @@ test('per-Bot context rotation fields validate, clear to inherit, copy on duplic
   assert.equal(copy.checkTokens, 100_000)
   assert.equal(copy.checkRatio, 0.25)
 
+  // Legacy persisted values below the new minimums are ignored at runtime and
+  // skipped when duplicating, so the copy inherits global instead of failing.
+  rt.state.bots[main.id].checkTokens = 1_000
+  rt.state.bots[main.id].checkRatio = 0.005
+  const legacyCopy = await rt.duplicateBot(main.id)
+  assert.equal(legacyCopy.checkTokens, undefined)
+  assert.equal(legacyCopy.checkRatio, undefined)
+
+  // Legacy global small values remain visible as inherited defaults.
+  rt.config = { ...(rt.config ?? {}), checkRatio: 0.005, checkTokens: 500 }
+  team = (await call('state', {})).value
+  assert.deepEqual(team.contextDefaults, { checkRatio: 0.005, checkTokens: 500 })
+
   // Another Bot (or the Bot itself) may not change these settings; only the user can.
   await assert.rejects(rt.updateBot(main.id, { checkTokens: 50_000 }, main.id), /Only the user can change context rotation/)
   await assert.rejects(rt.createBot({ name: 'Bad Limit', checkTokens: 0 }, null), /Context check limit must be a whole number of at least 1024/)

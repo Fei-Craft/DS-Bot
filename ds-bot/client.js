@@ -120,6 +120,7 @@ var init_zh = __esm({
       "Inherit global: {value}": "继承全局：{value}",
       "Inherit global (no limit)": "继承全局（无上限）",
       "This Bot uses its own token limit.": "此 Bot 使用自己的 token 上限。",
+      "Stored value is ignored; clear it to inherit global.": "已保存的值低于下限，当前被忽略；清空后将继承全局。",
       "This Bot uses its own ratio.": "此 Bot 使用自己的比例。",
       "Code mode: {mode}": "代码模式：{mode}",
       "Follow the profile setting (off unless enabled).": "跟随配置默认设置（未启用时关闭）。",
@@ -4442,6 +4443,7 @@ var init_ja = __esm({
       "Inherit global: {value}": "グローバルを継承: {value}",
       "Inherit global (no limit)": "グローバルを継承（上限なし）",
       "This Bot uses its own token limit.": "この Bot は独自のトークン上限を使用します。",
+      "Stored value is ignored; clear it to inherit global.": "保存された値は下限未満のため無視されています。空にするとグローバルを継承します。",
       "This Bot uses its own ratio.": "この Bot は独自の比率を使用します。",
       "Code mode: {mode}": "コードモード：{mode}",
       "Follow the profile setting (off unless enabled).": "プロファイル設定に従います（有効化されない限りオフ）。",
@@ -9164,6 +9166,7 @@ var init_ko = __esm({
       "Inherit global: {value}": "전역 설정 상속: {value}",
       "Inherit global (no limit)": "전역 설정 상속(제한 없음)",
       "This Bot uses its own token limit.": "이 Bot은 자체 토큰 한도를 사용합니다.",
+      "Stored value is ignored; clear it to inherit global.": "저장된 값이 하한보다 낮아 무시됩니다. 비우면 전역 설정을 상속합니다.",
       "This Bot uses its own ratio.": "이 Bot은 자체 비율을 사용합니다.",
       "Code mode: {mode}": "코드 모드: {mode}",
       "Follow the profile setting (off unless enabled).": "프로필 설정을 따릅니다(활성화하지 않으면 끔).",
@@ -13931,6 +13934,7 @@ var init_es = __esm({
       "Inherit global: {value}": "Heredar global: {value}",
       "Inherit global (no limit)": "Heredar global (sin límite)",
       "This Bot uses its own token limit.": "Este Bot usa su propio límite de tokens.",
+      "Stored value is ignored; clear it to inherit global.": "El valor guardado es inferior al mínimo y se ignora; bórralo para heredar el ajuste global.",
       "This Bot uses its own ratio.": "Este Bot usa su propia relación.",
       "Code mode: {mode}": "Modo código: {mode}",
       "Follow the profile setting (off unless enabled).": "Sigue la configuración del perfil (desactivado salvo que se active).",
@@ -18698,6 +18702,7 @@ var init_fr = __esm({
       "Inherit global: {value}": "Hériter du réglage global : {value}",
       "Inherit global (no limit)": "Hériter du réglage global (sans limite)",
       "This Bot uses its own token limit.": "Ce Bot utilise sa propre limite de tokens.",
+      "Stored value is ignored; clear it to inherit global.": "La valeur enregistrée est inférieure au minimum et ignorée ; effacez-la pour hériter du réglage global.",
       "This Bot uses its own ratio.": "Ce Bot utilise son propre ratio.",
       "Code mode: {mode}": "Mode code : {mode}",
       "Follow the profile setting (off unless enabled).": "Suit le réglage du profil (désactivé sauf activation).",
@@ -23420,6 +23425,7 @@ var init_de = __esm({
       "Inherit global: {value}": "Global übernehmen: {value}",
       "Inherit global (no limit)": "Global übernehmen (kein Limit)",
       "This Bot uses its own token limit.": "Dieser Bot verwendet sein eigenes Token-Limit.",
+      "Stored value is ignored; clear it to inherit global.": "Der gespeicherte Wert liegt unter dem Minimum und wird ignoriert; leeren, um den globalen Wert zu übernehmen.",
       "This Bot uses its own ratio.": "Dieser Bot verwendet sein eigenes Verhältnis.",
       "Code mode: {mode}": "Code-Modus: {mode}",
       "Follow the profile setting (off unless enabled).": "Folgt der Profileinstellung (aus, sofern nicht aktiviert).",
@@ -77468,8 +77474,12 @@ function ContextRotationCard({ bot, roster, readOnly, save }) {
   const defaults = roster?.contextDefaults ?? { checkRatio: 0.8, checkTokens: null };
   const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens >= 1024;
   const ownRatio = typeof bot.checkRatio === "number" && Number.isFinite(bot.checkRatio) && bot.checkRatio >= 0.01 && bot.checkRatio < 1;
-  const tokenHint = ownTokens ? t("This Bot uses its own token limit.") : defaults.checkTokens === null ? t("Inherit global (no limit)") : t("Inherit global: {value}", { value: String(defaults.checkTokens) });
-  const ratioHint = ownRatio ? t("This Bot uses its own ratio.") : t("Inherit global: {value}", { value: String(defaults.checkRatio) });
+  const rawTokens = bot.checkTokens !== void 0 && bot.checkTokens !== null && bot.checkTokens !== "";
+  const rawRatio = bot.checkRatio !== void 0 && bot.checkRatio !== null && bot.checkRatio !== "";
+  const ignoredTokens = rawTokens && !ownTokens;
+  const ignoredRatio = rawRatio && !ownRatio;
+  const tokenHint = ownTokens ? t("This Bot uses its own token limit.") : ignoredTokens ? t("Stored value is ignored; clear it to inherit global.") : defaults.checkTokens === null ? t("Inherit global (no limit)") : t("Inherit global: {value}", { value: String(defaults.checkTokens) });
+  const ratioHint = ownRatio ? t("This Bot uses its own ratio.") : ignoredRatio ? t("Stored value is ignored; clear it to inherit global.") : t("Inherit global: {value}", { value: String(defaults.checkRatio) });
   return (0, import_react57.createElement)(
     SettingCard,
     { title: t("Context rotation") },
@@ -77478,7 +77488,7 @@ function ContextRotationCard({ bot, roster, readOnly, save }) {
       { label: t("Check token limit"), hint: tokenHint },
       (0, import_react57.createElement)(InlineText, {
         label: t("Check token limit"),
-        value: ownTokens ? String(bot.checkTokens) : "",
+        value: ownTokens || ignoredTokens ? String(bot.checkTokens) : "",
         placeholder: t("Inherit global"),
         disabled: readOnly,
         onSave: (value) => save({ checkTokens: String(value ?? "").trim() === "" ? null : String(value).trim() })
@@ -77489,7 +77499,7 @@ function ContextRotationCard({ bot, roster, readOnly, save }) {
       { label: t("Check ratio"), hint: ratioHint },
       (0, import_react57.createElement)(InlineText, {
         label: t("Check ratio"),
-        value: ownRatio ? String(bot.checkRatio) : "",
+        value: ownRatio || ignoredRatio ? String(bot.checkRatio) : "",
         placeholder: t("Inherit global"),
         disabled: readOnly,
         onSave: (value) => save({ checkRatio: String(value ?? "").trim() === "" ? null : String(value).trim() })

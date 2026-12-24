@@ -71,6 +71,7 @@ export const KO = {
   "Inherit global: {value}": "전역 설정 상속: {value}",
   "Inherit global (no limit)": "전역 설정 상속(제한 없음)",
   "This Bot uses its own token limit.": "이 Bot은 자체 토큰 한도를 사용합니다.",
+  "Stored value is ignored; clear it to inherit global.": "저장된 값이 하한보다 낮아 무시됩니다. 비우면 전역 설정을 상속합니다.",
   "This Bot uses its own ratio.": "이 Bot은 자체 비율을 사용합니다.",
   'Code mode: {mode}': '코드 모드: {mode}',
   'Follow the profile setting (off unless enabled).': '프로필 설정을 따릅니다(활성화하지 않으면 끔).',

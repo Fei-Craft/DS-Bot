@@ -18,6 +18,10 @@ export const MIN_CHECK_TOKENS = 1_024
 export const MIN_CHECK_RATIO = 0.01
 export const isValidCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value >= MIN_CHECK_RATIO && value < 1
 export const isValidCheckTokens = value => Number.isSafeInteger(value) && value >= MIN_CHECK_TOKENS
+// Legacy global bot.config values predate the per-Bot minimums and stay valid:
+// the check-line floor below keeps their effective line non-degenerate.
+export const isValidGlobalCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1
+export const isValidGlobalCheckTokens = value => Number.isSafeInteger(value) && value > 0
 // Context sizes between requests are estimates, so the hard line stays a little
 // below what the model can actually take.
 const HARD_SHARE = 0.95
@@ -29,10 +33,10 @@ export function linesFor({ window, reserve, checkRatio, checkTokens }) {
   const room = Number.isInteger(reserve) && reserve > 0 ? reserve : 0
   const usable = Math.max(declared - room, Math.floor(declared / 2))
   const hard = Math.floor(usable * HARD_SHARE)
-  const ratio = isValidCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
+  const ratio = isValidGlobalCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
   const floor = Math.min(hard, MIN_CHECK_TOKENS)
   const check = Math.min(hard, Math.max(floor, Math.floor(usable * ratio)))
-  const cap = isValidCheckTokens(checkTokens) ? checkTokens : undefined
+  const cap = isValidGlobalCheckTokens(checkTokens) ? checkTokens : undefined
   return { window: declared, usable, hard, check: cap === undefined ? check : Math.max(floor, Math.min(check, cap)) }
 }
 
@@ -40,13 +44,16 @@ export function linesFor({ window, reserve, checkRatio, checkTokens }) {
 // long turn condenses in place before it reaches the hard line. Without a binding
 // cap the hard line is the only mid-turn trigger.
 export function midTurnSoftFor({ lines, checkRatio, checkTokens }) {
-  const ratio = isValidCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
-  const cap = isValidCheckTokens(checkTokens) ? checkTokens : undefined
-  const binding = cap !== undefined && lines !== undefined
-    && lines.check === cap
-    && cap < Math.min(Math.floor(lines.usable * ratio), lines.hard)
-  if (!binding) return lines?.hard
+  const ratio = isValidGlobalCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
+  const cap = isValidGlobalCheckTokens(checkTokens) ? checkTokens : undefined
+  if (cap === undefined || lines === undefined) return lines?.hard
   const floor = Math.min(lines.hard, MIN_CHECK_TOKENS)
+  // Compare the cap with the same floored ratio/hard line linesFor derives, so
+  // a check line raised to the floor and equal to a valid cap still counts as
+  // binding (otherwise the soft line would jump straight to hard).
+  const uncapped = Math.min(lines.hard, Math.max(floor, Math.floor(lines.usable * ratio)))
+  const binding = lines.check === cap && cap <= uncapped
+  if (!binding) return lines.hard
   return Math.min(lines.hard, Math.max(floor, Math.floor(lines.check * 1.5)))
 }
 

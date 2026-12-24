@@ -9,7 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
-import { MIN_CHECK_RATIO, MIN_CHECK_TOKENS } from './steward.js'
+import { MIN_CHECK_RATIO, MIN_CHECK_TOKENS, isValidCheckRatio, isValidCheckTokens } from './steward.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -928,8 +928,10 @@ export function install(rt) {
       // A copy of a Bot on the model's own default stays on it (null marks the
       // explicit Default pick); else the create would inherit the profile level.
       effort: served ? (bot.effort ?? null) : undefined,
-      checkTokens: bot.checkTokens,
-      checkRatio: bot.checkRatio,
+      // Legacy persisted values below the new minimums are ignored at runtime,
+      // so the copy inherits the global setting instead of failing validation.
+      checkTokens: isValidCheckTokens(bot.checkTokens) ? bot.checkTokens : undefined,
+      checkRatio: isValidCheckRatio(bot.checkRatio) ? bot.checkRatio : undefined,
       // A preset that is gone or broken since fails the copy with a visible error,
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.

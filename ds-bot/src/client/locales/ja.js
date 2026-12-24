@@ -71,6 +71,7 @@ export const JA = {
   "Inherit global: {value}": "グローバルを継承: {value}",
   "Inherit global (no limit)": "グローバルを継承（上限なし）",
   "This Bot uses its own token limit.": "この Bot は独自のトークン上限を使用します。",
+  "Stored value is ignored; clear it to inherit global.": "保存された値は下限未満のため無視されています。空にするとグローバルを継承します。",
   "This Bot uses its own ratio.": "この Bot は独自の比率を使用します。",
   'Code mode: {mode}': 'コードモード：{mode}',
   'Follow the profile setting (off unless enabled).': 'プロファイル設定に従います（有効化されない限りオフ）。',

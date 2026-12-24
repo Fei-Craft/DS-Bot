@@ -6,7 +6,7 @@
 // are read and managed through this module so parts.js, memory.js, groups.js,
 // channel.js, tools.js, and local-agents/ share one source of truth.
 import { isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
-import { DEFAULT_CHECK_RATIO, DEFAULT_WINDOW, isValidCheckRatio, isValidCheckTokens, linesFor } from './steward.js'
+import { DEFAULT_CHECK_RATIO, DEFAULT_WINDOW, isValidCheckRatio, isValidCheckTokens, isValidGlobalCheckRatio, isValidGlobalCheckTokens, linesFor } from './steward.js'
 import { splitRef } from './text.js'
 import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
@@ -779,17 +779,20 @@ export function install(rt) {
     return applyLearned({ window: DEFAULT_WINDOW, reserve: validReserve, source: 'default', reported: false }, validDeclared)
   }
 
-  const validCheckRatio = value => (isValidCheckRatio(value) ? value : undefined)
-  const validCheckTokens = value => (isValidCheckTokens(value) ? value : undefined)
+  const validBotCheckRatio = value => (isValidCheckRatio(value) ? value : undefined)
+  const validBotCheckTokens = value => (isValidCheckTokens(value) ? value : undefined)
+  const validGlobalCheckRatio = value => (isValidGlobalCheckRatio(value) ? value : undefined)
+  const validGlobalCheckTokens = value => (isValidGlobalCheckTokens(value) ? value : undefined)
   // Per-Bot rotation thresholds override the global config field by field. A Bot's
   // own sessions (own chat, its group-member sessions and earlier parts) resolve to
   // that Bot; sessions with no Bot owner (group orchestrator, subagents) use global.
+  // Bot fields enforce the new minimums; global config keeps its legacy validity.
   const checkSettingsFor = (target, { checkRatio, checkTokens } = {}) => {
     const sid = sessionIdOf(target)
     const bot = sid === undefined ? undefined : rt.botOf?.(rt.selfOf?.(sid))
     return {
-      checkRatio: validCheckRatio(bot?.checkRatio) ?? validCheckRatio(checkRatio) ?? validCheckRatio(config.checkRatio) ?? DEFAULT_CHECK_RATIO,
-      checkTokens: validCheckTokens(bot?.checkTokens) ?? validCheckTokens(checkTokens) ?? validCheckTokens(config.checkTokens),
+      checkRatio: validBotCheckRatio(bot?.checkRatio) ?? validGlobalCheckRatio(checkRatio) ?? validGlobalCheckRatio(config.checkRatio) ?? DEFAULT_CHECK_RATIO,
+      checkTokens: validBotCheckTokens(bot?.checkTokens) ?? validGlobalCheckTokens(checkTokens) ?? validGlobalCheckTokens(config.checkTokens),
     }
   }
 

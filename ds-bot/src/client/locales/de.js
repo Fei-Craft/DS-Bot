@@ -71,6 +71,7 @@ export const DE = {
   "Inherit global: {value}": "Global übernehmen: {value}",
   "Inherit global (no limit)": "Global übernehmen (kein Limit)",
   "This Bot uses its own token limit.": "Dieser Bot verwendet sein eigenes Token-Limit.",
+  "Stored value is ignored; clear it to inherit global.": "Der gespeicherte Wert liegt unter dem Minimum und wird ignoriert; leeren, um den globalen Wert zu übernehmen.",
   "This Bot uses its own ratio.": "Dieser Bot verwendet sein eigenes Verhältnis.",
   'Code mode: {mode}': 'Code-Modus: {mode}',
   'Follow the profile setting (off unless enabled).': 'Folgt der Profileinstellung (aus, sofern nicht aktiviert).',
