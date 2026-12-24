@@ -2123,7 +2123,7 @@ async function runImportFromSettings(offer, workspace) {
           ? ` (backed up replaced sessions to ${summary.backupSessions})`
           : ''
       console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}${backupNote}`)
-      relaunchSelf()
+      if (!quitRequestedDuringCopy && !shell.isSessionEnding()) relaunchSelf()
     } else if (!quitRequestedDuringCopy && !shell.isSessionEnding()) {
       // Host is stopped and mainWindow is hidden; on skipped, gone, or closing the start window,
       // relaunch cleanly into the untouched team unless an explicit app quit was requested.

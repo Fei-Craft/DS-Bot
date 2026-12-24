@@ -1557,6 +1557,62 @@ describe('finding the team', () => {
     assert.match(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), /imported-model/u)
   })
 
+  test('replace: false restores or removes cordis.patch.yml if a later step fails after writeModelPatch succeeds', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-first-run-patch-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const toExisting = join(root, 'data-existing')
+    const toFresh = join(root, 'data-fresh')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    write(join(toExisting, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+    write(join(toExisting, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+    write(join(toFresh, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+
+    const realRename = disk.promises.rename
+    let failSessionMove = true
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (failSessionMove && typeof dst === 'string' && dst.endsWith(join('sessions', 'g', 's1'))) {
+        throw Object.assign(new Error('simulated session move failure'), { code: 'EIO' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithSessionFailure } = await import('../src/import.mjs?first-run-session-fail-rollback-patch')
+
+    // Case 1: existing cordis.patch.yml is restored to its original content.
+    await assert.rejects(
+      () => importWithSessionFailure({ from, to: toExisting, workspace, profile: 'desktop' }),
+      /simulated session move failure/u,
+    )
+    assert.deepEqual(readJson(join(toExisting, 'bot', 'state.json')).bots, {})
+    assert.equal(readFileSync(join(toExisting, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+
+    // Case 2: when cordis.patch.yml did not exist beforehand, it is removed on failure.
+    await assert.rejects(
+      () => importWithSessionFailure({ from, to: toFresh, workspace, profile: 'desktop' }),
+      /simulated session move failure/u,
+    )
+    assert.deepEqual(readJson(join(toFresh, 'bot', 'state.json')).bots, {})
+    assert.equal(existsSync(join(toFresh, 'profiles', 'ds-bot', 'cordis.patch.yml')), false)
+
+    // Retrying without replace still succeeds once the transient session error clears.
+    failSessionMove = false
+    const summary = await importWithSessionFailure({ from, to: toExisting, workspace, profile: 'desktop' })
+    assert.equal(summary.bots, 1)
+    assert.equal(readJson(join(toExisting, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.match(readFileSync(join(toExisting, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), /imported-model/u)
+  })
+
   test('replace: true preserves displaced session and key backups outside stage when rollback rename fails', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-restore-fail-'))
     t.after(() => {

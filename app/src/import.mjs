@@ -485,10 +485,12 @@ async function cleanupCreated(paths) {
 async function prepareModelRows(to, rows) {
   const dir = join(to, 'profiles', 'ds-bot')
   const file = join(dir, 'cordis.patch.yml')
-  const current = existsSync(file) ? load(await readFile(file, 'utf8'), { schema: entryListSchema }) : undefined
+  const existed = existsSync(file)
+  const previousContent = existed ? await readFile(file, 'utf8') : undefined
+  const current = previousContent !== undefined ? load(previousContent, { schema: entryListSchema }) : undefined
   const ids = new Set(rows.map(row => row.id))
   const kept = Array.isArray(current) ? current.filter(row => !ids.has(row?.id)) : []
-  return { dir, file, content: dump([...kept, ...rows], { schema: entryListSchema }) }
+  return { dir, file, content: dump([...kept, ...rows], { schema: entryListSchema }), existed, previousContent }
 }
 
 async function writeModelPatch({ dir, file, content }) {
@@ -501,6 +503,14 @@ async function writeModelPatch({ dir, file, content }) {
     await rm(temp, { force: true }).catch(() => {})
     throw error
   }
+}
+
+async function restoreModelPatch({ dir, file, existed, previousContent }) {
+  if (!existed) {
+    await rm(file, { force: true }).catch(() => {})
+    return
+  }
+  await writeModelPatch({ dir, file, content: previousContent }).catch((restoreError) => { console.error(restoreError) })
 }
 
 function uniqueBackupPath(to, prefix = 'bot-backup', stamp = new Date().toISOString().replace(/[:.]/gu, '-')) {
@@ -603,14 +613,23 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     }
     signal?.throwIfAborted()
     await commitKeys(stage, plannedKeys)
-    if (modelPatch !== undefined) await writeModelPatch(modelPatch)
-    await moveSessionDirs(stage, to, sessions, signal)
-    signal?.throwIfAborted()
-    if (existsSync(join(stage, 'attachments'))) await cp(join(stage, 'attachments'), join(to, 'attachments'), { recursive: true, force: false })
-    signal?.throwIfAborted()
-    // Until this rename the data has no new Bot team, so a copy that stopped can run again.
-    await rm(targetBot, { recursive: true, force: true })
-    await rename(join(stage, 'bot'), targetBot)
+    let modelPatchWritten = false
+    if (modelPatch !== undefined) {
+      await writeModelPatch(modelPatch)
+      modelPatchWritten = true
+    }
+    try {
+      await moveSessionDirs(stage, to, sessions, signal)
+      signal?.throwIfAborted()
+      if (existsSync(join(stage, 'attachments'))) await cp(join(stage, 'attachments'), join(to, 'attachments'), { recursive: true, force: false })
+      signal?.throwIfAborted()
+      // Until this rename the data has no new Bot team, so a copy that stopped can run again.
+      await rm(targetBot, { recursive: true, force: true })
+      await rename(join(stage, 'bot'), targetBot)
+    } catch (error) {
+      if (modelPatchWritten) await restoreModelPatch(modelPatch)
+      throw error
+    }
     return summary
   }
 
