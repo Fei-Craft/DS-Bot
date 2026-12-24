@@ -123,10 +123,13 @@ export function install(rt) {
     try {
       const probed = commands.list(PROBE_AGENT)
       if (Array.isArray(probed)) {
-        const copy = rowCopy(shield.sessionId)
-        const leaksOwnShadow = shield.shadows.size > 0 && probed.some(def => (
-          shield.shadows.has(def?.name) && def?.description === copy
-        ))
+        // Match against the copy recorded when the shadow was registered, not the
+        // session's current copy: after a Bot↔group flip the old shadow still
+        // carries the previous copy and must still be recognised as our own.
+        const leaksOwnShadow = shield.shadows.size > 0 && probed.some(def => {
+          const own = shield.shadows.get(def?.name)
+          return own !== undefined && def?.description === own.copy
+        })
         if (!leaksOwnShadow) return { definitions: probed, exact: true }
       }
     } catch { /* mock inspects custom fields on agent; fall back to merged agent view */ }
@@ -158,7 +161,11 @@ export function install(rt) {
     const desired = new Map()
     for (const definition of definitions) {
       if (typeof definition?.name !== 'string') continue
-      if (!exact && shield.shadows.has(definition.name) && definition.description === copy) {
+      // A shadow keeps the copy string it was registered with. Comparing against the
+      // session's *current* copy misses it after a Bot↔group flip, which would leave
+      // the stale descriptor in `desired` and skip the lift-and-re-query refresh.
+      const own = exact ? undefined : shield.shadows.get(definition.name)
+      if (own !== undefined && definition.description === own.copy) {
         if (!desired.has(definition.name)) desired.set(definition.name, null)
         continue
       }
@@ -215,6 +222,7 @@ export function install(rt) {
           lift: typeof lift === 'function' ? lift : () => {},
           signature: shadowSignature(definition, group),
           group,
+          copy,
         })
         shield.warned.delete(name)
       } catch (error) {
@@ -368,6 +376,11 @@ export function install(rt) {
   ctx.on('agent/disposed', ({ agent }) => { unmount(agent?.session?.id) })
   rt.onSessionReleased?.((sessionId) => unmount(sessionId))
   ctx.on('commands/change', scheduleResync)
+  // A preset rebind (agent-preset-registry select() -> recompose() -> rebind()) emits
+  // only tools/change, never commands/change, and when both old and new presets stay
+  // in use no generation is disposed/re-registered. Resync on tools/change too; the
+  // incremental diff turns an unchanged command list into zero lifts/registrations.
+  ctx.on('tools/change', scheduleResync)
   const offSaved = rt.onSaved?.(() => resyncSaved())
   ctx.effect(() => () => {
     disposed = true

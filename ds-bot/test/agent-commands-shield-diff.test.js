@@ -344,6 +344,158 @@ test('three-layer global + preset parent + agent scope preserves /goal /plan /co
   assert.deepEqual(w.loggerErrors, [])
 })
 
+test('preset rebind resyncs the shield from the host tools/change signal alone (both presets stay alive)', async (t) => {
+  const w = await createRealDshWorld(t)
+  let presetRuns = 0
+  let globalRuns = 0
+  w.globalCtx.commands.register({
+    name: 'help',
+    description: 'Global help',
+    handler: () => { globalRuns += 1; return { kind: 'success', text: 'global help' } },
+  })
+
+  const presetKeyA = { id: 'rebind-preset-a' }
+  const presetScopeA = createScope(w.ctx, presetKeyA)
+  t.after(async () => { await presetScopeA.dispose() })
+  let presetCmdsA
+  await presetScopeA.ctx.plugin({
+    name: 'rebind-preset-a-commands',
+    inject: ['commands'],
+    apply(inner) { presetCmdsA = inner.commands },
+  })
+  presetCmdsA.register({
+    name: 'plan',
+    description: 'Preset A plan',
+    definitionId: 'dsh:plan',
+    handler: () => { presetRuns += 1; return { kind: 'success', text: 'preset A plan ran' } },
+  })
+  presetCmdsA.register({
+    name: 'compact',
+    description: 'Preset A compact',
+    definitionId: 'dsh:compact',
+    handler: () => { presetRuns += 1; return { kind: 'success', text: 'preset A compact ran' } },
+  })
+
+  const presetKeyB = { id: 'rebind-preset-b' }
+  const presetScopeB = createScope(w.ctx, presetKeyB)
+  t.after(async () => { await presetScopeB.dispose() })
+  let presetCmdsB
+  await presetScopeB.ctx.plugin({
+    name: 'rebind-preset-b-commands',
+    inject: ['commands'],
+    apply(inner) { presetCmdsB = inner.commands },
+  })
+  presetCmdsB.register({
+    name: 'plan',
+    description: 'Preset B plan',
+    definitionId: 'dsh:plan',
+    handler: () => { presetRuns += 1; return { kind: 'success', text: 'preset B plan ran' } },
+  })
+  presetCmdsB.register({
+    name: 'review',
+    description: 'Preset B review',
+    definitionId: 'dsh:review',
+    handler: () => { presetRuns += 1; return { kind: 'success', text: 'preset B review ran' } },
+  })
+
+  const bot = w.makeAgent('rebind-bot', { parent: presetKeyA, bindParent: true, covered: 'bot' })
+  const stayed = w.makeAgent('rebind-stayed', { parent: presetKeyA, covered: 'bot' })
+  await w.ctx.serial('agent/created', { agent: bot.agent })
+  await w.ctx.serial('agent/created', { agent: stayed.agent })
+
+  const signal = new AbortController().signal
+  assert.equal((await w.commands.execute(bot.agent, '/compact', [], signal)).result.kind, 'error')
+  assert.equal(w.commands.find(bot.agent, 'review'), undefined)
+
+  w.resetEvents()
+  // Upstream recompose() emits tools/change only — never commands/change.
+  bot.parentBinding.rebind(presetKeyB)
+  w.ctx.emit('tools/change')
+  await flushMicrotasks()
+
+  assert.equal(
+    w.events(),
+    2,
+    'only the A-only /compact lift and the B-only /review shadow are events: unchanged commands and the sibling session emit zero',
+  )
+  assert.equal(w.commands.find(bot.agent, 'compact'), undefined, 'A-only shadow must be lifted after the rebind')
+  assert.equal((await w.commands.execute(bot.agent, '/review', [], signal)).result.kind, 'error', 'B-only command must be shadowed')
+  assert.equal((await w.commands.execute(bot.agent, '/plan', [], signal)).result.kind, 'error')
+  assert.equal((await w.commands.execute(bot.agent, '/help', [], signal)).result.kind, 'error')
+  assert.ok(w.commands.find(stayed.agent, 'compact'), 'the sibling still on preset A keeps /compact shadowed')
+  assert.equal(w.commands.find(stayed.agent, 'review'), undefined)
+  assert.equal(presetRuns, 0)
+  assert.equal(globalRuns, 0)
+  assert.deepEqual(w.warnings, [])
+  assert.deepEqual(w.loggerErrors, [])
+})
+
+test('!exact fallback: a Bot→group flip re-shadows from the lifted view and drops a command removed in the same tick', async () => {
+  const listeners = new Map()
+  const on = (name, fn) => {
+    const set = listeners.get(name) ?? new Set()
+    set.add(fn)
+    listeners.set(name, set)
+    return () => set.delete(fn)
+  }
+  const emit = (name) => { for (const fn of listeners.get(name) ?? []) fn() }
+  let events = 0
+  const notify = () => { events += 1; emit('commands/change') }
+  const globals = new Map()
+  const cmd = (name, description) => ({ name, description, handler: () => ({ kind: 'success', text: `${name} ran` }) })
+  globals.set('plan', cmd('plan', 'global plan'))
+  globals.set('compact', cmd('compact', 'global compact'))
+
+  const chatOwners = new Set(['a'])
+  const rooms = new Map()
+  const rt = {
+    config: {},
+    state: { rooms: {}, bots: {} },
+    chatOwners,
+    roomOf: id => rooms.get(id),
+    chatOf: () => undefined,
+    ctx: { on, effect() {}, get: () => ({ list: () => [] }) },
+  }
+
+  const agent = { session: { id: 'a' }, layer: new Map() }
+  const commands = {
+    list: who => [...new Map([...globals, ...who.layer]).values()],
+    register(def) {
+      if (agent.layer.has(def.name)) throw new Error(`command "${def.name}" is already registered in this scope`)
+      agent.layer.set(def.name, def)
+      notify()
+      return () => { if (agent.layer.delete(def.name)) notify() }
+    },
+  }
+  agent.ctx = {
+    // No dsh-scope on this stand-in: listUnderlying() tries commands.list(PROBE_AGENT),
+    // which this merged-view double cannot answer, and takes the !exact fallback.
+    plugin(p) {
+      p.apply({ get: name => (name === 'commands' ? commands : undefined) })
+      return { dispose() {} }
+    },
+  }
+
+  install(rt)
+  for (const fn of listeners.get('agent/created') ?? []) await fn({ agent })
+  assert.match(agent.layer.get('compact').description, /Bot chat/, 'the Bot chat shadow is installed via the !exact path')
+  assert.ok(agent.layer.has('plan'))
+
+  // Bot chat becomes a group chat, and the global `plan` command is removed in the
+  // same tick: after the shields refresh, only `compact` (with the group copy) stays.
+  chatOwners.delete('a')
+  rooms.set('a', { id: 'a' })
+  globals.delete('plan')
+  events = 0
+  emit('commands/change')
+  await flushMicrotasks()
+
+  assert.equal(agent.layer.has('plan'), false, 'a shadow for a command removed during the flip must not stay as a zombie')
+  assert.ok(agent.layer.get('compact'), 'the still-present /compact keeps its shadow')
+  assert.match(agent.layer.get('compact').description, /group chat/, 'the refreshed shadow uses the group-chat copy')
+  assert.equal(events, 3, 'lift /plan + lift /compact + register its refreshed group shadow = 3 events exactly')
+})
+
 test('definitionId and input changes replace only the modified command while unchanged commands emit zero events', async (t) => {
   const w = await createRealDshWorld(t)
   const lifts = new Map()
@@ -603,5 +755,13 @@ test('burst coalescing, synchronous mountReady barrier, commandShield:false, and
     assert.equal((await commandsService.execute(agent, '/plan', [], signal)).result.kind, 'success')
     assert.equal((await commandsService.execute(agent, '/late', [], signal)).result.kind, 'success')
     assert.equal(globalRan, 1)
+
+    // The tools/change resync listener is owned by the plugin fiber and goes with it.
+    let listCalls = 0
+    const origList = commandsService.list.bind(commandsService)
+    commandsService.list = (...args) => { listCalls += 1; return origList(...args) }
+    ctx.emit('tools/change')
+    await flushMicrotasks()
+    assert.equal(listCalls, 0, 'a disposed plugin must not resync on tools/change')
   }
 })
