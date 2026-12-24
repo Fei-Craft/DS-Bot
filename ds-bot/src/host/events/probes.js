@@ -26,7 +26,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
-import { writeJsonAtomic } from './router.js'
+import { foldHostPath, pathsOverlap, realOrResolve, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
 
 export const EXTERNAL_WATCH_KINDS = new Set(['github', 'http', 'folder', 'mail'])
@@ -79,19 +79,6 @@ function valuesOf(collection) {
   if (Array.isArray(collection)) return collection
   if (collection && typeof collection === 'object') return Object.values(collection)
   return []
-}
-
-function realOrResolve(p) {
-  const abs = resolve(String(p))
-  try { return realpathSync(abs) } catch { return abs }
-}
-
-function pathsOverlap(a, b) {
-  const ra = realOrResolve(a)
-  const rb = realOrResolve(b)
-  const aa = resolve(String(a))
-  const ab = resolve(String(b))
-  return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
 }
 
 function defaultRuntimeState() {
@@ -563,11 +550,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   }
 
   function isGuardedDataPath(realPath) {
+    const candidate = realOrResolve(realPath)
     const team = teamWorkspaceReal()
     for (const root of dataRoots()) {
       const data = realOrResolve(root)
-      if (within(data, realPath)) return true
-      if (within(realPath, data) && !(team !== undefined && within(realPath, team) && team !== data && within(team, data))) {
+      if (within(data, candidate)) return true
+      if (within(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
         return true
       }
     }
@@ -645,7 +633,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           rt.workDirOf?.({ botId: callerBotId }) ?? teamWorkspaceReal(),
           ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
         ].filter(Boolean)
-        const allowed = rawAllowed.map(realOrResolve)
+        const allowed = rawAllowed.map(dir => realOrResolve(dir))
         const candidateReal = realOrResolve(candidatePath)
         const ok = allowed.some(root => within(candidateReal, root))
           || (preStat && rawAllowed.some(root => within(candidatePath, resolve(root))))
@@ -1604,8 +1592,47 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     let truncated = false
     let truncatedReason = null
 
-    const canNoFollowDir = fsConstants.O_NOFOLLOW !== undefined && fsConstants.O_DIRECTORY !== undefined
+    const canNoFollowDir = process.platform !== 'win32'
+      && fsConstants.O_NOFOLLOW !== undefined
+      && fsConstants.O_DIRECTORY !== undefined
     const yieldToEventLoop = () => new Promise(resolveYield => setImmediate(resolveYield))
+
+    const rootAbs = resolve(String(rootReal))
+    let rootLst
+    try { rootLst = await lstatAsync(rootAbs) } catch { rootLst = null }
+    if (!rootLst || rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+      return {
+        snapshot,
+        truncated,
+        truncatedReason,
+        visitedEntries,
+        elapsedMs: Date.now() - startedAt,
+      }
+    }
+    // Reject any symlink or NTFS junction in ancestor segments (JS realpathSync resolves
+    // symlinks/junctions while preserving Windows 8.3 short names, so mismatch proves a link).
+    let jsRealRoot
+    try { jsRealRoot = realpathSync(rootAbs) } catch { jsRealRoot = null }
+    if (!jsRealRoot || !sameHostPath(jsRealRoot, rootAbs)) {
+      return {
+        snapshot,
+        truncated,
+        truncatedReason,
+        visitedEntries,
+        elapsedMs: Date.now() - startedAt,
+      }
+    }
+    let canonicalRoot
+    try { canonicalRoot = await realpathAsync(rootAbs) } catch { canonicalRoot = null }
+    if (!canonicalRoot || isGuardedDataPath(canonicalRoot)) {
+      return {
+        snapshot,
+        truncated,
+        truncatedReason,
+        visitedEntries,
+        elapsedMs: Date.now() - startedAt,
+      }
+    }
 
     async function verifyRealDir(dirPath, expectedParentReal, entryName) {
       let lst
@@ -1627,9 +1654,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
       let real
       try { real = await realpathAsync(dirPath) } catch { return null }
-      if (!within(real, rootReal) || isGuardedDataPath(real)) return null
-      if (expectedParentReal !== null && real !== resolve(expectedParentReal, entryName)) return null
-      return { real, key: `${lst.dev}:${lst.ino}` }
+      if (!within(real, canonicalRoot) || isGuardedDataPath(real)) return null
+      if (expectedParentReal !== null && !sameHostPath(real, resolve(expectedParentReal, entryName))) return null
+      const key = lst.ino !== 0 ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
+      return { real, key }
     }
 
     async function visit(dirReal, depth) {
@@ -1651,7 +1679,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
 
       const dirInfo = await verifyRealDir(dirReal, null, null)
-      if (!dirInfo || dirInfo.real !== dirReal) return
+      if (!dirInfo || !sameHostPath(dirInfo.real, dirReal)) return
       if (visitedDirs.has(dirInfo.key)) return
       visitedDirs.add(dirInfo.key)
 
@@ -1664,7 +1692,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       // Post-readdir realpath check closes symlink-swap TOCTOU windows.
       try {
         const afterReal = await realpathAsync(dirReal)
-        if (afterReal !== dirReal || !within(afterReal, rootReal) || isGuardedDataPath(afterReal)) return
+        if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) return
       } catch {
         return
       }
@@ -1713,16 +1741,16 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
         let fileReal
         try { fileReal = await realpathAsync(full) } catch { continue }
-        if (fileReal !== resolve(dirReal, entry.name) || !within(fileReal, rootReal) || isGuardedDataPath(fileReal)) {
+        if (!sameHostPath(fileReal, resolve(dirReal, entry.name)) || !within(fileReal, canonicalRoot) || isGuardedDataPath(fileReal)) {
           continue
         }
-        const rel = relative(rootReal, fileReal).replace(/\\/g, '/')
+        const rel = relative(canonicalRoot, fileReal).replace(/\\/g, '/')
         snapshot[rel] = { size: lst.size, mtimeMs: Math.round(lst.mtimeMs) }
         count += 1
       }
     }
 
-    await visit(rootReal, 0)
+    await visit(canonicalRoot, 0)
     return {
       snapshot,
       truncated,

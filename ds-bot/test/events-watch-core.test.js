@@ -48,6 +48,30 @@ function makeBaseTeam(workRoot) {
   }
 }
 
+const testDisposers = new WeakMap()
+
+function registerHostDisposer(t, fn) {
+  let set = testDisposers.get(t)
+  if (!set) {
+    set = new Set()
+    testDisposers.set(t, set)
+  }
+  set.add(fn)
+  return async () => {
+    set.delete(fn)
+    await fn()
+  }
+}
+
+async function disposeTrackedHosts(t) {
+  const set = testDisposers.get(t)
+  if (!set) return
+  for (const fn of Array.from(set)) {
+    set.delete(fn)
+    await fn()
+  }
+}
+
 function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = false } = {}) {
   const ownsHome = !home
   const dir = home ?? mkdtempSync(join(tmpdir(), 'dsb-watch-core-'))
@@ -108,17 +132,22 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
   }
 
   let disposed = false
-  const dispose = async () => {
+  const disposeHost = registerHostDisposer(t, async () => {
     if (disposed) return
     disposed = true
     await rt.ledger?.flush?.()
     await ctx.dispose()
+  })
+  const dispose = async () => {
+    await disposeHost()
     if (ownsHome) {
+      // Dispose any secondary hosts sharing this home (e.g., read-only shadow host) before rmSync on Windows.
+      await disposeTrackedHosts(t)
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
       if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
-  if (ownsHome) t.after(dispose)
+  t.after(dispose)
 
   const call = async (endpoint, payload = {}) => {
     const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
@@ -174,7 +203,8 @@ async function startHttpServer(t, handler) {
 test('frozen Watch channel contract CRUD, summary, events-read, and legacy subscriptions.json migration', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-ws-'))
-  t.after(() => {
+  t.after(async () => {
+    await disposeTrackedHosts(t)
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
@@ -487,7 +517,8 @@ test('internal Watchdog alerts once when a Bot turn or #W work stalls and resets
 test('mode: context persists across restart and silently injects into agent/pre-step; mode: notify writes Inbox without LLM wake', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-ws-'))
-  t.after(() => {
+  t.after(async () => {
+    await disposeTrackedHosts(t)
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
@@ -770,7 +801,8 @@ test('Bot tools enforce ownership, private Bot isolation (including privacy.js g
 test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persistence', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-ws-'))
-  t.after(() => {
+  t.after(async () => {
+    await disposeTrackedHosts(t)
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })

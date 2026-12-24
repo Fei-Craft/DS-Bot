@@ -7893,3 +7893,37 @@ test('R21-P2-1: GitHub watch apiBase rejects fragment, query, credentials, and u
   }, { isUser: true })
   assert.equal(ghesWatch.config.apiBase, 'http://127.0.0.1:18080/api/v3')
 })
+
+test('Windows path canonicalization: realOrResolve expands short-path ancestors, sameHostPath folds case on win32, and walkFolderSafe refuses symlinked roots and ancestors', async (t) => {
+  // 1) Simulate Windows 8.3 short-path expansion via injected native realpath for both existing & missing descendants.
+  const fakeNative = (p) => {
+    if (p.endsWith('missing') || p.endsWith('deep')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  const shortExisting = join(tmpdir(), 'RUNNER~1', 'ws-b1')
+  assert.equal(routerMod.resolveRealOrAncestor(shortExisting, fakeNative), shortExisting.replace('RUNNER~1', 'runneradmin'))
+  const shortMissingChild = join(tmpdir(), 'RUNNER~1', 'ws-priv1', 'missing', 'deep')
+  assert.equal(routerMod.resolveRealOrAncestor(shortMissingChild, fakeNative), shortMissingChild.replace('RUNNER~1', 'runneradmin'))
+
+  // 2) Case-folding semantics: case-insensitive on win32, case-sensitive on POSIX.
+  assert.equal(routerMod.sameHostPath('C:\\Work\\RunnerAdmin\\ws', 'c:\\work\\runneradmin\\ws', 'win32'), true)
+  assert.equal(routerMod.sameHostPath('/srv/Workspace/ws', '/srv/workspace/ws', 'linux'), false)
+  assert.equal(routerMod.foldHostPath('C:\\Temp\\A', 'win32'), 'c:\\temp\\a')
+  assert.equal(routerMod.foldHostPath('/Tmp/A', 'darwin'), '/Tmp/A')
+
+  // 3) walkFolderSafe rejects both a symlink root and a real subdirectory beneath a symlinked ancestor.
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+  const privSub = join(privDir, 'nested')
+  mkdirSync(privSub, { recursive: true })
+  writeFileSync(join(privSub, 'vault.txt'), 'SECRET')
+  const escapeDir = join(realB1, 'escape-root-link')
+  symlinkSync(privDir, escapeDir)
+
+  const directLinkWalk = await h.rt.events.probes.walkFolderSafe(escapeDir, { maxDepth: 4, maxFiles: 50 })
+  assert.deepEqual(directLinkWalk.snapshot, {}, 'walkFolderSafe must refuse a symlink root')
+  const ancestorLinkWalk = await h.rt.events.probes.walkFolderSafe(join(escapeDir, 'nested'), { maxDepth: 4, maxFiles: 50 })
+  assert.deepEqual(ancestorLinkWalk.snapshot, {}, 'walkFolderSafe must refuse a directory under a symlinked ancestor')
+})
