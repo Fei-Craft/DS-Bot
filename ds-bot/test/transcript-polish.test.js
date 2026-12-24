@@ -516,7 +516,7 @@ test('top DynamicIsland fade mask, tightened wide-screen measure, softened New d
   assert.match(CONVERSATION_CSS, /\.bt-event-group-list\[data-fade=both\]/)
   assert.match(CONVERSATION_CSS, /\.bt-event-chip\{[^}]*height:28px/)
   assert.match(CONVERSATION_CSS, /\.bt-think-chev\{[^}]*transition:/)
-  assert.match(CONVERSATION_CSS, /\.bt-think\[open\] \.bt-think-chev\{transform:rotate\(90deg\)/)
+  assert.match(CONVERSATION_CSS, /\.bt-think\[data-open\] \.bt-think-chev\{transform:rotate\(180deg\)/)
 })
 
 test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bot ignores unknown id', () => {

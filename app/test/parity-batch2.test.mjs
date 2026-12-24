@@ -532,8 +532,9 @@ test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the las
   try {
     const actDetails = Array.from(shownView.host.querySelectorAll('.bt-agent-acts'))
     assert.equal(actDetails.length, 1, 'renders one collapsed AgentActivityRow for multi-step turn')
-    assert.equal(actDetails[0].tagName, 'DETAILS')
-    assert.equal(actDetails[0].querySelector('summary')?.textContent, '2 actions')
+    const actHead = actDetails[0].querySelector('.bt-think-head')
+    assert.equal(actHead?.getAttribute('aria-expanded'), 'false')
+    assert.equal(actHead?.textContent, '2 actions')
     const thinkDetails = Array.from(shownView.host.querySelectorAll('.bt-think')).filter(el => !(el.getAttribute('class') ?? '').includes('bt-agent-acts'))
     assert.equal(thinkDetails.length, 1, 'renders one aggregated ThinkingRow')
   } finally {
