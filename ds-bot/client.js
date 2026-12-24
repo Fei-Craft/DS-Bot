@@ -96633,7 +96633,7 @@ var EVENTS_CSS = `
 .bt-ev-filters{display:flex;flex-wrap:wrap;gap:6px}
 .bt-ev-filter{height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-ev-filter:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ev-filter[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
+.bt-ev-filter[aria-pressed=true]{background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 72%,var(--bt-ink));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 38%,transparent)}
 .bt-ev-tl-row{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer;gap:8px;align-items:flex-start;transition:background-color .12s ease}
 .bt-ev-tl-row:hover{background:color-mix(in srgb,var(--bt-hover) 65%,transparent)}
 .bt-ev-tl-chev{flex:none;width:16px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);transition:transform .14s ease}
