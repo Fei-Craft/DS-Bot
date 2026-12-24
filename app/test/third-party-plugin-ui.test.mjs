@@ -230,6 +230,8 @@ function loadBundleModule() {
     AbortSignal,
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     queueMicrotask,
     structuredClone,
     document: fakeDoc,
@@ -726,6 +728,13 @@ test('desktop session projections are synchronous, deduplicated, and isolated fr
     assert.equal(list.getSnapshot().byId.part.cwd, '/team')
     assert.equal(list.getSnapshot().byId['room-part'].cwd, '/team')
     assert.equal(list.getSnapshot().byId.external.cwd, '/external')
+    const sessionBinding = services.sessions.binding('part')
+    assert.equal(sessionBinding.sessionId, 'part')
+    assert.equal(services.sessions.binding('part'), sessionBinding)
+    assert.equal(services.sessions.binding('constructor'), undefined)
+    assert.equal(services.sessions.binding('missing'), undefined)
+    assert.equal(services.uiConversation.binding(sessionBinding), services.uiConversation.binding(services.sessions.binding('part')),
+      'the native sessions.binding(id) -> uiConversation.binding(binding) chain resolves to one stable binding')
     shown.set('first-open')
     assert.equal(selectedRows[0]?.id, 'first-open')
     assert.equal(selectedRows[0]?.retainedBy.mainView, 1)
@@ -1237,6 +1246,7 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
   let servedDisposed = false
   const forms = []
   let lateScope
+  let manualStops
   const dshLoader = mod.createDshClientLoader({
     targetGlobal: sandbox,
     fetchImpl,
@@ -1259,6 +1269,14 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
               assert.notEqual(scope.configForms, runtime.get('configForms'))
               assert.notEqual(scope.uiWorkspace, runtime.get('uiWorkspace'))
               scope.uiConversation.views.register({ target: 'plugin-target', create: () => ({}) })
+              manualStops = {
+                view: scope.uiConversation.views.register({ target: 'manual-view', create: () => ({}) }),
+                event: scope.uiConversation.events.subscribe(() => {}),
+                served: scope.configForms.whileServed(['ui-chat'], () => () => {}),
+                access: scope.uiWorkspace.whenAccess('workspace-1', 'read', () => () => {}),
+                describe: scope.configForms.describe().subscribe(() => {}),
+                developer: scope.configForms.developerTools.enabled.subscribe(() => {}),
+              }
               const binding = scope.uiConversation.binding('session-a')
               binding.activate('plugin-target')
               const chat = binding.target('chat')
@@ -1321,12 +1339,17 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
   assert.deepEqual(servedNames.sort(), ['ui-chat', 'ui-settings'])
   assert.equal(forms[0].getSnapshot().value.enterToSend, true)
   const overlayHtml = mod.renderToStaticMarkup(h(mod.ShellOverlayHost, { registry: slots }))
-  assert.match(overlayHtml, /data-compat-view="1"/)
+  assert.match(overlayHtml, /data-compat-view="2"/)
   assert.match(overlayHtml, /data-compat-active="true"/)
   assert.match(overlayHtml, /data-chat="undefined"/)
   assert.match(overlayHtml, /data-form-status="ready"/)
   assert.match(overlayHtml, /data-enter="true"/)
   assert.match(overlayHtml, /data-dev="false"/)
+  for (const [name, stop] of Object.entries(manualStops)) {
+    assert.equal(typeof stop, 'function', `${name} cleanup is callable while active`)
+    stop()
+  }
+  assert.equal(conversationService.views.get('manual-view'), undefined)
 
   assert.equal(await forms[0].set('enterToSend', false), true)
   const mutateCall = calls.find(call => call.endpoint === 'engine-settings-mutate')
@@ -1339,7 +1362,8 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
   failNextWrite = true
   const before = calls.filter(call => call.endpoint === 'engine-settings-list').length
   assert.equal(await forms[0].set('enterToSend', true), false)
-  assert.equal(calls.filter(call => call.endpoint === 'engine-settings-list').length, before + 1)
+  assert.equal(calls.filter(call => call.endpoint === 'engine-settings-list').length, before + 2,
+    'host-backed writes refresh before submitting and reload again after a stale refusal')
   assert.equal(forms[0].getSnapshot().value.enterToSend, false)
 
   failNextWrite = true
@@ -1371,10 +1395,14 @@ test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wire
   assert.equal(conversationService.views.get('plugin-target'), undefined)
   assert.equal(forms[0].getSnapshot().status, 'ready')
   // Late callbacks from an unloaded plugin cannot mutate shared registries or create live forms.
-  lateScope.uiConversation.views.register({ target: 'late-view', create: () => ({}) })
+  const lateStop = lateScope.uiConversation.views.register({ target: 'late-view', create: () => ({}) })
+  assert.equal(typeof lateStop, 'function')
+  lateStop()
   assert.equal(conversationService.views.get('late-view'), undefined)
   const lateForm = lateScope.configForms.get('ui-chat')
   assert.equal(lateForm.getSnapshot().status, 'unavailable')
+  assert.equal(lateForm.getSnapshot(), lateForm.getSnapshot(), 'inert form snapshot identity is stable')
+  assert.equal(typeof lateScope.configForms.describe().subscribe(() => {}), 'function')
   assert.equal(await lateForm.set('enterToSend', true), false)
   lateScope.uiWorkspace.openSession('session-late')
   assert.deepEqual(opened, ['session-9'])
@@ -1399,6 +1427,16 @@ test('DSH compat services cache observables and normalize workspace targets and 
   disposeAccess()
   assert.equal(cleaned, 1)
   await assert.rejects(() => workspace.startSession(), error => error.code === 'DSBOT_UNSUPPORTED')
+  const validatedOpened = []
+  const validated = mod.createDshWorkspaceService({
+    openSession: id => validatedOpened.push(id),
+    sessions: mod.createSource({ ids: [], byId: {} }),
+    roster: mod.createSource({ ready: true, byId: {}, roomsById: {}, agentsById: {}, agentOf: {} }),
+  })
+  for (const inherited of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) {
+    assert.throws(() => validated.openSession(inherited), error => error.code === 'DSBOT_UNKNOWN_SESSION', inherited)
+  }
+  assert.deepEqual(validatedOpened, [], 'prototype keys never become ghost sessions')
 
   const conversation = mod.createDshConversationService()
   const ids = conversation.interactions.getSnapshot()
@@ -1509,6 +1547,11 @@ test('configForms stays coherent with Engine settings writes and refuses secret-
   assert.equal(await svc.set('key', {}), false)
   assert.equal(await svc.set('key', { apiKey: 'redacted-placeholder' }), true)
   assert.equal(calls.filter(call => call.endpoint === 'engine-settings-mutate').length, beforeSecret + 1)
+  assert.equal(await svc.unset('key'), false, 'unsetting the parent field may not delete a saved child secret')
+  assert.equal(await svc.mutate([{ op: 'unset', path: ['key', 'apiKey'] }]), false, 'unsetting the secret path itself is refused')
+  assert.equal(await svc.mutate([{ op: 'set', path: ['label'], value: 'y' }, { op: 'unset', path: ['key'] }]), false)
+  assert.equal(calls.filter(call => call.endpoint === 'engine-settings-mutate').length, beforeSecret + 1,
+    'secret-dropping batches are rejected before reaching the host')
 
   // Structured clone failures become rejected Promises instead of synchronous throws.
   const bigintAttempt = svc.set('limit', 1n)
@@ -1605,11 +1648,16 @@ test('configForms retries failed initial loads, recovers after internal write fa
 test('conversation bindings follow view lifetime and resolve attachment and workspace images through the host', async () => {
   const { mod } = loadBundleModule()
   const imageCalls = []
+  let workspaceBytes = 'QkJC'
+  let workspaceRev = 'rev-1'
   const conversation = mod.createDshConversationService({
     call: async (endpoint, payload) => {
       imageCalls.push({ endpoint, payload: JSON.parse(JSON.stringify(payload)) })
       if (endpoint === 'image') return { mime: 'image/png', data: 'QUFB' }
-      if (endpoint === 'markdown-image') return { mime: 'image/jpeg', bytes: 'QkJC' }
+      if (endpoint === 'markdown-image') {
+        if (payload.knownRev === workspaceRev) return { mime: 'image/jpeg', unchanged: true, rev: workspaceRev }
+        return { mime: 'image/jpeg', bytes: workspaceBytes, rev: workspaceRev }
+      }
       throw new Error(`unexpected ${endpoint}`)
     },
   })
@@ -1627,6 +1675,16 @@ test('conversation bindings follow view lifetime and resolve attachment and work
   disposeView()
   assert.equal(bindingA.snapshot.getSnapshot().activeTargets.has('dash'), false, 'unregistered views leave activeTargets')
   assert.equal(bindingA.snapshot.getSnapshot().views.get('dash'), undefined)
+  const hotBinding = conversation.binding('lru-hot')
+  let evictedBinding
+  for (let index = 0; index < 63; index += 1) {
+    const created = conversation.binding(`lru-${index}`)
+    if (index === 0) evictedBinding = created
+  }
+  assert.equal(conversation.binding('lru-hot'), hotBinding, 'recently used binding survives cache churn')
+  conversation.binding('lru-extra')
+  assert.equal(conversation.binding('lru-hot'), hotBinding, 'touching a binding refreshes its LRU position')
+  assert.notEqual(conversation.binding('lru-0'), evictedBinding, 'dormant bindings are bounded and can be recreated')
 
   const attachment = { attachmentId: 'att-1', mediaType: 'image/png' }
   const first = conversation.imageUrl('s1', attachment)
@@ -1638,6 +1696,24 @@ test('conversation bindings follow view lifetime and resolve attachment and work
   const pathRef = { path: 'assets/pic.jpg', botId: 'mesh' }
   assert.equal(await conversation.imageUrl('s1', pathRef), 'data:image/jpeg;base64,QkJC')
   assert.deepEqual(imageCalls[1], { endpoint: 'markdown-image', payload: { sessionId: 's1', path: 'assets/pic.jpg', botId: 'mesh' } })
+  assert.equal(conversation.peekImageUrl('s1', pathRef), 'data:image/jpeg;base64,QkJC')
+  workspaceBytes = 'RkZG'
+  workspaceRev = 'rev-2'
+  assert.equal(await conversation.imageUrl('s1', pathRef), 'data:image/jpeg;base64,RkZG', 'overwritten workspace images are revalidated by rev')
+  assert.deepEqual(imageCalls[2], {
+    endpoint: 'markdown-image',
+    payload: { sessionId: 's1', path: 'assets/pic.jpg', botId: 'mesh', knownRev: 'rev-1' },
+  })
+  assert.equal(await conversation.imageUrl('s1', pathRef), 'data:image/jpeg;base64,RkZG')
+  assert.deepEqual(imageCalls[3].payload.knownRev, 'rev-2')
+  for (let index = 0; index < 40; index += 1) {
+    assert.equal(await conversation.imageUrl('s1', { attachmentId: `churn-${index}` }), 'data:image/png;base64,QUFB')
+  }
+  assert.equal(conversation.peekImageUrl('s1', { attachmentId: 'churn-0' }), undefined, 'old attachment data URLs are evicted')
+  assert.equal(conversation.peekImageUrl('s1', { attachmentId: 'churn-39' }), 'data:image/png;base64,QUFB')
+  const callsBeforeRefetch = imageCalls.length
+  await conversation.imageUrl('s1', { attachmentId: 'churn-0' })
+  assert.equal(imageCalls.length, callsBeforeRefetch + 1, 'evicted images are fetched again rather than pinned forever')
   assert.equal(await conversation.imageUrl('s1', { url: 'blob:preview' }), 'blob:preview')
   await assert.rejects(() => conversation.imageUrl('s1', { unknown: 'shape' }), error => error.code === 'DSBOT_UNSUPPORTED')
   const failing = mod.createDshConversationService({ call: async () => ({}) })
@@ -1696,4 +1772,124 @@ test('pinned rows route by slot key, preserve memo icons, resolve raw aliases an
   assert.equal(row.props['aria-current'], 'page')
   row.props.onClick({})
   assert.equal(selected, 'hub')
+})
+
+test('host-backed configForms refreshes external host mutations and rejects stale settings snapshots', async () => {
+  const { mod } = loadBundleModule()
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const nsName = 'session-log-deepseek'
+  let current = {
+    ns: nsName, revision: 1, value: { enabled: true }, base: { enabled: false }, user: { enabled: true },
+    writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [],
+  }
+  const calls = []
+  const callImpl = async (endpoint, payload) => {
+    calls.push({ endpoint, payload: payload === undefined ? undefined : clone(payload) })
+    if (endpoint === 'engine-settings-list') {
+      return { available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: [clone(current)] }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      if (payload.expectedRevision !== current.revision) throw Object.assign(new Error('stale revision'), { code: 'bot/stale' })
+      const value = clone(current.value)
+      for (const op of payload.ops ?? []) {
+        if (op.op === 'set') value[op.path[0]] = op.value
+        else if (op.op === 'unset') delete value[op.path[0]]
+      }
+      current = { ...current, revision: current.revision + 1, value, user: value }
+      return clone(current)
+    }
+    throw new Error(`unexpected host endpoint ${endpoint}`)
+  }
+  const initial = {
+    available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: [clone(current)],
+  }
+  mod.publishEngineSettings(initial)
+  const service = mod.createDshConfigFormsService({ call: callImpl, refreshMs: 20 })
+  const form = service.get(nsName)
+  const waitFor = async (predicate) => {
+    for (let index = 0; index < 300; index += 1) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('timed out waiting for refreshed config form')
+  }
+  await waitFor(() => form.getSnapshot().status === 'ready')
+  assert.equal(form.getSnapshot().revision, 1)
+
+  // A host-side mutation outside the Engine page (Privacy toggle etc.) bypasses engineCaches.
+  current = { ...clone(current), revision: 2, value: { enabled: false }, user: { enabled: false } }
+  await waitFor(() => form.getSnapshot().revision === 2 && form.getSnapshot().value.enabled === false)
+  assert.equal(mod.engineCaches.settings.namespaces.find(entry => entry.ns === nsName).revision, 2,
+    'automatic revalidation republishes the fresh host view to the shared cache')
+
+  // A delayed list response or namespace update from revision 1 must not roll the shared cache back.
+  mod.publishEngineSettings(initial)
+  mod.updateEngineSettingsNamespace(clone(initial.namespaces[0]))
+  assert.equal(mod.engineCaches.settings.namespaces.find(entry => entry.ns === nsName).revision, 2)
+  assert.equal(form.getSnapshot().revision, 2)
+  assert.equal(form.getSnapshot().value.enabled, false)
+
+  // The first write uses the refreshed revision and updates both the form and shared cache.
+  assert.equal(await form.set('enabled', true), true)
+  const mutate = calls.filter(call => call.endpoint === 'engine-settings-mutate').at(-1)
+  assert.equal(mutate.payload.expectedRevision, 2)
+  assert.equal(form.getSnapshot().revision, 3)
+  assert.equal(form.getSnapshot().value.enabled, true)
+  const cached = mod.engineCaches.settings.namespaces.find(entry => entry.ns === nsName)
+  assert.equal(cached.revision, 3)
+  assert.equal(cached.value.enabled, true)
+
+  mod.publishEngineSettings(initial)
+  assert.equal(mod.engineCaches.settings.namespaces.find(entry => entry.ns === nsName).revision, 3,
+    'an older full-list snapshot cannot overwrite a newer namespace revision')
+  assert.equal(form.getSnapshot().value.enabled, true)
+  await form.dispose()
+})
+
+test('configForms waits for namespace secret metadata before allowing parent-field writes', async () => {
+  const { mod } = loadBundleModule()
+  const clone = value => JSON.parse(JSON.stringify(value))
+  let releaseList
+  const listGate = new Promise(resolve => { releaseList = resolve })
+  const calls = []
+  const nsName = 'mesh'
+  let current = {
+    ns: nsName, revision: 1, value: { label: 'mesh', key: { apiKey: 'redacted-placeholder' } },
+    base: {}, user: { label: 'mesh' }, writable: true, schema: {}, autoGenerate: true, applies: 'live',
+    secrets: [{ path: ['key', 'apiKey'], set: true }],
+  }
+  const callImpl = async (endpoint, payload) => {
+    calls.push({ endpoint, payload: payload === undefined ? undefined : clone(payload) })
+    if (endpoint === 'engine-settings-list') {
+      await listGate
+      return { available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces: [clone(current)] }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      if (payload.expectedRevision !== current.revision) throw Object.assign(new Error('stale revision'), { code: 'bot/stale' })
+      const value = clone(current.value)
+      for (const op of payload.ops ?? []) {
+        if (op.op === 'set') value[op.path[0]] = op.value
+        else if (op.op === 'unset') delete value[op.path[0]]
+      }
+      current = { ...current, revision: current.revision + 1, value, user: value }
+      return clone(current)
+    }
+    throw new Error(`unexpected host endpoint ${endpoint}`)
+  }
+  const service = mod.createDshConfigFormsService({ call: callImpl, refreshMs: 60000 })
+  const form = service.get(nsName)
+  // The form is still loading (no secrets in its snapshot yet); the write must wait and re-check.
+  const early = form.set('key', {})
+  releaseList()
+  assert.equal(await early, false, 'parent set before metadata loads is refused once ensure reveals the secret')
+  assert.equal(calls.filter(call => call.endpoint === 'engine-settings-mutate').length, 0)
+  for (let index = 0; index < 100 && form.getSnapshot().status !== 'ready'; index += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal(form.getSnapshot().status, 'ready')
+  assert.equal(form.getSnapshot().secrets.length, 1)
+  assert.equal(await form.set('label', 'renamed'), true, 'non-secret writes still succeed once metadata is loaded')
+  assert.equal(current.value.label, 'renamed')
+  assert.equal(current.value.key.apiKey, 'redacted-placeholder')
+  await form.dispose()
 })

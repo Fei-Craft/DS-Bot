@@ -672,7 +672,8 @@ export function createDshClientLoader({
   // Cordis fiber. Bind disposers to that fiber per plugin so unloading a
   // third-party plugin releases its registrations and cannot poison reloads.
   const trackDisposer = (ctx, dispose) => {
-    if (typeof dispose === 'function') ctx.effect(() => dispose)
+    if (typeof dispose !== 'function') return () => {}
+    ctx.effect(() => dispose)
     return dispose
   }
 
@@ -702,16 +703,17 @@ export function createDshClientLoader({
     },
   })
 
+  const inertConfigSnapshot = Object.freeze({
+    status: 'unavailable',
+    value: undefined,
+    base: undefined,
+    user: undefined,
+    revision: undefined,
+    writable: false,
+    error: 'Plugin context is disposed',
+  })
   const inertConfigForm = Object.freeze({
-    getSnapshot: () => Object.freeze({
-      status: 'unavailable',
-      value: undefined,
-      base: undefined,
-      user: undefined,
-      revision: undefined,
-      writable: false,
-      error: 'Plugin context is disposed',
-    }),
+    getSnapshot: () => inertConfigSnapshot,
     subscribe: () => () => {},
     retry: () => Promise.resolve(),
     mutate: () => Promise.resolve(false),
@@ -867,7 +869,7 @@ export function createDshClientLoader({
       toggleSidebar: () => {},
     }
 
-    const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor'])
+    const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor', 'caller', 'callee', 'arguments'])
     const isUnsafeKey = key => typeof key !== 'string'
       || key === ''
       || unsafeKeys.has(key)

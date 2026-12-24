@@ -96,6 +96,8 @@ If an enabled third-party package omits `dsBot.ui` but declares standard DSH Web
 - Bridges `--dsw-*` design tokens to DS Bot's `--bt-*` variables;
 - Exposes a Cordis-compatible `dshCtx` (`slots`, `locale`, `connection`, `remote`, `theme`, `layout`, `uiSession`, `sessions`, `workspaces`, `roster`, `botAvatar`, `uiConversation`, `uiWorkspace`, `configForms`, `effect`, `inject`, `plugin`, `on`/`once`/`emit`);
 - Serves `configForms` from DS Bot's existing Engine settings host (`engine-settings-list` / `engine-settings-mutate`), so forms share the same namespaces and revision checks as **Settings → Engine**; `uiWorkspace.openSession` follows DS Bot's chat selection, while fork/archive/pin/directory mutations are refused with `DSBOT_UNSUPPORTED`;
+- `uiConversation` in desktop compatibility mode is a registration, binding-snapshot and image-resolution facade only: it does not expose DS Bot's transcript event streams, so plugins must not assume native DSH conversation assembly or streaming events are present. `sessions.binding(id)` returns a lightweight identity-stable `{ sessionId }` object for `uiConversation.binding(...)`;
+- Host-backed `configForms` revalidates the Engine settings snapshot while subscribed (and again before each write), so settings mutated outside the Engine page (for example the Privacy toggle) converge without leaving the first plugin save stale;
 - Incurs zero cold-start bundle bytes when no `dsh-client` plugin is present.
 
 ### 2.3 The `apply(ctx)` Runtime Contract

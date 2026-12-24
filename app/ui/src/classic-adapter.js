@@ -47,7 +47,11 @@ export function createClassicAdapter({
   const pendingAgentSession = new Map()
   let classicSeq = 0
 
-  const isAgentSession = id => Boolean(id && roster.getSnapshot().agentOf?.[id] !== undefined)
+  const isAgentSession = (id) => {
+    if (!id) return false
+    const agentOf = roster.getSnapshot().agentOf
+    return agentOf !== null && typeof agentOf === 'object' && Object.hasOwn(agentOf, id)
+  }
 
   const latestAgentSession = (agentId) => {
     const agent = roster.getSnapshot().agentsById?.[agentId]

@@ -227,10 +227,29 @@ export function createDshSessionServices({ shown, sessions, status, roster, fetc
   }))
   const sessionStatus = projectSnapshot([status], readOnlyStatus, (a, b) => deepEqual([...a], [...b]))
   const pendingInteractions = projectSnapshot([status], readOnlyPendingInteractions, (a, b) => deepEqual([...a], [...b]))
+  const sessionBindings = new Map()
+  const sessionsService = {
+    list,
+    /** Identity-stable lightweight binding for uiConversation integration. */
+    binding(id) {
+      if (typeof id !== 'string' || id === '') return undefined
+      const snapshot = list.getSnapshot()
+      for (const cached of sessionBindings.keys()) {
+        if (!Object.hasOwn(snapshot.byId, cached)) sessionBindings.delete(cached)
+      }
+      if (!Object.hasOwn(snapshot.byId, id)) return undefined
+      let binding = sessionBindings.get(id)
+      if (!binding) {
+        binding = Object.freeze({ sessionId: id })
+        sessionBindings.set(id, binding)
+      }
+      return binding
+    },
+  }
 
   return {
     uiSession: { adapter: { current }, sessionStatus, pendingInteractions },
-    sessions: { list },
+    sessions: sessionsService,
     workspaces: { list: workspaceList },
     roster: botRoster,
     botAvatar: botAvatarService,

@@ -10,12 +10,33 @@ export const engineCaches = {
 
 const settingsListeners = new Set()
 
+const revisionOf = view => Number.isInteger(view?.revision) ? view.revision : -1
+
+const mergeSettingsSnapshots = (previous, next) => {
+  if (!previous || !Array.isArray(previous.namespaces) || !next || !Array.isArray(next.namespaces)) return next
+  const prior = new Map(previous.namespaces.filter(view => view && typeof view.ns === 'string').map(view => [view.ns, view]))
+  const present = new Set()
+  const namespaces = next.namespaces.map((view) => {
+    if (!view || typeof view.ns !== 'string') return view
+    present.add(view.ns)
+    const old = prior.get(view.ns)
+    return old && revisionOf(old) > revisionOf(view) ? old : view
+  })
+  // Keep a namespace that a delayed full-list response no longer knows about.
+  for (const old of previous.namespaces) {
+    if (old && typeof old.ns === 'string' && !present.has(old.ns)) namespaces.push(old)
+  }
+  return { ...next, namespaces }
+}
+
 /** Publish one host settings snapshot to every mounted Engine settings view and shared facade. */
 export function publishEngineSettings(next) {
-  engineCaches.settings = next
+  const merged = mergeSettingsSnapshots(engineCaches.settings, next)
+  engineCaches.settings = merged
   for (const listener of Array.from(settingsListeners)) {
-    try { listener(next) } catch { /* listener isolation */ }
+    try { listener(merged) } catch { /* listener isolation */ }
   }
+  return merged
 }
 
 export function subscribeEngineSettings(listener) {
@@ -25,16 +46,18 @@ export function subscribeEngineSettings(listener) {
 }
 
 export function updateEngineSettingsNamespace(view) {
-  if (!engineCaches.settings || !view || typeof view.ns !== 'string') return
-  const namespaces = engineCaches.settings.namespaces.some(entry => entry.ns === view.ns)
+  if (!engineCaches.settings || !view || typeof view.ns !== 'string') return engineCaches.settings
+  const existing = engineCaches.settings.namespaces.find(entry => entry?.ns === view.ns)
+  if (existing && revisionOf(existing) > revisionOf(view)) return engineCaches.settings
+  const namespaces = existing
     ? engineCaches.settings.namespaces.map(entry => (entry.ns === view.ns ? view : entry))
     : [...engineCaches.settings.namespaces, view]
-  publishEngineSettings({ ...engineCaches.settings, namespaces })
+  return publishEngineSettings({ ...engineCaches.settings, namespaces })
 }
 
 export function syncEngineSettingsView(view) {
-  if (!engineCaches.settings || !view) return
-  publishEngineSettings({
+  if (!engineCaches.settings || !view) return engineCaches.settings
+  return publishEngineSettings({
     ...engineCaches.settings,
     writable: view.writable,
     namespaces: view.namespaces,
@@ -62,9 +85,10 @@ export function createEngineSettingsHandlers({
         ops: [op],
         expectedRevision: descriptor.revision,
       })
-      updateEngineSettingsNamespace(updated)
+      const nextSettings = updateEngineSettingsNamespace(updated)
       if (mounted.current) {
-        setSettingsData(prev => (prev ? {
+        if (nextSettings) setSettingsData(nextSettings)
+        else setSettingsData(prev => (prev ? {
           ...prev,
           namespaces: prev.namespaces.map(entry => (entry.ns === updated.ns ? updated : entry)),
         } : prev))
@@ -91,9 +115,10 @@ export function createEngineSettingsHandlers({
           expectedRevision: expectedRevision ?? descriptor.revision,
         })
         saved.push(descriptor.ns)
-        updateEngineSettingsNamespace(updated)
+        const nextSettings = updateEngineSettingsNamespace(updated)
         if (mounted.current) {
-          setSettingsData(prev => (prev ? {
+          if (nextSettings) setSettingsData(nextSettings)
+          else setSettingsData(prev => (prev ? {
             ...prev,
             namespaces: prev.namespaces.map(entry => (entry.ns === updated.ns ? updated : entry)),
           } : prev))
@@ -131,6 +156,7 @@ export function useEngineSettingsState({ active = true, readOnly = false } = {})
   const [busyKey, setBusyKey] = useState('')
   const [error, setError] = useState('')
   const mounted = useRef(true)
+  const loadSeq = useRef(0)
 
   useEffect(() => {
     mounted.current = true
@@ -142,16 +168,18 @@ export function useEngineSettingsState({ active = true, readOnly = false } = {})
   }), [])
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     if (!engineCaches.settings) setLoading(true)
     setError('')
     try {
       const res = await call('engine-settings-list')
-      publishEngineSettings(res)
-      if (mounted.current) setSettingsData(res)
+      if (seq !== loadSeq.current) return
+      const merged = publishEngineSettings(res)
+      if (mounted.current) setSettingsData(merged)
     } catch (failure) {
-      if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
+      if (mounted.current && seq === loadSeq.current) setError(hostText(failure?.message ?? String(failure)))
     } finally {
-      if (mounted.current) setLoading(false)
+      if (mounted.current && seq === loadSeq.current) setLoading(false)
     }
   }, [])
 

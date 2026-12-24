@@ -13,6 +13,11 @@ import {
 } from './engine-settings/state.js'
 import { makeRemoteError } from './dsh-client-remote.js'
 
+const MAX_CONVERSATION_BINDINGS = 64
+const MAX_IMAGE_CACHE_ENTRIES = 32
+const MAX_IMAGE_CACHE_CHARS = 8 * 1024 * 1024
+const DEFAULT_SETTINGS_REFRESH_MS = 5000
+
 function unsupported(action) {
   const error = new Error(`uiWorkspace.${action} is not available in DS Bot desktop`)
   error.code = 'DSBOT_UNSUPPORTED'
@@ -136,35 +141,59 @@ export function createDshConversationService({ call = hostCall } = {}) {
       try { listener() } catch { /* listener isolation */ }
     }
   }
-  const objectBindings = new WeakMap()
-  const stringBindings = new Map()
-  const liveBindings = new Set()
+  // Bindings are identity-stable per source (objects by identity, strings by id).
+  // Bound the dormant cache so long-lived plugin panels cannot accumulate sessions.
+  const bindings = new Map()
 
   const binding = (source) => {
-    let existing
-    if (typeof source === 'string') {
-      existing = stringBindings.get(source)
-      if (!existing) {
-        existing = createConversationBinding(views)
-        stringBindings.set(source, existing)
-        liveBindings.add(existing)
-      }
-      return existing.binding
+    if (typeof source !== 'string' && (!source || typeof source !== 'object')) {
+      throw new TypeError('uiConversation.binding requires a session id or binding')
     }
-    if (source && typeof source === 'object') {
-      existing = objectBindings.get(source)
-      if (!existing) {
-        existing = createConversationBinding(views)
-        objectBindings.set(source, existing)
-        liveBindings.add(existing)
-      }
-      return existing.binding
+    let existing = bindings.get(source)
+    if (existing) {
+      bindings.delete(source)
+      bindings.set(source, existing)
+      return existing.record.binding
     }
-    throw new TypeError('uiConversation.binding requires a session id or binding')
+    const record = createConversationBinding(views)
+    existing = { record }
+    bindings.set(source, existing)
+    while (bindings.size > MAX_CONVERSATION_BINDINGS) {
+      bindings.delete(bindings.keys().next().value)
+    }
+    return record.binding
   }
 
   const imageUrls = new Map()
   const imageInflight = new Map()
+  let imageCacheChars = 0
+  const touchImage = (key) => {
+    const entry = imageUrls.get(key)
+    if (!entry) return undefined
+    imageUrls.delete(key)
+    imageUrls.set(key, entry)
+    return entry
+  }
+  const deleteImage = (key) => {
+    const entry = imageUrls.get(key)
+    if (!entry) return
+    imageUrls.delete(key)
+    imageCacheChars -= entry.url.length
+  }
+  const cacheImage = (key, url, rev) => {
+    if (typeof url !== 'string' || url === '') return
+    deleteImage(key)
+    // One huge data URL is returned to its caller but never pinned in memory.
+    if (url.length > MAX_IMAGE_CACHE_CHARS) return
+    const entry = Object.freeze({ url, ...(typeof rev === 'string' && rev !== '' ? { rev } : {}) })
+    imageUrls.set(key, entry)
+    imageCacheChars += url.length
+    while (imageUrls.size > MAX_IMAGE_CACHE_ENTRIES || imageCacheChars > MAX_IMAGE_CACHE_CHARS) {
+      const oldest = imageUrls.keys().next().value
+      if (oldest === undefined) break
+      deleteImage(oldest)
+    }
+  }
   const directImageUrl = (ref) => {
     if (typeof ref.url === 'string' && ref.url !== '') return ref.url
     if (typeof ref.image === 'string' && ref.image !== '') return ref.image
@@ -180,54 +209,75 @@ export function createDshConversationService({ call = hostCall } = {}) {
     return undefined
   }
   const imageError = (message) => Object.assign(new Error(message), { code: 'DSBOT_IMAGE_UNAVAILABLE' })
-  const loadImageUrl = async (sessionId, ref) => {
+  const loadImageUrl = async (sessionId, ref, cachedPath) => {
     if (typeof ref.attachmentId === 'string' && ref.attachmentId !== '') {
       if (typeof sessionId !== 'string' || sessionId === '') throw imageError('uiConversation.imageUrl: attachmentId requires a session id')
       const result = await call('image', { sessionId, attachmentId: ref.attachmentId, preview: true })
       if (typeof result?.mime === 'string' && result.mime !== '' && typeof result?.data === 'string' && result.data !== '') {
-        return `data:${result.mime};base64,${result.data}`
+        return { url: `data:${result.mime};base64,${result.data}` }
       }
       throw imageError(`uiConversation.imageUrl: attachment "${ref.attachmentId}" is not available`)
     }
     if (typeof ref.path === 'string' && ref.path !== '') {
       if (typeof sessionId !== 'string' || sessionId === '') throw imageError('uiConversation.imageUrl: workspace path requires a session id')
+      const knownRev = cachedPath?.rev
       const result = await call('markdown-image', {
         sessionId,
         path: ref.path,
         ...(typeof ref.botId === 'string' && ref.botId !== '' ? { botId: ref.botId } : {}),
+        ...(knownRev ? { knownRev } : {}),
       })
+      if (result?.unchanged === true && cachedPath?.url) {
+        return { url: cachedPath.url, rev: typeof result.rev === 'string' ? result.rev : knownRev }
+      }
       if (typeof result?.mime === 'string' && result.mime !== '' && typeof result?.bytes === 'string' && result.bytes !== '') {
-        return `data:${result.mime};base64,${result.bytes}`
+        return {
+          url: `data:${result.mime};base64,${result.bytes}`,
+          ...(typeof result.rev === 'string' && result.rev !== '' ? { rev: result.rev } : {}),
+        }
       }
       throw imageError(`uiConversation.imageUrl: workspace image "${ref.path}" is not available`)
     }
     throw Object.assign(imageError('uiConversation.imageUrl: unsupported image reference'), { code: 'DSBOT_UNSUPPORTED' })
   }
+  const revalidatesImage = ref => !(typeof ref.attachmentId === 'string' && ref.attachmentId !== '')
+    && typeof ref.path === 'string' && ref.path !== ''
   const imageUrl = (sessionId, attachment) => {
     const ref = attachment && typeof attachment === 'object' ? attachment : {}
     const direct = directImageUrl(ref)
     if (direct !== undefined) return Promise.resolve(direct)
     const key = imageKey(sessionId, ref)
     if (key === undefined) return Promise.reject(Object.assign(imageError('uiConversation.imageUrl: unsupported image reference'), { code: 'DSBOT_UNSUPPORTED' }))
-    if (imageUrls.has(key)) return Promise.resolve(imageUrls.get(key))
-    if (imageInflight.has(key)) return imageInflight.get(key)
-    const request = Promise.resolve().then(() => loadImageUrl(sessionId, ref)).then((url) => {
-      imageUrls.set(key, url)
-      imageInflight.delete(key)
-      return url
-    }, (error) => {
-      imageInflight.delete(key)
-      throw error
+    const revalidate = revalidatesImage(ref)
+    if (!revalidate) {
+      const cached = touchImage(key)
+      if (cached) return Promise.resolve(cached.url)
+    }
+    const pending = imageInflight.get(key)
+    if (pending) return pending
+    const request = Promise.resolve()
+      .then(() => loadImageUrl(sessionId, ref, revalidate ? touchImage(key) : undefined))
+      .then((loaded) => {
+        if (typeof loaded?.url !== 'string' || loaded.url === '') {
+          throw imageError('uiConversation.imageUrl: image response was empty')
+        }
+        cacheImage(key, loaded.url, loaded.rev)
+        return loaded.url
+      })
+    const tracked = request.finally(() => {
+      if (imageInflight.get(key) === tracked) imageInflight.delete(key)
     })
-    imageInflight.set(key, request)
-    return request
+    // Avoid an unhandled rejection from the intermediate finally chain; callers await `tracked`.
+    request.catch(() => {})
+    imageInflight.set(key, tracked)
+    return tracked
   }
   const peekImageUrl = (sessionId, attachment) => {
     const ref = attachment && typeof attachment === 'object' ? attachment : {}
     const direct = directImageUrl(ref)
     if (direct !== undefined) return direct
     const key = imageKey(sessionId, ref)
-    return key === undefined ? undefined : imageUrls.get(key)
+    return key === undefined ? undefined : imageUrls.get(key)?.url
   }
 
   return Object.freeze({
@@ -245,7 +295,7 @@ export function createDshConversationService({ call = hostCall } = {}) {
           if (!active) return
           active = false
           dispose()
-          for (const record of liveBindings) record.dropView(key)
+          for (const entry of bindings.values()) entry.record.dropView(key)
         }
       },
     }),
@@ -347,7 +397,7 @@ export function createDshConversationService({ call = hostCall } = {}) {
       if (typeof url !== 'string' || url === '') return false
       const key = imageKey(sessionId, attachment && typeof attachment === 'object' ? attachment : {})
       if (key === undefined) return false
-      imageUrls.set(key, url)
+      cacheImage(key, url)
       return true
     },
     inspectSystemPrompt(previous) { return previous },
@@ -362,16 +412,18 @@ export function createDshConversationService({ call = hostCall } = {}) {
  */
 export function createDshWorkspaceService({ openSession, sessions, roster } = {}) {
   const validatesTargets = Boolean(sessions || roster)
+  const owns = (collection, id) => collection !== null
+    && typeof collection === 'object'
+    && Object.hasOwn(collection, id)
   const isKnownSession = (id) => {
     const sessionSnapshot = sessions?.getSnapshot?.()
-    if (sessionSnapshot?.byId?.[id] || sessionSnapshot?.ids?.includes?.(id)) return true
+    if (owns(sessionSnapshot?.byId, id)) return true
+    if (Array.isArray(sessionSnapshot?.ids) && sessionSnapshot.ids.includes(id)) return true
     const rosterSnapshot = roster?.getSnapshot?.()
-    return Boolean(
-      rosterSnapshot?.byId?.[id]
-      || rosterSnapshot?.roomsById?.[id]
-      || rosterSnapshot?.agentsById?.[id]
-      || rosterSnapshot?.agentOf?.[id],
-    )
+    return owns(rosterSnapshot?.byId, id)
+      || owns(rosterSnapshot?.roomsById, id)
+      || owns(rosterSnapshot?.agentsById, id)
+      || owns(rosterSnapshot?.agentOf, id)
   }
   const workspace = {
     openSession(target) {
@@ -476,9 +528,16 @@ function hasNestedPath(value, path) {
 function dropsConfiguredSecret(ops, secrets) {
   if (!Array.isArray(secrets) || secrets.length === 0) return false
   for (const op of ops) {
-    if (op?.op !== 'set' || !Array.isArray(op.path)) continue
+    if (!Array.isArray(op?.path)) continue
     for (const secret of secrets) {
-      if (secret?.set !== true || !Array.isArray(secret.path) || secret.path.length <= op.path.length) continue
+      if (secret?.set !== true || !Array.isArray(secret.path)) continue
+      if (op.op === 'unset') {
+        // Deleting a configured secret itself or any ancestor object removes it.
+        if (op.path.length > 0 && op.path.length <= secret.path.length
+          && op.path.every((segment, index) => secret.path[index] === segment)) return true
+        continue
+      }
+      if (op.op !== 'set' || secret.path.length <= op.path.length) continue
       if (!op.path.every((segment, index) => secret.path[index] === segment)) continue
       if (!hasNestedPath(op.value, secret.path.slice(op.path.length))) return true
     }
@@ -486,7 +545,7 @@ function dropsConfiguredSecret(ops, secrets) {
   return false
 }
 
-function createSettingsMirror(settings, { onView } = {}) {
+function createSettingsMirror(settings, { onView, refreshMs = 0 } = {}) {
   let snapshot = Object.freeze({ status: 'idle', view: undefined, error: null })
   const listeners = new Set()
   let inFlight
@@ -494,6 +553,7 @@ function createSettingsMirror(settings, { onView } = {}) {
   let generation = 0
   let retryTimer
   let retryAttempts = 0
+  let refreshTimer
 
   const clearRetry = () => {
     if (retryTimer === undefined) return
@@ -509,6 +569,20 @@ function createSettingsMirror(settings, { onView } = {}) {
       void load()
     }, delay)
     retryTimer.unref?.()
+  }
+  const stopRefresh = () => {
+    if (refreshTimer === undefined) return
+    clearInterval(refreshTimer)
+    refreshTimer = undefined
+  }
+  const startRefresh = () => {
+    if (!(refreshMs > 0) || refreshTimer !== undefined) return
+    refreshTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (inFlight !== undefined || snapshot.status !== 'ready') return
+      void load()
+    }, refreshMs)
+    refreshTimer.unref?.()
   }
 
   const publish = (next) => {
@@ -564,8 +638,12 @@ function createSettingsMirror(settings, { onView } = {}) {
     getSnapshot: () => snapshot,
     subscribe(listener) {
       if (typeof listener !== 'function') return () => {}
+      if (listeners.size === 0) startRefresh()
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        if (!listeners.delete(listener)) return
+        if (listeners.size === 0) stopRefresh()
+      }
     },
     ensure() {
       if (inFlight) return inFlight
@@ -599,7 +677,7 @@ function createSettingsMirror(settings, { onView } = {}) {
   }
 }
 
-function createConfigForm(mirror, settings, namespace, onAccepted) {
+function createConfigForm(mirror, settings, namespace, { onAccepted, refreshBeforeWrite = false } = {}) {
   const store = createSource(Object.freeze({
     status: 'loading',
     value: undefined,
@@ -699,10 +777,21 @@ function createConfigForm(mirror, settings, namespace, onAccepted) {
     } catch (error) {
       return Promise.reject(error)
     }
-    if (dropsConfiguredSecret(ownedOps, store.getSnapshot().secrets)) return Promise.resolve(false)
     const generation = ++writeGeneration
     return enqueue(async () => {
       await mirror.ensure().catch(() => {})
+      if (disposed) return false
+      // Host-side mutations (Privacy, providers, credentials) bypass engineCaches.
+      // Refresh before writing and check redacted secrets only after the namespace
+      // (including its `secrets` metadata) is actually available.
+      if (refreshBeforeWrite) await mirror.load().catch(() => {})
+      if (disposed) return false
+      const currentView = mirror.getSnapshot().view
+      if (!currentView) return false
+      const currentNamespace = currentView.namespaces.find(row => row?.ns === namespace)
+      if (!currentNamespace) return false
+      const secrets = Array.isArray(currentNamespace.secrets) ? currentNamespace.secrets : []
+      if (dropsConfiguredSecret(ownedOps, secrets)) return false
       if (!settings || typeof settings.mutate !== 'function') {
         throw new Error('DSH settings RPC is unavailable')
       }
@@ -773,7 +862,7 @@ function createConfigForm(mirror, settings, namespace, onAccepted) {
  * page, so reads and writes stay ordered and revision-checked with that page
  * instead of opening a second settings gateway.
  */
-export function createDshConfigFormsService({ settings, call = hostCall } = {}) {
+export function createDshConfigFormsService({ settings, call = hostCall, refreshMs = DEFAULT_SETTINGS_REFRESH_MS } = {}) {
   const hostBacked = !settings
   const namespace = settings ?? {
     async describe() {
@@ -787,7 +876,9 @@ export function createDshConfigFormsService({ settings, call = hostCall } = {}) 
     },
     mutate: (ns, ops, expectedRevision) => call('engine-settings-mutate', { ns, ops, expectedRevision }),
   }
-  const mirror = createSettingsMirror(namespace, hostBacked ? { onView: view => syncEngineSettingsView(view) } : {})
+  const mirror = createSettingsMirror(namespace, hostBacked
+    ? { onView: view => syncEngineSettingsView(view), refreshMs }
+    : {})
   if (hostBacked) {
     subscribeEngineSettings((cached) => {
       if (!cached || !Array.isArray(cached.namespaces)) return
@@ -807,7 +898,9 @@ export function createDshConfigFormsService({ settings, call = hostCall } = {}) 
 
   function get(entryId) {
     if (typeof entryId !== 'string' || entryId === '') throw new TypeError('configForms.get requires a namespace id')
-    return createConfigForm(mirror, namespace, entryId, hostBacked ? updateEngineSettingsNamespace : undefined)
+    return createConfigForm(mirror, namespace, entryId, hostBacked
+      ? { onAccepted: updateEngineSettingsNamespace, refreshBeforeWrite: true }
+      : {})
   }
 
   function whileServed(namespaces, register) {

@@ -96,6 +96,8 @@ DS Bot 桌面应用右侧只有一个统一面板容器（`BotPanel`），顶部
 - 自动注入 `--dsw-*` 到 `--bt-*` 的 CSS 变量桥；
 - 提供兼容的 `dshCtx`（`slots`、`locale`、`connection`、`remote`、`theme`、`layout`、`uiSession`、`sessions`、`workspaces`、`roster`、`botAvatar`、`uiConversation`、`uiWorkspace`、`configForms`、`effect`、`inject`、`plugin`、`on`/`once`/`emit`）；
 - `configForms` 由 DS Bot 现有的引擎设置宿主（`engine-settings-list` / `engine-settings-mutate`）提供，与 **设置 → 引擎** 共用命名空间和 revision 校验；`uiWorkspace.openSession` 跟随 DS Bot 的会话选中，而分叉、归档、置顶、目录选择等 DSH 专属写操作会以 `DSBOT_UNSUPPORTED` 明确拒绝；
+- 桌面兼容模式下的 `uiConversation` 只是注册表、绑定快照与图片解析门面，不提供 DS Bot 的聊天事件流或原生 DSH 会话装配，插件不应假设这些能力存在；`sessions.binding(id)` 返回轻量且身份稳定的 `{ sessionId }`，可直接传给 `uiConversation.binding(...)`；
+- 宿主提供的 `configForms` 会在有订阅时自动重新校验引擎设置快照（并在每次写入前刷新），因此在引擎设置页之外修改的设置（例如隐私页开关）也会同步收敛，不会让插件首次保存停留在旧 revision；
 - 兼容桥零冷启动体积开销，仅在检测到 `kind: 'dsh-client'` 插件时动态导入。
 
 ### 2.3 插件入口 `apply(ctx)` 运行时 API
