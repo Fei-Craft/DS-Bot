@@ -8,6 +8,31 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
+const hostDisposers = new WeakMap()
+
+function trackHostDispose(t, dispose) {
+  let list = hostDisposers.get(t)
+  if (!list) {
+    list = []
+    hostDisposers.set(t, list)
+  }
+  list.push(dispose)
+}
+
+function cleanupDirsAfterHosts(t, ...dirs) {
+  t.after(async () => {
+    const list = hostDisposers.get(t)
+    if (list) {
+      for (const dispose of list) {
+        await dispose()
+      }
+    }
+    for (const dir of dirs) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
+}
+
 function makeBaseTeam(workRoot) {
   const b1Dir = join(workRoot, 'ws-b1')
   const b2Dir = join(workRoot, 'ws-b2')
@@ -118,6 +143,7 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
       if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
+  trackHostDispose(t, dispose)
   if (ownsHome) t.after(dispose)
 
   const call = async (endpoint, payload = {}) => {
@@ -174,10 +200,7 @@ async function startHttpServer(t, handler) {
 test('frozen Watch channel contract CRUD, summary, events-read, and legacy subscriptions.json migration', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, home, wRoot)
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -487,10 +510,7 @@ test('internal Watchdog alerts once when a Bot turn or #W work stalls and resets
 test('mode: context persists across restart and silently injects into agent/pre-step; mode: notify writes Inbox without LLM wake', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, home, wRoot)
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -770,10 +790,7 @@ test('Bot tools enforce ownership, private Bot isolation (including privacy.js g
 test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persistence', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, home, wRoot)
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -857,7 +874,7 @@ test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persis
 
 test('internal room Watch tracks Group Task Board (task_change) with zero-flood baseline, status transitions, structured payload, and self-trigger suppression', async (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-tasks-ws-'))
-  t.after(() => rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  cleanupDirsAfterHosts(t, workRoot)
   const seed = makeBaseTeam(workRoot)
   // Pre-existing task on disk before startup -> MUST be baselined without flooding!
   seed.rooms.r1.tasks = {

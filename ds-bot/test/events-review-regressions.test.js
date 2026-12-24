@@ -94,6 +94,31 @@ function makePinnedRequestSpy(handler) {
   return { dialed, requestImpl }
 }
 
+const hostDisposers = new WeakMap()
+
+function trackHostDispose(t, dispose) {
+  let list = hostDisposers.get(t)
+  if (!list) {
+    list = []
+    hostDisposers.set(t, list)
+  }
+  list.push(dispose)
+}
+
+function cleanupDirsAfterHosts(t, ...dirs) {
+  t.after(async () => {
+    const list = hostDisposers.get(t)
+    if (list) {
+      for (const dispose of list) {
+        await dispose()
+      }
+    }
+    for (const dir of dirs) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
+}
+
 function makeBaseTeam(workRoot) {
   const b1Dir = join(workRoot, 'ws-b1')
   const b2Dir = join(workRoot, 'ws-b2')
@@ -212,6 +237,7 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
       if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
+  trackHostDispose(t, dispose)
   t.after(dispose)
 
   const call = async (endpoint, payload = {}) => {
@@ -549,10 +575,7 @@ test('P1-2: Internal event fan-out, read_event, and DLQ replay re-verify live ro
 test('P1-3: Host lock takeover reloads newer disk state without overwriting, and leaseGeneration fences in-flight polls', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-lease-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-lease-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -670,10 +693,7 @@ test('P1-3: Host lock takeover reloads newer disk state without overwriting, and
 test('P1-4: Crash between ledger append and routing recovers orphaned events & durable pending-deliveries (immediate, deferred, coalescing) without duplicates', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-crash-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-crash-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -1183,10 +1203,7 @@ test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bo
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r2-idem-ws-'))
   const sessionLogDir = join(sharedHome, '_dsh-session-logs')
   mkdirSync(sessionLogDir, { recursive: true })
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
 
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
@@ -1331,7 +1348,8 @@ test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bo
       await rt.ledger?.flush?.()
       await ctx.dispose()
     }
-    t.after(dispose)
+    trackHostDispose(t, dispose)
+  t.after(dispose)
     return { ctx, rt, call, dispose }
   }
 
@@ -1553,10 +1571,7 @@ test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bo
 test('R3-P1-1: One-shot watch survives crash between durable claim and target enqueue, delivers once on recovery, and blocks competing events', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-oneshot-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-oneshot-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -1749,10 +1764,7 @@ test('R3-P1-2: Dead-letter replay removes by stable id when new failures unshift
 test('R3-P1-3: Lease loss during async resolveAgent blocks enqueue for both Group followup and Bot rt.deliver while preserving pending for takeover', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-lease-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-lease-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -1852,10 +1864,7 @@ test('R3-P1-3: Lease loss during async resolveAgent blocks enqueue for both Grou
 test('R3-P2-1: Recovered coalescing window preserves dueAt and createdAt across repeated hits and restarts', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-coal-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-coal-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -1924,10 +1933,7 @@ test('R3-P2-1: Recovered coalescing window preserves dueAt and createdAt across 
 test('R4-P1-1: Multi-subscriber crash after Target A before Target B recovers ONLY Target B on restart and on idempotent retry without duplicating A', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-multi-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-multi-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -2056,10 +2062,7 @@ test('R4-P1-1: Multi-subscriber crash after Target A before Target B recovers ON
 test('R4-P1-2: principalScoped API event without explicit target recovers ONLY authorized watch snapshot on crash and never permanently blocks legacy retries', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-principal-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-principal-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -2194,10 +2197,7 @@ test('R4-P1-2: principalScoped API event without explicit target recovers ONLY a
 test('R4-P1-3: Context queue uses two-phase claim+confirm with session-log reconciliation (zero loss before append, zero duplicate after append)', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-ctx2p-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-ctx2p-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -2604,10 +2604,7 @@ test('R5-P2-3: saveWatch on a rate_limit-paused watch preserves paused state and
 test('R6-P2-1: Persisted hourHits survive cold restart and lock takeover, prune stale (>1h) entries, and clear on resume', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r6-rate-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r6-rate-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -2952,10 +2949,7 @@ test('R7-P1-6: rt.eventsIngest accepts body-only and payload-only requests, pers
 test('R8-P1-1: Batch context injection confirms only committed items without deleting uncommitted siblings, including across restart', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r8-ctx-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r8-ctx-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -3316,10 +3310,7 @@ test('R8-P2-1: POST /v1/events dryRun=true does not poison idempotency dedupeKey
 test('R9-P1-1: Cold recovery re-verifies live API token auth by keyId across orphan, planned, and unaccepted immediate retries', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-reauth-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-reauth-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -3504,10 +3495,7 @@ test('R9-P1-1: Cold recovery re-verifies live API token auth by keyId across orp
 test('R9-P1-2: Orphan recovery queue excludes unrecoverable legacy principalScoped entries before limit and never starves newer events', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-starve-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-starve-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -3581,7 +3569,7 @@ test('R9-P1-2: Orphan recovery queue excludes unrecoverable legacy principalScop
 // =============================================================================
 test('R9-P2-1/P2-2: room task_change tracks real actor (not owner) for ignoreSelf/causalChain and emits on task deletion', async (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-task-'))
-  t.after(() => rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  cleanupDirsAfterHosts(t, workRoot)
   const seed = makeBaseTeam(workRoot)
   // Make b2 the admin of r1 so b2 can cancel b1's task!
   seed.rooms.r1.admin = 'b2'
@@ -3746,10 +3734,7 @@ test('R10-P1-1: eventsPreStep preserves causal chain across empty-message tool c
 test('R10-P1-2: Crash recovery retries aborted(consumed:false), defers claimed(consumed:false), and deduplicates consumed:true', async (t) => {
   const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r10-status-'))
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r10-status-ws-'))
-  t.after(() => {
-    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, sharedHome, workRoot)
   const team = makeBaseTeam(workRoot)
   const cleanTeam = { ...team }
   delete cleanTeam._dirs
@@ -5452,7 +5437,7 @@ test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replay
 // =============================================================================
 test('R13-P2-1: saveWatch normalizes target before internal/probe validateConfig so group/id aliases enforce room & mail authorization and accept valid aliases', async (t) => {
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-p2-1-ws-'))
-  t.after(() => rmSync(wRoot, { recursive: true, force: true }))
+  cleanupDirsAfterHosts(t, wRoot)
   const seed = makeBaseTeam(wRoot)
   seed.rooms.r2 = {
     id: 'r2',
@@ -5606,8 +5591,9 @@ test('R13-P2-4/5: multi-account mail searchUnread preserves account.address as a
     },
   })
   t.after(async () => {
+    await rt.ledger?.flush?.()
     await ctx.dispose()
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
   await rt.load()
   await rt.secretEndpoint('secret-set', { name: mailSecretName(acc1.address, 'PASSWORD'), value: 'PASS-1', label: 'test' })
@@ -5927,10 +5913,7 @@ test('R14-P2: DLQ record and replay preserve mandate scope and speculative guard
 test('R15-P1-1: durable rate-hits.json pre-charge is idempotent by deliveryKey across crash recovery', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r15-rate-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-r15-rate-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, home, wRoot)
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -6551,7 +6534,7 @@ test('R17-P2-1: dispatchPlanEntry reconciles already-accepted target deliveries 
 // =============================================================================
 test('R17-P2-2: Private Bot cannot save session, work, or watchdog watches targeting a non-self destination (e.g. room or other Bot)', async (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r17-priv-ws-'))
-  t.after(() => rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  cleanupDirsAfterHosts(t, workRoot)
   const team = makeBaseTeam(workRoot)
   // Put priv1 in room r1 so the private Bot could attempt to target r1 from a room context.
   team.rooms.r1.members = ['b1', 'b2', 'priv1']
@@ -6730,10 +6713,7 @@ test('R17-P2-3: POST /v1/events forwards valid http(s) body.url to meta.url and 
 test('R18-P1-1: coalesced batch preserves pending until folded coalesced_into commits and settles folded keys atomically via leader decision', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r18-p1-1-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-r18-p1-1-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, home, wRoot)
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -7157,10 +7137,7 @@ test('R18-P1-4: enforces configurable Watch limits, caps concurrent probes witho
 test('R18-P2-1: cold-boot agent/pre-step awaits rt.load() before eventsPreStep so queued context items inject on the first step', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r18-p2-1-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-r18-p2-1-ws-'))
-  t.after(() => {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  cleanupDirsAfterHosts(t, home, wRoot)
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
