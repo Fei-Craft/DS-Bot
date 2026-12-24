@@ -467,6 +467,16 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
   await emit(chat, { type: 'assistant/message', data: { turn: 15, message: { content: [{ type: 'text', text: 'Unclosed turn' }] } } })
   await emit(chat, { type: 'turn/end', data: { turn: 16, reason: { kind: 'completed' } } })
 
+  // Yielded turn (e.g. ask_user / show_view pausing for user input) does not emit done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 17, message: { content: [{ type: 'text', text: 'Need your choice' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 17, reason: { kind: 'yielded' } } })
+
+  // Turn ending while a question card is pending on the chat does not emit done.
+  rt.state.questions[chat] = { id: 'q-1', question: 'Which option?' }
+  await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Waiting on question' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
+  delete rt.state.questions[chat]
+
   const { notices } = (await call('notices', { boot, since: seq })).value
   assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.sessionId, notice.text]), [
     ['message', writer.id, chat, 'Checking logs…'],
@@ -475,6 +485,8 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
     ['message', writer.id, chat, 'Halfway there'],
     ['message', writer.id, chat, 'Trying again'],
     ['message', writer.id, chat, 'Unclosed turn'],
+    ['message', writer.id, chat, 'Need your choice'],
+    ['message', writer.id, chat, 'Waiting on question'],
   ])
 })
 
