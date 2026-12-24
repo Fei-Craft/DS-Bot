@@ -816,29 +816,35 @@ function capabilityLookup(tools, filter) {
   return name && tool(name, { query: filter })
 }
 
-// Extract inline `mcp__*` tool names from `# Available MCP tools (on-demand)` catalog sections.
-function lazyMcpCatalogTools(text) {
-  const names = []
-  const matches = String(text ?? '').matchAll(/(?:^|\n)# Available MCP tools \(on-demand\)\r?\n([\s\S]*?)(?=\r?\n(?:#{1,6} |<\/)|$)/g)
-  for (const match of matches) {
-    let inList = false
-    for (const rawLine of match[1].split(/\r?\n/)) {
-      const line = rawLine.trim()
-      if (line.startsWith('- ')) {
-        inList = true
-        const colon = line.indexOf('): ')
-        if (colon === -1) continue
-        const list = line.slice(colon + 3).replace(/,\s*…[\s\S]*$/, '')
-        for (const item of list.split(', ')) {
-          const name = item.trim()
-          if (name.startsWith('mcp__')) names.push(name)
+// Extract inline `mcp__*` tool names from the latest `# Available MCP tools (on-demand)` catalog
+// section across the provided texts in chronological order, so a deferred mid-session update
+// replaces the pinned node-0 baseline catalog in `system` instead of unioning detached tools back.
+function latestLazyMcpCatalogTools(texts) {
+  let latest = []
+  const pattern = /(?:^|\n)# Available MCP tools \(on-demand\)\r?\n([\s\S]*?)(?=\r?\n(?:#{1,6} |<\/)|$)/g
+  for (const text of texts) {
+    for (const match of String(text ?? '').matchAll(pattern)) {
+      const names = []
+      let inList = false
+      for (const rawLine of match[1].split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (line.startsWith('- ')) {
+          inList = true
+          const colon = line.indexOf('): ')
+          if (colon === -1) continue
+          const list = line.slice(colon + 3).replace(/,\s*…[\s\S]*$/, '')
+          for (const item of list.split(', ')) {
+            const name = item.trim()
+            if (name.startsWith('mcp__')) names.push(name)
+          }
+        } else if (inList) {
+          break
         }
-      } else if (inList) {
-        break
       }
+      latest = names
     }
   }
-  return names
+  return latest
 }
 
 // Replay full `<available_skills>` catalogs and compact lossless skill-catalog diffs
@@ -898,7 +904,7 @@ function capabilityReport(me, system, tools, messages, filter, found) {
   } else {
     const lastNonUser = messages.findLastIndex(m => m.role !== 'user')
     const turnTexts = messages.slice(lastNonUser + 1).flatMap(m => textBlocks(m.content))
-    mcpSources.push(...lazyMcpCatalogTools(system), ...turnTexts.flatMap(lazyMcpCatalogTools))
+    mcpSources.push(...latestLazyMcpCatalogTools([system, ...turnTexts]))
   }
   const mcp = [...new Set(mcpSources)].filter(name => name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`

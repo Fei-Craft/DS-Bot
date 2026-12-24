@@ -10,6 +10,7 @@ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const ALLOWLIST_PATH = join(PLUGIN_ROOT, 'test', 'force-exit-allowlist.json')
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_BATCH_TIMEOUT_MS = 10 * 60_000
 const DEFAULT_RETRIES = 0
 
 /**
@@ -241,6 +242,15 @@ export function formatFailureAnnotation(msg, env = process.env) {
   return env.GITHUB_ACTIONS === 'true' ? `::error::${escapeWorkflowCommandData(msg)}` : msg
 }
 
+export function computeSpawnTimeoutMs(fileCount, timeoutMs, concurrency = null, capMs = DEFAULT_BATCH_TIMEOUT_MS) {
+  const safeFiles = Math.max(1, fileCount)
+  const effConcurrency = concurrency !== null && concurrency > 0 ? concurrency : 1
+  const waves = Math.ceil(safeFiles / effConcurrency)
+  const graceMs = Math.min(30_000, Math.max(1_000, Math.ceil(timeoutMs * 0.25)))
+  const scaled = timeoutMs * waves + graceMs
+  return safeFiles === 1 ? scaled : Math.min(Math.max(capMs, timeoutMs + graceMs), scaled)
+}
+
 /**
  * Execute a list of test files and, when `retries > 0`, sequentially retry only
  * the files that failed in the initial run.
@@ -250,6 +260,7 @@ export function runShardFiles({
   forceExit = false,
   concurrency = DEFAULT_CONCURRENCY,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  spawnTimeoutMs = null,
   retries = DEFAULT_RETRIES,
   extraArgs = [],
   cwd = PLUGIN_ROOT,
@@ -259,6 +270,15 @@ export function runShardFiles({
   label = 'run-tests-shard',
 }) {
   if (files.length === 0) return { status: 0, flaked: [], failed: [] }
+
+  const envBatchCap = env.TEST_SHARD_BATCH_TIMEOUT_MS ? parseNumericFlag(env.TEST_SHARD_BATCH_TIMEOUT_MS) : Number.NaN
+  const batchCapMs = Number.isSafeInteger(envBatchCap) && envBatchCap > 0 ? envBatchCap : DEFAULT_BATCH_TIMEOUT_MS
+  const initialSpawnTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+    ? spawnTimeoutMs
+    : computeSpawnTimeoutMs(files.length, timeoutMs, concurrency, batchCapMs)
+  const retrySpawnTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+    ? spawnTimeoutMs
+    : computeSpawnTimeoutMs(1, timeoutMs, 1, batchCapMs)
 
   const baseArgs = []
   if (importModule) baseArgs.push('--import', importModule)
@@ -285,9 +305,17 @@ export function runShardFiles({
     if (forceExit) initialArgs.push('--test-force-exit')
     initialArgs.push(...reporterArgs, ...extraArgs, ...files)
 
-    const initialRes = spawnSync(process.execPath, initialArgs, { cwd, env, stdio: 'inherit' })
+    const initialRes = spawnSync(process.execPath, initialArgs, {
+      cwd,
+      env,
+      stdio: 'inherit',
+      timeout: initialSpawnTimeoutMs,
+    })
     if (initialRes.error) {
-      log(formatFailureAnnotation(`${label}: failed to spawn node: ${initialRes.error.message}`, env))
+      const msg = initialRes.error.code === 'ETIMEDOUT'
+        ? `${label}: batch timed out after ${String(initialSpawnTimeoutMs)}ms (possible leaked open handle)`
+        : `${label}: failed to spawn node: ${initialRes.error.message}`
+      log(formatFailureAnnotation(msg, env))
       return { status: 1, flaked: [], failed: [...files] }
     }
     if (initialRes.signal) {
@@ -335,6 +363,7 @@ export function runShardFiles({
           cwd,
           env: { ...env, DSB_SHARD_REPORT_MODE: 'details' },
           stdio: 'inherit',
+          timeout: retrySpawnTimeoutMs,
         })
         if (!retryRes.error && !retryRes.signal && retryRes.status === 0) {
           passed = true
@@ -350,6 +379,13 @@ export function runShardFiles({
           if (lines.length > 0) {
             lastFailureSummary = lines.join(' | ').slice(0, 500)
           }
+        }
+        if (!lastFailureSummary && retryRes.error) {
+          lastFailureSummary = retryRes.error.code === 'ETIMEDOUT'
+            ? `timed out after ${String(retrySpawnTimeoutMs)}ms (possible leaked open handle)`
+            : `spawn error: ${retryRes.error.message}`
+        } else if (!lastFailureSummary && retryRes.signal) {
+          lastFailureSummary = `terminated by signal ${retryRes.signal}`
         }
       }
       if (!passed) {
@@ -375,6 +411,7 @@ export function runScopedTestBatches({
   allowlisted,
   concurrency = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  spawnTimeoutMs = null,
   retries = DEFAULT_RETRIES,
   extraArgs = [],
   cwd = PLUGIN_ROOT,
@@ -391,6 +428,7 @@ export function runScopedTestBatches({
       forceExit: false,
       concurrency,
       timeoutMs,
+      spawnTimeoutMs,
       retries,
       extraArgs,
       cwd,
@@ -409,6 +447,7 @@ export function runScopedTestBatches({
       forceExit: true,
       concurrency,
       timeoutMs,
+      spawnTimeoutMs,
       retries,
       extraArgs,
       cwd,

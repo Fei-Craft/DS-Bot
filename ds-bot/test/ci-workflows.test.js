@@ -398,6 +398,12 @@ describe('CI workflow separation and path classification', () => {
       assert.match(String(fetchStep.if || ''), /github\.event_name == 'pull_request'/u)
       assert.match(String(fetchStep.run || ''), /git fetch --no-tags --depth=1 origin "\$BASE_REF:refs\/remotes\/origin\/\$BASE_REF"/u)
     }
+    for (const jobId of ['app-package', 'app-package-macos']) {
+      const fetchStep = pkgWf.jobs[jobId].steps.find((s) => s.name === 'Fetch PR base ref for allowlist guard')
+      assert.ok(fetchStep, `package.yml job ${jobId} must fetch the PR base ref for the force-exit allowlist guard`)
+      assert.match(String(fetchStep.if || ''), /github\.event_name == 'pull_request'/u)
+      assert.match(String(fetchStep.run || ''), /git fetch --no-tags --depth=1 origin "\$BASE_REF:refs\/remotes\/origin\/\$BASE_REF"/u)
+    }
     assert.equal(testWf.jobs['app-package'], undefined)
     assert.equal(testWf.jobs['app-package-macos'], undefined)
     assert.equal(testWf.jobs['app-package-linux'], undefined)
@@ -1052,8 +1058,19 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
-  it('triggers test-smoke on ds-bot/index.js, ds-bot/src/host/, and ds-bot/dev/ changes only', () => {
-    for (const file of ['ds-bot/index.js', 'ds-bot/src/host/turns.js', 'ds-bot/dev/smoke.mjs', 'ds-bot/dev/bench.sh']) {
+  it('triggers test-smoke on smoke-loaded ds-bot host, entry, shared, and dev files only', () => {
+    for (const file of [
+      'ds-bot/index.js',
+      'ds-bot/plugin.js',
+      'ds-bot/cordis.patch.yml',
+      'ds-bot/code-mode.js',
+      'ds-bot/web-search.js',
+      'ds-bot/web-fetch.js',
+      'ds-bot/src/host/turns.js',
+      'ds-bot/src/shared/agent-routes.js',
+      'ds-bot/dev/smoke.mjs',
+      'ds-bot/dev/bench.sh',
+    ]) {
       const res = runClassifier('test.yml', [file])
       assert.equal(res.ds_bot_smoke, 'true', `${file} must trigger ds_bot_smoke`)
     }

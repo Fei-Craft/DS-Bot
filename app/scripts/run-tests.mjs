@@ -10,6 +10,29 @@ const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const ALLOWLIST_PATH = join(APP_ROOT, 'test', 'force-exit-allowlist.json')
 const DEFAULT_TIMEOUT_MS = 120_000
 
+const NODE_VALUE_FLAGS = new Set([
+  '--test-name-pattern',
+  '--test-skip-pattern',
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-coverage-branches',
+  '--test-coverage-exclude',
+  '--test-coverage-functions',
+  '--test-coverage-include',
+  '--test-coverage-lines',
+  '--test-rerun-failures',
+  '--test-global-setup',
+  '--import',
+  '--require',
+  '-r',
+  '--conditions',
+  '-C',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
+  '--env-file-if-exists',
+])
+
 function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
@@ -82,6 +105,10 @@ export function parseCliArgs(argv) {
       concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
     } else if (arg.startsWith('--test-concurrency=')) {
       concurrency = parseNumericFlag(arg.slice('--test-concurrency='.length))
+    } else if (NODE_VALUE_FLAGS.has(arg)) {
+      const value = argv[++i]
+      if (value === undefined) throw new Error(`Missing value for ${arg}`)
+      extraArgs.push(arg, value)
     } else if (arg.startsWith('-')) {
       extraArgs.push(arg)
     } else {

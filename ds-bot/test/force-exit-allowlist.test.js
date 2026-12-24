@@ -11,7 +11,12 @@ import {
   parseCliArgs,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
-import { formatFailureAnnotation, runShardFiles } from '../scripts/run-tests-shard.mjs'
+import {
+  computeSpawnTimeoutMs,
+  formatFailureAnnotation,
+  runScopedTestBatches,
+  runShardFiles,
+} from '../scripts/run-tests-shard.mjs'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
@@ -168,6 +173,20 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   assert.throws(() => parseCliArgs(['--concurrency=']), /Invalid concurrency: NaN/u)
   assert.throws(() => parseCliArgs(['--concurrency', '   ']), /Invalid concurrency: NaN/u)
 
+  const namePatternOnly = parseCliArgs(['--test-name-pattern', 'foo'])
+  assert.deepEqual(namePatternOnly.explicitFiles, [])
+  assert.deepEqual(namePatternOnly.extraArgs, ['--test-name-pattern', 'foo'])
+
+  const namePatternWithFile = parseCliArgs(['--test-name-pattern', 'foo', 'test/session-pool.test.js'])
+  assert.deepEqual(namePatternWithFile.explicitFiles, ['test/session-pool.test.js'])
+  assert.deepEqual(namePatternWithFile.extraArgs, ['--test-name-pattern', 'foo'])
+
+  const boolFlagWithFile = parseCliArgs(['--test-only', 'test/session-pool.test.js'])
+  assert.deepEqual(boolFlagWithFile.explicitFiles, ['test/session-pool.test.js'])
+  assert.deepEqual(boolFlagWithFile.extraArgs, ['--test-only'])
+
+  assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
+
   const externalPath = resolve(tmpdir(), 'dsb-outside-root.test.mjs')
   assert.equal(normalizeTestPath(externalPath), externalPath)
 })
@@ -246,4 +265,51 @@ test('runShardFiles emits ::error:: annotation for persistent failures in GitHub
     formatFailureAnnotation('100% fail\nline 2', {}),
     '100% fail\nline 2',
   )
+})
+
+test('runScopedTestBatches enforces bounded spawnSync timeout and still runs allowlisted batch', (t) => {
+  assert.equal(computeSpawnTimeoutMs(1, 120_000, 1), 150_000)
+  assert.equal(computeSpawnTimeoutMs(100, 120_000, 2, 600_000), 600_000)
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-timeout-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+
+  const allowlistRanMarker = join(dir, 'allowlist-ran.txt')
+  writeFileSync(join(dir, 'hung-clean.test.js'), [
+    "import { test } from 'node:test'",
+    "test('leaks permanent interval', () => {",
+    '  setInterval(() => {}, 60_000)',
+    '})',
+    '',
+  ].join('\n'))
+  writeFileSync(join(dir, 'ok-allowlisted.test.js'), [
+    "import { writeFileSync } from 'node:fs'",
+    "import { test } from 'node:test'",
+    `const marker = ${JSON.stringify(allowlistRanMarker)}`,
+    "test('runs even after clean batch times out', () => {",
+    "  writeFileSync(marker, 'ran')",
+    '})',
+    '',
+  ].join('\n'))
+
+  const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+  const logs = []
+  const exitCode = runScopedTestBatches({
+    clean: ['hung-clean.test.js'],
+    allowlisted: ['ok-allowlisted.test.js'],
+    concurrency: 1,
+    timeoutMs: 10_000,
+    spawnTimeoutMs: 1_200,
+    retries: 0,
+    cwd: dir,
+    importModule: null,
+    env: { ...cleanEnv, GITHUB_ACTIONS: 'true' },
+    log: line => logs.push(line),
+  })
+  assert.notEqual(exitCode, 0)
+  assert.ok(
+    logs.some(line => line.startsWith('::error::') && line.includes('batch timed out')),
+    `expected ::error:: batch timed out annotation, got:\n${logs.join('\n')}`,
+  )
+  assert.equal(existsSync(allowlistRanMarker), true, 'allowlisted batch must still run after clean batch times out')
 })

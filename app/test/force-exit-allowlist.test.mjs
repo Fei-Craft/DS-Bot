@@ -166,6 +166,20 @@ test('app test runner splits allowlisted files and supports --no-force-exit stri
   assert.throws(() => parseCliArgs(['--concurrency=']), /Invalid concurrency: NaN/u)
   assert.throws(() => parseCliArgs(['--concurrency', '   ']), /Invalid concurrency: NaN/u)
 
+  const namePatternOnly = parseCliArgs(['--test-name-pattern', 'foo'])
+  assert.deepEqual(namePatternOnly.explicitFiles, [])
+  assert.deepEqual(namePatternOnly.extraArgs, ['--test-name-pattern', 'foo'])
+
+  const namePatternWithFile = parseCliArgs(['--test-name-pattern', 'foo', 'test/host.test.mjs'])
+  assert.deepEqual(namePatternWithFile.explicitFiles, ['test/host.test.mjs'])
+  assert.deepEqual(namePatternWithFile.extraArgs, ['--test-name-pattern', 'foo'])
+
+  const boolFlagWithFile = parseCliArgs(['--test-only', 'test/host.test.mjs'])
+  assert.deepEqual(boolFlagWithFile.explicitFiles, ['test/host.test.mjs'])
+  assert.deepEqual(boolFlagWithFile.extraArgs, ['--test-only'])
+
+  assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
+
   const externalPath = resolve(tmpdir(), 'dsb-app-outside-root.test.mjs')
   assert.equal(normalizeTestPath(externalPath), externalPath)
 })

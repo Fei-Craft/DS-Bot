@@ -19,6 +19,29 @@ import {
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_TIMEOUT_MS = 120_000
 
+const NODE_VALUE_FLAGS = new Set([
+  '--test-name-pattern',
+  '--test-skip-pattern',
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-coverage-branches',
+  '--test-coverage-exclude',
+  '--test-coverage-functions',
+  '--test-coverage-include',
+  '--test-coverage-lines',
+  '--test-rerun-failures',
+  '--test-global-setup',
+  '--import',
+  '--require',
+  '-r',
+  '--conditions',
+  '-C',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
+  '--env-file-if-exists',
+])
+
 export { ALLOWLIST_PATH, readForceExitAllowlist, splitByForceExitAllowlist }
 
 export function normalizeTestPath(file, root = PLUGIN_ROOT) {
@@ -83,6 +106,10 @@ export function parseCliArgs(argv) {
       timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
     } else if (arg.startsWith('--test-timeout=')) {
       timeoutMs = parseNumericFlag(arg.slice('--test-timeout='.length))
+    } else if (NODE_VALUE_FLAGS.has(arg)) {
+      const value = argv[++i]
+      if (value === undefined) throw new Error(`Missing value for ${arg}`)
+      extraArgs.push(arg, value)
     } else if (arg.startsWith('-')) {
       extraArgs.push(arg)
     } else {

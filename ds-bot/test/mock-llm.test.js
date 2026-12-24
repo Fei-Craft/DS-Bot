@@ -212,3 +212,26 @@ test('mock-llm capabilityReport applies compact skill-catalog diffs and full rep
   ], [])
   assert.equal(replaced.text, 'Bot 能力：工具 无；技能 无')
 })
+
+test('mock-llm capabilityReport lets deferred MCP catalog replace pinned baseline system catalog', async (t) => {
+  const url = await startMock(t)
+  const baselineCatalog = '# Available MCP tools (on-demand)\n- alpha (1 tool): mcp__alpha__one\n- beta (1 tool): mcp__beta__two'
+  const deferredCatalog = '# Available MCP tools (on-demand)\n- beta (1 tool): mcp__beta__two'
+
+  // Unchanged from baseline: system catalog is reported.
+  const unchanged = await call(url, [
+    { role: 'system', content: baselineCatalog },
+    { role: 'user', content: '查能力 mcp__' },
+  ], [])
+  assert.equal(unchanged.text, 'Bot 能力：工具 mcp__alpha__one, mcp__beta__two；技能 无')
+
+  // Alpha detached mid-session: pinned baseline remains in system while current-turn deferred context
+  // carries only beta; capabilityReport must replace baseline instead of unioning alpha back in.
+  const updated = await call(url, [
+    { role: 'system', content: baselineCatalog },
+    { role: 'user', content: '你好' },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: [{ type: 'text', text: '查能力 mcp__' }, { type: 'text', text: deferredCatalog }] },
+  ], [])
+  assert.equal(updated.text, 'Bot 能力：工具 mcp__beta__two；技能 无')
+})
