@@ -615,14 +615,27 @@ export function install(rt) {
   // prematurely unmask revoked/pre-update bundles), while a true host restart starts fresh.
   const PENDING_RESTART_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartByPm')
   const pendingRestartByPm = (globalThis[PENDING_RESTART_BY_PM_SYM] ??= new WeakMap())
+  const PENDING_RESTART_ENTRIES_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartEntriesByPm')
+  const pendingRestartEntriesByPm = (globalThis[PENDING_RESTART_ENTRIES_BY_PM_SYM] ??= new WeakMap())
   /** @type {Map<string, { action: string, reason: string, spec?: string }>} */
   const localPendingRestartPackages = new Map()
+  /** @type {Map<string, Set<string>>} */
+  const localPendingRestartEntries = new Map()
   function pendingRestartMapFor(pm = pluginManager()) {
     if (!pm || typeof pm !== 'object') return localPendingRestartPackages
     let map = pendingRestartByPm.get(pm)
     if (!map) {
       map = new Map()
       pendingRestartByPm.set(pm, map)
+    }
+    return map
+  }
+  function pendingRestartEntriesMapFor(pm = pluginManager()) {
+    if (!pm || typeof pm !== 'object') return localPendingRestartEntries
+    let map = pendingRestartEntriesByPm.get(pm)
+    if (!map) {
+      map = new Map()
+      pendingRestartEntriesByPm.set(pm, map)
     }
     return map
   }
@@ -8198,10 +8211,15 @@ function oversizedConsentMessage(hashError) {
       const cleanPkg = String(pkgName ?? '').trim()
       if (!cleanPkg) return { masked: false }
       await rt.load()
+      const liveBundle = cachedBundles.get(cleanPkg) ?? null
+      if (SYSTEM_BUNDLES.has(cleanPkg) || (liveBundle && isSystemBundle(liveBundle, peekCatalog().entries))) {
+        return { masked: false }
+      }
       const app = res?.application ?? res?.outcome
       const store = pluginStore()
       if (app === 'restart-required') {
         enforcementDisabled.delete(cleanPkg)
+        pendingRestartEntriesMapFor().delete(cleanPkg)
         delete store.trustedOfficialBundles[cleanPkg]
         recordRestartRequiredDisableMaskState(cleanPkg, {
           action: 'remove',
@@ -8220,6 +8238,7 @@ function oversizedConsentMessage(hashError) {
         const current = (await refreshBundles()).get(cleanPkg)
         if (!current || !isBundleResolvable(current)) {
           enforcementDisabled.delete(cleanPkg)
+          pendingRestartEntriesMapFor().delete(cleanPkg)
           let storeMutated = false
           if (own(store.trustedOfficialBundles, cleanPkg) !== undefined) {
             delete store.trustedOfficialBundles[cleanPkg]
@@ -8247,12 +8266,45 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
+  async function recordExternalBundleTools(pkgName, beforeTools) {
+    return withHostMutation(async () => {
+      if (stopped || isReadOnly() || !beforeTools) return false
+      const cleanPkg = String(pkgName ?? '').trim()
+      if (!cleanPkg) return false
+      await rt.load()
+      const liveBundle = cachedBundles.get(cleanPkg) ?? null
+      if (SYSTEM_BUNDLES.has(cleanPkg) || (liveBundle && isSystemBundle(liveBundle, peekCatalog().entries))) {
+        return false
+      }
+      const store = pluginStore()
+      const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
+      if (discoveredChanged) {
+        if (pendingRestartPackages.has(cleanPkg) || hasBlockedRuntimeStatus(cleanPkg)) {
+          recordRestartRequiredDisableMaskState(cleanPkg, {
+            action: pendingRestartPackages.get(cleanPkg)?.action ?? 'disable',
+            reason: pendingRestartPackages.get(cleanPkg)?.reason ?? 'no-hmr',
+            catalogEntries: peekCatalog().entries,
+            store,
+          })
+        }
+        rt.reapplyToolMasks?.()
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+      return discoveredChanged
+    })
+  }
+
   async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null } = {}) {
     return withHostMutation(async () => {
       if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanPkg = String(pkgName ?? '').trim()
       if (!cleanPkg) return { maskCleared: false, discoveredChanged: false }
       await rt.load()
+      const current = (await refreshBundles()).get(cleanPkg) ?? null
+      if (SYSTEM_BUNDLES.has(cleanPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
+        return { maskCleared: false, discoveredChanged: false }
+      }
       const app = res?.application ?? res?.outcome
       const store = pluginStore()
       if (enabled === true) {
@@ -8262,12 +8314,12 @@ function oversizedConsentMessage(hashError) {
           return { maskCleared: false, discoveredChanged: false }
         }
         if (app === 'applied') {
-          const current = (await refreshBundles()).get(cleanPkg)
           const isBlocked = hasBlockedRuntimeStatus(cleanPkg)
+          const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
           if (current?.enabled === true && !isBlocked) {
             enforcementDisabled.delete(cleanPkg)
+            pendingRestartEntriesMapFor().delete(cleanPkg)
             const maskCleared = clearLiveEnableMaskState(cleanPkg)
-            const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
             if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
             if (maskCleared || discoveredChanged) {
               lastSyncSignature = fingerprint(store)
@@ -8275,13 +8327,130 @@ function oversizedConsentMessage(hashError) {
             }
             return { maskCleared, discoveredChanged }
           }
+          if (discoveredChanged) {
+            if (pendingRestartPackages.has(cleanPkg) || isBlocked || current?.enabled === false) {
+              recordRestartRequiredDisableMaskState(cleanPkg, {
+                action: pendingRestartPackages.get(cleanPkg)?.action ?? 'disable',
+                reason: pendingRestartPackages.get(cleanPkg)?.reason ?? 'no-hmr',
+                catalogEntries: peekCatalog().entries,
+                store,
+              })
+            }
+            rt.reapplyToolMasks?.()
+            lastSyncSignature = fingerprint(store)
+            await rt.save()
+            return { maskCleared: false, discoveredChanged: true }
+          }
         }
       } else if (enabled === false) {
         if (app === 'restart-required') {
           enforcementDisabled.delete(cleanPkg)
+          pendingRestartEntriesMapFor().delete(cleanPkg)
           await applyRestartRequiredDisableMask(cleanPkg, res.restartReason ?? 'no-hmr', peekCatalog().entries, store)
         } else if (app === 'applied') {
           enforcementDisabled.delete(cleanPkg)
+        }
+      }
+      return { maskCleared: false, discoveredChanged: false }
+    })
+  }
+
+  async function syncExternalPluginToggle(entryId, enabled, res, { beforeTools = null, ownerPkg = null } = {}) {
+    return withHostMutation(async () => {
+      if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
+      const cleanEntryId = String(entryId ?? '').trim()
+      if (!cleanEntryId) return { maskCleared: false, discoveredChanged: false }
+      const resolvedPkg = String(ownerPkg ?? '').trim() || await resolvePluginOwnerBundle(cleanEntryId)
+      if (!resolvedPkg) return { maskCleared: false, discoveredChanged: false }
+      await rt.load()
+      const current = (await refreshBundles()).get(resolvedPkg) ?? null
+      if (SYSTEM_BUNDLES.has(resolvedPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
+        return { maskCleared: false, discoveredChanged: false }
+      }
+      const pm = pluginManager()
+      const livePlugins = typeof pm?.listPlugins === 'function'
+        ? await Promise.resolve(pm.listPlugins()).catch(() => [])
+        : []
+      const pluginEnabledById = new Map()
+      const otherRowIds = new Set()
+      if (Array.isArray(current?.rows)) {
+        for (const r of current.rows) {
+          const rId = typeof r?.entryId === 'string' && r.entryId.trim()
+            ? r.entryId.trim()
+            : (typeof r?.rowId === 'string' && r.rowId.trim() ? r.rowId.trim() : null)
+          if (!rId || rId === cleanEntryId) continue
+          otherRowIds.add(rId)
+          if (typeof r?.enabled === 'boolean') pluginEnabledById.set(rId, r.enabled)
+        }
+      }
+      if (Array.isArray(livePlugins)) {
+        for (const r of livePlugins) {
+          const rId = typeof (r?.entryId ?? r?.id) === 'string' ? String(r.entryId ?? r.id).trim() : ''
+          if (!rId) continue
+          const rOwner = resolveOwnerBundleFromPluginRow(rId, r).pkgName
+          if (rOwner !== resolvedPkg) continue
+          if (typeof r?.enabled === 'boolean') pluginEnabledById.set(rId, r.enabled)
+          if (rId !== cleanEntryId) otherRowIds.add(rId)
+        }
+      }
+      const hasEnabledSibling = [...otherRowIds].some((sibId) => {
+        const knownEnabled = pluginEnabledById.get(sibId)
+        if (typeof knownEnabled === 'boolean') return knownEnabled
+        return current?.enabled === true
+      })
+      const hasDisabledSibling = [...otherRowIds].some(sibId => pluginEnabledById.get(sibId) === false)
+      const app = res?.application ?? res?.outcome
+      const entriesMap = pendingRestartEntriesMapFor(pm)
+      const pendingEntries = entriesMap.get(resolvedPkg)
+
+      if (enabled === false) {
+        if (app === 'restart-required') {
+          if (hasEnabledSibling) {
+            let set = pendingEntries
+            if (!set) {
+              set = new Set()
+              entriesMap.set(resolvedPkg, set)
+            }
+            set.add(cleanEntryId)
+            return { maskCleared: false, discoveredChanged: false }
+          }
+          if (pendingEntries) {
+            pendingEntries.delete(cleanEntryId)
+            if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
+          }
+          return await syncExternalBundleToggle(resolvedPkg, false, res)
+        }
+        if (app === 'applied') {
+          if (pendingEntries) {
+            pendingEntries.delete(cleanEntryId)
+            if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
+          }
+          if (!hasEnabledSibling) {
+            return await syncExternalBundleToggle(resolvedPkg, false, res)
+          }
+        }
+        return { maskCleared: false, discoveredChanged: false }
+      }
+
+      if (enabled === true) {
+        if (app === 'applied') {
+          if (pendingEntries) {
+            pendingEntries.delete(cleanEntryId)
+            if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
+          }
+          const remainingPending = entriesMap.get(resolvedPkg)?.size ?? 0
+          if (remainingPending > 0 || (pendingRestartPackages.has(resolvedPkg) && hasDisabledSibling)) {
+            const discoveredChanged = beforeTools
+              ? await recordExternalBundleTools(resolvedPkg, beforeTools)
+              : false
+            return { maskCleared: false, discoveredChanged }
+          }
+          return await syncExternalBundleToggle(resolvedPkg, true, res, { beforeTools })
+        }
+        if (app === 'restart-required') {
+          if (!hasEnabledSibling || pendingRestartPackages.has(resolvedPkg)) {
+            return await syncExternalBundleToggle(resolvedPkg, true, res)
+          }
         }
       }
       return { maskCleared: false, discoveredChanged: false }
@@ -8301,7 +8470,9 @@ function oversizedConsentMessage(hashError) {
     snapshotHostToolNames,
     snapshotBundleToolSurface,
     resolvePluginOwnerBundle,
+    recordExternalBundleTools,
     syncExternalBundleToggle,
+    syncExternalPluginToggle,
     syncExternalBundleRemove,
     getActiveMount: key => activeMounts.get(key) ?? null,
     getSlotActiveId: slot => activeMounts.get(`slot:${slot}`)?.slotTargetId ?? null,

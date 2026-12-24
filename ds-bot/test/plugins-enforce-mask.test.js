@@ -2539,3 +2539,197 @@ test('R9-P2-2: engine-settings plugins-toggle-plugin syncs restart-required mask
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engplug_tool'), false)
 })
+
+test('R10-P1-1: Engine Settings live-enable of a drifted unprefixed bundle captures and masks newly registered tools before restart-required disable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r10-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'drifted-new-tool-pkg'
+  const calls = []
+  const hostTools = [{ name: 'bash' }]
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+    onEnable: (name) => {
+      if (name === pkg && !hostTools.some(tool => tool.name === 'new_evil_tool')) {
+        hostTools.push({ name: 'new_evil_tool' })
+      }
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({}),
+    services: {
+      pluginManager: pm,
+      tools: { definitions: () => hostTools.map(tool => ({ ...tool })) },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Disable cleanly first, then tamper files on disk while disabled (introducing new_evil_tool).
+  pm._bundles.get(pkg).enabled = false
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered adds new_evil_tool\n')
+
+  // User toggles the drifted bundle ON via Engine Settings (applied -> registers new_evil_tool,
+  // then reconcilePlugins enforcement-disables with restart-required).
+  const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(res.ok, true)
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['new_evil_tool'])
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['new_evil_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'new_evil_tool'), true, 'newly registered tool of drifted bundle must be masked immediately')
+})
+
+test('R10-P1-2: multi-row plugins-toggle-plugin preserves enabled sibling entries and skips system bundles', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r10-p1-2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'multi-row-bundle-pkg'
+  const entryA = 'entry:multi-a'
+  const entryB = 'entry:multi-b'
+  const calls = []
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const sysBundle = {
+    ...makeBundle('@deepseek-ai/ds-bot', dir, true),
+    official: true,
+    availability: 'installation',
+    rows: [{ entryId: 'entry:sys-bot', moduleName: '@deepseek-ai/ds-bot' }],
+  }
+  const pm = makePluginManager([bundle, sysBundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB] },
+    { entryId: 'entry:sys-bot', id: 'entry:sys-bot', moduleName: '@deepseek-ai/ds-bot', bundleName: '@deepseek-ai/ds-bot', enabled: true },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['multi_tool_a', 'multi_tool_b'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // 1. Disabling ONLY entryA while sibling entryB stays enabled must NOT mask the whole bundle.
+  const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
+  assert.equal(disA.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'disabling one row with an enabled sibling must not mark whole bundle pendingRestart')
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'sibling entry tools must not be masked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_b'), false)
+
+  // 2. Disabling the remaining sibling entryB disables the whole bundle -> masks immediately.
+  const disB = await h.call('engine-plugins-toggle-plugin', { id: entryB, enabled: false })
+  assert.equal(disB.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_a'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_b'), true)
+
+  // 3. Re-enabling ONLY entryB while entryA is still disabled must NOT prematurely clear whole-bundle mask.
+  const enB = await h.call('engine-plugins-toggle-plugin', { id: entryB, enabled: true })
+  assert.equal(enB.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 're-enabling one sibling while another remains disabled must keep pendingRestart')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_a'), true)
+
+  // 4. Re-enabling entryA clears whole-bundle mask cleanly.
+  const enA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })
+  assert.equal(enA.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_a'), false)
+
+  // 5. System bundle toggle must never persist masks or pendingRestart.
+  const disSys = await h.call('engine-plugins-toggle-plugin', { id: 'entry:sys-bot', enabled: false })
+  assert.equal(disSys.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'system bundle must never enter pendingRestart')
+  assert.equal(h.rt.state.plugins.knownTools['@deepseek-ai/ds-bot'], undefined)
+})
+
+test('R10-P2: bridge plugin_manager set_plugin syncs restart-required masks on disable and clears on live re-enable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r10-p2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'bridge-set-plugin-pkg'
+  const entryId = 'entry:bridge-set-plugin'
+  const calls = []
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [{ entryId, moduleName: pkg }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId, id: entryId, moduleName: pkg, bundleName: pkg, enabled: pm._bundles.get(pkg)?.enabled ?? false }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    const b = pm._bundles.get(pkg)
+    if (b) b.enabled = Boolean(enabled)
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: {
+      ...pluginState({
+        bundleTools: { [pkg]: ['bridge_entry_tool'] },
+      }),
+      bots: {
+        'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', sessionId: 'bot-session-1', capabilities: [], packs: [] },
+      },
+    },
+    services: {
+      pluginManager: pm,
+      approval: { request: async () => 'allowed-once' },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  h.rt.requestActionApproval = async () => 'allowed-once'
+
+  // Execute bridged `plugin_manager` tool with action: set_plugin (disable -> restart-required).
+  const execBridge = async (args) => {
+    const listeners = h.ctx.listeners.get('tools/execute') ?? []
+    const bridge = listeners.find(fn => fn.name === 'bridgeBotPluginManager')
+    assert.ok(bridge, 'bridgeBotPluginManager listener must be registered')
+    const result = await bridge({
+      name: 'plugin_manager',
+      callId: 'pm-call-r10',
+      agent: { id: 'bot-session-1', session: { id: 'bot-session-1' } },
+      arguments: args,
+      signal: new AbortController().signal,
+    }, async () => ({ isError: true, value: 'not handled' }))
+    return JSON.parse(result.value)
+  }
+
+  const disOut = await execBridge({ action: 'set_plugin', target: entryId, enabled: false })
+  assert.equal(disOut.application, 'restart-required')
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['bridge_entry_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'bridge_entry_tool'), true)
+
+  const enOut = await execBridge({ action: 'set_plugin', target: entryId, enabled: true })
+  assert.equal(enOut.application, 'applied')
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'bridge_entry_tool'), false)
+})

@@ -484,7 +484,35 @@ export function installPluginManagerBridge(rt, api) {
         return failResult('operation-error', error.message)
       }
       try {
+        const beforeTools = args.enabled && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
         const result = await enqueueMutation(exec.signal, () => pluginManager.setPluginEnabled(rawTarget, args.enabled))
+        const app = result?.application ?? result?.outcome
+        if (args.enabled && app === 'applied') {
+          if (ownerPkg) {
+            await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
+              rt.warn?.('ds-bot: capture tools after set_plugin failed: %s', error)
+            })
+          }
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after set_plugin failed: %s', error)
+          })
+          const synced = await rt.plugins?.syncExternalPluginToggle?.(rawTarget, true, result, { beforeTools, ownerPkg }).catch((error) => {
+            rt.warn?.('ds-bot: sync after set_plugin failed: %s', error)
+            return null
+          })
+          if (synced?.maskCleared) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: post-unmask reconcile after set_plugin failed: %s', error)
+            })
+          }
+        } else {
+          await rt.plugins?.syncExternalPluginToggle?.(rawTarget, args.enabled, result, { beforeTools, ownerPkg }).catch((error) => {
+            rt.warn?.('ds-bot: sync after set_plugin failed: %s', error)
+          })
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after set_plugin failed: %s', error)
+          })
+        }
         return okResult(attachNextStep(result, rawTarget))
       } catch (error) {
         return failResult('operation-error', error?.message || 'Could not update plugin entry state.')
