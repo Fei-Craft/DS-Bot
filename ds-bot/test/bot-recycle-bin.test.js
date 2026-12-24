@@ -1854,6 +1854,96 @@ test('client Undo callback does not overwrite a newer toast from deleting anothe
   assert.match(uiState.toast.text, /Beta moved to Recently deleted/)
 })
 
+test('soft-delete snapshots and restores per-session cards, views, and exchangeTurns with save-failure rollback', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      analyst: {
+        id: 'analyst',
+        name: 'Analyst',
+        role: 'Research',
+        instructions: 'Analyze',
+        sessionId: 'analyst-part-2',
+        segments: [{ sessionId: 'analyst-part-1', note: '' }],
+        capabilities: [],
+        packs: [],
+      },
+    },
+    questions: { 'analyst-part-2': { callId: 'q1', prompt: 'Pick one' } },
+    views: { 'analyst-part-2': { callId: 'v1', viewId: 'form-1' } },
+    resolvedViews: { 'analyst-part-1': { 'form-0': { rev: 2 } } },
+    closedCards: {
+      'analyst-part-1': { q0: { answer: 'Yes' } },
+      'analyst-part-2': { v0: { submitted: true } },
+    },
+    closedCardSeqs: { 'analyst-part-2': { 'v0@3': { submitted: true } } },
+    exchangeTurns: {
+      'analyst-part-1': [2, 4],
+      'analyst-part-2': [1, 3, 5],
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('analyst')
+
+  // Top-level tables must be cleared while the Bot sits in Recently deleted.
+  assert.equal(host.rt.state.questions['analyst-part-2'], undefined)
+  assert.equal(host.rt.state.views['analyst-part-2'], undefined)
+  assert.equal(host.rt.state.resolvedViews['analyst-part-1'], undefined)
+  assert.equal(host.rt.state.closedCards['analyst-part-1'], undefined)
+  assert.equal(host.rt.state.closedCards['analyst-part-2'], undefined)
+  assert.equal(host.rt.state.closedCardSeqs['analyst-part-2'], undefined)
+  assert.equal(host.rt.state.exchangeTurns['analyst-part-1'], undefined)
+  assert.equal(host.rt.state.exchangeTurns['analyst-part-2'], undefined)
+
+  // deletedBotsView must not leak internal sessionState.
+  const viewEntry = host.rt.deletedBotsView().find(item => item.id === 'analyst')
+  assert.equal(viewEntry.sessionState, undefined)
+
+  // If restoreBot fails to save, restored session tables must be rolled back.
+  const origSave = host.rt.save
+  host.rt.save = async () => { throw new Error('simulated save failure') }
+  await assert.rejects(() => host.rt.restoreBot('analyst'), /simulated save failure/)
+  host.rt.save = origSave
+  assert.equal(host.rt.state.closedCards['analyst-part-1'], undefined)
+  assert.equal(host.rt.state.exchangeTurns['analyst-part-2'], undefined)
+
+  // Successful restore writes all 6 tables back and strips sessionState from the active Bot record.
+  await host.rt.restoreBot('analyst')
+  assert.equal(host.rt.state.bots.analyst.sessionState, undefined)
+  assert.deepEqual(host.rt.state.questions['analyst-part-2'], { callId: 'q1', prompt: 'Pick one' })
+  assert.deepEqual(host.rt.state.views['analyst-part-2'], { callId: 'v1', viewId: 'form-1' })
+  assert.deepEqual(host.rt.state.resolvedViews['analyst-part-1'], { 'form-0': { rev: 2 } })
+  assert.deepEqual(host.rt.state.closedCards['analyst-part-1'], { q0: { answer: 'Yes' } })
+  assert.deepEqual(host.rt.state.closedCards['analyst-part-2'], { v0: { submitted: true } })
+  assert.deepEqual(host.rt.state.closedCardSeqs['analyst-part-2'], { 'v0@3': { submitted: true } })
+  assert.deepEqual(host.rt.state.exchangeTurns['analyst-part-1'], [2, 4])
+  assert.deepEqual(host.rt.state.exchangeTurns['analyst-part-2'], [1, 3, 5])
+})
+
+test('client emptyDeletedBots refreshes roster even when host rejects after partial purge', async () => {
+  let pulls = 0
+  const actions = teamActions({
+    call: async (endpoint) => {
+      if (endpoint === 'empty-deleted-bots') {
+        throw new Error('Could not permanently delete archived memory for Beta. Kept in Recently deleted to retry.')
+      }
+      return { ok: true, value: {} }
+    },
+    after: promise => promise.then(async (value) => { pulls += 1; return value }),
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ byId: {} }) },
+    ui: { getSnapshot: () => ({}), set: () => {} },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+
+  await assert.rejects(() => actions.emptyDeletedBots(), /Could not permanently delete archived memory/)
+  assert.equal(pulls, 1, 'emptyDeletedBots must still pull roster on partial-failure rejection')
+})
+
 
 
 

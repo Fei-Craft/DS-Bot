@@ -83052,7 +83052,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     restoreBot: (id) => after(call2("restore-bot", { id })),
     purgeDeletedBot: (id) => after(call2("purge-deleted-bot", { id })),
-    emptyDeletedBots: () => after(call2("empty-deleted-bots")),
+    emptyDeletedBots: async () => {
+      try {
+        return await after(call2("empty-deleted-bots"));
+      } catch (error) {
+        await after(Promise.resolve()).catch(() => {
+        });
+        throw error;
+      }
+    },
     releasePrivate: (id) => after(call2("private-release", { id })),
     duplicateBot: (id) => after(call2("duplicate-bot", { id })),
     setPrefs: (prefs) => after(call2("set-prefs", prefs)),

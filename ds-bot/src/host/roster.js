@@ -2272,6 +2272,7 @@ export function install(rt) {
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
           delete closedArchive.archiving
         }
+        const sessionState = captureDeletedSessionState(parts)
         const deletedRecord = {
           ...snapshot,
           id: bot.id,
@@ -2287,6 +2288,7 @@ export function install(rt) {
           ].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''))],
           ...(archivePath === undefined ? {} : { archivePath }),
           ...(avatarImageFile === undefined ? {} : { avatarImageFile }),
+          ...(sessionState === undefined ? {} : { sessionState }),
         }
         delete state.bots[id]
         state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
@@ -2400,6 +2402,55 @@ export function install(rt) {
   const DAY_MS = 24 * 60 * 60 * 1000
   const MAX_INLINE_DELETED_AVATAR = 4096
   const DELETED_AVATAR_FILE_RE = /^[0-9a-f]{32}\.txt$/
+  const DELETED_SESSION_STATE_KEYS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']
+
+  function captureDeletedSessionState(sessionIds) {
+    const captured = {}
+    let hasAny = false
+    for (const key of DELETED_SESSION_STATE_KEYS) {
+      const table = state[key]
+      if (table === undefined || table === null || typeof table !== 'object') continue
+      const picked = {}
+      let count = 0
+      for (const sid of sessionIds) {
+        if (typeof sid !== 'string' || sid === '' || !Object.hasOwn(table, sid) || table[sid] === undefined) continue
+        picked[sid] = structuredClone(table[sid])
+        count += 1
+      }
+      if (count > 0) {
+        captured[key] = picked
+        hasAny = true
+      }
+    }
+    return hasAny ? captured : undefined
+  }
+
+  function applyRestoredSessionState(sessionState) {
+    const rollback = []
+    if (sessionState === undefined || sessionState === null || typeof sessionState !== 'object') return rollback
+    for (const key of DELETED_SESSION_STATE_KEYS) {
+      const entries = sessionState[key]
+      if (entries === undefined || entries === null || typeof entries !== 'object' || Array.isArray(entries)) continue
+      if (state[key] === undefined || state[key] === null || typeof state[key] !== 'object') state[key] = {}
+      const table = state[key]
+      for (const [sid, value] of Object.entries(entries)) {
+        if (typeof sid !== 'string' || sid === '' || value === undefined) continue
+        rollback.push({ key, sid, hadPrev: Object.hasOwn(table, sid), prev: table[sid] })
+        table[sid] = structuredClone(value)
+      }
+    }
+    return rollback
+  }
+
+  function revertRestoredSessionState(rollback) {
+    for (let i = rollback.length - 1; i >= 0; i -= 1) {
+      const { key, sid, hadPrev, prev } = rollback[i]
+      const table = state[key]
+      if (table === undefined || table === null || typeof table !== 'object') continue
+      if (hadPrev) table[sid] = prev
+      else delete table[sid]
+    }
+  }
 
   const deletedAvatarsDir = () => (typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'deleted-avatars') : undefined)
   const deletedAvatarFileName = id => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 32)}.txt`
@@ -2523,6 +2574,7 @@ export function install(rt) {
           deletedAt: _deletedAt,
           archivePath: _archivePath,
           sessionIds: _sessionIds,
+          sessionState: restoredSessionState,
           avatarImageFile,
           kickoff: _kickoff,
           sessionMissing: _sessionMissing,
@@ -2582,12 +2634,14 @@ export function install(rt) {
         }
         const removedPrivateArchive = (state.privateArchives ?? []).find(item => item.id === targetId)
         state.bots[targetId] = bot
+        const sessionStateRollback = applyRestoredSessionState(restoredSessionState)
         state.deletedBots = (state.deletedBots ?? []).filter(item => item !== stillThere && item.id !== targetId)
         state.privateArchives = (state.privateArchives ?? []).filter(item => item.id !== targetId)
         try {
           await rt.save({ required: true })
         } catch (saveError) {
           delete state.bots[targetId]
+          revertRestoredSessionState(sessionStateRollback)
           if (!(state.deletedBots ?? []).some(item => item.id === targetId)) {
             state.deletedBots = [...(state.deletedBots ?? []), stillThere]
           }

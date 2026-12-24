@@ -490,7 +490,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     restoreBot: id => after(call('restore-bot', { id })),
     purgeDeletedBot: id => after(call('purge-deleted-bot', { id })),
-    emptyDeletedBots: () => after(call('empty-deleted-bots')),
+    emptyDeletedBots: async () => {
+      try {
+        return await after(call('empty-deleted-bots'))
+      } catch (error) {
+        // Partial empty commits successfully purged entries before throwing for failed ones;
+        // refresh the roster so already-deleted items disappear from Recently deleted.
+        await after(Promise.resolve()).catch(() => {})
+        throw error
+      }
+    },
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),
