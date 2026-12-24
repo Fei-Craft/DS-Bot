@@ -3039,3 +3039,63 @@ test('R12-P1-2: re-enabling a pending-restart-disabled inactive unprefixed slot 
   assert.equal(pm._bundles.get(pkg).enabled, false, 'first reconcilePlugins pass must re-disable inactive slot bundle despite stale pending disable')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'unprefixed_browser_open'), true)
 })
+
+test('R13-P1: syncExternalBundleToggle fails closed and keeps restart-required masks when reconcilePlugins aborts before enforcement completes', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r13-p1-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-r13-p1-home-')
+  const original = 'export const rev = 1\n'
+  writeFileSync(join(dir, 'index.js'), original)
+  const pkg = 'reconcile-abort-mask-pkg'
+  const calls = []
+  const sharedPm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const liveTools = [{ name: 'abort_guard_tool' }]
+  const sharedToolsService = { definitions: () => liveTools.map(item => ({ ...item })) }
+
+  // Instance #1: drift -> enforcement disables with restart-required and persists masks.
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      bundleTools: { [pkg]: ['abort_guard_tool'] },
+    }),
+    services: { pluginManager: sharedPm, tools: sharedToolsService },
+  })
+  await h1.rt.load()
+  await h1.rt.reconcilePlugins()
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h1.rt.reconcilePlugins()
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'abort_guard_tool'), true)
+  await h1.stop()
+
+  // Instance #2: in-process reload on SAME sharedPm (pendingRestart survives, runtimeStatus starts empty).
+  // Simulate reconcilePlugins() throwing before enforceBundleGateAlignment() completes:
+  // enqueueReconcile() swallows the error, so syncExternalBundleToggle MUST NOT clear masks!
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: sharedPm, tools: sharedToolsService },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  const origReconcile = h2.rt.reconcilePlugins
+  h2.rt.reconcilePlugins = async () => {
+    // Simulate a reconcile pass that aborted before enforcement completed (no generation bump).
+    return undefined
+  }
+  const toggleRes = await h2.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(toggleRes.ok, true)
+  assert.equal(h2.rt.plugins.summaryView().pendingRestart, true, 'must keep pendingRestart when enforcement did not complete')
+  assert.deepEqual(h2.rt.state.plugins.knownTools[pkg], ['abort_guard_tool'], 'must keep knownTools when enforcement did not complete')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'abort_guard_tool'), true)
+
+  // Once bytes are restored and real reconcilePlugins() completes enforcement cleanly,
+  // live-enabling clears the mask.
+  h2.rt.reconcilePlugins = origReconcile
+  writeFileSync(join(dir, 'index.js'), original)
+  const cleanRes = await h2.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(cleanRes.ok, true)
+  assert.equal(h2.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'abort_guard_tool'), false)
+})

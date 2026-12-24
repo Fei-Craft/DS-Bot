@@ -1094,10 +1094,14 @@ export function install(rt) {
           })
           // Run security enforcement before clearing restart-required masks so a killed or
           // consent-drifted bundle toggled on via Engine Settings is never transiently unmasked.
+          const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
           await rt.reconcilePlugins?.().catch((error) => {
             rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
           })
-          const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, { beforeTools }).catch((error) => {
+          const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, {
+            beforeTools,
+            enforcementGenBefore: genBefore,
+          }).catch((error) => {
             rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
             return null
           })
@@ -1132,10 +1136,15 @@ export function install(rt) {
               rt.warn?.('ds-bot: capture tools after plugin toggle failed: %s', error)
             })
           }
+          const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
           await rt.reconcilePlugins?.().catch((error) => {
             rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
           })
-          const synced = await rt.plugins?.syncExternalPluginToggle?.(id, true, res, { beforeTools, ownerPkg }).catch((error) => {
+          const synced = await rt.plugins?.syncExternalPluginToggle?.(id, true, res, {
+            beforeTools,
+            ownerPkg,
+            enforcementGenBefore: genBefore,
+          }).catch((error) => {
             rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
             return null
           })
@@ -1174,11 +1183,15 @@ export function install(rt) {
               rt.warn?.('ds-bot: capture tools after bundle install failed: %s', error)
             })
           }
+          const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
           await rt.reconcilePlugins?.().catch((error) => {
             rt.warn?.('ds-bot: reconcile after bundle install failed: %s', error)
           })
           if (bundleName) {
-            const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, { beforeTools }).catch((error) => {
+            const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, {
+              beforeTools,
+              enforcementGenBefore: genBefore,
+            }).catch((error) => {
               rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
               return null
             })

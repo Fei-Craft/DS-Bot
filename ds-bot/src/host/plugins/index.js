@@ -659,6 +659,8 @@ export function install(rt) {
   const slotsSuspended = () => suspendingSlots || rt.hasLoaded?.() === false || pluginStore().slotsSuspended === true
   let lastSyncSignature = null
   let reconcileQueue = Promise.resolve()
+  let enforcementPassGeneration = 0
+  let verifiedCleanBundlesInLastPass = new Set()
 
   const isReadOnly = () => rt.readOnly?.() !== undefined
   // True only when DS Bot owns the running DSH profile itself (the standalone Electron
@@ -850,15 +852,20 @@ export function install(rt) {
     return BUILTIN_DSH_HOST_TOOLS.has(clean)
   }
 
-  function activeMcpOwnedToolNames() {
+  function activeMcpToolMatcher() {
     const owned = new Set()
+    const prefixes = []
     for (const mount of activeMounts.values()) {
-      if (mount?.kind !== 'mcp' || !mount.ownedTools) continue
-      for (const name of mount.ownedTools) {
-        if (typeof name === 'string' && name.trim()) owned.add(name.trim())
+      if (mount?.kind !== 'mcp') continue
+      if (mount.ownedTools) {
+        for (const name of mount.ownedTools) {
+          if (typeof name === 'string' && name.trim()) owned.add(name.trim())
+        }
       }
+      const serverName = typeof mount.handle?.serverName === 'string' ? mount.handle.serverName.trim() : ''
+      if (serverName) prefixes.push(`mcp__${serverName}__`)
     }
-    return owned
+    return name => owned.has(name) || prefixes.some(p => name.startsWith(p))
   }
 
   function isBuiltinOrSharedToolEntry(item) {
@@ -871,9 +878,9 @@ export function install(rt) {
     return false
   }
 
-  function isExcludedFromBundleToolDiff(name, item, pkgNameOrSet, mcpOwned = activeMcpOwnedToolNames()) {
+  function isExcludedFromBundleToolDiff(name, item, pkgNameOrSet, isMcpOwned = activeMcpToolMatcher()) {
     if (isBuiltinOrSharedHostToolName(name) || isBuiltinOrSharedToolEntry(item)) return true
-    if (mcpOwned.has(name)) return true
+    if (isMcpOwned(name)) return true
     const ownerPkg = toolEntryOwnerPackage(item)
     if (ownerPkg) {
       if (isHostCorePackage(ownerPkg)) return true
@@ -888,14 +895,14 @@ export function install(rt) {
   function extractOwnedToolsFromHostMetadata(pkgName, bundle = null) {
     if (!pkgName) return []
     const protectedCore = coreToolsSnapshot()
-    const mcpOwned = activeMcpOwnedToolNames()
+    const isMcpOwned = activeMcpToolMatcher()
     const owned = new Set()
     if (Array.isArray(bundle?.tools)) {
       for (const item of bundle.tools) {
         const name = typeof item === 'string'
           ? item.trim()
           : (item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : '')
-        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name) && !mcpOwned.has(name)) owned.add(name)
+        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name) && !isMcpOwned(name)) owned.add(name)
       }
     }
     const entries = snapshotHostToolEntries()
@@ -904,7 +911,7 @@ export function install(rt) {
         if (toolEntryOwnerPackage(item) !== pkgName) continue
         if (isBuiltinOrSharedToolEntry(item)) continue
         const name = typeof item.name === 'string' ? item.name.trim() : ''
-        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name) && !mcpOwned.has(name)) owned.add(name)
+        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name) && !isMcpOwned(name)) owned.add(name)
       }
     }
     return [...owned]
@@ -913,7 +920,7 @@ export function install(rt) {
   function recordDiscoveredBundleTools(pkgName, beforeTools, { reapply = true } = {}) {
     if (!pkgName) return false
     const protectedCore = coreToolsSnapshot()
-    const mcpOwned = activeMcpOwnedToolNames()
+    const isMcpOwned = activeMcpToolMatcher()
     const metaOwned = extractOwnedToolsFromHostMetadata(pkgName, cachedBundles.get(pkgName) ?? null)
     const afterEntries = beforeTools ? snapshotHostToolEntries() : null
     const diffAdded = afterEntries
@@ -921,7 +928,7 @@ export function install(rt) {
         .map((item) => {
           const name = item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : ''
           if (!name || beforeTools.has(name) || protectedCore.has(name)) return null
-          if (isExcludedFromBundleToolDiff(name, item, pkgName, mcpOwned)) return null
+          if (isExcludedFromBundleToolDiff(name, item, pkgName, isMcpOwned)) return null
           return name
         })
         .filter(Boolean)
@@ -3835,6 +3842,7 @@ function oversizedConsentMessage(hashError) {
     if (stopped || isReadOnly()) return
     const catalogEntries = peekCatalog().entries
     const store = pluginStore()
+    const verifiedCleanThisPass = new Set()
     const clearStaleMaskIfVerifiedClean = async (bundleObj, extraKeys = []) => {
       const pkgName = bundleObj?.name
       if (!pkgName || stopped || isReadOnly()) return
@@ -3847,6 +3855,9 @@ function oversizedConsentMessage(hashError) {
             runtimeStatus.delete(mountKey)
           }
         }
+      }
+      if (!hasBlockedRuntimeStatus(pkgName, catalogEntries, extraKeys)) {
+        verifiedCleanThisPass.add(pkgName)
       }
       if (pendingRestartPackages.has(pkgName)) return
       if (own(store.knownPrefixes, pkgName) === undefined && own(store.knownTools, pkgName) === undefined) return
@@ -4367,6 +4378,7 @@ function oversizedConsentMessage(hashError) {
         }
       }
     }
+    return verifiedCleanThisPass
   }
 
   function installedBundlesForEntry(entry) {
@@ -4666,10 +4678,14 @@ function oversizedConsentMessage(hashError) {
       if (stopped) return
       await reconcileGeneralPluginsInner()
       if (stopped) return
-      await enforceBundleGateAlignment()
+      const verifiedClean = await enforceBundleGateAlignment()
       if (stopped) return
       await disableInactiveSlotBundles()
       if (stopped) return
+      if (verifiedClean instanceof Set) {
+        verifiedCleanBundlesInLastPass = verifiedClean
+        enforcementPassGeneration += 1
+      }
       lastReconciledCatalogInputsSig = catalogInputsSig
       lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
     })
@@ -8253,14 +8269,18 @@ function oversizedConsentMessage(hashError) {
     if (!cleanEntryId) return null
     const pm = pluginManager()
     if (!pm) return null
-    if (cachedBundles.size === 0) await refreshBundles()
     const livePlugins = typeof pm.listPlugins === 'function'
       ? await Promise.resolve(pm.listPlugins()).catch(() => [])
       : []
     const liveRow = Array.isArray(livePlugins)
       ? livePlugins.find(p => (p?.entryId ?? p?.id) === cleanEntryId) ?? null
       : null
-    return resolveOwnerBundleFromPluginRow(cleanEntryId, liveRow).pkgName
+    let resolved = resolveOwnerBundleFromPluginRow(cleanEntryId, liveRow)
+    if (!resolved.backingBundle) {
+      await refreshBundles()
+      resolved = resolveOwnerBundleFromPluginRow(cleanEntryId, liveRow)
+    }
+    return resolved.pkgName
   }
 
   function snapshotBundleToolSurface(pkgName) {
@@ -8359,7 +8379,7 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
-  async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null } = {}) {
+  async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null, enforcementGenBefore = null } = {}) {
     return withHostMutation(async () => {
       if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanPkg = String(pkgName ?? '').trim()
@@ -8380,7 +8400,9 @@ function oversizedConsentMessage(hashError) {
         if (app === 'applied') {
           const isBlocked = hasBlockedRuntimeStatus(cleanPkg)
           const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
-          if (current?.enabled === true && !isBlocked) {
+          const enforcementVerified = enforcementGenBefore === null
+            || (enforcementPassGeneration > enforcementGenBefore && verifiedCleanBundlesInLastPass.has(cleanPkg))
+          if (current?.enabled === true && !isBlocked && enforcementVerified) {
             enforcementDisabled.delete(cleanPkg)
             pendingRestartEntriesMapFor().delete(cleanPkg)
             const maskCleared = clearLiveEnableMaskState(cleanPkg)
@@ -8392,7 +8414,7 @@ function oversizedConsentMessage(hashError) {
             return { maskCleared, discoveredChanged }
           }
           if (discoveredChanged) {
-            if (pendingRestartPackages.has(cleanPkg) || isBlocked || current?.enabled === false) {
+            if (pendingRestartPackages.has(cleanPkg) || isBlocked || !enforcementVerified || current?.enabled === false) {
               recordRestartRequiredDisableMaskState(cleanPkg, {
                 action: pendingRestartPackages.get(cleanPkg)?.action ?? 'disable',
                 reason: pendingRestartPackages.get(cleanPkg)?.reason ?? 'no-hmr',
@@ -8436,18 +8458,13 @@ function oversizedConsentMessage(hashError) {
     return ''
   }
 
-  async function syncExternalPluginToggle(entryId, enabled, res, { beforeTools = null, ownerPkg = null } = {}) {
+  async function syncExternalPluginToggle(entryId, enabled, res, { beforeTools = null, ownerPkg = null, enforcementGenBefore = null } = {}) {
     return withHostMutation(async () => {
       if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanEntryId = String(entryId ?? '').trim()
       if (!cleanEntryId) return { maskCleared: false, discoveredChanged: false }
-      const resolvedPkg = String(ownerPkg ?? '').trim() || await resolvePluginOwnerBundle(cleanEntryId)
-      if (!resolvedPkg) return { maskCleared: false, discoveredChanged: false }
       await rt.load()
-      const current = (await refreshBundles()).get(resolvedPkg) ?? null
-      if (SYSTEM_BUNDLES.has(resolvedPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
-        return { maskCleared: false, discoveredChanged: false }
-      }
+      const refreshed = await refreshBundles()
       const pm = pluginManager()
       const livePlugins = typeof pm?.listPlugins === 'function'
         ? await Promise.resolve(pm.listPlugins()).catch(() => [])
@@ -8456,6 +8473,16 @@ function oversizedConsentMessage(hashError) {
       const targetLiveRow = Array.isArray(livePlugins)
         ? livePlugins.find(r => cleanStr(r?.entryId ?? r?.id) === cleanEntryId) ?? null
         : null
+      let resolvedPkg = String(ownerPkg ?? '').trim()
+      if (!resolvedPkg || !refreshed.has(resolvedPkg)) {
+        const reResolved = resolveOwnerBundleFromPluginRow(cleanEntryId, targetLiveRow).pkgName
+        if (reResolved && (refreshed.has(reResolved) || !resolvedPkg)) resolvedPkg = reResolved
+      }
+      if (!resolvedPkg) return { maskCleared: false, discoveredChanged: false }
+      const current = refreshed.get(resolvedPkg) ?? null
+      if (SYSTEM_BUNDLES.has(resolvedPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
+        return { maskCleared: false, discoveredChanged: false }
+      }
       const targetPatchId = cleanStr(targetLiveRow?.patchId)
       const targetModuleName = cleanStr(targetLiveRow?.moduleName)
       /** @type {Array<{ entryId: string | null, patchId: string | null, moduleName: string | null, enabled: boolean | undefined }>} */
@@ -8559,7 +8586,7 @@ function oversizedConsentMessage(hashError) {
               : false
             return { maskCleared: false, discoveredChanged }
           }
-          return await syncExternalBundleToggle(resolvedPkg, true, res, { beforeTools })
+          return await syncExternalBundleToggle(resolvedPkg, true, res, { beforeTools, enforcementGenBefore })
         }
         if (app === 'restart-required') {
           if (!hasEnabledSibling || pendingRestartPackages.has(resolvedPkg)) {
@@ -8585,6 +8612,7 @@ function oversizedConsentMessage(hashError) {
     snapshotBundleToolSurface,
     resolvePluginOwnerBundle,
     resolveInstalledBundleName,
+    enforcementGeneration: () => enforcementPassGeneration,
     recordExternalBundleTools,
     syncExternalBundleToggle,
     syncExternalPluginToggle,
