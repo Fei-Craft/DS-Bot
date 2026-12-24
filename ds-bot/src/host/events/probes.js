@@ -249,6 +249,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   let disposed = false
 
   const eventsCfg = () => rt.config?.events ?? {}
+  // Object-identity (device/inode) comparison for folder-watch root pinning. When either
+  // side reports a real inode both fields must match exactly; zero-inode filesystems fall
+  // back to the path-string fences that guard every resolution step.
+  const identityMatches = (a, b) => {
+    if (!a || !b) return false
+    if (a.ino !== 0 || b.ino !== 0) return a.dev === b.dev && a.ino === b.ino
+    return true
+  }
   const fetchImpl = () => eventsCfg().fetch
   const requestImpl = () => eventsCfg().request
   const lookupImpl = () => eventsCfg().lookup
@@ -574,7 +582,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return undefined
   }
 
-  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target } = {}) {
+  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target, withIdentity = false } = {}) {
     if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
       throw invalid('Folder watch requires a valid directory path')
     }
@@ -663,7 +671,29 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // Re-check policy strictly on the resolved realpath to defeat symlinks pointing outside allowed roots.
     await checkFolderPolicy(realPath, { preStat: false })
 
+    // Capture the approved root's filesystem object identity (device/inode) at the exact
+    // moment of approval. Path strings can be re-pointed at a different directory object by
+    // rename swaps that never involve any symlink, so callers that traverse the tree MUST
+    // compare object identity end-to-end — string equality of canonical paths is not proof.
+    let rootIdentity = null
+    let approvedLst
+    try { approvedLst = await lstatAsync(realPath) } catch { approvedLst = null }
+    if (!approvedLst || approvedLst.isSymbolicLink() || !approvedLst.isDirectory()) {
+      throw invalid(`Folder watch root cannot be verified: ${trimmed}`)
+    }
+    rootIdentity = { dev: approvedLst.dev, ino: approvedLst.ino }
+
+    if (withIdentity === true) return { realPath, rootIdentity }
     return realPath
+  }
+
+  // resolveSafeFolderRoot applies the exact assertSafeFolderPath validation and additionally
+  // returns the approved root's object identity captured at validation time. probeFolder uses
+  // it to pin the whole poll — walk start, mid-walk checkpoints, and final commit — to the
+  // very same directory object that passed policy checks, so a mid-poll real-directory rename
+  // swap (zero symlinks anywhere) can never redirect traversal into a private tree.
+  async function resolveSafeFolderRoot(rawPath, options = {}) {
+    return await assertSafeFolderPath(rawPath, { ...options, withIdentity: true })
   }
 
   async function validateConfig(kind, rawConfig, ctx = {}) {
@@ -1591,6 +1621,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     let visitedEntries = 0
     let truncated = false
     let truncatedReason = null
+    let rootWalked = false
 
     const canNoFollowDir = process.platform !== 'win32'
       && fsConstants.O_NOFOLLOW !== undefined
@@ -1604,12 +1635,20 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       visitedEntries,
       elapsedMs: Date.now() - startedAt,
       canonicalRoot: null,
+      rootIdentity: null,
     })
 
     const rootAbs = resolve(String(rootReal))
     let rootLst
     try { rootLst = await lstatAsync(rootAbs) } catch { rootLst = null }
     if (!rootLst || rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+      return reject()
+    }
+    const rootIdentity = { dev: rootLst.dev, ino: rootLst.ino }
+    // When the caller pins the root identity approved during policy validation (probeFolder),
+    // the object observed at walk start must BE that very object — otherwise the path was
+    // re-pointed at a different real directory between validation and traversal.
+    if (cfg.expectedRootIdentity && !identityMatches(rootIdentity, cfg.expectedRootIdentity)) {
       return reject()
     }
     // Open the root itself with O_NOFOLLOW and confirm the opened directory is the same
@@ -1688,7 +1727,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!within(real, canonicalRoot) || isGuardedDataPath(real)) return null
       if (expectedParentReal !== null && !sameHostPath(real, resolve(expectedParentReal, entryName))) return null
       const key = lst.ino !== 0 ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
-      return { real, key }
+      return { real, key, dev: lst.dev, ino: lst.ino }
     }
 
     async function visit(dirReal, depth) {
@@ -1711,8 +1750,22 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
       const dirInfo = await verifyRealDir(dirReal, null, null)
       if (!dirInfo || !sameHostPath(dirInfo.real, dirReal)) return
+      // The ROOT directory carries a stronger invariant than any child: the object being
+      // traversed must remain the very same filesystem object approved at walk start. A
+      // real-directory rename swap (rename the approved root away, rename a foreign tree
+      // onto the same path) never involves a symlink and leaves every path string unchanged,
+      // so only device/inode comparison can detect it.
+      if (depth === 0 && !identityMatches({ dev: dirInfo.dev, ino: dirInfo.ino }, rootIdentity)) return
       if (visitedDirs.has(dirInfo.key)) return
       visitedDirs.add(dirInfo.key)
+
+      // Internal seam (never part of the public watch config surface — validateConfig strips
+      // unknown keys and probeFolder pins it through rt.config.events): lets regression tests
+      // inject a deterministic root swap exactly between root validation and readdir.
+      if (depth === 0) {
+        const rootHook = cfg._onBeforeRootReaddir ?? eventsCfg()._onBeforeRootReaddir
+        if (typeof rootHook === 'function') await rootHook(dirReal)
+      }
 
       let entries
       try {
@@ -1720,12 +1773,34 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       } catch {
         return
       }
-      // Post-readdir realpath check closes symlink-swap TOCTOU windows.
+      // Post-readdir checks close swap windows: the path must still resolve to the same
+      // real location, and at depth 0 the object identity must still be the approved root.
       try {
         const afterReal = await realpathAsync(dirReal)
         if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) return
       } catch {
         return
+      }
+      if (depth === 0) {
+        let afterLst
+        try { afterLst = await lstatAsync(dirReal) } catch { afterLst = null }
+        if (!afterLst || afterLst.isSymbolicLink() || !afterLst.isDirectory()) return
+        if (canNoFollowDir) {
+          let afterHandle = null
+          try {
+            afterHandle = await openAsync(dirReal, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+            const fst = await afterHandle.stat()
+            if (!fst.isDirectory() || fst.dev !== afterLst.dev || fst.ino !== afterLst.ino) return
+          } catch {
+            return
+          } finally {
+            if (afterHandle !== null) {
+              try { await afterHandle.close() } catch { /* ignore */ }
+            }
+          }
+        }
+        if (!identityMatches({ dev: afterLst.dev, ino: afterLst.ino }, rootIdentity)) return
+        rootWalked = true
       }
 
       for (const entry of entries) {
@@ -1782,13 +1857,18 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
 
     await visit(canonicalRoot, 0)
+    // canonicalRoot is exposed ONLY when the root itself was verified, read, and re-verified
+    // as the approved filesystem object. When depth-0 verification or reading fails (swap,
+    // deletion, permission loss) the walk may hold a partial or empty snapshot but callers
+    // must fail closed instead of committing it — hence canonicalRoot/rootIdentity null.
     return {
       snapshot,
       truncated,
       truncatedReason,
       visitedEntries,
       elapsedMs: Date.now() - startedAt,
-      canonicalRoot,
+      canonicalRoot: rootWalked ? canonicalRoot : null,
+      rootIdentity: rootWalked ? rootIdentity : null,
     }
   }
 
@@ -1801,16 +1881,21 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const cfg = watchObj.config
     const isUser = watchObj.createdBy === 'user'
     const callerBotId = isUser ? undefined : watchObj.createdBy
-    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
-    const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots, and capture
+    // the approved root's filesystem object identity at validation time.
+    const approvedRoot = await resolveSafeFolderRoot(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    const realRoot = approvedRoot.realPath
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
-    const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true })
+    const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true, expectedRootIdentity: approvedRoot.rootIdentity })
     // Fail closed — never commit a snapshot — unless the walk re-verified the root it actually
-    // traversed is the very same directory assertSafeFolderPath approved. A mid-poll rename or
-    // symlink swap could otherwise redirect the traversal into a private tree whose file names
-    // would then be written into the shared event ledger (TOCTOU, flagged in review).
+    // traversed is the very same directory object resolveSafeFolderRoot approved. A mid-poll
+    // real-directory rename swap never involves any symlink and leaves every path string
+    // unchanged, so only device/inode comparison can detect it; the object identity of the
+    // completed walk must match the identity captured at approval time, the canonical path
+    // must still be the approved path, and the private-owner derivation must agree.
     if (!walk.canonicalRoot
       || !sameHostPath(walk.canonicalRoot, realRoot)
+      || !identityMatches(walk.rootIdentity, approvedRoot.rootIdentity)
       || findPrivateOwnerBotIdForFolder(walk.canonicalRoot) !== privateOwnerBotId) {
       return { events: [], changed: false }
     }
@@ -2485,6 +2570,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     verifyWatchEnable,
     verifyWatchSecretAtRuntime,
     assertSafeFolderPath,
+    resolveSafeFolderRoot,
     walkFolderSafe,
     readRuntime,
     clearRuntime,
