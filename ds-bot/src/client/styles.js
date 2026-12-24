@@ -1858,6 +1858,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-group-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-event-group-list:not(.bt-event-group-chips) .bt-event{justify-content:flex-start;min-height:26px;margin:0;padding:1px 2px}
 .bt-event-group-list:not(.bt-event-group-chips) .bt-event :is(button:not(.bt-soft),button.bt-event-whole){border-radius:8px;height:26px;padding:3px 8px 3px 6px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event>button.bt-event-whole{margin-left:-6px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event>span:first-child{padding-left:0}
 .bt-event-group-list.bt-event-group-chips{flex-direction:row;flex-wrap:wrap;align-items:center;align-content:flex-start;gap:6px;padding:8px 10px 10px}
 .bt-event-chip{display:inline-flex;align-items:center;gap:5px;height:28px;max-width:100%;padding:0 9px 0 6px;border:0;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,box-shadow .12s ease,color .12s ease}
 .bt-event-chip:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
