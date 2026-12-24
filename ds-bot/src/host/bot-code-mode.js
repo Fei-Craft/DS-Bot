@@ -85,6 +85,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
+  const restoring = new WeakMap()
   const projectedMessages = new WeakSet()
   const fallbacks = fallbackMap()
   let sharedPool
@@ -208,6 +209,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       })
       await fiber
     } catch { /* Agent context is already disposing or replaced */ }
+    // A mask pass during teardown saw a temporarily unavailable registry.
+    // Re-enumerate inherited tools once the replacement root is installed.
+    if (routerSession(id) && fallbackKeys.get(id)?.agent === agent) rt.syncScopedSession?.(id)
   }
 
   const sanitizeStoreKey = raw => String(raw ?? 'default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'default'
@@ -371,14 +375,20 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const held = scopes.get(id)
     const mode = effectiveModeFor(id)
     if (mode === 'off') {
+      if (!held && restoring.has(agent)) return restoring.get(agent)
+      let pending
       if (held === undefined) {
         disposeSessionManager(id)
-        if (routerSession(id) && agent.ctx && fallbackKeys.get(id)?.agent !== agent) {
-          return restoreNative(id, agent, scopeOf(agent.ctx))
-        }
-        return undefined
+        if (!routerSession(id) || !agent.ctx || fallbackKeys.get(id)?.agent === agent) return
+        pending = restoreNative(id, agent, scopeOf(agent.ctx))
+      } else {
+        pending = releaseEntry(id, held, { restore: true, disposeManager: true })
       }
-      return releaseEntry(id, held, { restore: true, disposeManager: true })
+      const ready = pending.finally(() => {
+        if (restoring.get(agent) === ready) restoring.delete(agent)
+      })
+      restoring.set(agent, ready)
+      return ready
     }
     if (held?.agent === agent && held.mode === mode) {
       // Policy changes (Main Bot promotion/demotion, hidden tools, connector revocations)
@@ -526,7 +536,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     pruneDeletedOwnerStores()
     for (const agent of serviceOf(scopeCtx, 'agents')?.list?.() ?? []) {
       try {
-        scopeCodeMode(agent)
+        scopeCodeMode(agent)?.catch(error => rt.warn?.('ds-bot: restoring native tools for %s failed: %s', agent.session.id, error))
       } catch (error) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', agent?.session?.id, error)
       }

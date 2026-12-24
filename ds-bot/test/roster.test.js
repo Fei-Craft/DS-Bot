@@ -700,6 +700,42 @@ test('a pending CLI model switch cannot land after a concurrent switch to Router
   assert.notEqual(rt.botOf('w1').model, cli)
 })
 
+test('switching to Router waits for private and group executor restoration', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const pending = new Map()
+  const entered = Promise.withResolvers()
+  let savedBeforeReady = false
+  let ready = false
+  const save = rt.save
+  rt.save = (...args) => {
+    if (pending.size === 2 && !ready) savedBeforeReady = true
+    return save(...args)
+  }
+  rt.refreshToolScopeForSession = id => {
+    const gate = Promise.withResolvers()
+    pending.set(id, gate)
+    if (pending.size === 2) entered.resolve()
+    return gate.promise
+  }
+  const switching = rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  await entered.promise
+  try {
+    pending.get(rt.chatOf('w1')).resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(savedBeforeReady, false)
+    assert.equal(rt.isSwitchingWorkMode('w1'), true)
+    assert.ok(pending.has(rt.roomOf('r1').sessions.w1))
+  } finally {
+    ready = true
+    for (const gate of pending.values()) gate.resolve()
+    await switching
+  }
+  assert.equal(rt.isSwitchingWorkMode('w1'), false)
+})
+
 test('work mode changes preflight private and member sessions before moving either', async t => {
   const state = structuredClone(TEAM_WITH_ROOM_PARTS)
   state.bots.w1.workMode = 'router'

@@ -2703,7 +2703,7 @@ export function install(rt) {
   const syncScopedSession = (id) => {
     if (id === undefined) return
     const held = scoped.get(id)
-    if (held?.agent !== undefined) hideBotUnusedTools(held.agent)
+    if (held?.agent !== undefined) return hideBotUnusedTools(held.agent)
   }
   const syncScopedTools = () => {
     withToolMutation(undefined, () => {
@@ -3474,6 +3474,7 @@ export function install(rt) {
       if (id !== undefined && scoped.get(id)?.agent === agent) unscope(id)
       return
     }
+    let ready
     withToolMutation(id, () => {
       try {
         // DSH >= 0.2.3 can run without the legacy Code Mode plugin. Select a
@@ -3484,7 +3485,7 @@ export function install(rt) {
             tools.setRoot(new NativeToolRegistry(agent.ctx))
           }
         }
-        rt.scopeCodeMode?.(agent)
+        ready = rt.scopeCodeMode?.(agent)?.catch?.(error => rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error))
       } catch (error) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
       }
@@ -3510,6 +3511,7 @@ export function install(rt) {
       shadowHiddenContexts(agent, held)
       applyAgentMasks(agent, held, { isolateErrors: false })
     })
+    return ready
   }
   ctx.on('tools/change', () => {
     if (isContextDisposing()) return
@@ -3572,7 +3574,7 @@ export function install(rt) {
       await rt.load()
       signal?.throwIfAborted?.()
       flushPendingToolMasks()
-      hideBotUnusedTools(agent)
+      await hideBotUnusedTools(agent)
       scoped.get(agent?.session?.id)?.unlisted?.clear()
     } catch (error) {
       rt.warn('ds-bot: hiding %s on agent/created failed: %s', HIDDEN_TOOLS.join(', '), error)
@@ -3649,6 +3651,8 @@ export function install(rt) {
     const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
     const held = scoped.get(id)
     const dropStaleLazyMeta = !lazyMcp && (held?.added?.has('mcp_search') === true || held?.added?.has('mcp_call') === true)
+    const filterScope = hasConnectorOff || lazyMcp || dropStaleLazyMeta || rt.isRouterPrimarySession?.(id) || rt.workerOwners?.has(id)
+    const denied = name => rt.workerToolAllowed?.(id, name) === false || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
     const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
@@ -3657,16 +3661,14 @@ export function install(rt) {
     // and only passes `context.toolSet` to `systemPrompt.assemble` for prompt
     // schema enumeration, so filtering `context.toolSet` here omits MCP schemas
     // from the prompt while preserving silent direct-call execution on DSH 0.2.2.
-    if ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+    if (filterScope && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
       const hadOwn = Object.hasOwn(context, 'toolSet')
       const filtered = {
         dispose() {},
         view(viewScope) {
           if (viewScope !== scope) return new Map()
           const raw = ctx.tools.definitions(scope, toolSet)
-          const enabled = hasConnectorOff
-            ? raw.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
-            : raw
+          const enabled = raw.filter(tool => !denied(tool.name))
           const visible = lazyMcp
             ? (rt.filterLazyMcpDefinitions?.(id, enabled, lazySlot ?? context, scope) ?? enabled)
             : (dropStaleLazyMeta ? enabled.filter(tool => !LAZY_MCP_TOOLS.includes(tool?.name)) : enabled)
@@ -3678,7 +3680,7 @@ export function install(rt) {
     }
     const hasStep = toolStep !== null && toolStep !== undefined
       && toolStep.agent === scope && Array.isArray(toolStep.declarations)
-    if ((hasStep || ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
+    if ((hasStep || (filterScope && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
       let declarations
       if (hasStep) {
         declarations = toolStep.declarations
@@ -3691,7 +3693,7 @@ export function install(rt) {
       }
       if (Array.isArray(declarations)) {
         const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
-        const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
+        const dropName = name => hidden.has(name) || denied(name)
         const afterMask = declarations.filter(tool => !dropName(tool?.name))
         const kept = lazyMcp
           ? (rt.filterLazyMcpDefinitions?.(id, afterMask, lazySlot ?? context, scope) ?? afterMask)

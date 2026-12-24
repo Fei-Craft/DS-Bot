@@ -27,7 +27,7 @@ export function install(rt) {
   rt.refreshToolScopeForSession = (id) => {
     if (id === undefined || !rt.isBotSession?.(id)) return
     if (scopeBySession.has(id)) scopeBySession.set(id, computeScope(id))
-    rt.syncScopedSession?.(id)
+    return rt.syncScopedSession?.(id)
   }
   rt.hiddenBuiltinTools = id => {
     if (!rt.isBotSession?.(id)) return new Set()

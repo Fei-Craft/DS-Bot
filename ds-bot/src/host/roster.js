@@ -1181,7 +1181,8 @@ export function install(rt) {
       else delete bot.workerModel
     }
     if (changeMode) {
-      for (const sid of [rt.chatOf(id), ...rt.groupSessionsOf(id)]) rt.refreshToolScopeForSession?.(sid)
+      const sessions = [rt.chatOf(id), ...rt.groupSessionsOf(id)]
+      await Promise.all(sessions.map(sid => rt.refreshToolScopeForSession?.(sid)))
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()

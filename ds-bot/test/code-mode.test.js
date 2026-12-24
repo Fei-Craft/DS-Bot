@@ -223,6 +223,11 @@ test('a Router under a real PTC root can call Worker tools natively without chan
   assert.ok(ctx.tools.selectExecutor(replacement) instanceof CodeModeExecutor)
   const restored = await ctx.systemPrompt.assemble({ agent: replacement, scope: replacement })
   assert.ok(restored.tools.some(tool => tool.name === 'tool_search'))
+  const resynced = []
+  rt.isRouterPrimarySession = id => id === replacement.id
+  rt.syncScopedSession = id => resynced.push([id, ctx.tools.selectExecutor(replacement) instanceof NativeToolExecutor])
+  await rt.scopeCodeMode(replacement)
+  assert.deepEqual(resynced, [[replacement.id, true]], 'reapply inherited masks after the native root is available')
 })
 
 test('the Bot switch scopes code-mode to owned Bot Agents and restores native execution on removal or unload', async t => {
