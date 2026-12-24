@@ -72,6 +72,8 @@ export const Config = z.object({
   dryRunPreflight: z.boolean().default(true),
   dryRunTimeoutMs: z.natural().min(50).default(500),
   strictScriptDirectCalls: z.boolean().default(false),
+  // For an executor that serves one Session, as DS Bot mounts it: DSH renders the prompt section
+  // from the tools alone, so the lock cannot tell Sessions apart. Turn it off for a shared one.
   lockPrefixInLayered: z.boolean().default(true),
   heapBytes: z.natural().min(8 * 1024 * 1024).default(DEFAULT_HEAP_BYTES),
   cpuMs: z.natural().min(50).default(DEFAULT_CPU_MS),

@@ -439,8 +439,14 @@ test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync dis
   tx.set('tmp', { x: 1 })
   tx.commit()
   assert.equal(taskStore.filePath, null)
+  // The task has left the team before its Session is released.
+  const owner = rt.taskOwners.get('sess-task')
+  rt.taskOwners.delete('sess-task')
   await releaseCb('sess-task', { agent: taskAgent })
   assert.equal(existsSync(join(dir, 'script-stores')), false, 'a task store must not write a file')
+  rt.taskOwners.set('sess-task', owner)
+  rt.scopeCodeMode(makeAgent('sess-task'))
+  assert.deepEqual(storesBySid.get(3).keys(), [], 'nothing keeps the store of a task that is gone')
 })
 
 test('a larger maxResultChars never leaves less room for the text', async (t) => {

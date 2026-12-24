@@ -385,6 +385,7 @@ describe('code-mode sdk-gen.js', () => {
 
     // off mode
     assert.equal(isProgramTool('read', 'off'), false)
+    for (const mode of ['code-only', 'script', 'hybrid', 'layered']) assert.equal(isProgramTool('tool_search', mode), false, mode)
     assert.equal(isDirectTool('read', 'off'), true)
     assert.equal(isDirectTool('mcp__github__list_issues', 'off'), true)
 

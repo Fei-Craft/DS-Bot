@@ -80,6 +80,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const scopes = new Map()
   const managers = new Map()
   const sessionStores = new Map()
+  const storeKeys = new Map()
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
@@ -236,7 +237,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     && (typeof rt.teamWriteLease !== 'function' || rt.teamWriteLease() !== undefined)
 
   const evictEphemeralStoreFor = id => {
-    const key = storeKeyFor(id)
+    // By now the task may be gone from the team, and with it what storeKeyFor() goes by.
+    const key = storeKeys.get(id) ?? storeKeyFor(id)
+    storeKeys.delete(id)
     if (!isDurableStoreKey(key)) sessionStores.delete(key)
   }
 
@@ -315,6 +318,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const getSessionStore = id => {
     const key = storeKeyFor(id)
+    storeKeys.set(id, key)
     let store = sessionStores.get(key)
     if (store === undefined) {
       store = new ScriptSessionStore({
