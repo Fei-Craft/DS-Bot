@@ -1072,39 +1072,61 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   assert.equal(later.results[0].result.isError, false, textOf(later))
   assert.match(textOf(later), /finished/)
 
-  // A tool that is called directly needs none of this, however long it takes.
-  bot.codeMode = 'hybrid'
-  rt.scopeCodeMode(agent)
-  reached = Promise.withResolvers()
-  const direct = ctx.tools.selectExecutor(agent).execute({
-    calls: [call('mcp__test__hold', {}, 'switch-5')],
+  const start = (...calls) => ctx.tools.selectExecutor(agent).execute({
+    calls,
     agent,
     log: { turn: 1, step: 1 },
     signal: new AbortController().signal,
   })
+  const switchTo = mode => {
+    bot.codeMode = mode
+    rt.scopeCodeMode(agent)
+  }
+  const scopesLeft = async count => {
+    for (let i = 0; i < 50 && listeners() > count; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    return listeners()
+  }
+
+  // A tool that is called directly needs none of this, however long it takes, also after a script.
+  for (const beside of [[], [call('run_code', { code: 'text("done")' }, 'switch-6')]]) {
+    switchTo('hybrid')
+    reached = Promise.withResolvers()
+    const direct = start(...beside, call('mcp__test__hold', {}, 'switch-5'))
+    await reached.promise
+    switchTo('layered')
+    assert.equal(await scopesLeft(1), 1, 'the replaced scope does not wait for it')
+    release()
+    assert.deepEqual((await direct).results.map(({ result }) => result.isError), [...beside.map(() => false), false])
+  }
+
+  // Waiting for a script of an earlier scope: new messages reach the wait through its own.
+  switchTo('hybrid')
+  reached = Promise.withResolvers()
+  await start(call('run_code', { code: '// @script: {"startInBackground": true}\nawait tools.mcp.test.hold({})' }, 'switch-7'))
   await reached.promise
-  bot.codeMode = 'layered'
-  rt.scopeCodeMode(agent)
-  for (let i = 0; i < 50 && listeners() > 1; i++) await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(listeners(), 1, 'the replaced scope does not wait for it')
+  switchTo('layered')
+  const waiting = start(call('wait_for_script', { toolCallId: 'switch-7' }, 'switch-8'))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  switchTo('hybrid')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(listeners(), 3, 'the script, the wait and the new mode')
   release()
-  assert.equal((await direct).results[0].result.isError, false)
+  assert.match(textOf(await waiting), /\[Script completed/)
+  assert.equal(await scopesLeft(1), 1)
 
   // Switched off while the script is being checked: it ends like one that was running.
-  pool.runDryRun = heldCheck
-  reached = Promise.withResolvers()
-  const stopped = ctx.tools.selectExecutor(agent).execute({
-    calls: [call('run_code', { code: '// @script: {"startInBackground": true}\nwhile (true) await new Promise(r => setTimeout(r, 20))' }, 'switch-4')],
-    agent,
-    log: { turn: 1, step: 1 },
-    signal: new AbortController().signal,
-  })
-  await reached.promise
-  bot.codeMode = 'off'
-  rt.scopeCodeMode(agent)
-  release()
-  assert.match(textOf(await stopped), /\[Script cancelled/)
-  assert.equal(pool._active.size, 0, 'nothing is left running that nobody can stop')
+  for (const first of ['// @script: {"startInBackground": true}\n', '']) {
+    switchTo('layered')
+    const own = ctx.tools.selectExecutor(agent).workerPool
+    own.runDryRun = heldCheck
+    reached = Promise.withResolvers()
+    const stopped = start(call('run_code', { code: `${first}while (true) await new Promise(r => setTimeout(r, 20))` }, `switch-4${first && '-background'}`))
+    await reached.promise
+    switchTo('off')
+    release()
+    assert.match(textOf(await stopped), /\[Script cancelled/)
+    assert.equal(own._active.size, 0, 'nothing is left running that nobody can stop')
+  }
 })
 
 test('a script that is stopped with its manager is not reported as running, even when the user writes meanwhile', async () => {
@@ -1119,4 +1141,28 @@ test('a script that is stopped with its manager is not reported as running, even
     }),
   })
   assert.equal(result.status, 'cancelled')
+})
+
+test('every wait for a script ends at once as cancelled when its manager goes', async () => {
+  const slowToEnd = ({ runSignal }) => new Promise(resolve => {
+    runSignal.addEventListener('abort', () => setTimeout(() => resolve({ status: 'cancelled' }), 20))
+  })
+  const manager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+  const at = { sessionId: 'chief', toolCallId: 'background' }
+  await manager.startRun({ ...at, startInBackground: true, executeFn: slowToEnd })
+  const steer = new AbortController()
+  const waits = [
+    manager.waitForScript({ ...at, yieldSignal: steer.signal }),
+    // Even one that is asking the user something: its wait has no time limit then.
+    manager.startRun({
+      sessionId: 'chief',
+      toolCallId: 'asking',
+      executeFn: options => { options.pauseTimer(); return slowToEnd(options) },
+    }),
+  ]
+  await new Promise(resolve => setTimeout(resolve, 10))
+  steer.abort()
+  manager.disposeAll()
+  const ended = await Promise.race([Promise.all(waits), new Promise(resolve => { setTimeout(resolve, 2_000, []).unref() })])
+  assert.deepEqual(ended.map(({ status }) => status), ['cancelled', 'cancelled'])
 })

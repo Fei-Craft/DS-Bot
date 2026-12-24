@@ -261,7 +261,7 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
     this._disposed = false
-    this._scriptBatches = 0
+    this._scriptCalls = 0
     // Resolves once this executor is disposed and its last script has ended.
     const settled = Promise.withResolvers()
     this.settled = settled.promise
@@ -1088,7 +1088,8 @@ export class CodeModeExecutor {
 
   #createSteerYieldController(exec, sessionId) {
     const agent = exec?.agent
-    if (agent === undefined || agent === null) return { signal: undefined, dispose: () => {} }
+    // Once Code Mode is off, the scope is gone and the script is cancelled: there is nothing to hear.
+    if (agent === undefined || agent === null || this.manager.disposed) return { signal: undefined, dispose: () => {} }
     const allowed = () => this.canYieldOnSteer === undefined || this.canYieldOnSteer(sessionId, agent) === true
     const hasPendingUserSteer = () => (agent.inbox?.nextStep ?? []).some(message => message?.source?.kind === 'user')
     const controller = new AbortController()
@@ -1285,17 +1286,21 @@ export class CodeModeExecutor {
   }
 
   async execute(input) {
-    if (!input.calls?.some(call => call.name === 'run_code')) return this.#executeBatch(input)
-    this._scriptBatches += 1
-    try {
-      return await this.#executeBatch(input)
-    } finally {
-      this._scriptBatches -= 1
+    const open = new Set((input.calls ?? []).filter(call => call.name === 'run_code' || call.name === 'wait_for_script').map(call => call.id))
+    this._scriptCalls += open.size
+    const close = id => {
+      if (!open.delete(id)) return
+      this._scriptCalls -= 1
       this.#finalizeWhenDone()
+    }
+    try {
+      return await this.#executeBatch(input, close)
+    } finally {
+      for (const id of [...open]) close(id)
     }
   }
 
-  async #executeBatch(input) {
+  async #executeBatch(input, closeCall) {
     const refuseClosedTurn = (kind) => {
       const err = new Error(`Refused to append ${kind} outside an open turn/step`)
       err.code = 'CODE_MODE_CLOSED_TURN'
@@ -1312,6 +1317,7 @@ export class CodeModeExecutor {
       dispatch: exec => this.pipeline.dispatch(exec),
       complete: async (exec, outcome) => {
         const result = await this.pipeline.complete(exec, outcome)
+        closeCall(exec.callId)
         if (input.log !== undefined && !this.canAppendToolEvent(input.agent, input.log)) {
           refuseClosedTurn('tool/result')
         }
@@ -1347,9 +1353,10 @@ export class CodeModeExecutor {
     return executeToolBatch(input, pipeline, () => input.maxParallelToolCalls ?? 10)
   }
 
-  // A script that is still being checked has no hook yet: its batch counts for it.
+  // The call of a script that is still being checked has no hook yet, and one that waits for a script
+  // hears of new messages through this scope. A tool called directly needs none of it.
   #finalizeWhenDone() {
-    if (this._disposed && this._scriptBatches === 0 && this.liveApprovalHooks.size === 0) this.#finalizeApprovalDisposal()
+    if (this._disposed && this._scriptCalls === 0 && this.liveApprovalHooks.size === 0) this.#finalizeApprovalDisposal()
   }
 
   #finalizeApprovalDisposal() {
