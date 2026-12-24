@@ -666,7 +666,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             handle.stagedId = stagedId
             att.stagedId = stagedId
           } catch {
-            // Fall through to a fresh upload attempt.
+            // Fall through to a fresh upload attempt; clear stale handle/snapshot so
+            // trackOutboxAttachments records the pool of the fresh upload below.
+            handle.promise = undefined
+            handle.uploadId = undefined
+            att.promise = undefined
+            att.uploadId = undefined
+            att.pool = undefined
+            att.stagedBytes = undefined
           }
         }
         if (!outboxOf(key).some(o => o.item.localId === localId)) {
@@ -674,6 +681,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           return
         }
         if (stagedId === undefined) {
+          trackOutboxAttachments(key, [att], { call, canChunkUpload })
           const abort = new AbortController()
           handle.abort = abort
           handle.uploadId = undefined
@@ -754,13 +762,21 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       if ((failure as { code?: string })?.code === 'bot/stale') {
         releaseOutboxAttachments(entry.attachments)
         for (const att of entry.attachments) {
+          ;(att.handle?.abort ?? att.abort)?.abort()
+          const uploadId = att.handle?.uploadId ?? att.uploadId
+          const stagedId = att.handle?.stagedId ?? att.stagedId
+          att.uploadId = undefined
           att.stagedId = undefined
           att.promise = undefined
           att.pool = undefined
           att.stagedBytes = undefined
           if (att.handle !== undefined) {
+            att.handle.uploadId = undefined
             att.handle.stagedId = undefined
             att.handle.promise = undefined
+          }
+          if (uploadId || stagedId) {
+            void abortStagedAttachment(call, { uploadId, id: stagedId })
           }
         }
       }

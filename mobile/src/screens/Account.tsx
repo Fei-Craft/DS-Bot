@@ -117,7 +117,7 @@ export function Account({ navigation }: { navigation?: any }) {
     setError(null)
     try {
       if (computer?.hostDeviceId) await clearHostDraftAttachments(computer.hostDeviceId, call)
-      await clearAllDraftAttachments()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
       clearAllChatDrafts()
       await signOutCloudAuth()
     } catch (failure) {

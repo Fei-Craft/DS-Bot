@@ -554,7 +554,8 @@ test('clearHostDraftAttachments and clearAllDraftAttachments abort and clean up 
   assert.equal(clearADone, true)
   assert.equal(events.includes('done:A:stage-upload-abort'), true)
 
-  // Clear all (sign-out): must abort and clean up host B's inflightOutbox entry and notify listeners.
+  // Passive clearAll (e.g. 401 token expiry, default clearOutbox: false): must abort host B's
+  // inflightOutbox entry without deleting local cached files or firing clearOutbox listeners.
   let clearAllNotified = 0
   const unsubClearAll = onClearAllDraftAttachments(() => { clearAllNotified += 1 })
   try {
@@ -562,10 +563,35 @@ test('clearHostDraftAttachments and clearAllDraftAttachments abort and clean up 
   } finally {
     unsubClearAll()
   }
-  assert.equal(clearAllNotified, 1)
-  assert.equal(itemB.cleaned, true)
+  assert.equal(clearAllNotified, 0, 'passive clearAllDraftAttachments must not discard outbox rows')
+  assert.equal(itemB.cleaned, false, 'passive clearAllDraftAttachments must keep outbox local file for retry')
   assert.equal(hostOutboxAttachmentCount(hostB), 0)
   assert.equal(events.some(e => e.includes('staged-out-b')), true)
+
+  // Explicit sign-out (clearOutbox: true): must abort, delete local cached files, and notify listeners.
+  const itemC = makeItem('out-c')
+  enqueueDraftAttachments(chatB, [itemC], {
+    call: callB,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-out-c', kind: 'file', size: 1024 }),
+    abortFn,
+  })
+  await flush()
+  takeDraftAttachments(chatB)
+  const unsubExplicit = onClearAllDraftAttachments(() => { clearAllNotified += 1 })
+  try {
+    await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+  } finally {
+    unsubExplicit()
+  }
+  assert.equal(clearAllNotified, 1, 'explicit sign-out must notify clearAll listeners to clear outbox')
+  assert.equal(itemC.cleaned, true, 'explicit sign-out must clean up outbox local cached files')
+  assert.equal(hostOutboxAttachmentCount(hostB), 0)
+  assert.equal(events.some(e => e.includes('staged-out-c')), true)
 })
 
 test('updating transport.canChunkUpload does not reclassify already-staged legacy memory attachments to disk', async () => {
@@ -623,20 +649,161 @@ test('updating transport.canChunkUpload does not reclassify already-staged legac
   assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
   assert.equal(hostAttachmentBytes(hostA, 'memory'), 10 * 256 * 1024)
 
-  // 4. Outbox tracking also preserves an attachment's memory snapshot even if transport.canChunkUpload is now true.
+  // 4. Outbox tracking locks pool/bytes for already-staged attachments (with stagedId/promise),
+  //    while updating unstaged (queued) attachments to the actual upload capability.
+  //    First resolve the in-flight uploads from steps 2-3 so chatC gets the 2 pre-upload slots.
+  while (uploads.length > 0) {
+    const batch = uploads.splice(0, uploads.length)
+    for (const u of batch) {
+      u.resolve({ id: `staged-${u.item.id}`, kind: u.item.kind, size: u.item.size })
+    }
+    await flush()
+  }
   const chatC = `${hostA}:bot:c`
-  const legOutboxImg = makeItem('leg-out-1', {
+  const stagedLegImg = makeItem('leg-out-staged', {
     kind: 'image',
-    name: 'leg-out.jpg',
+    name: 'leg-out-staged.jpg',
     mediaType: 'image/jpeg',
     size: IMG_BYTES,
   })
-  assert.equal(enqueueDraftAttachments(chatC, [legOutboxImg], legacyOptions).error, null)
+  const queuedLegImg = makeItem('leg-out-queued', {
+    kind: 'image',
+    name: 'leg-out-queued.jpg',
+    mediaType: 'image/jpeg',
+    size: IMG_BYTES,
+  })
+  const filler1 = makeItem('leg-out-filler-1', { kind: 'file', size: 1024 })
+  assert.equal(
+    enqueueDraftAttachments(chatC, [stagedLegImg, filler1, queuedLegImg], legacyOptions).error,
+    null,
+  )
+  await flush()
+  // Both slots are now occupied by filler1 (files enqueued first) and stagedLegImg; queuedLegImg stays queued.
+  const stagedUpload = uploads.find(u => u.item.id === 'leg-out-staged')
+  assert.ok(stagedUpload, 'expected stagedLegImg upload to start')
+  stagedUpload.resolve({ id: 'staged-leg-out', kind: 'image', size: IMG_BYTES })
+  // Take BEFORE next microtask starts queuedLegImg so queuedLegImg has no stagedId/promise.
   const taken = takeDraftAttachments(chatC)
+  const takenStaged = taken.find(a => a.item.id === 'leg-out-staged')!
+  const takenQueued = taken.find(a => a.item.id === 'leg-out-queued')!
+  assert.ok(takenStaged.handle.promise, 'stagedLegImg has committed in-flight promise')
+  assert.equal(takenQueued.handle.stagedId, undefined)
+  assert.equal(takenQueued.handle.promise, undefined)
+
   trackOutboxAttachments(chatC, taken, { call: baseOptions.call, canChunkUpload: true })
-  assert.equal(hostAttachmentBytes(hostA, 'memory'), 10 * 256 * 1024 + Math.ceil(IMG_BYTES / 3) * 4)
-  assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
+  // stagedLegImg (committed in legacy memory) stays in 'memory'; queuedLegImg (unstaged) updates to 'disk'.
+  assert.equal(takenStaged.pool, 'memory')
+  assert.equal(takenQueued.pool, 'disk')
+  assert.equal(takenQueued.stagedBytes, IMG_BYTES)
+  assert.equal(
+    hostAttachmentBytes(hostA, 'memory'),
+    10 * 256 * 1024 + Math.ceil(IMG_BYTES / 3) * 4 + 1024,
+  )
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024 + IMG_BYTES)
+
+  // Resolve remaining in-flight filler1 upload before releasing outbox so activeUploads resets cleanly.
+  const fillerUpload = uploads.find(u => u.item.id === 'leg-out-filler-1')
+  fillerUpload?.resolve({ id: 'staged-filler-1', kind: 'file', size: 1024 })
+  await flush()
 
   releaseOutboxAttachments(taken)
+  await clearAllDraftAttachments()
+})
+
+test('queued uploads keep admitted canChunkUpload and retryDraftAttachment enforces cross-pool quotas', async () => {
+  await clearAllDraftAttachments()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const IMG_BYTES = 10 * 1024 * 1024 // 10 MiB (> 256 KiB chunk threshold)
+  const seenCanChunk = new Map<string, boolean>()
+  const uploads: Array<{
+    item: PickedAttachment
+    canChunkUpload: boolean
+    resolve: (s: UploadedStage) => void
+    reject: (e: Error) => void
+  }> = []
+
+  const baseTransport = {
+    call: async () => ({}),
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 64 * 1024 * 1024,
+    maxFileBytes: 128 * 1024 * 1024,
+    uploadFn: (item: PickedAttachment, opts: UploadOptions) => new Promise<UploadedStage>((resolve, reject) => {
+      seenCanChunk.set(item.id, opts.canChunkUpload)
+      uploads.push({ item, canChunkUpload: opts.canChunkUpload, resolve, reject })
+    }),
+    abortFn: async () => {},
+  }
+
+  // 1. Enqueue 3 x 10 MiB files under canChunkUpload: false (memory pool).
+  //    First 2 start uploading; 3rd stays queued in pendingQueue.
+  const f1 = makeItem('q-1', { kind: 'file', size: IMG_BYTES })
+  const f2 = makeItem('q-2', { kind: 'file', size: IMG_BYTES })
+  const f3 = makeItem('q-3', { kind: 'file', size: IMG_BYTES })
+  assert.equal(enqueueDraftAttachments(chatA, [f1, f2, f3], { ...baseTransport, canChunkUpload: false }).error, null)
+  await flush()
+  assert.equal(uploads.length, 2)
+  assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')?.status, 'queued')
+
+  // 2. Host upgrades to canChunkUpload: true and a new 1 MiB file is enqueued in chatA.
+  const f4 = makeItem('q-4', { kind: 'file', size: 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [f4], { ...baseTransport, canChunkUpload: true }).error, null)
+
+  // Complete f1 and f2 -> f3 starts uploading. f3 MUST still use canChunkUpload: false (memory pool),
+  // while f4 uses canChunkUpload: true (disk pool).
+  uploads[0].resolve({ id: 's-1', kind: 'file', size: IMG_BYTES })
+  uploads[1].resolve({ id: 's-2', kind: 'file', size: IMG_BYTES })
+  await flush()
+  await flush()
+  assert.equal(seenCanChunk.get('q-3'), false, 'queued item must keep its admitted canChunkUpload=false')
+  assert.equal(seenCanChunk.get('q-4'), true, 'newly enqueued item must use canChunkUpload=true')
+  assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')?.pool, 'memory')
+  assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-4')?.pool, 'disk')
+
+  // 3. Fail q-3 (in memory pool), then fill disk pool in chatB (120 MiB) so retrying q-3 under
+  //    canChunkUpload: true (10 MiB disk -> 121 + 10 > 128 MiB) must evict chatB's disk draft!
+  const u3 = uploads.find(u => u.item.id === 'q-3')!
+  const u4 = uploads.find(u => u.item.id === 'q-4')!
+  u4.resolve({ id: 's-4', kind: 'file', size: 1024 * 1024 })
+  u3.reject(new Error('network blip'))
+  await flush()
+  const errEntry = draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')!
+  assert.equal(errEntry.status, 'error')
+  assert.equal(errEntry.promise, undefined)
+  assert.equal(errEntry.handle.promise, undefined)
+
+  const diskB = makeItem('disk-b', { kind: 'file', size: 120 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatB, [diskB], { ...baseTransport, canChunkUpload: true }).error, null)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 121 * 1024 * 1024)
+
+  // Retry q-3 with canChunkUpload: true -> switches q-3 from memory to disk (10 MiB) and evicts chatB.
+  retryDraftAttachment(chatA, 'q-3', { ...baseTransport, canChunkUpload: true })
+  assert.equal(diskB.cleaned, true, 'cross-pool retry must evict inactive chatB in target disk pool')
+  assert.equal(draftAttachmentsOf(chatB).length, 0)
+  assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')?.pool, 'disk')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 11 * 1024 * 1024)
+
+  await flush()
+  const u3Retry = uploads[uploads.length - 1]
+  assert.equal(u3Retry.item.id, 'q-3')
+  assert.equal(u3Retry.canChunkUpload, true)
+
+  // 4. Reject cross-pool retry when non-evictable active+outbox bytes exceed target pool quota.
+  u3Retry.reject(new Error('failed again'))
+  await flush()
+  // Fill active chatA memory pool to 60 MiB (already has q-1 10 MiB + q-2 10 MiB = 20 MiB -> add 40 MiB).
+  const memFiller = makeItem('mem-fill', { kind: 'file', size: 40 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [memFiller], { ...baseTransport, canChunkUpload: false }).error, null)
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), 60 * 1024 * 1024)
+
+  // Retrying q-3 (10 MiB, currently in disk pool) under canChunkUpload: false would need 60 + 10 = 70 MiB > 64 MiB.
+  retryDraftAttachment(chatA, 'q-3', { ...baseTransport, canChunkUpload: false })
+  const rejectedRetry = draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')!
+  assert.equal(rejectedRetry.status, 'error', 'cross-pool retry exceeding non-evictable quota must stay in error')
+  assert.match(rejectedRetry.error ?? '', /staging limit/i)
+  assert.equal(rejectedRetry.pool, 'disk')
+
   await clearAllDraftAttachments()
 })

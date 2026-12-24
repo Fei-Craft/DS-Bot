@@ -9,6 +9,7 @@ import {
   draftAttachmentsOf,
   enqueueDraftAttachments,
   hostOutboxAttachmentCount,
+  onClearAllDraftAttachments,
   takeDraftAttachments,
 } from '../screens/chat/draft-attachments.ts'
 import {
@@ -516,10 +517,14 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.ok(closeAIdx > doneAIdx, `expected close:host-a (${closeAIdx}) after rpc-done (${doneAIdx})`)
   assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
 
-  // 2. Cloud-auth sign-out on host B: stage an attachment, set cloudSession = null, fire listeners.
+  // 2. Passive cloud-auth expiry on host B: stage both a draft and an in-flight outbox attachment,
+  //    set cloudSession = null, fire listeners. Must flush stage-upload-abort before close,
+  //    evict drafts, and keep outbox local file intact without firing clearOutbox listeners.
   events.length = 0
   const chatB = 'host-b:bot:chief'
+  const chatBOutbox = 'host-b:bot:outbox'
   const fileB = makeItem('b-1')
+  const outboxFileB = makeItem('b-out-1')
   enqueueDraftAttachments(chatB, [fileB], {
     call: async () => ({}),
     canChunkUpload: true,
@@ -529,23 +534,44 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
     maxFileBytes: 64 * 1024 * 1024,
     uploadFn: async () => ({ id: 'staged-b-1', kind: 'file', size: 512 }),
   })
+  enqueueDraftAttachments(chatBOutbox, [outboxFileB], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-b-out-1', kind: 'file', size: 512 }),
+  })
   draftsForChat(chatB).set('question:s2:q2/custom', 'draft B')
   await new Promise<void>(resolve => setTimeout(resolve, 10))
+  takeDraftAttachments(chatBOutbox)
   assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-b-1')
+  assert.equal(hostOutboxAttachmentCount('host-b'), 1)
 
-  runtime.cloudSession = null
-  for (const listener of [...runtime.cloudAuthListeners]) listener()
-  await new Promise<void>(resolve => setTimeout(resolve, 10))
-  assert.equal(events.includes('close:host-b'), false, 'sign-out close:host-b must wait for async abort RPC')
-  assert.equal(events.some(e => e.includes('staged-b-1')), true)
-  await flushResolvers()
+  let clearOutboxFired = 0
+  const unsubClearOutbox = onClearAllDraftAttachments(() => { clearOutboxFired += 1 })
+  try {
+    runtime.cloudSession = null
+    for (const listener of [...runtime.cloudAuthListeners]) listener()
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    assert.equal(events.includes('close:host-b'), false, 'auth-expiry close:host-b must wait for async abort RPC')
+    assert.equal(events.some(e => e.includes('staged-b-1')), true)
+    assert.equal(events.some(e => e.includes('staged-b-out-1')), true)
+    await flushResolvers()
+  } finally {
+    unsubClearOutbox()
+  }
   const doneBAuthIdx = events.lastIndexOf('rpc-done:host-b:stage-upload-abort')
   const closeBAuthIdx = events.indexOf('close:host-b')
-  assert.ok(doneBAuthIdx >= 0, `expected rpc-done on host-b sign-out, got: ${JSON.stringify(events)}`)
+  assert.ok(doneBAuthIdx >= 0, `expected rpc-done on host-b auth expiry, got: ${JSON.stringify(events)}`)
   assert.ok(closeBAuthIdx > doneBAuthIdx, `expected close:host-b (${closeBAuthIdx}) after rpc-done (${doneBAuthIdx})`)
   assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
   assert.equal(draftAttachmentsOf(chatB).length, 0)
+  assert.equal(hostOutboxAttachmentCount('host-b'), 0)
   assert.equal(fileB.cleaned, true)
+  assert.equal(outboxFileB.cleaned, false, 'passive cloud-auth expiry must preserve outbox local file for retry')
+  assert.equal(clearOutboxFired, 0, 'passive cloud-auth expiry must not clear Chat.tsx outbox rows')
   assert.equal(hasChatDrafts(chatB), false)
 
   // 3. Re-mount on host B and verify unmount flushes async stage-upload-abort before close.
