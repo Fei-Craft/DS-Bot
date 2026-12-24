@@ -2293,6 +2293,44 @@ export function install(rt) {
     return undefined
   }
 
+  // Fail-closed privacy guard for cross-provider auxiliary steward calls: resolve
+  // ownership across foreground chats, group sessions, background tasks, archived
+  // segments, room sessions, and subagent parentSession chains. If ownership cannot
+  // be proven non-private, refuse cross-provider auxiliary routing.
+  function stewardAllowsCrossProvider(agent) {
+    const seen = new Set()
+    let cur = agent?.id
+    while (typeof cur === 'string' && cur !== '' && !seen.has(cur) && seen.size < 16) {
+      seen.add(cur)
+      const botId = rt.selfOf?.(cur) ?? rt.taskOwners?.get(cur)?.botId ?? rt.pastOwners?.get(cur)?.botId
+      const roomId = rt.groupOwners?.get(cur)?.roomId
+        ?? rt.taskOwners?.get(cur)?.roomId
+        ?? rt.pastOwners?.get(cur)?.roomId
+        ?? rt.roomOwners?.get(cur)
+        ?? placeOf(cur)?.roomId
+      if (botId !== undefined) {
+        if (rt.isPrivate?.(botId) === true) return false
+        if (roomId !== undefined) {
+          const room = rt.roomOf?.(roomId)
+          if (room === undefined) return false
+          if (Array.isArray(room.members) && room.members.some(memberId => rt.isPrivate?.(memberId) === true)) return false
+        }
+        return true
+      }
+      if (roomId !== undefined) {
+        const room = rt.roomOf?.(roomId)
+        if (room === undefined) return false
+        if (Array.isArray(room.members) && room.members.some(memberId => rt.isPrivate?.(memberId) === true)) return false
+        return true
+      }
+      const nextParent = cur === agent?.id
+        ? agent?.session?.header?.parentSession
+        : ctx.sessions?.get?.(cur)?.header?.parentSession
+      cur = typeof nextParent === 'string' && nextParent !== '' ? nextParent : undefined
+    }
+    return false
+  }
+
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
   async function askSteward(agent, { midTurn }) {
@@ -2319,10 +2357,9 @@ export function install(rt) {
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
     const auxParsed = splitRef(state.prefs?.auxiliaryModel)
-    const botId = rt.selfOf?.(agent.id)
-    const auxAllowed = auxParsed?.model
+    const auxAllowed = Boolean(auxParsed?.model)
       && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
-      && (rt.isPrivate?.(botId) !== true || auxParsed.provider === own.provider)
+      && (auxParsed.provider === own.provider || stewardAllowsCrossProvider(agent))
     const askStewardOn = async (route, timeoutMs = STEWARD_TIMEOUT_MS) => {
       const askOnce = async (plan) => {
         const { effort, limit } = plan

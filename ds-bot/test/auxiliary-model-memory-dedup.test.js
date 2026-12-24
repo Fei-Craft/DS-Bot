@@ -562,6 +562,198 @@ test('parts.js steward routes to auxiliaryModel with transparent fallback on err
   assert.deepEqual(stewardCalls, ['mock/mini', 'mock/big', 'mock/mini', 'mock/big', 'mock/mini'])
 })
 
+test('askSteward enforces fail-closed Private Bot provider isolation across taskOwners, parentSession chains, and unknown sessions', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-steward-priv-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  await root.plugin(TokenMeter)
+  await root.plugin(BasicCompactionEngine)
+  const stewardCalls = []
+
+  class DualProviderAdapter extends LlmAdapter {
+    constructor(pid, models) {
+      super()
+      this.pid = pid
+      this.models = models
+    }
+    providerInfo() { return { id: this.pid, name: this.pid } }
+    async listModels() {
+      return this.models.map(id => ({
+        provider: this.pid,
+        id,
+        name: id,
+        inputModalities: ['text'],
+        context: { contextWindow: 12_000 },
+        defaultMaxTokens: 1_000,
+      }))
+    }
+    async resolveModel(provider, id) {
+      return {
+        provider,
+        id,
+        name: id,
+        inputModalities: ['text'],
+        context: { contextWindow: 12_000 },
+        defaultMaxTokens: 1_000,
+        reasoning: { defaultEffort: 'high', efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }] },
+      }
+    }
+    async *stream(req) {
+      if (req.purpose === 'steward') {
+        stewardCalls.push(`${req.provider}/${req.model}`)
+        const text = JSON.stringify({ action: 'compact', reason: 'task still in progress' })
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      const text = 'word '.repeat(6_000)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'usage', usage: { inputTokens: 6_500, outputTokens: 500, totalTokens: 7_000 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+
+  root.llm.registerAdapter(['mock'], new DualProviderAdapter('mock', ['big', 'mini']))
+  root.llm.registerAdapter(['auxprov'], new DualProviderAdapter('auxprov', ['mini']))
+  await mountAgentLoopTestHarness(root)
+  const { agents } = await new Promise(resolve => root.inject(['agents'], resolve))
+  root.provide('sessionTitle', { setTitle: async () => {}, rename: async () => {} })
+  root.provide('workspaceRegistry', {
+    archiveSession: async () => {},
+    unarchiveSession: async () => {},
+    resolveByPath: async () => ({ id: 'ws-1', path: home }),
+    create: async () => ({ id: 'ws-1', path: home }),
+    get: () => ({ id: 'ws-1', path: home }),
+    list: () => [{ id: 'ws-1', path: home }],
+    listAll: async () => [{ id: 'ws-1', path: home }],
+  })
+  root.provide('connection', { fetch: { register: () => () => {} } })
+  root.provide('sessionController', {
+    resolveAgent: async () => undefined,
+    selectModel: async () => {},
+    page: async () => ({ records: [], hasMore: false }),
+  })
+  await new Promise(resolve => root.inject(['sessionTitle', 'workspaceRegistry', 'connection', 'sessionController'], resolve))
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['b1'],
+    revision: 1,
+    prefs: { auxiliaryModel: 'auxprov/mini' },
+    bots: {
+      b1: { id: 'b1', sessionId: 'b1', name: 'Main', role: 'Main', instructions: '', createdAt: 1, model: 'mock/big' },
+      p1: {
+        id: 'p1',
+        sessionId: 'p1',
+        name: 'Vault',
+        role: 'Vault',
+        instructions: '',
+        createdAt: 2,
+        model: 'mock/big',
+        private: true,
+      },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const rt = createRuntime(root, { home, checkRatio: 0.5, scheduleAttachWaitMs: 0 })
+  await rt.load()
+  t.after(async () => { await root.fiber.dispose() })
+
+  // Allow synthetic taskOwners-only / subagent / orphan sessions to enter the real
+  // agent/status -> checkContext -> decide -> askSteward pipeline while keeping
+  // rt.selfOf(id) strictly `undefined` for them.
+  const syntheticSessions = new Set(['task-priv-only', 'sub-priv-1', 'orphan-unowned-session', 'task-pub-only'])
+  const origIsBotSession = rt.isBotSession
+  rt.isBotSession = id => origIsBotSession(id) || syntheticSessions.has(id)
+
+  const runTurnOn = async (agent, text) => {
+    const done = new Promise((resolve) => {
+      const off = root.on('agent/status', ({ agent: a, status }) => {
+        if (a.id === agent.id && status === 'idle') { off(); resolve() }
+      })
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    await done
+  }
+
+  // 1A) Live Private Bot task session (in both chatOwners + taskOwners, matching runtime task launch):
+  // MUST NOT leak to cross-provider auxprov/mini!
+  const privLiveId = 'task-priv-live'
+  rt.chatOwners.set(privLiveId, 'p1')
+  rt.taskOwners.set(privLiveId, { botId: 'p1', taskId: 't-live' })
+  const { agent: privLiveTaskAgent } = await agents.create({
+    sessionId: privLiveId,
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home },
+  })
+  await runTurnOn(privLiveTaskAgent, 'Live private background task work')
+  await waitFor(() => stewardCalls.length >= 1)
+  assert.deepEqual(stewardCalls, ['mock/big'], 'Live Private Bot task session must NOT send steward prompt to cross-provider auxprov/mini')
+
+  // 1B) Private Bot task session registered ONLY in taskOwners (selfOf returns undefined):
+  // MUST NOT leak to cross-provider auxprov/mini!
+  const privTaskId = 'task-priv-only'
+  rt.taskOwners.set(privTaskId, { botId: 'p1', taskId: 't-priv' })
+  assert.equal(rt.selfOf(privTaskId), undefined, 'precondition: selfOf does not include taskOwners')
+  const { agent: privTaskAgent } = await agents.create({
+    sessionId: privTaskId,
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home },
+  })
+  await runTurnOn(privTaskAgent, 'Private background task work')
+  await waitFor(() => stewardCalls.length >= 2)
+  assert.deepEqual(stewardCalls, ['mock/big', 'mock/big'], 'Private Bot taskOwners-only session must NOT send steward prompt to cross-provider auxprov/mini')
+
+  // 2) Subagent session whose parentSession is the Private Bot task session:
+  // MUST follow parentSession and block cross-provider auxprov/mini!
+  const { agent: privSubAgent } = await agents.create({
+    sessionId: 'sub-priv-1',
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home, parentSession: privTaskId },
+  })
+  await runTurnOn(privSubAgent, 'Private subagent work')
+  await waitFor(() => stewardCalls.length >= 3)
+  assert.deepEqual(stewardCalls, ['mock/big', 'mock/big', 'mock/big'], 'Private Bot subagent must NOT leak to cross-provider auxprov/mini')
+
+  // 3) Unknown / unowned session: MUST fail closed and stay on own provider!
+  const { agent: orphanAgent } = await agents.create({
+    sessionId: 'orphan-unowned-session',
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home },
+  })
+  await runTurnOn(orphanAgent, 'Unowned session work')
+  await waitFor(() => stewardCalls.length >= 4)
+  assert.deepEqual(stewardCalls, ['mock/big', 'mock/big', 'mock/big', 'mock/big'], 'Unknown session ownership must fail closed for cross-provider auxiliaryModel')
+
+  // 4) Control: non-private Bot task session registered ONLY in taskOwners CAN use cross-provider auxprov/mini!
+  const pubTaskId = 'task-pub-only'
+  rt.taskOwners.set(pubTaskId, { botId: 'b1', taskId: 't-pub' })
+  const { agent: pubTaskAgent } = await agents.create({
+    sessionId: pubTaskId,
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home },
+  })
+  await runTurnOn(pubTaskAgent, 'Public background task work')
+  await waitFor(() => stewardCalls.length >= 5)
+  assert.deepEqual(stewardCalls, ['mock/big', 'mock/big', 'mock/big', 'mock/big', 'auxprov/mini'], 'Non-private Bot task session should use cross-provider auxprov/mini')
+
+  // 5) Control: Private Bot task session CAN use a same-provider auxiliary model (mock/mini)!
+  rt.state.prefs.auxiliaryModel = 'mock/mini'
+  await runTurnOn(privTaskAgent, 'Private background task same-provider follow-up')
+  await waitFor(() => stewardCalls.length >= 6)
+  assert.deepEqual(stewardCalls, ['mock/big', 'mock/big', 'mock/big', 'mock/big', 'auxprov/mini', 'mock/mini'], 'Private Bot task session may use same-provider mock/mini')
+})
+
 test('legacy recall without shownKeys verifies entry text so 4-hex ID collisions across scopes never suppress unseen facts', async (t) => {
   const { ctx, tool, home, stop } = start()
   t.after(() => stop())
@@ -603,7 +795,7 @@ test('legacy recall without shownKeys verifies entry text so 4-hex ID collisions
   // 2) Control: legacy recall message carrying both the SAME ID and the ACTUAL entry text
   // DOES suppress duplicate recall!
   const matchingLegacy = createUserMessage({
-    content: [{ type: 'text', text: `Memories recalled for this message:\n- (team · release) ${teamText}` }],
+    content: [{ type: 'text', text: `Memories recalled for this message:\n- (team · release) ${teamText} [${realTeamId} · 12-20]` }],
     source: { kind: 'ds-bot-memory-recall', form: 'snapshot', epoch: 0, ids: [realTeamId] },
   })
   agent.session.deriveMessages = () => [matchingLegacy]
@@ -612,6 +804,44 @@ test('legacy recall without shownKeys verifies entry text so 4-hex ID collisions
     async () => ({ kind: 'enter', messages: [trigger] }),
   )
   assert.equal(res2.messages.some(m => m.source?.kind === 'ds-bot-memory-recall'), false, 'matching legacy recall with same id and text should suppress duplicate')
+
+  // 3) Substring false-positive guard: a short candidate memory ("Kubernetes") MUST NOT
+  // be suppressed merely because an unrelated legacy recall line with the same 4-hex ID
+  // contains "Kubernetes" as a substring!
+  await tool('bot_remember', { text: 'Kubernetes', scope: 'team', topic: 'infra' }, 'm1')
+  const infraPath = join(home, 'memory', 'team', 'infra.md')
+  const shortIdMatch = /\bid:\s*([a-z0-9]+)/i.exec(readFileSync(infraPath, 'utf8'))
+  assert.ok(shortIdMatch, 'expected real 4-hex entry id on disk in infra.md')
+  const realShortId = shortIdMatch[1]
+
+  const infraTrigger = createUserMessage({
+    content: [{ type: 'text', text: 'Are we using Kubernetes in our infra stack?' }],
+    source: { kind: 'user' },
+  })
+  const substringLegacy = createUserMessage({
+    content: [{ type: 'text', text: `Memories recalled for this message:\n- (team · infra) Migrating legacy staging workloads off Kubernetes cluster [${realShortId} · 12-20]` }],
+    source: { kind: 'ds-bot-memory-recall', form: 'snapshot', epoch: 0, ids: [realShortId] },
+  })
+  agent.session.deriveMessages = () => [substringLegacy]
+  const res3 = await preStep(
+    { agent, messages: [infraTrigger], step: 1, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [infraTrigger] }),
+  )
+  const recalled3 = res3.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
+  assert.ok(recalled3, 'short candidate memory must NOT be suppressed by substring match inside a different legacy recall entry')
+  assert.match(recalled3.content[0].text, /\(team · infra\) Kubernetes \[/)
+
+  // Control: exact matching short entry line DOES suppress duplicate recall.
+  const exactShortLegacy = createUserMessage({
+    content: [{ type: 'text', text: `Memories recalled for this message:\n- (team · infra) Kubernetes [${realShortId} · 12-20]` }],
+    source: { kind: 'ds-bot-memory-recall', form: 'snapshot', epoch: 0, ids: [realShortId] },
+  })
+  agent.session.deriveMessages = () => [exactShortLegacy]
+  const res4 = await preStep(
+    { agent, messages: [infraTrigger], step: 1, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [infraTrigger] }),
+  )
+  assert.equal(res4.messages.some(m => m.source?.kind === 'ds-bot-memory-recall'), false, 'exact matching legacy short entry must suppress duplicate recall')
 })
 
 test('settings intent, palette search, and all 7 non-English locales include auxiliary-model', async () => {

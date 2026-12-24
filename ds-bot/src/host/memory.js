@@ -2516,16 +2516,29 @@ export function install(rt) {
       if (Array.isArray(message.source?.shownKeys)) {
         for (const key of message.source.shownKeys) shownKeys.add(key)
       } else if (Array.isArray(message.source?.ids) && message.source.ids.length > 0) {
-        // Legacy recall messages lack scope+content `shownKeys`; capture their rendered
-        // text alongside `ids` so a 4-hex-char ID collision across scopes or an edited
-        // entry never suppresses a fact that was not actually shown in that message.
+        // Legacy recall messages lack scope+content `shownKeys`; parse rendered bullet
+        // entries alongside `ids` so a 4-hex-char ID collision, edited entry, or short
+        // substring inside unrelated text never suppresses an unseen fact.
+        const idSet = new Set(message.source.ids)
         const sectionTexts = Array.isArray(message.source?.sections)
           ? message.source.sections.map(s => (typeof s?.text === 'string' ? s.text : '')).join('\n')
           : ''
-        legacyShown.push({
-          ids: new Set(message.source.ids),
-          text: `${textOf(message.content)}\n${sectionTexts}`,
-        })
+        const combined = `${textOf(message.content)}\n${sectionTexts}`
+        const entries = []
+        for (const rawLine of combined.split(/\r?\n/)) {
+          const match = /^- \(([^)]+)\) (.+)$/.exec(rawLine)
+          if (!match) continue
+          const scopeTopic = match[1]
+          let body = match[2]
+          let lineId
+          const suffix = /^(.*) \[([^\]\s]+)(?: · [^\]]+)?\]$/.exec(body)
+          if (suffix && idSet.has(suffix[2])) {
+            body = suffix[1]
+            lineId = suffix[2]
+          }
+          entries.push({ scopeTopic, text: body, lineId })
+        }
+        legacyShown.push({ ids: idSet, entries })
       }
     }
     const own = ownScope(bot.id)
@@ -2566,7 +2579,12 @@ export function install(rt) {
     const open = candidates.filter((entry) => {
       if (isExpired(entry, day)) return false
       const id = entryId(entry)
-      if (legacyShown.some(item => item.ids.has(id) && item.text.includes(entry.text))) return false
+      const expectedScopeTopic = `${entry.tag} · ${entry.file.topic ?? MAIN}`
+      if (legacyShown.some(item => item.ids.has(id) && item.entries.some(shown =>
+        shown.text === entry.text
+        && shown.scopeTopic === expectedScopeTopic
+        && (shown.lineId === undefined || shown.lineId === id)
+      ))) return false
       return !shownKeys.has(shownKeyOf(entry.scopeKey, id, entry.text))
     })
     const picked = []
