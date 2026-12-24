@@ -1,7 +1,10 @@
-import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 
 const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script', 'tool_search'])
-const BOILERPLATE_LINE_RE = /^\[Script (?:completed|cancelled|running)\b.*\]$/
+// What Code Mode adds after the output: the closing line or, for a script that is still
+// running, its progress, why the wait ended, and its status. Only at the end, because a
+// script can print lines of the same shape.
+const TRAILER_RE = /(?:^|\n)\[Script (?:(?:completed|cancelled)\b[^\n]*\]|running\b[^\n]*\]\n(?:Yielded foreground wait [^\n]*\n)?\{[^\n]*\})\s*$/
 const EMPTY_OUTPUT_RE = /^\(script completed with no output\)$/i
 const UNSETTLED_DISPATCH_TEXT = 'Tool call did not complete before the script ended.'
 
@@ -45,32 +48,28 @@ function textBlocksOf(content) {
     .map(block => block.text)
 }
 
-function isStatusTrailerJson(line) {
-  if (!line.startsWith('{') || !line.endsWith('}')) return false
-  try {
-    const parsed = JSON.parse(line)
-    return Boolean(parsed && typeof parsed.toolCallId === 'string' && typeof parsed.status === 'string')
-  } catch {
-    return false
-  }
-}
-
-function stripScriptBoilerplate(raw) {
-  const lines = raw.split('\n').filter(line => {
-    const trimmed = line.trim()
-    if (BOILERPLATE_LINE_RE.test(trimmed)) return false
-    if (EMPTY_OUTPUT_RE.test(trimmed)) return false
-    if (isStatusTrailerJson(trimmed)) return false
-    return true
-  })
-  return lines.join('\n').trim()
-}
-
 // Everything the script handed over, whole: the output is delivered once, so what is left out here
 // is gone for the Bot. The output cap of the script has bounded it already.
 function scriptNote(resultMessage, label) {
-  const text = stripScriptBoilerplate(textBlocksOf(resultMessage?.content).join('\n'))
-  return text === '' ? '' : `${resultMessage.isError ? '[Script error]' : label} ${text}`
+  const text = textBlocksOf(resultMessage?.content).join('\n').replace(TRAILER_RE, '').trim()
+  return text === '' || EMPTY_OUTPUT_RE.test(text) ? '' : `${resultMessage.isError ? '[Script error]' : label} ${text}`
+}
+
+// An assistant message cannot hold an image, so the images a script showed follow the tool
+// results, from the same internal source as the notices of a background script. An image that
+// one of these results has already is not sent twice.
+function scriptImagesMessage(scriptResults, toolResults) {
+  const imagesOf = messages => messages.flatMap(message => (Array.isArray(message?.content) ? message.content.filter(block => block?.type === 'image') : []))
+  const seen = new Set(imagesOf(toolResults).map(block => block.attachment?.attachmentId))
+  const blocks = imagesOf(scriptResults).filter(block => !seen.has(block.attachment?.attachmentId))
+  if (blocks.length === 0) return undefined
+  return createUserMessage({
+    content: [
+      { type: 'text', text: '[Shown by your script]' },
+      ...blocks.map(block => (block.attachment === undefined ? { type: 'text', text: '[Image not available: it was not saved]' } : block)),
+    ],
+    source: { kind: 'code-mode', internal: true },
+  })
 }
 
 function hasSubstantiveContent(blocks) {
@@ -252,6 +251,7 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
     const nextContent = []
     const nextToolResults = []
     const notes = []
+    const scriptResults = []
 
     for (const block of message.content) {
       if (block?.type !== 'tool-call') {
@@ -281,6 +281,7 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
             }))
           }
         }
+        scriptResults.push(scriptResult)
         const note = scriptNote(scriptResult, '[Script output]')
         if (note !== '') notes.push({ type: 'text', text: note })
         continue
@@ -288,6 +289,7 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
 
       if (block.name === 'wait_for_script') {
         const waitResult = resultByCallId.get(block.id)
+        scriptResults.push(waitResult)
         const note = scriptNote(waitResult, '[Script result]')
         if (note !== '') notes.push({ type: 'text', text: note })
         continue
@@ -308,6 +310,8 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
       projected.push({ ...message, content: nextContent })
       for (const toolMsg of nextToolResults) projected.push(toolMsg)
     }
+    const images = scriptImagesMessage(scriptResults, nextToolResults)
+    if (images !== undefined) projected.push(images)
 
     i = nextIndex - 1
   }

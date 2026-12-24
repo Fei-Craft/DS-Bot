@@ -314,6 +314,47 @@ test('mixed batch keeps direct message_bot intact and expands run_code inline wi
   assert.match(rewritten.content.at(-1).text, /^\[Script error\] Error: no such row/)
 })
 
+test('images a script showed stay, once, in a message of their own', () => {
+  const user = makeUser('Show me the chart')
+  const image = id => ({ type: 'image', attachment: { attachmentId: `sha256:${id}`, mediaType: 'image/png', bytes: 1, width: 1, height: 1 } })
+  const run = makeAssistant([{ type: 'tool-call', id: 'rc-img', name: 'run_code', arguments: '{"code":"/* */"}' }])
+  const result = (content) => createToolResultMessage({ callId: 'rc-img', content: [...content, { type: 'text', text: '[Script completed · 0.1 s · 1 call · no log]' }], isError: false })
+  const project = (content, events = []) => projectMessagesFromScriptRuns([user, run, result(content), makeUser('And?')], events)
+  const read = [{ seq: 1, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-img', parentCallId: 'rc-img', subCallId: 'rc-img:ptc:1', name: 'read_image', arguments: { file_path: 'a.png' }, isError: false, content: [image('a')] } }]
+
+  // Only an image and no calls: nothing else is left of the turn.
+  const alone = project([image('a')])
+  assertValidLlmHistory(alone)
+  assert.deepEqual(alone.map(message => message.role), ['user', 'user', 'user'])
+  assert.deepEqual(alone[1].content, [{ type: 'text', text: '[Shown by your script]' }, image('a')])
+  assert.deepEqual(alone[1].source, { kind: 'code-mode', internal: true })
+
+  // Text and two images, one of which the result of read_image has already.
+  const mixed = project([{ type: 'text', text: 'two charts' }, image('a'), image('b')], read)
+  assertValidLlmHistory(mixed)
+  assert.deepEqual(mixed.map(message => message.role), ['user', 'assistant', 'tool', 'user', 'user'])
+  assert.equal(mixed[1].content.at(-1).text, '[Script output] two charts')
+  assert.deepEqual(mixed[3].content.slice(1), [image('b')])
+  assert.deepEqual(project([image('a')], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
+
+  // One that names no stored image cannot be sent.
+  const unsaved = project([{ type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }])
+  assert.ok(unsaved[1].content.every(block => block.type === 'text'))
+})
+
+test('only what Code Mode adds after the output is left out, not lines of the script that look like it', () => {
+  const call = (id, name) => makeAssistant([{ type: 'tool-call', id, name, arguments: '{}' }])
+  const noteOf = (name, text) => projectMessagesFromScriptRuns([makeUser('go'), call('c1', name), makeToolResult('c1', text)], [])[1]?.content[0].text
+  const status = '{"toolCallId":"abc","status":"running"}'
+  const steered = `[Script running (c1) · 2.0 s · 0/1 calls]\nYielded foreground wait so you can read the user’s new message right away; the script continues in the background and will notify you when it finishes.\n{"toolCallId":"c1","status":"running","yieldedBy":"user_steer"}`
+  for (const name of ['run_code', 'wait_for_script']) {
+    const label = name === 'run_code' ? '[Script output]' : '[Script result]'
+    assert.equal(noteOf(name, `${status}\n[Script completed · 0.1 s · 0 calls · no log]`), `${label} ${status}`)
+    assert.equal(noteOf(name, `[Script completed early]\nrow\n${steered}`), `${label} [Script completed early]\nrow`)
+    assert.equal(noteOf(name, steered), undefined)
+  }
+})
+
 test('wait_for_script calls and results are cleanly elided without empty turns or dangling callIds', () => {
   const userMsg = makeUser('Run long build')
   const bgStartAssistant = makeAssistant([
