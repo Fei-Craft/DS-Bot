@@ -931,8 +931,8 @@ function rawEnvValue(env, name, platform) {
 
 const envValue = (env, name, platform) => rawEnvValue(env, name, platform).trim()
 
-const CODEX_CONFIG_MAX_BYTES = 256 * 1024
-const CODEX_BUILTIN_PROVIDERS = new Set(['oss', 'ollama', 'lmstudio'])
+export const CODEX_CONFIG_MAX_BYTES = 256 * 1024
+export const CODEX_BUILTIN_PROVIDERS = new Set(['oss', 'ollama', 'lmstudio'])
 
 function isTomlBareKeyChar(ch) {
   return typeof ch === 'string' && /[A-Za-z0-9_-]/u.test(ch)
@@ -1304,7 +1304,7 @@ function skipTomlLineTail(text, start) {
 // Minimal TOML reader for Codex config: tracks table headers (including quoted
 // and dotted keys) and reads only the scalar values that decide the provider.
 // Returns undefined on malformed input so the probe fails closed.
-function parseTomlDocument(text) {
+export function parseTomlDocument(text) {
   const len = text.length
   let i = 0
   let currentTable = []

@@ -388,14 +388,16 @@ export function install(rt, {
     if (split !== null) return profileProbes.get(route)?.signedIn ?? null
     return found.get(route)?.signedIn ?? null
   }
-  const unblockSameEngineBots = (route, { includeSignIn = false } = {}) => {
+  const unblockSameEngineBots = (route, { includeSignIn = false, exactRoute = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null) return false
-      if (blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) return true
+      if (blocked.code === 'LOCAL_AGENT_QUOTA') {
+        if (exactRoute ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute) return true
+      }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false
     })
@@ -431,7 +433,9 @@ export function install(rt, {
   const releaseCustomProxyCooldown = (route) => {
     if (!isCustomProxyCodexRoute(route)) return false
     quotaFailover.clear(route)
-    unblockSameEngineBots(route)
+    // Only lift persisted quota blocks bound to this exact route: a proxy profile must
+    // never release the official ChatGPT route's (or another profile's) real quota block.
+    unblockSameEngineBots(route, { exactRoute: true })
     return true
   }
 
@@ -470,10 +474,23 @@ export function install(rt, {
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     resolveQuotaRoute: (requestedRoute, opts = {}) => {
-      const candidates = sameEngineCandidates(requestedRoute)
-      // A proxy route may have been cooled before its config pointed at the proxy: drop
-      // that cooldown, and never hand the pool a ChatGPT reading for it.
-      for (const candidate of candidates) releaseCustomProxyCooldown(candidate)
+      // A custom proxy route serves its own provider limits: clear its own stale cooldown
+      // and never hand it to the ChatGPT failover pool (nor fail over out to ChatGPT).
+      if (isCustomProxyCodexRoute(requestedRoute)) {
+        releaseCustomProxyCooldown(requestedRoute)
+        const excluded = opts.exclude instanceof Set ? opts.exclude : new Set(opts.exclude ?? [])
+        return {
+          route: excluded.has(requestedRoute) ? null : requestedRoute,
+          switched: false,
+          sticky: true,
+          allExhausted: false,
+          poolSize: 1,
+          earliestResetAt: null,
+          fromCooldown: null,
+        }
+      }
+      // An official route's ChatGPT pool must not silently fail over into proxy profiles.
+      const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomProxyCodexRoute(candidate))
       return quotaFailover.selectRoute(requestedRoute, {
         ...opts,
         candidates,

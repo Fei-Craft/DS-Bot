@@ -29,7 +29,7 @@ test('#3926 a Codex route is proxy-backed only for providers of its own', async 
   assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { OPENAI_BASE_URL: 'https://chatgpt.com/backend-api' } }), false)
 
   // A custom model_provider, a selected profile, a comment-heavy file, and an official base_url.
-  const proxy = configHome(t, 'model_provider = "local-proxy"\n')
+  const proxy = configHome(t, 'model_provider = "local-proxy"\n[model_providers.local-proxy]\nbase_url = "http://127.0.0.1:8080/v1"\n')
   assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: proxy }, home: proxy }), true)
 
   const profiled = configHome(t, [
@@ -39,6 +39,8 @@ test('#3926 a Codex route is proxy-backed only for providers of its own', async 
     '[profiles.proxy]',
     'model_provider = "local-proxy"  # an OpenAI-compatible gateway',
     '',
+    '[model_providers.local-proxy]',
+    'base_url = "http://127.0.0.1:8080/v1"',
   ].join('\n'))
   assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: profiled }, home: profiled }), true)
 
@@ -60,8 +62,8 @@ test('#3926 a Codex route is proxy-backed only for providers of its own', async 
 })
 
 test('#3926 a named Codex profile reads its own directory, not the host config', async t => {
-  const hostHome = configHome(t, 'model_provider = "host-proxy"\n')
-  const proxyDir = configHome(t, 'model_provider = "local-proxy"\n')
+  const hostHome = configHome(t, 'model_provider = "host-proxy"\n[model_providers.host-proxy]\nbase_url = "http://127.0.0.1:8080/v1"\n')
+  const proxyDir = configHome(t, 'model_provider = "local-proxy"\n[model_providers.local-proxy]\nbase_url = "http://127.0.0.1:8080/v1"\n')
   const officialDir = configHome(t)
 
   assert.equal(isCodexCustomProvider({ kind: 'codex', profile: true, profileDir: proxyDir }, { env: { CODEX_HOME: hostHome }, home: hostHome }), true)
@@ -113,10 +115,121 @@ test('#3926 spec.env decides over the host environment and over the config', asy
 })
 
 test('#3926 a hot config edit is seen at once and a removed file stops counting', async t => {
-  const dir = configHome(t, 'model_provider = "local-proxy"\n')
+  const dir = configHome(t, 'model_provider = "local-proxy"\n[model_providers.local-proxy]\nbase_url = "http://127.0.0.1:8080/v1"\n')
   assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dir }, home: dir }), true)
   writeFileSync(join(dir, 'config.toml'), 'model_provider = "openai"\n')
   assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dir }, home: dir }), false, 'the edit invalidates the cached parse')
   rmSync(join(dir, 'config.toml'))
   assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dir }, home: dir }), false)
+})
+
+// ---------------------------------------------------------------------------
+// R2 (#3944 review): one shared TOML reader and custom-provider auth alignment.
+// ---------------------------------------------------------------------------
+
+test('#3944 R2 reads dotted keys, inline tables and quoted dotted paths like Codex (#4080 parity)', (t) => {
+  const inlineProfile = configHome(t, [
+    'profile = "local"',
+    'profiles.local = { model_provider = "local-proxy" }',
+    '[model_providers.local-proxy]',
+    'base_url = "http://127.0.0.1:8080/v1"',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: inlineProfile }, home: inlineProfile }), true)
+
+  const quotedDotted = configHome(t, [
+    'profile = "my.work"',
+    'profiles."my.work".model_provider = "my.gw"',
+    '[model_providers."my.gw"]',
+    'base_url = "http://127.0.0.1:8080/v1"',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: quotedDotted }, home: quotedDotted }), true)
+
+  const inlineOpenai = configHome(t, 'model_providers.openai = { base_url = "http://127.0.0.1:8080/v1" }\n')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: inlineOpenai }, home: inlineOpenai }), true)
+
+  const nestedInline = configHome(t, [
+    'model_provider = "magpie"',
+    'model_providers = { magpie = { base_url = "http://127.0.0.1:8080/v1" } }',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: nestedInline }, home: nestedInline }), true)
+})
+
+test('#3944 R2 multiline strings, malformed TOML and oversized configs fail closed to official quota', (t) => {
+  const multiline = configHome(t, [
+    '# official ChatGPT config with notes that merely mention TOML snippets',
+    'notes = """',
+    'model_provider = "magpie"',
+    '[model_providers.openai]',
+    'base_url = "http://127.0.0.1:8080/v1"',
+    '"""',
+    "poem = '''",
+    'model_provider = "magpie"',
+    "'''",
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: multiline }, home: multiline }), false,
+    'a model_provider line inside a multiline string must not mark an official route as custom')
+
+  const malformed = configHome(t, [
+    'model_provider = "local-proxy"',
+    'model_providers.local-proxy = { base_url = "http://127.0.0.1:8080/v1"',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: malformed }, home: malformed }), false,
+    'an unclosed inline table fails closed like discover.js sign-in probing')
+
+  const oversized = configHome(t, `model_provider = "local-proxy"\n[model_providers.local-proxy]\nbase_url = "http://127.0.0.1:8080/v1"\n# ${'x'.repeat(256 * 1024)}\n`)
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: oversized }, home: oversized }), false,
+    'a config.toml above the 256 KiB cap is ignored')
+
+  const bomConfig = configHome(t, '\uFEFFmodel_provider = "local-proxy"\n[model_providers.local-proxy]\nbase_url = "http://127.0.0.1:8080/v1"\n')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: bomConfig }, home: bomConfig }), true,
+    'a UTF-8 BOM before a valid custom provider config is still read')
+})
+
+test('#3944 R2 custom model_provider names keep ChatGPT quota protection unless auth/base_url is genuinely custom', (t) => {
+  const renamedOfficial = configHome(t, [
+    'model_provider = "my-openai"',
+    '[model_providers.my-openai]',
+    'base_url = "https://api.openai.com/v1"',
+    'requires_openai_auth = true',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: renamedOfficial }, home: renamedOfficial }), false)
+
+  const authOnly = configHome(t, [
+    'model_provider = "my-openai"',
+    '[model_providers.my-openai]',
+    'name = "My OpenAI"',
+    'requires_openai_auth = true',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: authOnly }, home: authOnly }), false)
+
+  const inlineAuth = configHome(t, [
+    'model_provider = "My-GW"',
+    'model_providers."my-gw" = { requires_openai_auth = true, base_url = "https://chatgpt.com/backend-api" }',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: inlineAuth }, home: inlineAuth }), false)
+
+  const authWithProxyUrl = configHome(t, [
+    'model_provider = "my-openai"',
+    '[model_providers.my-openai]',
+    'base_url = "http://127.0.0.1:8080/v1"',
+    'requires_openai_auth = true',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: authWithProxyUrl }, home: authWithProxyUrl }), true)
+
+  const missingTable = configHome(t, 'model_provider = "nonexistent-3926"\n')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: missingTable }, home: missingTable }), false)
+
+  for (const builtin of ['oss', 'ollama', 'lmstudio']) {
+    const builtinDir = configHome(t, `model_provider = "${builtin}"\n`)
+    assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: builtinDir }, home: builtinDir }), true, builtin)
+  }
 })

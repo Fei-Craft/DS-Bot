@@ -363,3 +363,240 @@ test('#3926 a proxy route reports no quota support and lifts an old quota block'
   assert.equal(turn.failure?.code ?? turn.error?.code, 'LOCAL_AGENT_QUOTA', 'the scripted second turn fails on its own')
   assert.equal(host.rt.state.bots.b1.blocked, undefined, 'the stale quota block is lifted once the route serves its own provider')
 })
+
+// ---------------------------------------------------------------------------
+// R2 (#3944 review): proxy route isolation in cooldown release and failover.
+// ---------------------------------------------------------------------------
+
+const HOME_SHIM = `#!/usr/bin/env node
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+const ledger = process.env.CODEX_FAKE_LEDGER
+const countFile = process.env.CODEX_FAKE_COUNT
+const rules = JSON.parse(process.env.CODEX_FAKE_RULES ?? '{}')
+const home = process.env.CODEX_HOME ?? ''
+const write = message => process.stdout.write(JSON.stringify(message) + '\\n')
+const reply = (id, result) => write({ jsonrpc: '2.0', id, result })
+const notice = (method, params) => write({ jsonrpc: '2.0', method, params })
+let rest = ''
+process.stdin.on('data', chunk => {
+  rest += chunk
+  let at
+  while ((at = rest.indexOf('\\n')) !== -1) {
+    const line = rest.slice(0, at).trim()
+    rest = rest.slice(at + 1)
+    if (line === '') continue
+    let message
+    try { message = JSON.parse(line) } catch { continue }
+    handle(message)
+  }
+})
+function handle(message) {
+  const { id, method, params = {} } = message
+  if (method === 'initialize') return reply(id, { userAgent: 'fake-codex' })
+  if (method === 'initialized') return
+  if (method === 'account/rateLimits/read') {
+    return reply(id, { rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: 10, windowDurationMins: 300 } } })
+  }
+  if (method === 'thread/start' || method === 'thread/resume') {
+    return reply(id, { thread: { id: params.threadId ?? 'th-home' } })
+  }
+  if (method === 'turn/start') {
+    const prior = countFile === undefined ? 0 : Number(readFileSync(countFile, 'utf8').trim() || '0')
+    if (countFile !== undefined) writeFileSync(countFile, String(prior + 1))
+    const rule = rules[home] ?? { text: 'default ok' }
+    const turnId = 'turn-' + (prior + 1)
+    appendFileSync(ledger, JSON.stringify({ home, turnId }) + '\\n')
+    reply(id, { turn: { id: turnId } })
+    const threadId = params.threadId
+    setTimeout(() => {
+      notice('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } })
+      if (rule.error !== undefined) {
+        notice('turn/completed', { threadId, turn: { id: turnId, status: 'failed', error: { message: rule.error } } })
+        return
+      }
+      notice('item/completed', { threadId, turnId, item: { id: 'msg', type: 'agentMessage', text: rule.text ?? 'ok' } })
+      notice('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } })
+    }, 5)
+    return
+  }
+  if (method === 'turn/interrupt') return reply(id, {})
+  if (id !== undefined) reply(id, {})
+}
+`
+
+function makeHomeShim(t, root) {
+  if (process.platform === 'win32') {
+    const script = join(root, 'fake-codex-home.mjs')
+    writeFileSync(script, HOME_SHIM)
+    const cmd = join(root, 'fake-codex-home.cmd')
+    writeFileSync(cmd, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
+    return cmd
+  }
+  const file = join(root, 'fake-codex-home.mjs')
+  writeFileSync(file, HOME_SHIM, { mode: 0o755 })
+  chmodSync(file, 0o755)
+  return file
+}
+
+async function setupHomeIsolationHost(t, { globalToml, profiles = [], rules = {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-3944-iso-'))
+  const home = join(root, 'bot-home')
+  const codexHome = join(root, 'codex-home')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(codexHome, { recursive: true })
+  if (globalToml !== undefined) writeFileSync(join(codexHome, 'config.toml'), globalToml)
+  const profileSpecs = profiles.map((p) => {
+    const dir = join(root, `profile-${p.id}`)
+    mkdirSync(dir, { recursive: true })
+    if (p.configToml !== undefined) writeFileSync(join(dir, 'config.toml'), p.configToml)
+    return { id: p.id, name: p.name ?? p.id, baseRoute: 'local-codex-cli', configDir: dir }
+  })
+  const ledger = join(root, 'turns.jsonl')
+  writeFileSync(ledger, '')
+  const counter = join(root, 'turn-count')
+  writeFileSync(counter, '0')
+  const cli = makeHomeShim(t, root)
+
+  const saved = { ...ENGINES['local-codex-cli'] }
+  ENGINES['local-codex-cli'] = { ...saved, command: cli, commands: [cli] }
+  const savedEnv = {
+    CODEX_HOME: process.env.CODEX_HOME,
+    OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+    CODEX_FAKE_RULES: process.env.CODEX_FAKE_RULES,
+    CODEX_FAKE_COUNT: process.env.CODEX_FAKE_COUNT,
+    CODEX_FAKE_LEDGER: process.env.CODEX_FAKE_LEDGER,
+  }
+  process.env.CODEX_HOME = codexHome
+  delete process.env.OPENAI_BASE_URL
+  process.env.CODEX_FAKE_RULES = JSON.stringify(rules)
+  process.env.CODEX_FAKE_COUNT = counter
+  process.env.CODEX_FAKE_LEDGER = ledger
+
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  const rt = {
+    ctx,
+    home,
+    warn: () => {},
+    state: { bots: {}, rooms: {}, agents: {}, localAgents: { custom: [], profiles: profileSpecs, retiredProfiles: [], sessions: {} } },
+    save: async () => {},
+    catalog: async () => [],
+    teamTools: [],
+    selfOf: id => id,
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    isBotSession: () => false,
+    readOnly: () => undefined,
+    load: async () => {},
+    config: {},
+    pastOwners: new Map(),
+    chatOwners: new Map(),
+    groupOwners: new Map(),
+    roomOwners: new Map(),
+    ownRequest: () => true,
+    onAdopted: () => () => {},
+  }
+  t.after(async () => {
+    ENGINES['local-codex-cli'] = saved
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    try {
+      await ctx.dispose()
+      await owner.fiber.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  })
+  installLocalAgents(rt, { probeVersion: async () => ({ version: '9.9.9' }), probeSignIn: async () => null })
+  await rt.localAgentsEndpoint('local-agents', {}).catch(() => undefined)
+  const turnsByHome = () => {
+    const out = {}
+    for (const line of readFileSync(ledger, 'utf8').split('\n').filter(Boolean)) {
+      const entry = JSON.parse(line)
+      out[entry.home] = (out[entry.home] ?? 0) + 1
+    }
+    return out
+  }
+  const runRouteTurn = async (route, sessionId, text) => {
+    const out = { text: '', error: undefined, finish: undefined, failure: undefined }
+    try {
+      for await (const chunk of llm.stream({
+        provider: route,
+        model: 'deepseek-v4-pro',
+        sessionId,
+        messages: [user(`m-${sessionId}-${Date.now()}`, text)],
+        tools: [],
+        signal: AbortSignal.timeout(30_000),
+      })) {
+        if (chunk.type === 'text-delta') out.text += chunk.text
+        else if (chunk.type === 'finish') {
+          out.finish = chunk.reason
+          out.failure = chunk.reason?.failure
+        }
+      }
+    } catch (error) {
+      out.error = error
+    }
+    return out
+  }
+  return { rt, codexHome, turnsByHome, runRouteTurn, profileSpecs }
+}
+
+test('#3944 R2 a proxy profile release lifts only its own LOCAL_AGENT_QUOTA blocks, never official or sibling profiles', async t => {
+  const host = await setupHomeIsolationHost(t, {
+    profiles: [
+      { id: 'proxy', configToml: PROXY_CONFIG },
+      { id: 'work', configToml: undefined },
+    ],
+  })
+  host.rt.state.bots.bProxy = { id: 'bProxy', name: 'ProxyBot', model: 'local-codex-cli@proxy/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@proxy' } }
+  host.rt.state.bots.bOfficial = { id: 'bOfficial', name: 'OfficialBot', model: 'local-codex-cli/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' } }
+  host.rt.state.bots.bWork = { id: 'bWork', name: 'WorkBot', model: 'local-codex-cli@work/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work' } }
+  host.rt.state.bots.bSignin = { id: 'bSignin', name: 'SigninBot', model: 'local-codex-cli@proxy/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_SIGNIN', provider: 'local-codex-cli@proxy' } }
+
+  await host.rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli@proxy' })
+
+  assert.equal(host.rt.state.bots.bProxy.blocked, undefined, 'the proxy profile own stale quota block is lifted')
+  assert.ok(host.rt.state.bots.bOfficial.blocked, 'the official global route quota block is NOT lifted by a proxy sibling')
+  assert.ok(host.rt.state.bots.bWork.blocked, 'another profile quota block is NOT lifted by a proxy sibling')
+  assert.ok(host.rt.state.bots.bSignin.blocked, 'non-quota blocks on the proxy route are untouched')
+})
+
+test('#3944 R2 a proxy profile 429 never fails over to official ChatGPT and lifts no official block', async t => {
+  const host = await setupHomeIsolationHost(t, {
+    profiles: [{ id: 'proxy', configToml: PROXY_CONFIG }],
+  })
+  const proxyHome = host.profileSpecs[0].configDir
+  process.env.CODEX_FAKE_RULES = JSON.stringify({
+    [proxyHome]: { error: 'HTTP 429 Too Many Requests' },
+    [host.codexHome]: { text: 'official chatgpt reply' },
+  })
+  host.rt.state.bots.bOfficial = { id: 'bOfficial', name: 'OfficialBot', model: 'local-codex-cli/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' } }
+
+  const out = await host.runRouteTurn('local-codex-cli@proxy', 's-proxy-failover', 'hello proxy')
+  assert.equal(out.failure?.code ?? out.error?.code, 'LOCAL_AGENT_QUOTA', `proxy 429 surfaces without switching to ChatGPT: ${out.text}`)
+  const counts = host.turnsByHome()
+  assert.equal(counts[proxyHome] ?? 0, 1, 'exactly one turn ran on the proxy profile')
+  assert.equal(counts[host.codexHome] ?? 0, 0, 'zero turns failed over to the official ChatGPT route')
+  assert.ok(host.rt.state.bots.bOfficial.blocked, 'proxy 429 handling did not clear the official quota block')
+})
+
+test('#3944 R2 an official ChatGPT 429 never fails over to a proxy sibling profile', async t => {
+  const host = await setupHomeIsolationHost(t, {
+    profiles: [{ id: 'proxy', configToml: PROXY_CONFIG }],
+  })
+  const proxyHome = host.profileSpecs[0].configDir
+  process.env.CODEX_FAKE_RULES = JSON.stringify({
+    [host.codexHome]: { error: 'HTTP 429 Too Many Requests: Usage limit exceeded; resets in 20m' },
+    [proxyHome]: { text: 'proxy reply' },
+  })
+
+  const out = await host.runRouteTurn('local-codex-cli', 's-official-failover', 'hello official')
+  assert.equal(out.failure?.code ?? out.error?.code, 'LOCAL_AGENT_QUOTA', `official 429 fails fast rather than switching to proxy: ${out.text}`)
+  const counts = host.turnsByHome()
+  assert.equal(counts[host.codexHome] ?? 0, 1, 'one turn ran on the official route')
+  assert.equal(counts[proxyHome] ?? 0, 0, 'zero turns failed over to the proxy profile')
+})
