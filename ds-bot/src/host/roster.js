@@ -2227,6 +2227,11 @@ export function install(rt) {
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
     deleting.add(id)
     try {
+      // Archive the Bot's memory FIRST and confirm success before running any irreversible
+      // teardown (`botDeleteHooks`, `stopCoordWorks`, `forgetBotTasks`, `forgetBotPermissions`,
+      // `releaseBot`, or state mutations), so an archive failure aborts cleanly and leaves the
+      // Bot and all its ancillary data intact in `state.bots`.
+      const archivePath = await Promise.resolve(rt.archiveBotMemory(id))
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
@@ -2239,39 +2244,22 @@ export function install(rt) {
       await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
-      // Before the Bot and its group Sessions leave the state, which the archive reads.
-      const archived = Promise.resolve(rt.archiveBotMemory(id)).then(
-        path => ({ ok: true, path }),
-        error => ({ ok: false, error }),
-      )
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)])
-      // `archiving` stands until the archive's path is known: the memory may already be
-      // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
         id: bot.id,
         name: bot.name,
         ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
         sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot)],
-        archiving: true,
+        ...(archivePath === undefined ? {} : { archivePath }),
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])
       const releaseRetains = bot.private === true
         ? []
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
       try {
-        // Wait for the memory archive rename before mutating `state.privateArchives`,
-        // `state.bots`, or `state.deletedBots` so an archive failure aborts cleanly and
-        // no intermediate `rt.save()` can persist a recycle-bin entry missing `archivePath`.
-        const archiveResult = await archived
-        if (!archiveResult.ok) {
-          throw archiveResult.error
-        }
-        const archivePath = archiveResult.path
         if (closedArchive !== undefined) {
-          if (archivePath !== undefined) closedArchive.archivePath = archivePath
-          delete closedArchive.archiving
           state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
         }
         const snapshot = structuredClone(bot)
@@ -2744,6 +2732,42 @@ export function install(rt) {
     }
   }
 
+  // Persists the removal of a single recycle-bin entry BEFORE deleting its archived memory
+  // directory on disk, so a `rt.save({ required: true })` failure never leaves a rolled-back
+  // recycle-bin entry pointing at an already-deleted `archivePath`. If disk purge fails after
+  // save succeeds, the entry is rolled back so the user (or next sweep) can retry.
+  async function commitPurgedEntry(entry) {
+    const targetId = entry.id
+    const purgedEntries = new Map([[targetId, entry]])
+    state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, entry))
+    const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
+    const rollbackEntry = () => {
+      if (!(state.deletedBots ?? []).some(item => item.id === targetId)) {
+        state.deletedBots = [...(state.deletedBots ?? []), entry]
+      }
+      restoreClearedPrivateArchivePaths(clearedArchives)
+    }
+    try {
+      await rt.save({ required: true })
+    } catch (saveError) {
+      rollbackEntry()
+      throw saveError
+    }
+    if (typeof rt.purgeBotMemory === 'function') {
+      const purged = await rt.purgeBotMemory(entry.archivePath, targetId)
+      if (!purged) {
+        rollbackEntry()
+        await rt.save().catch(err => rt.warn('ds-bot: could not roll back failed memory purge for %s: %s', entry.name || targetId, err))
+        return false
+      }
+    }
+    if (entry.avatarImageFile !== undefined) await removeDeletedAvatarImage(entry.avatarImageFile)
+    if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
+      await rt.deleteSegmentNotes?.(entry.sessionIds)
+    }
+    return true
+  }
+
   async function purgeDeletedBot(id) {
     assertWritable()
     const targetId = String(id ?? '')
@@ -2754,27 +2778,9 @@ export function install(rt) {
     if (entry === undefined) throw new Error('Deleted Bot not found')
     purging.add(targetId)
     try {
-      if (typeof rt.purgeBotMemory === 'function') {
-        const purged = await rt.purgeBotMemory(entry.archivePath, targetId)
-        if (!purged) {
-          throw new Error(`Could not permanently delete archived memory for ${entry.name || targetId}. Try again.`)
-        }
-      }
-      const purgedEntries = new Map([[targetId, entry]])
-      state.deletedBots = (state.deletedBots ?? []).filter(item => item !== entry && item.id !== targetId)
-      const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
-      try {
-        await rt.save({ required: true })
-      } catch (saveError) {
-        if (!(state.deletedBots ?? []).some(item => item.id === targetId)) {
-          state.deletedBots = [...(state.deletedBots ?? []), entry]
-        }
-        restoreClearedPrivateArchivePaths(clearedArchives)
-        throw saveError
-      }
-      if (entry.avatarImageFile !== undefined) await removeDeletedAvatarImage(entry.avatarImageFile)
-      if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
-        await rt.deleteSegmentNotes?.(entry.sessionIds)
+      const purged = await commitPurgedEntry(entry)
+      if (!purged) {
+        throw new Error(`Could not permanently delete archived memory for ${entry.name || targetId}. Try again.`)
       }
       return { id: targetId }
     } finally {
@@ -2786,56 +2792,31 @@ export function install(rt) {
     assertWritable()
     const entries = [...(state.deletedBots ?? [])]
     if (entries.length === 0) return { purged: 0 }
-    const purgedEntries = new Map()
-    const claimedIds = new Set()
+    let purgedCount = 0
     const failedNames = []
-    try {
-      for (const entry of entries) {
-        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+    for (const entry of entries) {
+      if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+        failedNames.push(entry.name || entry.id)
+        continue
+      }
+      purging.add(entry.id)
+      try {
+        const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
+        if (!sameDeletedEntry(current, entry)) continue
+        const purged = await commitPurgedEntry(current)
+        if (!purged) {
           failedNames.push(entry.name || entry.id)
           continue
         }
-        purging.add(entry.id)
-        claimedIds.add(entry.id)
-        const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
-        if (!sameDeletedEntry(current, entry)) continue
-        if (typeof rt.purgeBotMemory === 'function') {
-          const purged = await rt.purgeBotMemory(entry.archivePath, entry.id)
-          if (!purged) {
-            failedNames.push(entry.name || entry.id)
-            continue
-          }
-        }
-        purgedEntries.set(entry.id, entry)
+        purgedCount += 1
+      } finally {
+        purging.delete(entry.id)
       }
-      if (purgedEntries.size > 0) {
-        state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, purgedEntries.get(item.id)))
-        const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
-        try {
-          await rt.save({ required: true })
-        } catch (saveError) {
-          const existingIds = new Set((state.deletedBots ?? []).map(item => item.id))
-          const restored = [...purgedEntries.values()].filter(item => !existingIds.has(item.id))
-          if (restored.length > 0) state.deletedBots = [...(state.deletedBots ?? []), ...restored]
-          restoreClearedPrivateArchivePaths(clearedArchives)
-          throw saveError
-        }
-        for (const entry of purgedEntries.values()) {
-          if (entry.avatarImageFile !== undefined) {
-            await removeDeletedAvatarImage(entry.avatarImageFile)
-          }
-          if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
-            await rt.deleteSegmentNotes?.(entry.sessionIds)
-          }
-        }
-      }
-    } finally {
-      for (const id of claimedIds) purging.delete(id)
     }
     if (failedNames.length > 0) {
       throw new Error(`Could not permanently delete archived memory for ${failedNames.join(', ')}. Kept in Recently deleted to retry.`)
     }
-    return { purged: purgedEntries.size }
+    return { purged: purgedCount }
   }
 
   async function purgeExpiredDeletedBots(now = Date.now()) {
@@ -2845,52 +2826,28 @@ export function install(rt) {
     const cutoff = now - retentionDays() * DAY_MS
     const expired = entries.filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff)
     if (expired.length === 0) return { purged: 0, skipped: 0 }
-    const purgedEntries = new Map()
-    const claimedIds = new Set()
+    let purgedCount = 0
     let skipped = 0
-    try {
-      for (const entry of expired) {
-        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+    for (const entry of expired) {
+      if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+        skipped += 1
+        continue
+      }
+      purging.add(entry.id)
+      try {
+        const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
+        if (!sameDeletedEntry(current, entry)) continue
+        const purged = await commitPurgedEntry(current)
+        if (!purged) {
           skipped += 1
           continue
         }
-        purging.add(entry.id)
-        claimedIds.add(entry.id)
-        const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
-        if (!sameDeletedEntry(current, entry)) continue
-        if (typeof rt.purgeBotMemory === 'function') {
-          const purged = await rt.purgeBotMemory(entry.archivePath, entry.id)
-          if (!purged) {
-            skipped += 1
-            continue
-          }
-        }
-        purgedEntries.set(entry.id, entry)
+        purgedCount += 1
+      } finally {
+        purging.delete(entry.id)
       }
-      if (purgedEntries.size === 0) return { purged: 0, skipped }
-      state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, purgedEntries.get(item.id)))
-      const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
-      try {
-        await rt.save({ required: true })
-      } catch (saveError) {
-        const existingIds = new Set((state.deletedBots ?? []).map(item => item.id))
-        const restored = [...purgedEntries.values()].filter(item => !existingIds.has(item.id))
-        if (restored.length > 0) state.deletedBots = [...(state.deletedBots ?? []), ...restored]
-        restoreClearedPrivateArchivePaths(clearedArchives)
-        throw saveError
-      }
-      for (const entry of purgedEntries.values()) {
-        if (entry.avatarImageFile !== undefined) {
-          await removeDeletedAvatarImage(entry.avatarImageFile)
-        }
-        if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
-          await rt.deleteSegmentNotes?.(entry.sessionIds)
-        }
-      }
-    } finally {
-      for (const id of claimedIds) purging.delete(id)
     }
-    return { purged: purgedEntries.size, skipped }
+    return { purged: purgedCount, skipped }
   }
 
   const deletedBotsView = () => [...(state.deletedBots ?? [])]
@@ -2980,7 +2937,7 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, purgingBots: purging, deletingRooms,
+    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, restoringBots: restoring, purgingBots: purging, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })

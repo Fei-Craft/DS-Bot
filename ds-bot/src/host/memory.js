@@ -189,15 +189,16 @@ export function install(rt) {
     }
   }
 
-  const isDeletedWithoutActiveBot = (botId) => typeof botId === 'string'
+  const isDeletedWithoutActiveBot = (botId, { allowRestoring = false } = {}) => typeof botId === 'string'
     && botId.trim() !== ''
     && rt.botOf?.(botId) === undefined
     && state.bots?.[botId] === undefined
     && !rt.deletingBots?.has(botId)
+    && (allowRestoring || !rt.restoringBots?.has(botId))
 
-  const isDeletedOnlyArchive = (botId, targetArchive) => {
+  const isDeletedOnlyArchive = (botId, targetArchive, opts) => {
     if (botId === undefined || targetArchive === undefined) return false
-    if (!isDeletedWithoutActiveBot(botId)) return false
+    if (!isDeletedWithoutActiveBot(botId, opts)) return false
     return (state.deletedBots ?? []).some(entry => entry.id === botId && archivedPathInside(entry.archivePath, botId) === targetArchive)
   }
 
@@ -205,7 +206,7 @@ export function install(rt) {
   // restored memory directory, so a delayed rollback from a process that lost its
   // write lock never moves an active Bot's memory restored by another host.
   async function canRollbackDeletedBotRestore(botId, targetArchive) {
-    if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+    if (!isDeletedOnlyArchive(botId, targetArchive, { allowRestoring: true })) return false
     if (typeof rt.statePath !== 'string' || rt.statePath === '') return true
     try {
       const raw = await readFile(rt.statePath, 'utf8')
@@ -224,8 +225,8 @@ export function install(rt) {
   // before crashing (or failing both `rt.save({ required: true })` and rollback), leaving the Bot
   // only in `state.deletedBots` while its memory sits in the active folder.
   // Must be called inside `queued(...)` with a valid write lease.
-  async function reconcileInterruptedRestore(botId, targetArchive, lease, context) {
-    if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+  async function reconcileInterruptedRestore(botId, targetArchive, lease, context, opts) {
+    if (!isDeletedOnlyArchive(botId, targetArchive, opts)) return false
     const dir = dirOf(ownScope(botId))
     try {
       await stat(dir)
@@ -259,11 +260,13 @@ export function install(rt) {
     for (const entry of entries) {
       if (disposed) return
       if (entry?.archivePath === undefined) continue
-      if (rt.deletingBots?.has(entry.id) || rt.purgingBots?.has(entry.id)) continue
+      if (rt.deletingBots?.has(entry.id) || rt.restoringBots?.has(entry.id) || rt.purgingBots?.has(entry.id)) continue
       const targetArchive = archivedPathInside(entry.archivePath, entry.id)
       if (targetArchive === undefined || !isDeletedOnlyArchive(entry.id, targetArchive)) continue
       await queued(async () => {
         if (disposed || !canWriteNow()) return
+        if (rt.deletingBots?.has(entry.id) || rt.restoringBots?.has(entry.id) || rt.purgingBots?.has(entry.id)) return
+        if (!isDeletedOnlyArchive(entry.id, targetArchive)) return
         const lease = captureWriteLease('memory/reconcile-archive')
         assertWriteLease(lease, 'memory/reconcile-archive')
         try {
@@ -361,11 +364,11 @@ export function install(rt) {
           await stat(targetArchive)
         } catch (error) {
           if (error?.code !== 'ENOENT') throw error
-          const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore')
+          const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore', { allowRestoring: true })
           if (!reconciled) return false
         }
         if (await existsAsync(dir)) {
-          if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+          if (!isDeletedOnlyArchive(botId, targetArchive, { allowRestoring: true })) return false
           if (!await isEmptyDir(dir)) {
             throw Object.assign(new Error('Active memory folder already exists'), { code: 'bot/memory-conflict' })
           }
@@ -2075,11 +2078,11 @@ export function install(rt) {
         await stat(targetArchive)
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error
-        const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore')
+        const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore', { allowRestoring: true })
         if (!reconciled) return false
       }
       if (await existsAsync(dir)) {
-        if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+        if (!isDeletedOnlyArchive(botId, targetArchive, { allowRestoring: true })) return false
         if (!await isEmptyDir(dir)) {
           throw Object.assign(new Error('Active memory folder already exists'), { code: 'bot/memory-conflict' })
         }

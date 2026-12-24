@@ -1572,6 +1572,8 @@ export interface HostRuntime {
   restoreBotMemory: any
   /** @owner src/host/parts.js */
   restoreStepInput: any
+  /** @owner src/host/roster.js */
+  restoringBots: any
   /** @owner src/host/turns.js */
   resumeBot: any
   /** @owner src/host/tools.js */

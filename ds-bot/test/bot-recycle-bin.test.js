@@ -1084,11 +1084,15 @@ test('restoreBot rejects concurrent purge in flight and clears stale room-scoped
 
   // Hold purgeBotMemory in flight to verify concurrent restoreBot is rejected cleanly.
   let releasePurge
+  let markPurgeStarted
+  const purgeStarted = new Promise((resolve) => { markPurgeStarted = resolve })
   const origPurge = host.rt.purgeBotMemory
   host.rt.purgeBotMemory = () => new Promise((resolve) => {
     releasePurge = () => resolve(false)
+    markPurgeStarted()
   })
   const purgePromise = host.rt.purgeDeletedBot('worker').catch(err => err)
+  await purgeStarted
   await assert.rejects(() => host.rt.restoreBot('worker'), /permanently deleted/)
   releasePurge()
   const purgeErr = await purgePromise
@@ -2343,8 +2347,129 @@ test('client Undo restore toast includes sessionWarning when unarchiveSession fa
   assert.match(uiState.toast.text, /Chat history could not be unarchived; open the Bot to start a fresh chat\./)
 })
 
+test('deleteBot aborts before irreversible teardown hooks when archiveBotMemory fails', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: 'Support', instructions: 'Assist', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
 
+  await host.rt.load()
+  const called = []
+  const offDeleteHook = host.rt.onBotDelete((id) => { called.push(`hook:${id}`) })
+  t.after(offDeleteHook)
 
+  const origForgetTasks = host.rt.forgetBotTasks
+  const origForgetPerms = host.rt.forgetBotPermissions
+  const origRelease = host.rt.releaseBot
+  const origArchive = host.rt.archiveBotMemory
+  host.rt.forgetBotTasks = (bot) => { called.push(`tasks:${bot?.id}`); return origForgetTasks?.(bot) }
+  host.rt.forgetBotPermissions = (id) => { called.push(`perms:${id}`); return origForgetPerms?.(id) }
+  host.rt.releaseBot = async (id, sids) => { called.push(`release:${id}`); return origRelease?.(id, sids) }
+  host.rt.archiveBotMemory = async () => { throw new Error('archive I/O failed') }
 
+  await assert.rejects(() => host.rt.deleteBot('helper'), /archive I\/O failed/)
 
+  host.rt.forgetBotTasks = origForgetTasks
+  host.rt.forgetBotPermissions = origForgetPerms
+  host.rt.releaseBot = origRelease
+  host.rt.archiveBotMemory = origArchive
 
+  assert.deepEqual(called, [], 'no irreversible teardown may run when archiveBotMemory fails')
+  assert.equal(host.rt.state.bots.helper?.name, 'Helper', 'Bot must remain intact in state.bots')
+  assert.equal(host.rt.state.deletedBots.length, 0, 'deletedBots must remain empty')
+  assert.equal(host.rt.deletingBots.has('helper'), false, 'deletingBots must be cleaned up')
+})
+
+test('purgeDeletedBot, emptyDeletedBots, and purgeExpiredDeletedBots persist state before deleting archived memory on disk', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Keep me', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const memDir = join(host.home, 'memory', 'bots', 'helper')
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'MEMORY.md'), '# preserved across save failure\n')
+
+  await host.rt.deleteBot('helper')
+  const entry = host.rt.state.deletedBots.find(item => item.id === 'helper')
+  assert.ok(entry?.archivePath && existsSync(entry.archivePath))
+  // Backdate deletedAt so purgeExpiredDeletedBots also targets this entry.
+  entry.deletedAt = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await host.rt.save({ required: true })
+
+  const origSave = host.rt.save
+  host.rt.save = async () => { throw new Error('disk full') }
+
+  await assert.rejects(() => host.rt.purgeDeletedBot('helper'), /disk full/)
+  assert.equal(existsSync(entry.archivePath), true, 'purgeDeletedBot must not delete archived memory before save succeeds')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'helper'), true)
+
+  await assert.rejects(() => host.rt.emptyDeletedBots(), /disk full/)
+  assert.equal(existsSync(entry.archivePath), true, 'emptyDeletedBots must not delete archived memory before save succeeds')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'helper'), true)
+
+  await assert.rejects(() => host.rt.purgeExpiredDeletedBots(Date.now()), /disk full/)
+  assert.equal(existsSync(entry.archivePath), true, 'purgeExpiredDeletedBots must not delete archived memory before save succeeds')
+  assert.equal(host.rt.state.deletedBots.some(item => item.id === 'helper'), true)
+
+  host.rt.save = origSave
+
+  // Because archived memory remained intact on disk, restoreBot still succeeds cleanly.
+  await host.rt.restoreBot('helper')
+  assert.equal(existsSync(join(memDir, 'MEMORY.md')), true, 'restored Bot memory must still exist after earlier purge save failures')
+})
+
+test('restoringBots protects newly restored active memory before state.bots is written', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Prompt', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const memDir = join(host.home, 'memory', 'bots', 'helper')
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'MEMORY.md'), '# in-flight restore memory\n')
+  await host.rt.deleteBot('helper')
+
+  const archivePath = host.rt.state.deletedBots[0].archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  let sawRestoringDuringDefer = false
+  let purgeBlockedDuringRestore = false
+  const origCheckPrivacy = host.rt.checkPrivacyChange
+  host.rt.checkPrivacyChange = async (bot, spec) => {
+    const res = await origCheckPrivacy?.(bot, spec)
+    if (spec?.defer === true && bot?.id === 'helper') {
+      sawRestoringDuringDefer = host.rt.restoringBots.has('helper') && host.rt.state.bots.helper === undefined
+      // While restoreBot is yielded after renaming archivePath -> memory/bots/helper
+      // and before writing state.bots.helper, memory guards must treat the Bot as restoring.
+      const purged = await host.rt.purgeBotMemory(archivePath, 'helper')
+      purgeBlockedDuringRestore = purged === false && existsSync(join(memDir, 'MEMORY.md'))
+    }
+    return res
+  }
+
+  await host.rt.restoreBot('helper')
+  host.rt.checkPrivacyChange = origCheckPrivacy
+
+  assert.equal(sawRestoringDuringDefer, true, 'restoringBots must contain the Bot during deferred privacy verification')
+  assert.equal(purgeBlockedDuringRestore, true, 'memory guard must refuse touching active memory while Bot is in restoringBots')
+  assert.equal(host.rt.restoringBots.has('helper'), false, 'restoringBots must be cleared after restoreBot completes')
+  assert.equal(existsSync(join(memDir, 'MEMORY.md')), true, 'restored active memory must remain intact')
+})
