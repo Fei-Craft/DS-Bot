@@ -2067,6 +2067,7 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
   {
     const home = mkdtempSync(join(tmpdir(), 'dsb-plugin-browser-agents-'))
     const ctx = fakeContext()
+    let feedTapFn = null
     const rt = {
       home,
       ctx,
@@ -2074,7 +2075,8 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
       state: { revision: 1, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['agent-s1'] } } },
       load: async () => {},
       readOnly: () => undefined,
-      feedTap: () => () => {},
+      feedTap: (listener) => { feedTapFn = listener; return () => { feedTapFn = null } },
+      publishFeed: (event, payload) => feedTapFn?.(event, payload),
       botOf: id => (id === 'm1' ? { id: 'm1', sessionId: 'm1' } : undefined),
       roomOf: () => undefined,
       agentOf: id => (id === 'agent-s1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
@@ -2096,9 +2098,23 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
     const phoneLink = phone(phonePair, { pairingCode: phonePair.code, name: 'Phone' })
     await phoneLink.client.connect()
 
+    const browserEvents = []
+    browserLink.client.onEvent(e => browserEvents.push(e))
+    const phoneEvents = []
+    phoneLink.client.onEvent(e => phoneEvents.push(e))
+
     const browserHello = await browserLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
     assert.equal(browserHello.ok, true)
     assert.deepEqual(browserHello.value.capabilities, ['state', 'chat', 'send'], 'plugin mode must hide agents and stop-agent capabilities from paired browsers')
+
+    rt.publishFeed('hello', { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] })
+    await until(() => browserEvents, list => list.some(e => e.event === 'hello'))
+    await until(() => phoneEvents, list => list.some(e => e.event === 'hello'))
+    const feedBrowserHello = browserEvents.find(e => e.event === 'hello')
+    const feedPhoneHello = phoneEvents.find(e => e.event === 'hello')
+    assert.deepEqual(feedBrowserHello.data.capabilities, ['state', 'chat', 'send'], 'plugin mode feed hello must also strip agents and stop-agent for paired browsers')
+    assert.equal(feedPhoneHello.data.capabilities.includes('agents'), true)
+    assert.equal(feedPhoneHello.data.capabilities.includes('stop-agent'), true)
 
     const phoneHello = await phoneLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
     assert.equal(phoneHello.ok, true)
@@ -2350,5 +2366,134 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
     assert.deepEqual(catchup.value.notices.map(n => n.text), ['agent-catchup', 'edit'])
 
     await browserLink.client.close()
+  }
+})
+
+test('remote file-text proves server-side attachment ownership and blocks spoofed or omitted sessionId cross-session reads across plugin and desktop app modes', async (t) => {
+  for (const ownWindow of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-file-text-bind-${ownWindow ? 'desk' : 'plug'}-`))
+    const agentSessionId = 'agent-s1'
+    const standaloneSessionId = 'standalone-dsh-s1'
+    const roomId = 'r1'
+    const attachments = fakeAttachments()
+    const botFile = await attachments.saveFile({ data: new TextEncoder().encode('bot-dm-text-content'), name: 'bot.txt' })
+    const roomOverflowFile = await attachments.saveFile({ data: new TextEncoder().encode('room-overflow-content'), name: 'overflow.txt' })
+    const agentFile = await attachments.saveFile({ data: new TextEncoder().encode('classic-agent-secret-text'), name: 'agent.txt' })
+    const standaloneFile = await attachments.saveFile({ data: new TextEncoder().encode('standalone-dsh-secret-text'), name: 'standalone.txt' })
+
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      ...TEAM,
+      rooms: {
+        [roomId]: {
+          id: roomId,
+          sessionId: roomId,
+          title: 'Team Room',
+          members: ['m1'],
+          sessions: { m1: 'r1-m1' },
+          log: [{ seq: 1, botId: 'm1', who: 'Chief', text: 'preview', overflow: true, files: [roomOverflowFile] }],
+          createdAt: 2,
+        },
+      },
+      agents: {
+        a1: { id: 'a1', name: 'DSH Agent', sessions: [agentSessionId], createdAt: 3 },
+      },
+    }))
+
+    const ctx = fakeContext()
+    const origGet = ctx.get?.bind(ctx)
+    ctx.get = (name) => (name === 'attachments' ? attachments : origGet?.(name))
+    const transcripts = new Map([
+      ['m1', [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: botFile }] } } }]],
+      [agentSessionId, [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: agentFile }] } } }]],
+      [standaloneSessionId, [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: standaloneFile }] } } }]],
+    ])
+    ctx.sessionController = {
+      ...(ctx.sessionController ?? {}),
+      page: async ({ address }) => ({
+        records: transcripts.get(address?.sessionId) ?? [],
+        hasMore: false,
+      }),
+    }
+    const rt = apply(ctx, { home, github: false, ownWindow })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const browserPair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.browserUri)
+    const browserLink = phone(browserPair, { pairingCode: browserPair.code, name: 'Web' })
+    await browserLink.client.connect()
+    const phonePair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.uri)
+    const phoneLink = phone(phonePair, { pairingCode: phonePair.code, name: 'Phone' })
+    await phoneLink.client.connect()
+
+    // 1. Legitimate Bot DM and Room overflow attachments succeed (both with sessionId and omitted).
+    for (const payload of [
+      { file: { attachmentId: botFile.attachmentId, name: 'bot.txt' }, sessionId: 'm1' },
+      { file: { attachmentId: botFile.attachmentId, name: 'bot.txt' } },
+    ]) {
+      const res = await browserLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(res.ok, true, `ownWindow=${ownWindow} bot file-text must succeed`)
+      assert.equal(res.value.text, 'bot-dm-text-content')
+    }
+    for (const payload of [
+      { file: { attachmentId: roomOverflowFile.attachmentId, name: 'overflow.txt' }, sessionId: roomId },
+      { file: { attachmentId: roomOverflowFile.attachmentId, name: 'overflow.txt' } },
+    ]) {
+      const res = await browserLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(res.ok, true, `ownWindow=${ownWindow} room overflow file-text must succeed`)
+      assert.equal(res.value.text, 'room-overflow-content')
+    }
+
+    // 2. Spoofing a valid team sessionId (`m1`) or omitting sessionId MUST NEVER read an
+    //    unadopted standalone DSH session's attachment in ANY mode (neither browser nor phone).
+    for (const payload of [
+      { file: { attachmentId: standaloneFile.attachmentId, sessionId: 'm1', name: 'spoof.txt' } },
+      { file: { attachmentId: standaloneFile.attachmentId, name: 'spoof.txt' }, sessionId: 'm1' },
+      { file: { attachmentId: standaloneFile.attachmentId, name: 'omit.txt' } },
+    ]) {
+      const browserRes = await browserLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(browserRes.ok, false, `ownWindow=${ownWindow} browser must not read standalone attachment via ${JSON.stringify(payload)}`)
+      const phoneRes = await phoneLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(phoneRes.ok, false, `ownWindow=${ownWindow} phone must not read standalone attachment via ${JSON.stringify(payload)}`)
+    }
+
+    // 3. Classic DSH Agent attachment:
+    //    - In plugin mode (ownWindow=false): blocked for paired browser even with spoofed sessionId='m1' or omitted sessionId; allowed for paired phone.
+    //    - In standalone desktop app mode (ownWindow=true): blocked when spoofing sessionId='m1', allowed when targeting agentSessionId or omitting sessionId.
+    const spoofedAgentRes = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, sessionId: 'm1', name: 'spoof.txt' } },
+    })
+    assert.equal(spoofedAgentRes.ok, false, `ownWindow=${ownWindow} browser spoofing sessionId='m1' must never read agent attachment`)
+
+    const omittedAgentRes = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, name: 'agent.txt' } },
+    })
+    const directAgentRes = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, name: 'agent.txt' }, sessionId: agentSessionId },
+    })
+    if (ownWindow) {
+      assert.equal(omittedAgentRes.ok, true, 'desktop app browser may read registered DSH Agent attachment without sessionId')
+      assert.equal(omittedAgentRes.value.text, 'classic-agent-secret-text')
+      assert.equal(directAgentRes.ok, true, 'desktop app browser may read registered DSH Agent attachment with agentSessionId')
+      assert.equal(directAgentRes.value.text, 'classic-agent-secret-text')
+    } else {
+      assert.equal(omittedAgentRes.ok, false, 'plugin mode browser must never read Classic Agent attachment when omitting sessionId')
+      assert.equal(directAgentRes.ok, false, 'plugin mode browser must never read Classic Agent attachment directly')
+      assert.equal(directAgentRes.error.code, 'bot/refused')
+    }
+
+    const phoneAgentRes = await phoneLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, name: 'agent.txt' }, sessionId: agentSessionId },
+    })
+    assert.equal(phoneAgentRes.ok, true, 'paired phone keeps Classic Agent file-text access in both modes')
+    assert.equal(phoneAgentRes.value.text, 'classic-agent-secret-text')
+
+    await browserLink.client.close()
+    await phoneLink.client.close()
   }
 })

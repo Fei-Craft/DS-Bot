@@ -1862,6 +1862,195 @@ export function install(rt) {
     })
   }
 
+  async function scanSessionsForFileAttachment(sessions, attachmentId) {
+    const seen = new Set()
+    const liveAgents = serviceOf(ctx, 'agents')
+    const projections = serviceOf(ctx, 'sessionProjections')
+    const liveSessions = serviceOf(ctx, 'sessions')
+    for (const targetId of sessions) {
+      if (typeof targetId !== 'string' || targetId === '' || seen.has(targetId)) continue
+      seen.add(targetId)
+      // Check live/retained inbox first so newly queued text files resolve before commit.
+      const liveAgent = liveAgents?.get?.(targetId)
+      const queuedMsgs = liveAgent
+        ? [...(liveAgent.inbox?.nextTurn ?? []), ...(liveAgent.inbox?.nextStep ?? [])]
+        : (() => {
+            const retained = liveSessions?.list?.()?.find?.(item => item?.id === targetId)
+            if (!retained || typeof projections?.snapshot !== 'function') return []
+            try {
+              const inbox = projections.snapshot(retained, ['inbox']).values?.inbox
+              return [...(inbox?.['next-turn'] ?? []), ...(inbox?.['next-step'] ?? [])]
+            } catch {
+              return []
+            }
+          })()
+      for (const msg of queuedMsgs) {
+        const content = Array.isArray(msg?.content) ? msg.content : []
+        for (const block of content) {
+          if (block?.type === 'file' && String(block.attachment?.attachmentId) === attachmentId) {
+            return block.attachment
+          }
+        }
+      }
+      if (typeof ctx.sessionController?.page !== 'function') continue
+      const throughSeq = await throughSeqOf(targetId)
+      if (throughSeq !== undefined && throughSeq < 0) continue
+      let beforeSeq
+      for (;;) {
+        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: targetId },
+            ...(throughSeq !== undefined ? { throughSeq } : {}),
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+            maxMessages: 500,
+          }, signal)
+        } catch (error) {
+          if (isUnreadableHistoryPartError(error, signal, targetId)) {
+            rt.warn?.('ds-bot: skipping unreadable history part %s while resolving file-text: %s', targetId, error?.message ?? error)
+            break
+          }
+          throw error
+        }
+        for (const record of page?.records ?? []) {
+          for (const block of eventContentBlocks(record?.event)) {
+            if (block?.type === 'file' && String(block.attachment?.attachmentId) === attachmentId) {
+              return block.attachment
+            }
+          }
+        }
+        if (page?.hasMore !== true) break
+        beforeSeq = page.records?.[0]?.event?.seq
+        if (beforeSeq === undefined) break
+      }
+    }
+    return undefined
+  }
+
+  function findTeamExchangeAttachment(attachmentId, scopedBotId) {
+    const matchesScope = (entry) => scopedBotId === undefined || entry?.from === scopedBotId || entry?.to === scopedBotId
+    for (const entry of state.exchanges ?? []) {
+      if (!matchesScope(entry)) continue
+      for (const file of entry?.files ?? []) {
+        if (String(file?.attachmentId) === attachmentId) return file
+      }
+    }
+    if (typeof rt.exchangesOf === 'function') {
+      const botIds = Object.keys(state.bots ?? {})
+      for (let i = 0; i < botIds.length; i += 1) {
+        for (let j = i + 1; j < botIds.length; j += 1) {
+          if (scopedBotId !== undefined && botIds[i] !== scopedBotId && botIds[j] !== scopedBotId) continue
+          for (const entry of rt.exchangesOf(botIds[i], botIds[j]) ?? []) {
+            for (const file of entry?.files ?? []) {
+              if (String(file?.attachmentId) === attachmentId) return file
+            }
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
+  function collectOwnedSessionsForHint(sessionId, allowAgents) {
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    const pastOwner = rt.pastOwners?.get(sessionId)
+    const taskOwner = rt.taskOwners?.get(sessionId)
+    const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
+    const room = rt.roomOf?.(sessionId) ?? rt.roomOf?.(groupOwner?.roomId ?? pastOwner?.roomId ?? taskOwner?.roomId)
+    const botId = memberBotId ?? taskOwner?.botId ?? (room === undefined
+      ? rt.chatOwners?.get(sessionId) ?? pastOwner?.botId ?? rt.botOf?.(sessionId)?.id
+      : undefined)
+    const dshAgent = allowAgents && botId === undefined && room === undefined ? rt.agentOf?.(sessionId) : undefined
+    if (botId === undefined && room === undefined && dshAgent === undefined) return undefined
+    const sessions = [
+      ...(dshAgent !== undefined ? [sessionId] : []),
+      ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom?.(room)] : []),
+      ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
+      ...(room === undefined && botId !== undefined ? [rt.chatOf?.(botId)] : []),
+      ...(taskOwner !== undefined ? [sessionId] : []),
+      ...(rt.partsOf?.(botId, room?.id) ?? []).map(part => part.sessionId),
+    ].filter(id => typeof id === 'string' && id !== '')
+    return { room, botId, dshAgent, sessions: [...new Set(sessions)].reverse() }
+  }
+
+  async function resolveFileTextAttachment(body, { allowAgents = true } = {}) {
+    const attachmentId = typeof body?.file?.attachmentId === 'string' ? body.file.attachmentId.trim() : ''
+    if (attachmentId === '') return undefined
+
+    const rawHints = [body?.sessionId, body?.file?.sessionId, body?.file?.ownerSessionId]
+      .filter(value => typeof value === 'string' && value.trim() !== '')
+      .map(value => value.trim())
+    const uniqueHints = [...new Set(rawHints)]
+
+    if (uniqueHints.length > 0) {
+      // Validate every client-supplied session hint against authorized owners first,
+      // then search ONLY the first claimed session's owned transcript/overflow so a
+      // spoofed team sessionId can never read another session's attachment.
+      const resolvedHints = []
+      for (const hint of uniqueHints) {
+        const owned = collectOwnedSessionsForHint(hint, allowAgents)
+        if (owned === undefined) return undefined
+        resolvedHints.push(owned)
+      }
+      const primary = resolvedHints[0]
+      if (primary.room !== undefined) {
+        const overflow = rt.roomOverflow?.(primary.room, attachmentId)
+        if (overflow !== undefined) return overflow
+      }
+      const found = await scanSessionsForFileAttachment(primary.sessions, attachmentId)
+      if (found !== undefined) return found
+      if (primary.room === undefined && primary.botId !== undefined) {
+        return findTeamExchangeAttachment(attachmentId, primary.botId)
+      }
+      return undefined
+    }
+
+    // Backwards-compatible path when an older remote client omits sessionId (e.g. "Show all"
+    // on a group post or opening a text file in Chat): check only team rooms, team exchanges,
+    // and sessions within the caller's authorized scope (never unadopted sessions, and never
+    // Classic DSH Agents when allowAgents is false).
+    for (const room of Object.values(state.rooms ?? {})) {
+      const overflow = rt.roomOverflow?.(room, attachmentId)
+      if (overflow !== undefined) return overflow
+    }
+    const exchangeFile = findTeamExchangeAttachment(attachmentId)
+    if (exchangeFile !== undefined) return exchangeFile
+
+    const allowedSessions = []
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (!room || typeof room !== 'object') continue
+      const head = rt.sessionOfRoom?.(room)
+      if (head) allowedSessions.push(head)
+      for (const part of rt.partsOf?.(undefined, room.id) ?? []) {
+        if (part?.sessionId) allowedSessions.push(part.sessionId)
+      }
+      for (const sid of Object.values(room.sessions ?? {})) {
+        if (typeof sid === 'string' && sid !== '') allowedSessions.push(sid)
+      }
+    }
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (!bot || typeof bot !== 'object') continue
+      const chat = rt.chatOf?.(bot.id)
+      if (chat) allowedSessions.push(chat)
+      for (const part of rt.partsOf?.(bot.id, undefined) ?? []) {
+        if (part?.sessionId) allowedSessions.push(part.sessionId)
+      }
+      for (const task of bot.tasks ?? []) {
+        if (typeof task?.sessionId === 'string' && task.sessionId !== '') allowedSessions.push(task.sessionId)
+      }
+    }
+    if (allowAgents) {
+      for (const agent of Object.values(state.agents ?? {})) {
+        if (!agent || typeof agent !== 'object') continue
+        for (const sid of agent.sessions ?? []) {
+          if (typeof sid === 'string' && sid !== '') allowedSessions.push(sid)
+        }
+      }
+    }
+    return await scanSessionsForFileAttachment(allowedSessions.reverse(), attachmentId)
+  }
+
   async function mobileEndpoint(endpoint, body, options) {
     switch (endpoint) {
       case 'hello': return hello(body)
@@ -1870,6 +2059,7 @@ export function install(rt) {
       case 'room-chat': return roomChat(body)
       case 'image': return image(body, options)
       case 'file-download': return fileDownload(body, options)
+      case 'file-text-resolve': return resolveFileTextAttachment(body, options)
       case 'markdown-image': return markdownImage(body, options)
       case 'usage-summary': return usageSummary(body)
       case 'memory-edit': return rt.memoryEdit({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text, next: body.next })

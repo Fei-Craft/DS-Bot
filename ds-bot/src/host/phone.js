@@ -849,13 +849,22 @@ export function install(rt, {
     ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot, isKnownRoom } : {}),
   })
 
+  const sanitizeHelloForBrowser = (value) => {
+    if (allowBrowserAgents() || !isPlainObject(value) || !Array.isArray(value.capabilities)) return value
+    return {
+      ...value,
+      capabilities: value.capabilities.filter(cap => !BROWSER_PLUGIN_HIDDEN_CAPABILITIES.has(cap)),
+    }
+  }
+
   // Per-device visibility gate for every feed event sent to a non-phone (browser) device.
   // Returning `undefined` causes `HostTunnelController.emit` to skip that tunnel completely
   // without encoding or transmitting any frame.
   const browserFeedPayload = (event, payload) => {
     const agentsAllowed = allowBrowserAgents()
     if (event === 'live') return remoteState(payload, remoteStateOpts(true))
-    if (event === 'hello' || event === 'revision') return payload
+    if (event === 'hello') return sanitizeHelloForBrowser(payload)
+    if (event === 'revision') return payload
     if (event === 'room') {
       const roomId = typeof payload?.roomId === 'string' ? payload.roomId.trim() : ''
       if (roomId === '' || isAgentTarget(roomId)) return undefined
@@ -1447,19 +1456,14 @@ export function install(rt, {
       deviceId: device.deviceId,
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
+      ...(browser ? { browser: true, allowBrowserAgents: allowBrowserAgents() } : {}),
     })
     const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
-        : browser && !allowBrowserAgents() && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.capabilities)
-          ? {
-              ...answer,
-              value: {
-                ...answer.value,
-                capabilities: answer.value.capabilities.filter(cap => !BROWSER_PLUGIN_HIDDEN_CAPABILITIES.has(cap)),
-              },
-            }
+        : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
+          ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
           : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
             ? {
                 ...answer,
