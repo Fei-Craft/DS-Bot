@@ -361,7 +361,15 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       else await bridge.views.close(botId, tabId).catch(() => {})
       return undefined
     }
-    if (guest.appView) await bridge.views.create(botId, tabId, pending ?? '')
+    if (guest.appView) {
+      await bridge.views.create(botId, tabId, pending ?? '')
+      // A popup can self-close while adoption IPC is in flight; main's create() also
+      // recreates a missing tabId as a fresh native view, so close that resurrection.
+      if (disposed || owner.get(tabId) !== botId) {
+        await bridge.views.close(botId, tabId).catch(() => {})
+        return undefined
+      }
+    }
     const element = guest.element
     // The shell forwards app shortcuts from a focused webview that carries these
     // attributes, as it does for its own Sidebar browser.
@@ -437,7 +445,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     place(entry)
     publish(tabId, { live: true, loading: Boolean(entry.pending) })
     if (guest.appView) {
-      const state = (await bridge.views.sync(botId)).find(view => view.tabId === tabId)
+      const synced = await bridge.views.sync(botId)
+      // closed IPC may have torn this entry down while sync() was in flight.
+      if (disposed || owner.get(tabId) !== botId || views.get(tabId) !== entry) return undefined
+      const state = synced.find(view => view.tabId === tabId)
       if (state) {
         const cleanState = normalizeViewChange(state)
         entry.botAttached = cleanState.botAttached === true
@@ -467,11 +478,14 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     if (entry) return Promise.resolve(entry)
     let job = opening.get(tabId)
     if (job === undefined) {
+      const botId = owner.get(tabId)
       // A refused lease (the Desktop's browser service is not up yet, or the
       // acquire failed) leaves the tab with an error it can retry from; the
       // job resolves undefined instead of rejecting, so no caller drops one.
       job = create(tabId)
         .catch((error) => {
+          // A close arriving while create() awaited IPC may already have dropped this tab.
+          if (disposed || botId === undefined || owner.get(tabId) !== botId) return undefined
           console.warn('[ds-bot] browser acquire', error)
           publish(tabId, { loading: false, error: String(error?.message ?? error) })
           return undefined
@@ -517,37 +531,46 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return tabId
   }
 
-  async function closeTab(botId, tabId) {
+  // One close IPC per tab at a time; concurrent callers share its completion.
+  const closing = new Map()
+  function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId]
-    if (state === undefined || !state.ids.includes(tabId)) return
-    await opening.get(tabId)?.catch(() => {})
-    if (shown === tabId) await show(null)
-    if (views.get(tabId)?.appView) {
-      await bridge.views.close(botId, tabId)
-      views.get(tabId)?.stop()
-      views.delete(tabId)
-    } else await release(tabId)
-    // The waits above can overlap a new tab or an active-tab switch; drop the
-    // target from the latest state, not the snapshot taken before them.
-    tabs.set((snapshot) => {
-      const current = snapshot[botId]
-      if (current === undefined || !current.ids.includes(tabId)) return snapshot
-      const at = current.ids.indexOf(tabId)
-      const ids = current.ids.filter(id => id !== tabId)
-      // The tab after the closed one takes over; closing the last picks the new last.
-      const active = current.active === tabId ? (ids[Math.min(at, ids.length - 1)] ?? null) : current.active
-      const next = { ...snapshot }
-      if (ids.length === 0) delete next[botId]
-      else next[botId] = { ids, active }
-      return next
-    })
-    owner.delete(tabId)
-    pages.set((snapshot) => {
-      if (snapshot[tabId] === undefined) return snapshot
-      const { [tabId]: _, ...rest } = snapshot
-      return rest
-    })
-    persist(botId)
+    if (state === undefined || !state.ids.includes(tabId)) return Promise.resolve()
+    if (closing.has(tabId)) return closing.get(tabId)
+    const job = (async () => {
+      await opening.get(tabId)?.catch(() => {})
+      if (shown === tabId) await show(null)
+      if (views.get(tabId)?.appView) {
+        // The page may have self-closed in main already (its closed IPC still in flight),
+        // which makes main's close reject; local cleanup below stays idempotent either way.
+        await bridge.views.close(botId, tabId).catch(() => {})
+        views.get(tabId)?.stop()
+        views.delete(tabId)
+      } else await release(tabId)
+      // The waits above can overlap a new tab or an active-tab switch; drop the
+      // target from the latest state, not the snapshot taken before them.
+      tabs.set((snapshot) => {
+        const current = snapshot[botId]
+        if (current === undefined || !current.ids.includes(tabId)) return snapshot
+        const at = current.ids.indexOf(tabId)
+        const ids = current.ids.filter(id => id !== tabId)
+        // The tab after the closed one takes over; closing the last picks the new last.
+        const active = current.active === tabId ? (ids[Math.min(at, ids.length - 1)] ?? null) : current.active
+        const next = { ...snapshot }
+        if (ids.length === 0) delete next[botId]
+        else next[botId] = { ids, active }
+        return next
+      })
+      owner.delete(tabId)
+      pages.set((snapshot) => {
+        if (snapshot[tabId] === undefined) return snapshot
+        const { [tabId]: _, ...rest } = snapshot
+        return rest
+      })
+      persist(botId)
+    })().finally(() => closing.delete(tabId))
+    closing.set(tabId, job)
+    return job
   }
 
   function activate(botId, tabId) {
@@ -663,7 +686,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       await opening.get(tabId)?.catch(() => {})
       if (shown === tabId) await show(null)
       if (views.get(tabId)?.appView) {
-        await bridge.views.close(botId, tabId)
+        await bridge.views.close(botId, tabId).catch(() => {})
         views.get(tabId)?.stop()
         views.delete(tabId)
       } else await release(tabId)

@@ -40162,7 +40162,14 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
       return void 0;
     }
-    if (guest.appView) await bridge3.views.create(botId, tabId, pending ?? "");
+    if (guest.appView) {
+      await bridge3.views.create(botId, tabId, pending ?? "");
+      if (disposed || owner.get(tabId) !== botId) {
+        await bridge3.views.close(botId, tabId).catch(() => {
+        });
+        return void 0;
+      }
+    }
     const element = guest.element;
     element.dataset.sidebarBrowserFrame = "webview";
     Object.assign(element.style, { position: "fixed", display: "flex", border: "0", pointerEvents: "auto", background: "#fff" });
@@ -40230,7 +40237,9 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     place(entry);
     publish2(tabId, { live: true, loading: Boolean(entry.pending) });
     if (guest.appView) {
-      const state = (await bridge3.views.sync(botId)).find((view) => view.tabId === tabId);
+      const synced = await bridge3.views.sync(botId);
+      if (disposed || owner.get(tabId) !== botId || views.get(tabId) !== entry) return void 0;
+      const state = synced.find((view) => view.tabId === tabId);
       if (state) {
         const cleanState = normalizeViewChange(state);
         entry.botAttached = cleanState.botAttached === true;
@@ -40258,7 +40267,9 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (entry) return Promise.resolve(entry);
     let job = opening.get(tabId);
     if (job === void 0) {
+      const botId = owner.get(tabId);
       job = create(tabId).catch((error) => {
+        if (disposed || botId === void 0 || owner.get(tabId) !== botId) return void 0;
         console.warn("[ds-bot] browser acquire", error);
         publish2(tabId, { loading: false, error: String(error?.message ?? error) });
         return void 0;
@@ -40298,35 +40309,42 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     persist(botId);
     return tabId;
   }
-  async function closeTab(botId, tabId) {
+  const closing = /* @__PURE__ */ new Map();
+  function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId];
-    if (state === void 0 || !state.ids.includes(tabId)) return;
-    await opening.get(tabId)?.catch(() => {
-    });
-    if (shown === tabId) await show2(null);
-    if (views.get(tabId)?.appView) {
-      await bridge3.views.close(botId, tabId);
-      views.get(tabId)?.stop();
-      views.delete(tabId);
-    } else await release2(tabId);
-    tabs.set((snapshot) => {
-      const current2 = snapshot[botId];
-      if (current2 === void 0 || !current2.ids.includes(tabId)) return snapshot;
-      const at3 = current2.ids.indexOf(tabId);
-      const ids = current2.ids.filter((id) => id !== tabId);
-      const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
-      const next = { ...snapshot };
-      if (ids.length === 0) delete next[botId];
-      else next[botId] = { ids, active };
-      return next;
-    });
-    owner.delete(tabId);
-    pages.set((snapshot) => {
-      if (snapshot[tabId] === void 0) return snapshot;
-      const { [tabId]: _, ...rest } = snapshot;
-      return rest;
-    });
-    persist(botId);
+    if (state === void 0 || !state.ids.includes(tabId)) return Promise.resolve();
+    if (closing.has(tabId)) return closing.get(tabId);
+    const job = (async () => {
+      await opening.get(tabId)?.catch(() => {
+      });
+      if (shown === tabId) await show2(null);
+      if (views.get(tabId)?.appView) {
+        await bridge3.views.close(botId, tabId).catch(() => {
+        });
+        views.get(tabId)?.stop();
+        views.delete(tabId);
+      } else await release2(tabId);
+      tabs.set((snapshot) => {
+        const current2 = snapshot[botId];
+        if (current2 === void 0 || !current2.ids.includes(tabId)) return snapshot;
+        const at3 = current2.ids.indexOf(tabId);
+        const ids = current2.ids.filter((id) => id !== tabId);
+        const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
+        const next = { ...snapshot };
+        if (ids.length === 0) delete next[botId];
+        else next[botId] = { ids, active };
+        return next;
+      });
+      owner.delete(tabId);
+      pages.set((snapshot) => {
+        if (snapshot[tabId] === void 0) return snapshot;
+        const { [tabId]: _, ...rest } = snapshot;
+        return rest;
+      });
+      persist(botId);
+    })().finally(() => closing.delete(tabId));
+    closing.set(tabId, job);
+    return job;
   }
   function activate(botId, tabId) {
     ensureTabs(botId);
@@ -40420,7 +40438,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
       if (shown === tabId) await show2(null);
       if (views.get(tabId)?.appView) {
-        await bridge3.views.close(botId, tabId);
+        await bridge3.views.close(botId, tabId).catch(() => {
+        });
         views.get(tabId)?.stop();
         views.delete(tabId);
       } else await release2(tabId);

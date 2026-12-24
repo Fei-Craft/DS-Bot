@@ -208,14 +208,25 @@ export class BotViews {
       if (dormant.botId !== botId) throw new Error('Browser tab belongs to another Bot')
       this.#dormant.delete(tabId)
     }
-    const { partition } = this.#guests.storageFor(`bot:${botId}`)
-    const view = new this.#WebContentsView({
-      webPreferences: {
-        partition, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
-        contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
-        webviewTag: false, plugins: false, navigateOnDragDrop: false, disableDialogs: true, devTools: this.#devTools,
-      },
+    const view = new this.#WebContentsView({ webPreferences: this.#webPreferences(botId) })
+    return this.#attachEntry(view, {
+      botId, tabId, url: url || dormant?.url || 'about:blank', createdByBot, openerId, activate,
+      dormant, wasDormant, loadUrl: true,
     })
+  }
+
+  #webPreferences(botId) {
+    const { partition } = this.#guests.storageFor(`bot:${botId}`)
+    return {
+      partition, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
+      contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
+      webviewTag: false, plugins: false, navigateOnDragDrop: false, disableDialogs: true, devTools: this.#devTools,
+    }
+  }
+
+  #attachEntry(view, {
+    botId, tabId, url, createdByBot, openerId, activate = true, dormant, wasDormant = false, loadUrl = true, initialLoading = false,
+  }) {
     const entry = {
       tabId, botId, view, createdByBot, openerId, shown: false, visibleNow: false,
       bounds: rectOf(null),
@@ -238,7 +249,7 @@ export class BotViews {
       suppressNextEscUp: false,
       consoleErrors: [],
       consolePublishTimer: null,
-      initialLoading: false, rawInitialLoad: Promise.resolve(), initialLoad: Promise.resolve(),
+      initialLoading, rawInitialLoad: Promise.resolve(), initialLoad: Promise.resolve(),
       busy: 0,
       lastUsedAt: Date.now(), lastUsedSeq: ++this.#useSeq,
     }
@@ -333,13 +344,7 @@ export class BotViews {
     contents.on('will-frame-navigate', event => {
       if (event.isMainFrame && !allowedNavigation(event.url, this.#origin())) event.preventDefault()
     })
-    contents.setWindowOpenHandler(({ url: target, postBody }) => {
-      if (this.#views.get(tabId) === entry && postBody === undefined && allowedNavigation(target, this.#origin()) && this.#botTabCount(botId) < this.#maxTabsPerBot) {
-        const popup = this.create(botId, { url: target, createdByBot: entry.sessions.size > 0, openerId: tabId })
-        this.#publish(popup)
-      }
-      return { action: 'deny' }
-    })
+    contents.setWindowOpenHandler(details => this.#popupWindowResponse(tabId, entry, details))
     contents.on('will-attach-webview', event => event.preventDefault())
     contents.on('before-input-event', (event, input) => {
       const type = String(input?.type ?? '')
@@ -371,31 +376,100 @@ export class BotViews {
       if (creds) callback(creds.username, creds.password)
       else callback()
     })
+    contents.on('destroyed', () => {
+      // While the host window itself is going away, release()/attach() owns survival.
+      const ownerWindow = this.#window()
+      if (this.#disposed || !ownerWindow || ownerWindow.isDestroyed?.() || this.#waiting.has(tabId)) return
+      this.#teardownEntry(entry, { closeContents: false, fromDestroyed: true })
+    })
     this.#guests.setDownloadHandler(`bot:${botId}`, (event, item, source) => {
       const target = [...this.#views.values()].find(value => value.botId === botId && value.view?.webContents === source)
       if (!target) { event.preventDefault(); return }
       this.#download(target, event, item)
     })
     if (activate) this.#active.set(botId, tabId)
-    entry.initialLoading = wasDormant && url !== 'about:blank'
-    let rawLoad
-    try { rawLoad = Promise.resolve(contents.loadURL(url)) } catch (error) { rawLoad = Promise.reject(error) }
-    entry.rawInitialLoad = rawLoad
-    entry.initialLoad = rawLoad.then(
-      () => {
-        entry.initialLoading = false
-        if (wasDormant && this.#views.get(tabId) === entry && !contents.isDestroyed()) {
-          if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
-          if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
-        }
-      },
-      () => { entry.initialLoading = false },
-    )
+    if (loadUrl) {
+      entry.initialLoading = wasDormant && url !== 'about:blank'
+      let rawLoad
+      try { rawLoad = Promise.resolve(contents.loadURL(url)) } catch (error) { rawLoad = Promise.reject(error) }
+      entry.rawInitialLoad = rawLoad
+      entry.initialLoad = rawLoad.then(
+        () => {
+          entry.initialLoading = false
+          if (wasDormant && this.#views.get(tabId) === entry && !contents.isDestroyed()) {
+            if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
+            if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
+          }
+        },
+        () => { entry.initialLoading = false },
+      )
+    }
     this.#remember(entry)
     this.#onChange({ type: wasDormant ? 'changed' : 'created', ...this.#state(entry) })
     this.#persist()
     this.#evictOverflow(tabId)
     return entry
+  }
+
+  #popupWindowResponse(openerTabId, openerEntry, details) {
+    const target = typeof details?.url === 'string' && details.url !== '' ? details.url : 'about:blank'
+    const allowedTarget = target === 'about:blank' || allowedNavigation(target, this.#origin())
+    if (
+      this.#views.get(openerTabId) !== openerEntry || !this.#liveContents(openerEntry)
+      || !allowedTarget || this.#botTabCount(openerEntry.botId) >= this.#maxTabsPerBot
+    ) {
+      return { action: 'deny' }
+    }
+    const botId = openerEntry.botId
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: { webPreferences: this.#webPreferences(botId) },
+      createWindow: options => this.#createPopupWindow(openerTabId, details, options ?? {}),
+    }
+  }
+
+  #createPopupWindow(openerTabId, details, options) {
+    const precreated = options?.webContents ?? null
+    // Electron's guest-window-manager requires returning the exact precreated webContents.
+    const fail = (view = null) => {
+      const wc = view?.webContents ?? precreated
+      try { if (wc && !wc.isDestroyed?.()) wc.close?.({ waitForBeforeUnload: false }) } catch {}
+      try { if (wc && !wc.isDestroyed?.()) wc.destroy?.() } catch {}
+      return precreated ?? null
+    }
+    const openerEntry = this.#views.get(openerTabId)
+    const target = typeof details?.url === 'string' && details.url !== '' ? details.url : 'about:blank'
+    const allowedTarget = target === 'about:blank' || allowedNavigation(target, this.#origin())
+    if (
+      !openerEntry || !this.#liveContents(openerEntry) || !allowedTarget
+      || this.#botTabCount(openerEntry.botId) >= this.#maxTabsPerBot
+      || (precreated && precreated.isDestroyed?.())
+    ) {
+      return fail()
+    }
+    const tabId = randomUUID()
+    try {
+      const view = precreated
+        ? new this.#WebContentsView({ webContents: precreated })
+        : new this.#WebContentsView({ webPreferences: this.#webPreferences(openerEntry.botId) })
+      const entry = this.#attachEntry(view, {
+        botId: openerEntry.botId,
+        tabId,
+        url: target,
+        createdByBot: openerEntry.sessions.size > 0,
+        openerId: openerTabId,
+        activate: true,
+        loadUrl: !precreated,
+        initialLoading: precreated !== null && target !== 'about:blank',
+      })
+      return entry.view.webContents
+    } catch {
+      const partial = this.#views.get(tabId)
+      if (partial) {
+        try { this.#teardownEntry(partial, { closeContents: true }) } catch {}
+      }
+      return fail()
+    }
   }
 
   #download(entry, event, item) {
@@ -600,24 +674,37 @@ export class BotViews {
       return true
     }
     const entry = this.#owned(botId, tabId)
-    for (const [socket, sessionId] of entry.sessions) {
-      this.#send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: tabId } })
-      if ([...(this.#clients.get(botId) ?? [])].some(client => client.socket === socket && client.discover)) {
-        this.#send(socket, { method: 'Target.targetDestroyed', params: { targetId: tabId } })
-      }
-    }
-    for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
-    entry.downloads.clear()
-    this.#views.delete(tabId)
-    this.#waiting.delete(tabId)
-    this.#dormant.delete(tabId)
-    this.#dropSaved(botId, tabId)
+    this.#teardownEntry(entry, { closeContents: true })
+    return true
+  }
+
+  #teardownEntry(entry, { closeContents = true, fromDestroyed = false } = {}) {
+    const { botId, tabId } = entry
+    if (this.#views.get(tabId) !== entry) return false
     const wasVisible = entry.visibleNow === true
     const liveContents = this.#liveContents(entry)
     const wasFocused = liveContents !== null
       && (typeof liveContents.isFocused === 'function' ? liveContents.isFocused() : wasVisible)
+    for (const [socket, sessionId] of entry.sessions) {
+      this.#send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: tabId } })
+    }
+    for (const client of this.#clients.get(botId) ?? []) {
+      if (client.discover) this.#send(client.socket, { method: 'Target.targetDestroyed', params: { targetId: tabId } })
+    }
+    for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
+    entry.downloads.clear()
+    const wasActive = this.#active.get(botId) === tabId
+    this.#views.delete(tabId)
+    this.#waiting.delete(tabId)
+    this.#dormant.delete(tabId)
+    this.#dropSaved(botId, tabId)
+    const openerEntry = entry.openerId ? this.#views.get(entry.openerId) : undefined
+    if (wasActive && openerEntry && openerEntry.botId === botId && this.#liveContents(openerEntry)) {
+      this.#active.set(botId, openerEntry.tabId)
+      if (this.#saved[botId]) this.#saved[botId] = { ...this.#saved[botId], active: openerEntry.tabId }
+    }
     // The view leaves the window too: only closing its contents would keep the child view.
-    this.#window()?.contentView.removeChildView(entry.view)
+    try { this.#window()?.contentView.removeChildView(entry.view) } catch {}
     if (entry.consolePublishTimer !== null) {
       clearTimeout(entry.consolePublishTimer)
       entry.consolePublishTimer = null
@@ -627,9 +714,10 @@ export class BotViews {
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)
-    this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
-    if (wasVisible && wasFocused) this.#returnFocusToWindow()
+    if (closeContents) this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
+    if ((wasVisible && wasFocused) || (fromDestroyed && wasVisible)) this.#returnFocusToWindow()
     this.#onChange({ type: 'closed', botId, tabId })
+    this.#persist()
     return true
   }
 
