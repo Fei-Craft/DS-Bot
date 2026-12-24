@@ -13,8 +13,9 @@ export const TRAFFIC_LIGHTS = { x: 16, y: (CAPTION_HEIGHT - 14) / 2 }
 export const framelessOn = platform => platform === 'win32' || platform === 'darwin'
 
 /**
- * The system material behind the page, which material.css lets through the sidebar: Mica from
- * Windows 11 22H2 (build 22621), the sidebar vibrancy on macOS.
+ * The native window material behind the page: Mica from Windows 11 22H2 (build 22621), or
+ * sidebar vibrancy on macOS. material.css keeps the frameless layout while painting the sidebar
+ * with opaque theme colors.
  */
 export function materialOf(platform, release) {
   if (platform === 'darwin') return 'vibrancy'
