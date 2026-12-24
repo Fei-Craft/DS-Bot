@@ -123,8 +123,10 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     }
     return assert.fail(`never happened: ${what}`)
   }
-  const call = (name, args, id = 'b') => rt.teamTools.find(entry => entry.name === name).execute(args, { agent: agentOf(id) })
-  const comeBack = (args, id) => call('come_back', args, id)
+  // `script`: the call comes from that script, not from the turn that runs.
+  const call = (name, args, id = 'b', script) => rt.teamTools.find(entry => entry.name === name).execute(args, { agent: agentOf(id), rootCallId: script })
+  const comeBack = (args, id, script) => call('come_back', args, id, script)
+  const guard = (name = 'schedule_create', args = {}, script) => ctx.guards.map(check => check({ agent: agentOf('b'), name, arguments: args, rootCallId: script })).find(Boolean)
   // What DSH runs before each step and each tool call.
   const hook = async (event, payload) => {
     const list = ctx.listeners.get(event) ?? []
@@ -138,10 +140,22 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
   // A background command: started in the turn that runs, and what the Bot is told when it ends.
   const running = new Map()
   rt.runningJobs = id => [...running].filter(([, owner]) => owner === id).map(([jobId]) => ({ id: jobId, status: 'running' }))
-  const job = (jobId, id = 'b') => {
+  const job = (jobId, id = 'b', script) => {
     running.set(jobId, id)
-    emit(id, 'job/registered', { owner: id, jobId })
+    emit(id, 'job/registered', { owner: id, jobId, toolCall: { callId: `${jobId}-call`, rootCallId: script ?? `${jobId}-call` } })
     return { content: textBlock(`background job ${jobId} (bash: make) finished [status: completed]`), source: { kind: 'tool-jobs', form: 'notice' } }
+  }
+  // A script that goes on by itself, as `run_code` keeps it. `ends` is what the Bot is told then.
+  const scripts = new Map()
+  rt.runningScripts = id => [...scripts].filter(([, run]) => run.id === id).map(([toolCallId, run]) => ({ toolCallId, own: run.own, status: 'running' }))
+  rt.isOwnScript = (id, callId) => scripts.get(callId)?.id === id && scripts.get(callId).own
+  const script = (callId, id = 'b') => {
+    const own = rt.ownWork(id)
+    scripts.set(callId, { id, own })
+    return () => {
+      scripts.delete(callId)
+      return { content: textBlock(`[Background script ${callId} completed]`), source: { kind: 'code-mode', internal: true, ...(own ? { own } : {}) } }
+    }
   }
   // A turn of its own: started here, and running from its first step.
   const ownTurn = async (id = 'b') => {
@@ -151,7 +165,7 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     await step(id)
     return message
   }
-  return { ctx, modes, policies, job, running, guards: ctx.guards, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, say, end: finish, userWrites, worked, comeBack, emit, agentOf, close, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
+  return { ctx, modes, policies, job, running, script, guard, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, say, end: finish, userWrites, worked, comeBack, emit, agentOf, close, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
 }
 
 test('a Bot gets one turn of its own after the user worked with it and left', async (t) => {
@@ -656,7 +670,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
   })
   await t.test('it leaves the team and its groups as they are, and sets up no schedule', async (t) => {
     const host = await start(t)
-    const guard = (name = 'schedule_create', args = {}) => host.guards.map(check => check({ agent: host.agentOf('b'), name, arguments: args })).find(Boolean)
+    const { guard } = host
     const TEAM = [
       'create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
       'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'post_to_group',
@@ -1033,6 +1047,94 @@ test('a return of its own that is switched off while the Bot is being woken is n
   await delay(30)
   assert.deepEqual(put.filter(key => key === 'next' || key === 'owed'), [])
   assert.equal(host.started('come-back').length, 0)
+})
+
+test('a script keeps whose it is after the turn that started it', async (t) => {
+  await t.test('while the chat is at rest it stays under review, and what it comes back with is the Bot\'s own', async (t) => {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    const ends = host.script('s1')
+    host.say('b', 'Measuring.', 'run_code'); host.end('b')
+    await delay(10)
+    await host.beforeTool('b')
+    assert.equal(host.modes.get('b'), 'workspace-write')
+    assert.equal(host.policies.get('b'), 'ask')
+    assert.equal(host.guard('bash', {}, 's1'), undefined)
+    assert.match(host.guard('create_group', {}, 's1'), /stay as they are/)
+    await host.open('b', ends())
+    await host.step('b')
+    assert.equal(host.modes.get('b'), 'workspace-write')
+    await host.comeBack({ in_minutes: 5, for: 'See the numbers' })
+    assert.equal(host.bot().pace.next.own, true)
+    host.end('b')
+    await delay(10)
+    assert.equal(host.modes.get('b'), 'danger-full-access', 'given back once it is all over')
+    assert.equal(host.bot().pace.alone, undefined)
+  })
+  await t.test('the user gets their permission back at once, and the script does not get it', async (t) => {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    host.script('s1'); host.end('b')
+    await host.open('b', host.userWrites('b', 'Deploy it'))
+    await host.beforeTool('b')
+    assert.equal(host.modes.get('b'), 'danger-full-access')
+    assert.match(host.guard('bash', {}, 's1'), /this chat has gone on with full access/)
+    assert.equal(host.guard('bash'), undefined)
+    host.script('s2')
+    assert.equal(host.guard('bash', {}, 's2'), undefined, 'started for the user')
+    host.end('b')
+    await delay(10)
+    await host.beforeTool('b')
+    assert.match(host.guard('bash', {}, 's1'), /this chat has gone on with full access/, 'nor afterwards')
+  })
+  await t.test('the same when the user joins the turn it runs in', async (t) => {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    host.script('s1')
+    host.emit('b', 'user/message', { ...host.userWrites('b', 'And deploy it'), id: 'joined' })
+    await host.beforeTool('b')
+    assert.equal(host.modes.get('b'), 'danger-full-access')
+    assert.match(host.guard('bash', {}, 's1'), /this chat has gone on with full access/)
+  })
+  await t.test('without Full access it goes on beside the user\'s work, still as its own', async (t) => {
+    const host = await start(t, { bot: { permission: 'workspace-write' } })
+    host.modes.set('b', 'workspace-write'); host.policies.set('b', 'ask')
+    await host.ownTurn()
+    host.script('s1'); host.end('b')
+    await host.open('b', host.userWrites('b', 'Deploy it'))
+    assert.equal(host.guard('bash', {}, 's1'), undefined)
+    assert.match(host.guard('create_group', {}, 's1'), /stay as they are/)
+    assert.match(host.guard('schedule_create', {}, 's1'), /come_back/)
+    assert.equal(host.guard('create_group'), undefined)
+    host.job('fromScript', 'b', 's1')
+    host.job('fromUser')
+    assert.deepEqual(host.bot().pace.begun, ['fromScript'])
+    await host.call('delegate_work', { to: 'Chief', goal: 'Tidy the notes' }, 'b', 's1')
+    const { message } = await host.until(() => host.steps.find(item => item.sessionId === 'a'), 'the request')
+    assert.equal(message.source.own, true)
+    await host.comeBack({ in_minutes: 5, for: 'See the numbers' }, 'b', 's1')
+    assert.equal(host.bot().pace.next.own, true)
+    await host.comeBack({ in_minutes: 5, for: 'See the deploy' })
+    assert.equal(host.bot().pace.next.own, undefined)
+    await assert.rejects(host.comeBack({ in_minutes: 0 }, 'b', 's1'), /what the user asked for/)
+  })
+  await t.test('while one runs for the user, the Bot starts nothing of its own', async (t) => {
+    const host = await start(t, { bot: FULL })
+    host.open('b', host.userWrites('b'))
+    const ends = host.script('s1')
+    host.say('b', 'It runs.', 'write'); host.end('b')
+    await delay(120)
+    assert.equal(host.started('own-time').length, 0)
+    const now = Date.now()
+    host.bot().pace.next = { at: now, for: 'My own look', setAt: now, own: true }
+    await delay(60)
+    assert.equal(host.started('come-back').length, 0)
+    delete host.bot().pace.next.own
+    await host.until(() => host.started('come-back').length === 1, 'what the user asked for comes all the same')
+    host.open('b', host.started('come-back')[0].message); host.end('b')
+    ends()
+    await host.until(() => host.started('own-time').length === 1, 'own time once it is over')
+  })
 })
 
 test('stopping work nobody asked for calls off its own return, not one it had before', async (t) => {

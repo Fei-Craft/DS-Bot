@@ -253,6 +253,7 @@ export class ScriptRunManager {
   async startRun({
     sessionId,
     toolCallId,
+    own = false,
     startInBackground = false,
     executeFn,
     ledger,
@@ -272,6 +273,9 @@ export class ScriptRunManager {
       key,
       sessionId,
       toolCallId,
+      // Nobody asked for the work it was started in (`ownWork`, initiative.js). It keeps that
+      // when it goes on after its turn, and what it sends back says so.
+      own,
       ledger: ledger ?? null,
       controller: new AbortController(),
       status: 'running',
@@ -325,7 +329,7 @@ export class ScriptRunManager {
       if (run.activeWaiters === 0 && !run.disposed) {
         try {
           // The text the ledger took: secrets are masked in it, and an object is JSON.
-          this.onNotify?.({ sessionId, toolCallId, message: admitted?.entry?.text ?? message })
+          this.onNotify?.({ sessionId, toolCallId, message: admitted?.entry?.text ?? message, ...(own ? { own } : {}) })
         } catch {
           // Isolate notification callback errors from script execution.
         }
@@ -388,6 +392,7 @@ export class ScriptRunManager {
             closingLine: run.closingLine,
             ...(run.error !== undefined ? { error: run.error } : {}),
             logPath,
+            ...(own ? { own } : {}),
           })
         } catch {
           // Isolate completion callback errors.
@@ -514,6 +519,10 @@ export class ScriptRunManager {
     return false
   }
 
+  isOwn(sessionId, toolCallId) {
+    return this.runs.get(this.runKey(sessionId, toolCallId))?.own === true
+  }
+
   listRuns(sessionId) {
     const list = []
     for (const run of this.runs.values()) {
@@ -521,6 +530,7 @@ export class ScriptRunManager {
       list.push({
         sessionId: run.sessionId,
         toolCallId: run.toolCallId,
+        own: run.own,
         status: run.status,
         startedAt: run.startedAt,
         finishedAt: run.finishedAt,

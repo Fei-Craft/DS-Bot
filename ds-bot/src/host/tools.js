@@ -689,10 +689,10 @@ export function install(rt) {
   }
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
-  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
+  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request, own: asOwn = false }) {
     const status = rt.statusOf(target.id)
     // What nobody asked the sender for, nobody asked the target for either.
-    const own = rt.ownWork?.(fromSessionId) === true ? { own: true } : {}
+    const own = asOwn ? { own: true } : {}
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
@@ -1157,6 +1157,7 @@ export function install(rt) {
           toUser,
           when,
           request,
+          own: rt.ownCall?.(exec) === true,
         })
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
@@ -1397,7 +1398,7 @@ export function install(rt) {
         if (matches.length === 0) return `No open delegated work for ${bot.name}; nothing to cancel (do not send a wrap-up request).`
       }
       // What nobody asked for calls off only what it handed on itself.
-      if (rt.ownWork?.(exec.agent?.id)) {
+      if (rt.ownCall?.(exec)) {
         matches = matches.filter(item => rt.tellsOfOwnWork?.({ workId: item.id }, {}))
         if (matches.length === 0) return 'Not cancelled: this was handed on for what the user asked for. Ask them with ask_user first.'
       }
@@ -3557,13 +3558,18 @@ export function install(rt) {
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
+    const own = rt.ownCall?.(exec) === true
+    // The hold is off again (`syncOwnWork` runs first), so nothing would review what it does.
+    if (own && !rt.ownWork(exec.agent.id) && rt.hasFullAccess(exec.agent)) {
+      return 'The user has not asked for what this script does, and this chat has gone on with full access for what they did ask for. So the script ends here. Say how far it got; if they want it, start it again.'
+    }
     // A schedule or a watch wakes the Bot as something the user set up, and is theirs to change
     // or remove. These are all the tools for it in a Bot's own chat: group_schedule_create
     // works in groups only.
-    if (['schedule_create', 'schedule_script', 'schedule_edit', 'watch', 'unwatch'].includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
+    if (['schedule_create', 'schedule_script', 'schedule_edit', 'watch', 'unwatch'].includes(exec.name) && own) {
       return 'The user has not asked for this, so it cannot set up, change or remove a schedule or a watch. To look again later, use come_back; for something that stays, ask the user with ask_user.'
     }
-    if (changesTeam(exec.name, exec.arguments) && rt.ownWork?.(exec.agent?.id)) {
+    if (changesTeam(exec.name, exec.arguments) && own) {
       return 'The user has not asked for this, so the team, its groups and what they share stay as they are. Do it here, hand it to one Bot with delegate_work, or suggest it to the user with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {

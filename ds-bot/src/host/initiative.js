@@ -20,7 +20,8 @@
 // What the user writes makes the turn theirs, and what is started in it from then on. What the
 // Bot had started before stays its own.
 // A request keeps it with its call in the coordination database, so what comes back of it has
-// it too. Only a command says no more than its id when it ends: that is looked up in `begun`.
+// it too, and a script has it while it runs (code-mode/manager.js). Only a command says no more
+// than its id when it ends: that is looked up in `begun`.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND, SOURCE_KIND } from './constants.js'
@@ -117,6 +118,12 @@ export function install(rt) {
   // return they asked for) and what a teammate asks for on their behalf is asked for.
   const ownWork = id => ownChatOf(id)?.pace?.alone === true
 
+  // The same for one tool call. A script can go on after its turn and make calls while the chat
+  // is at something else.
+  const isOwnScript = (id, rootCallId) => ownChatOf(id) !== undefined && rt.isOwnScript?.(id, rootCallId) === true
+  const ownCall = exec => ownWork(exec.agent?.id) || isOwnScript(exec.agent?.id, exec.rootCallId)
+  const scriptsOf = id => rt.runningScripts?.(id) ?? []
+
   const syncPermission = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
     if (agent === undefined) return
@@ -129,14 +136,16 @@ export function install(rt) {
   }
 
   // A command was started here. It may outlast the turn and wake the Bot when it ends.
-  function initiativeBegan(id, jobId) {
-    if (typeof jobId !== 'string' || jobId === '' || !ownWork(id)) return
-    const { pace } = ownChatOf(id)
+  function initiativeBegan(id, jobId, rootCallId) {
+    if (typeof jobId !== 'string' || jobId === '' || !(ownWork(id) || isOwnScript(id, rootCallId))) return
+    const bot = ownChatOf(id)
+    const pace = bot.pace ??= {}
     if (!pace.begun?.includes(jobId)) pace.begun = [...pace.begun ?? [], jobId]
   }
 
-  // Commands are all a Bot can leave running here: it starts no subagents (`DELEGATION_REFUSAL`
-  // in tools.js), and what it asks of teammates carries its own mark (`tellsOfOwnWork`).
+  // Only the end of a command has to be looked up: a script tells whose it was, a Bot starts no
+  // subagents (`DELEGATION_REFUSAL` in tools.js), and what it asks of teammates carries its own
+  // mark (`tellsOfOwnWork`).
   const commandOf = message => (message?.source?.kind === 'tool-jobs' ? rt.toolJobIdOf?.(message.source, message.content) : undefined)
 
   // Once a turn is over, only commands that still run, or whose end still waits to be read,
@@ -264,7 +273,8 @@ export function install(rt) {
     // A turn that moves to a new part of the chat goes on there.
     if (!nextRuns && rt.chatOf(bot.id) === id && rt.isSwitchingPart?.(id) !== true) {
       changed = dropEnded(bot, id)
-      if (bot.pace?.alone === true) {
+      // A script that goes on here is still at that work, until the next turn opens.
+      if (bot.pace?.alone === true && !scriptsOf(id).some(run => run.own)) {
         delete bot.pace.alone
         changed = true
       }
@@ -418,6 +428,8 @@ export function install(rt) {
       }
       const kind = dueOf(bot, now, () => (waiting ??= waitingOnUser()))
       if (kind === undefined || busy() || (kind === OWN_TIME && (handedOn ??= waitingOnOthers()).has(bot.id))) continue
+      // A script that still runs for the user would lose the permission it was started with.
+      if ((kind === OWN_TIME || pace.next?.own === true) && scriptsOf(rt.chatOf(bot.id)).some(run => !run.own)) continue
       void start(bot, kind)
       // One at a time, so a team that is due together after a start does not wake at once.
       return
@@ -454,7 +466,7 @@ export function install(rt) {
       const pace = bot.pace ??= {}
       const before = pace.next
       // Set while the user's work was on: what nobody asked for neither moves it nor calls it off.
-      if (before !== undefined && before.own !== true && ownWork(id)) {
+      if (before !== undefined && before.own !== true && ownCall(exec)) {
         refuse(`Not changed: your return at ${clock(before.at)} is for what the user asked for (${before.for}). Go on with this then too.`)
       }
       const replaced = before === undefined ? '' : ` It replaces the return at ${clock(before.at)} (${before.for}).`
@@ -466,7 +478,7 @@ export function install(rt) {
         return before === undefined ? 'You had no return set.' : `Called off the return at ${clock(before.at)} (${before.for}).`
       }
       // Work handed on by a teammate can be such work too, whatever this Bot is set to.
-      if (ownWork(id) && !enabled(bot)) {
+      if (ownCall(exec) && !enabled(bot)) {
         refuse('Not set: the user has not asked for this, and has switched off that you work on by yourself, so nothing would wake you for it. Finish it now, or say in your answer what is left.')
       }
       const raw = String(args.for ?? '').replace(/\s+/g, ' ').trim()
@@ -484,7 +496,7 @@ export function install(rt) {
       pace.next = {
         at, for: about, setAt: now,
         ...(typeof by === 'string' ? { by } : {}),
-        ...(ownWork(id) ? { own: true } : {}),
+        ...(ownCall(exec) ? { own: true } : {}),
         ...(imOrigin === undefined ? {} : { imOrigin }),
       }
       await rt.save()
@@ -513,5 +525,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, ownCall, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

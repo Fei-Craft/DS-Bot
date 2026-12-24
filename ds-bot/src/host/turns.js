@@ -2972,7 +2972,7 @@ export function install(rt) {
       }
       case 'job/registered': {
         const { owner, jobId, toolCall } = event.data ?? {}
-        if (owner === id) rt.initiativeBegan?.(id, jobId)
+        if (owner === id) rt.initiativeBegan?.(id, jobId, toolCall?.rootCallId)
         if (owner !== id || !rt.groupOwners.has(id) || entry.turn === undefined || typeof jobId !== 'string'
           || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) break
         let jobTurns = roomJobTurns.get(id)

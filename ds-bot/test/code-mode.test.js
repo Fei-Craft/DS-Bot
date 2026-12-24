@@ -267,6 +267,55 @@ test('replacement Agents before disposal and delayed old agent/disposed events p
   ctx.emit('agent/disposed', { agent: newAgent })
 })
 
+test('a script in the background keeps whether nobody asked for the work it was started in', async t => {
+  const { ctx, agent, register } = await boot(t)
+  const scope = createScope(ctx, agent)
+  const told = []
+  Object.assign(agent, { id: agent.session.id, ctx: scope.ctx, status: 'idle', followup: message => { told.push(message) } })
+  t.after(() => scope.dispose())
+  const gate = Promise.withResolvers()
+  register('slow', async () => { await gate.promise; return 'ok' })
+  register('after')
+  const calls = []
+  ctx.tools.guard(exec => { calls.push([exec.name, exec.rootCallId, rt.isOwnScript(agent.id, exec.rootCallId)]) })
+  let alone = true
+  let rt
+  const fiber = ctx.plugin({
+    inject: codeMode.inject,
+    apply(child) {
+      rt = { ctx: child, isBotSession: id => id === agent.id, ownWork: id => id === agent.id && alone, onSaved: () => () => {} }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({}) })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+  rt.scopeCodeMode(agent)
+  const start = async id => {
+    const code = `// @script: {"startInBackground": true}\nnotify("at it"); await tools.slow({}); return await tools.after({})`
+    const calls = [call('run_code', { code, description: 'Measure' }, id)]
+    await ctx.tools.selectExecutor(agent).execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal })
+  }
+  await start('mine')
+  // The user is back: what is started from here on is theirs.
+  alone = false
+  await start('theirs')
+  assert.deepEqual(rt.runningScripts(agent.id).map(run => [run.toolCallId, run.own]), [['mine', true], ['theirs', false]])
+  assert.deepEqual(rt.runningScripts('other'), [])
+  assert.equal(rt.isOwnScript('other', 'mine'), false)
+  gate.resolve()
+  const ended = () => told.filter(message => /^\[Background script/.test(message.content[0].text))
+  for (let i = 0; i < 200 && ended().length < 2; i += 1) await new Promise(resolve => { setTimeout(resolve, 10) })
+  assert.equal(ended().length, 2)
+  for (const message of told) {
+    const own = message.content[0].text.includes('mine')
+    assert.deepEqual(message.source, { kind: 'code-mode', internal: true, ...(own ? { own } : {}) }, message.content[0].text)
+  }
+  assert.equal(told.length, 4, 'what each says on the way, and its end')
+  // Every call it makes can be told by the call that started it, also once the chat is at something else.
+  assert.deepEqual(calls.filter(([name]) => name === 'after').sort(), [['after', 'mine', true], ['after', 'theirs', false]])
+  assert.deepEqual(rt.runningScripts(agent.id), [])
+})
+
 test('Bot code-mode omits an agent-scoped MCP tool while its connector prefix is disabled', async t => {
   const { ctx, agent } = await boot(t)
   const botScope = createScope(ctx, agent)

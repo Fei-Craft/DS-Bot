@@ -17,7 +17,7 @@ const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
 
 const ACTIVE_MODES = new Set(['layered', 'hybrid', 'script', 'code-only'])
 
-export function deliverCodeModeNotice(agent, text, warn) {
+export function deliverCodeModeNotice(agent, text, warn, { own = false } = {}) {
   if (!agent || agent.ctx?.fiber?.disposed === true) return false
   const body = typeof text === 'string' ? text : String(text ?? '')
   if (body === '') return false
@@ -27,7 +27,7 @@ export function deliverCodeModeNotice(agent, text, warn) {
   if (!hasFollowup && !hasInject && !hasEnqueue) return false
   const message = createUserMessage({
     content: [{ type: 'text', text: body }],
-    source: { kind: 'code-mode', internal: true },
+    source: { kind: 'code-mode', internal: true, ...(own ? { own } : {}) },
   })
   try {
     let result
@@ -294,27 +294,27 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (restore && scopes.get(id)?.agent !== held.agent) await restoreNative(id, held.agent, held.key)
   }
 
-  const deliverBackgroundNotice = (sessionId, text) => {
+  const deliverBackgroundNotice = (sessionId, text, own) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
     // A tool result is masked on its way to the model. A notice does not go that way.
     return deliverCodeModeNotice(agent, rt.redactSecrets?.(text) ?? text, (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
-    })
+    }, { own })
   }
 
-  const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error }) => {
+  const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error, own }) => {
     const textParts = [
       `[Background script ${toolCallId} ${status}]`,
       ...(blocks ?? []).filter(b => b.type === 'text').map(b => b.text),
       closingLine,
       error ? `Error: ${error}` : '',
     ].filter(Boolean)
-    deliverBackgroundNotice(sessionId, textParts.join('\n'))
+    deliverBackgroundNotice(sessionId, textParts.join('\n'), own)
   }
 
-  const onNotify = ({ sessionId, toolCallId, message }) => {
-    deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`)
+  const onNotify = ({ sessionId, toolCallId, message, own }) => {
+    deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`, own)
   }
 
   const getSessionStore = id => {
@@ -430,6 +430,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
+        isOwnWork: sessionId => rt.ownWork?.(sessionId) === true,
         canYieldOnSteer,
         onBackgroundComplete,
         onNotify,
@@ -446,6 +447,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const projectCodeModeHistory = (messages, events) => projectMessagesFromScriptRuns(messages, events)
   rt.scopeCodeMode = scopeCodeMode
+  rt.runningScripts = sessionId => (managers.get(sessionId)?.listRuns(sessionId) ?? []).filter(run => run.status === 'running')
+  rt.isOwnScript = (sessionId, toolCallId) => managers.get(sessionId)?.isOwn(sessionId, toolCallId) === true
   rt.codeModeFor = effectiveModeFor
   rt.codeModeDeltaFor = (sessionId, newToolSchemas) => {
     const mode = effectiveModeFor(sessionId)

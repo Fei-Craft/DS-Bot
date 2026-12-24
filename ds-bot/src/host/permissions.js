@@ -17,6 +17,7 @@ export function install(rt) {
 
   const presets = () => ctx.get?.('permissionPresets')
   const sandboxModeOf = session => ctx.get?.('sandboxPolicy')?.resolve({ session }).mode
+  const hasFullAccess = agent => sandboxModeOf(agent.session) === FULL_ACCESS
   const reviewAvailable = () => Boolean(ctx.get?.('approval')?.setPolicy && ctx.get?.('sandboxPolicy'))
 
   // Whether Full access can be taken for a while and given back as it was (`syncOwnWork`).
@@ -432,7 +433,7 @@ export function install(rt) {
   // Asked before a turn nobody asked for is started: without review it could not be held.
   function checkOwnWork(bot) {
     const agent = ctx.get?.('agents')?.get?.(rt.chatOf(bot.id))
-    const full = (bot.permission ?? defaultPreset()) === FULL_ACCESS || (agent !== undefined && sandboxModeOf(agent.session) === FULL_ACCESS)
+    const full = (bot.permission ?? defaultPreset()) === FULL_ACCESS || (agent !== undefined && hasFullAccess(agent))
     if (full && !canHold()) throw new Error(NO_REVIEW)
   }
 
@@ -583,5 +584,5 @@ export function install(rt) {
   const forgetBotPermissions = botId => requests.delete(botId)
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
-  Object.assign(rt, { permissionCatalog, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
+  Object.assign(rt, { permissionCatalog, hasFullAccess, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
 }

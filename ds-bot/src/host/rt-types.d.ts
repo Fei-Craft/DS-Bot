@@ -768,6 +768,8 @@ export interface HostRuntime {
   hasExistingCoordDb: any
   /** @owner src/host/store.js */
   hasExistingTeamData: any
+  /** @owner src/host/permissions.js */
+  hasFullAccess: any
   /** @owner src/host/memory.js */
   hasGroupMemory: any
   /** @owner src/host/store.js */
@@ -956,6 +958,8 @@ export interface HostRuntime {
   isMainForTurn: any
   /** @owner src/host/parts.js */
   isMovingInboxMessage: any
+  /** @owner src/host/bot-code-mode.js */
+  isOwnScript: any
   /** @owner src/host/dsh-adapter.js */
   isPendingAttachWork: any
   /** @owner src/host/plugins/index.js */
@@ -1280,6 +1284,8 @@ export interface HostRuntime {
   overviewOwnChat: any
   /** @owner src/host/store.js */
   own: any
+  /** @owner src/host/initiative.js */
+  ownCall: any
   /** @owner src/host/chat-index.js */
   ownChatBrief: any
   /** @owner src/host/store.js */
@@ -1666,6 +1672,8 @@ export interface HostRuntime {
   routeRefused: any
   /** @owner src/host/steer.js */
   runningJobs: any
+  /** @owner src/host/bot-code-mode.js */
+  runningScripts: any
   /** @owner src/host/extra-folders.js */
   sameGrantContext: any
   /** @owner src/host/handoffs.js */
