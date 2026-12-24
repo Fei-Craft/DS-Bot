@@ -23,6 +23,9 @@ const SEARCH_MAX = 20
 const MAX_BOOKS = 32
 const MAX_BYTES = 32 * 1024 * 1024
 const LEDGER_CONCURRENCY = 8
+// Short monotonic freshness window stamped by `openAsync()` on read-only hosts so
+// immediate synchronous facade reads in the same async turn skip redundant `statSync` calls.
+const READ_ONLY_FRESH_MS = 25
 // `bookFile()` hashes non-plain book ids into 32-char lowercase hex stems; directory-scan
 // `preload()` skips those stems so it never caches a file under its hash instead of its real id.
 const HASHED_BOOK_STEM = /^[0-9a-f]{32}$/
@@ -946,6 +949,11 @@ export function install(rt) {
       if (canWrite) setBook(book, fresh)
       return fresh
     }
+    if (known !== undefined && !canWrite && isReadOnlyFresh(known)) {
+      touch(book, known)
+      evict(book)
+      return known
+    }
     const stat = !canWrite ? statOfLive(book) : undefined
     if (known !== undefined && !canWrite) {
       const currentSize = stat?.size ?? -1
@@ -1115,10 +1123,32 @@ export function install(rt) {
   }
 
   const emptyEntry = () => ({ records: [], bySeq: new Map(), size: -1, bytes: 0, ino: 0, dev: 0, readOnly: !writes(), torn: false })
+  const markReadOnlyFresh = (entry) => {
+    if (entry !== undefined && entry.readOnly && !entry.torn && !writes()) {
+      entry.freshUntil = performance.now() + READ_ONLY_FRESH_MS
+    }
+    return entry
+  }
+  const isReadOnlyFresh = (entry) => (
+    entry !== undefined
+    && entry.readOnly
+    && !entry.torn
+    && entry.freshUntil !== undefined
+    && performance.now() < entry.freshUntil
+  )
+
+  async function hasBookAsync(book) {
+    if (books.has(book)) return true
+    try {
+      return await statOfLiveStrictAsync(book) !== undefined
+    } catch {
+      return false
+    }
+  }
 
   // Non-blocking counterpart to `open(book)`: single-flight per book, racing safely
   // with sync `open()`, `append()`, `prepend()`, `mergeRecords()`, and `drop()`.
-  async function openAsync(book) {
+  async function openAsyncInternal(book, { skipEmpty = false } = {}) {
     if (disposed) return emptyEntry()
     const known = books.get(book)
     const canWrite = writes()
@@ -1128,8 +1158,12 @@ export function install(rt) {
       return known
     }
     const inflight = opening.get(book)
-    if (inflight !== undefined) return inflight
+    if (inflight !== undefined) {
+      if (!skipEmpty) inflight.pinEmpty = true
+      return inflight.job
+    }
     const gen = dropGen.get(book) ?? 0
+    const inflightState = { job: undefined, pinEmpty: !skipEmpty }
     const job = (async () => {
       const currentKnown = books.get(book)
       const writableNow = writes()
@@ -1140,7 +1174,7 @@ export function install(rt) {
       }
       if (isDropInFlight(book)) {
         const fresh = emptyEntry()
-        if (writableNow && books.get(book) === undefined && (dropGen.get(book) ?? 0) === gen) {
+        if (inflightState.pinEmpty && writableNow && books.get(book) === undefined && (dropGen.get(book) ?? 0) === gen) {
           setBook(book, fresh)
         }
         return fresh
@@ -1158,6 +1192,7 @@ export function install(rt) {
         const currentSize = fileStat?.size ?? -1
         const sameFile = fileStat !== undefined && fileStat.ino !== 0 && fileStat.ino === currentKnown.ino && fileStat.dev === currentKnown.dev
         if ((fileStat === undefined && currentKnown.size === -1) || (!currentKnown.torn && sameFile && currentSize === currentKnown.size)) {
+          markReadOnlyFresh(currentKnown)
           touch(book, currentKnown)
           evict(book)
           return currentKnown
@@ -1227,6 +1262,7 @@ export function install(rt) {
           if (validTail) {
             if (disposed || (dropGen.get(book) ?? 0) !== gen) return emptyEntry()
             if (!writes() && books.get(book) === currentKnown) {
+              markReadOnlyFresh(currentKnown)
               touch(book, currentKnown)
               evict(book)
               return currentKnown
@@ -1290,9 +1326,9 @@ export function install(rt) {
         if (live !== undefined) {
           const canWriteNow = writes()
           if (canWriteNow && !live.readOnly) return live
-          if (!canWriteNow && live.readOnly && writes() === fullWritable) return live
+          if (!canWriteNow && live.readOnly && writes() === fullWritable) return markReadOnlyFresh(live)
         }
-        return open(book)
+        return inflightState.pinEmpty ? open(book) : emptyEntry()
       }
       const raced = books.get(book)
       if (racedFull(raced) || writing.get(book) !== preFullWriting || writes() !== fullWritable) {
@@ -1401,13 +1437,23 @@ export function install(rt) {
         readOnly: !fullWritable,
         torn: buf !== undefined && buf.length > 0 && buf[buf.length - 1] !== 0x0a,
       }
-      setBook(book, entry)
+      markReadOnlyFresh(entry)
+      // Speculative preload() calls must not pin empty entries for non-existent books
+      // into the LRU cache (which would evict real books and make hasBook() report true).
+      if (inflightState.pinEmpty || entry.size >= 0 || entry.records.length > 0) {
+        setBook(book, entry)
+      }
       return entry
     })().finally(() => {
-      if (opening.get(book) === job) opening.delete(book)
+      if (opening.get(book) === inflightState) opening.delete(book)
     })
-    opening.set(book, job)
+    inflightState.job = job
+    opening.set(book, inflightState)
     return job
+  }
+
+  function openAsync(book) {
+    return openAsyncInternal(book)
   }
 
   async function preload(bookNames) {
@@ -1433,11 +1479,19 @@ export function install(rt) {
     }
     if (disposed || names.length === 0) return 0
     let loadedCount = 0
-    await eachLimited(names, LEDGER_CONCURRENCY, async (book) => {
+    // Load coldest-first so if byte-limit eviction occurs during preload, higher-priority
+    // books survive; then touch in reverse priority order so `names[0]` is most-recently-used.
+    await eachLimited([...names].reverse(), LEDGER_CONCURRENCY, async (book) => {
       if (disposed) return
-      const entry = await openAsync(book)
+      const entry = await openAsyncInternal(book, { skipEmpty: true })
       if (entry.size >= 0 || entry.records.length > 0) loadedCount += 1
     })
+    if (!disposed) {
+      for (let i = names.length - 1; i >= 0; i -= 1) {
+        const entry = books.get(names[i])
+        if (entry !== undefined) touch(names[i], entry)
+      }
+    }
     return loadedCount
   }
 
@@ -2277,6 +2331,17 @@ export function install(rt) {
     openAsync,
     preload,
     hasBook: book => books.has(book) || statOfLive(book) !== undefined,
+    hasBookAsync,
+    isCached: (book) => {
+      const known = books.get(book)
+      if (known === undefined) return false
+      return writes() ? !known.readOnly : isReadOnlyFresh(known)
+    },
+    invalidateReadOnlyFreshness: () => {
+      for (const entry of books.values()) {
+        if (entry.freshUntil !== undefined) entry.freshUntil = undefined
+      }
+    },
     append,
     prepend,
     mergeRecords,
@@ -2297,11 +2362,28 @@ export function install(rt) {
     // True only when `record` is present in `book` and confirmed persisted on disk.
     isPersisted: (book, record) => {
       if (!record || typeof record !== 'object') return false
+      // A known-unpersisted record (queued append, rolled-back append, read-only append,
+      // pending import) answers from memory without opening the book or checking the lease.
+      if (unpersisted.has(record)) return false
       const entry = open(book)
       if (entry.pendingImport !== undefined) return false
-      if (unpersisted.has(record)) return false
       if (Number.isInteger(record.seq)) return entry.bySeq.get(record.seq) === record
       return entry.records.includes(record)
+    },
+    // Reuses one `open(book)` result (which resolves the current write-lease/lock state and
+    // the entry's `pendingImport` state) for a single synchronous scan. Each returned check
+    // is O(1) in-memory (`unpersisted` WeakSet plus the same `bySeq`/`records` identity
+    // comparison as `isPersisted`) and never opens the book or stats the lock again.
+    // Do not carry the returned predicate across an `await`: appends and settlements can
+    // change persistence in the next synchronous frame.
+    persistedSnapshot: (book) => {
+      const entry = open(book)
+      const importable = entry.pendingImport === undefined
+      return (record) => {
+        if (!importable || !record || typeof record !== 'object' || unpersisted.has(record)) return false
+        if (Number.isInteger(record.seq)) return entry.bySeq.get(record.seq) === record
+        return entry.records.includes(record)
+      }
     },
     persistedGen: book => persistedGen.get(book) ?? 0,
     drop,
@@ -2388,7 +2470,7 @@ export function install(rt) {
   // What is still on its way to disk lands before the plugin goes.
   rt.ctx?.effect?.(() => () => {
     disposed = true
-    return Promise.allSettled([flush(), ...opening.values()]).finally(() => {
+    return Promise.allSettled([flush(), ...Array.from(opening.values(), state => state.job)]).finally(() => {
       books.clear()
       opening.clear()
       totalBytes = 0

@@ -1,4 +1,5 @@
-import { Component, Fragment, createElement as h, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+import { Component, Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { getAppLocale } from './locale.js'
@@ -12,6 +13,7 @@ export const RIGHT_PANE_TAB_SLOT = 'sidebar.right.pane.tab'
 export const SETTINGS_SECTION_SLOT = 'settings.section'
 export const SETTINGS_SECTION_ICON_SLOT = 'settings.section.icon'
 export const SETTINGS_GENERAL_ITEM_SLOT = 'settings.general.item'
+export const SETTINGS_GENERAL_GROUP_ITEM_SLOTS = ['display', 'interaction', 'notifications', 'data', 'updates'].map(k => `settings.general.group.${k}.item`)
 export const SHELL_OVERLAY_SLOT = 'shell.overlay'
 export const SIDEBAR_PANEL_LIST_SLOT = 'sidebar.panellist'
 export const SIDEBAR_ENTRY_SLOT = 'sidebar.entry'
@@ -31,6 +33,9 @@ const HOST_SPECS = [
   [SETTINGS_SECTION_SLOT, ROOT_LIST],
   [SETTINGS_SECTION_ICON_SLOT, Object.freeze({ ...ROOT_LIST, inline: true })],
   [SETTINGS_GENERAL_ITEM_SLOT, ROOT_LIST],
+  ['settings.general.group', ROOT_LIST],
+  ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS.map(name => [name, ROOT_LIST]),
+  ['settings.notice', Object.freeze({ kind: 'single', scope: 'root' })],
   ['settings.action', ROOT_LIST],
   [SHELL_OVERLAY_SLOT, ROOT_LIST],
   [SIDEBAR_PANEL_LIST_SLOT, ROOT_LIST],
@@ -124,6 +129,78 @@ export function bindInjectedObject(injected) {
 
 const NOOP_SUBSCRIBE = () => () => {}
 const ZERO_SNAPSHOT = () => 0
+
+const EMPTY_OBJ = Object.freeze({})
+const DEFAULT_THEMES = Object.freeze(['light', 'dark'].map(id => Object.freeze({ id, colorScheme: id })))
+const mkTheme = id => Object.freeze({ active: Object.freeze({ id, colorScheme: id, tokens: EMPTY_OBJ }), preference: id, fontSizes: EMPTY_OBJ, fontFamilies: EMPTY_OBJ, themes: DEFAULT_THEMES, revision: 0 })
+const LIGHT_THEME = mkTheme('light')
+const DARK_THEME = mkTheme('dark')
+const useDefaultResource = () => undefined
+const themeListeners = new Set()
+let themeObserver = null
+const defaultUseTheme = makeSourceHook({
+  getSnapshot: () => (typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') ? DARK_THEME : LIGHT_THEME),
+  subscribe(cb) {
+    themeListeners.add(cb)
+    if (!themeObserver && typeof document !== 'undefined' && document.body && typeof MutationObserver === 'function') {
+      themeObserver = new MutationObserver(() => { for (const fn of themeListeners) { try { fn() } catch { /* ignore */ } } })
+      themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+    }
+    return () => {
+      themeListeners.delete(cb)
+      if (!themeListeners.size && themeObserver) { themeObserver.disconnect(); themeObserver = null }
+    }
+  },
+})
+
+const getMql = q => (typeof window !== 'undefined' && window.matchMedia && typeof q === 'string' && q ? window.matchMedia(q) : null)
+function useDefaultMediaQuery(q) {
+  const sub = useCallback((cb) => {
+    const m = getMql(q)
+    if (!m) return NOOP_SUBSCRIBE()
+    if (m.addEventListener) { m.addEventListener('change', cb); return () => m.removeEventListener('change', cb) }
+    if (m.addListener) { m.addListener(cb); return () => m.removeListener(cb) }
+    return NOOP_SUBSCRIBE()
+  }, [q])
+  const snap = useCallback(() => Boolean(getMql(q)?.matches), [q])
+  return useSyncExternalStore(sub, snap, () => false)
+}
+const useDefaultMobile = () => useDefaultMediaQuery('(pointer: coarse) and (max-width: 767px)')
+
+const DEFAULT_VP = Object.freeze({ width: 1280, height: 800 })
+let cachedVp = DEFAULT_VP
+const readVp = () => {
+  if (typeof window === 'undefined') return DEFAULT_VP
+  const de = typeof document !== 'undefined' ? document.documentElement : null
+  const width = de?.clientWidth || window.innerWidth || 1280
+  const height = de?.clientHeight || window.innerHeight || 800
+  return cachedVp.width === width && cachedVp.height === height ? cachedVp : (cachedVp = Object.freeze({ width, height }))
+}
+const subVp = cb => (typeof window !== 'undefined' && window.addEventListener ? (window.addEventListener('resize', cb), () => window.removeEventListener('resize', cb)) : NOOP_SUBSCRIBE())
+const useDefaultDocumentViewport = () => useSyncExternalStore(subVp, readVp, () => DEFAULT_VP)
+
+const portalHookCache = new Map()
+function makeDocumentPortalHook(pluginId) {
+  const key = typeof pluginId === 'string' ? pluginId : ''
+  let hook = portalHookCache.get(key)
+  if (hook) return hook
+  const Portal = function DocumentPortal({ children, onKeyDown, onKeyDownCapture }) {
+    const refs = useRef({})
+    refs.current = [onKeyDownCapture, onKeyDown]
+    const b = typeof onKeyDown === 'function'
+    const c = typeof onKeyDownCapture === 'function'
+    useEffect(() => {
+      if (typeof document === 'undefined' || (!b && !c)) return undefined
+      const fns = [[c, true, e => refs.current[0]?.(e)], [b, false, e => refs.current[1]?.(e)]].filter(([on]) => on)
+      fns.forEach(([, cap, fn]) => document.addEventListener('keydown', fn, cap))
+      return () => fns.forEach(([, cap, fn]) => document.removeEventListener('keydown', fn, cap))
+    }, [b, c])
+    const body = h('div', { 'data-document-portal': '', ...(key ? { 'data-plugin': key } : {}), style: { display: 'contents' } }, children)
+    return typeof document !== 'undefined' && document.body ? createPortal(body, document.body) : body
+  }
+  portalHookCache.set(key, hook = () => Portal)
+  return hook
+}
 
 function useEntryLocale(namespace) {
   const service = getAppLocale()
@@ -444,7 +521,7 @@ export function SlotOutlet({ registry = slots, name, slotKey, resetKey, props, f
         Registered?.reset?.()
         onRetry?.()
       },
-    }, typeof resolved === 'object' && resolved !== null && (resolved.inject || resolved.locale || resolved.store)
+    }, typeof resolved === 'object' && resolved !== null && 'component' in resolved
       ? h(SlotComponent, { entry: resolved, owner: props, registry })
       : h(Registered, props))
   }
@@ -482,6 +559,14 @@ function makeChildRenderSlot(registry) {
   }
 }
 
+const BASE_STANDARD_PROPS = {
+  useTheme: defaultUseTheme,
+  useMediaQuery: useDefaultMediaQuery,
+  useMobile: useDefaultMobile,
+  useDocumentViewport: useDefaultDocumentViewport,
+  useResource: useDefaultResource,
+}
+
 export function SlotComponent({ entry, owner, registry = slots, children }) {
   const boundT = useEntryLocale(entry.locale)
   const rawInjected = typeof entry.inject === 'function'
@@ -496,6 +581,8 @@ export function SlotComponent({ entry, owner, registry = slots, children }) {
     : undefined
   const childProps = entry.children ? { renderSlot: makeChildRenderSlot(registry) } : undefined
   const merged = {
+    ...BASE_STANDARD_PROPS,
+    useDocumentPortal: makeDocumentPortalHook(entry.pluginId),
     ...storeProps,
     ...injectedProps,
     ...childProps,

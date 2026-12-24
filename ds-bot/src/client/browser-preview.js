@@ -80,19 +80,8 @@ export function isLocalPreviewUrl(rawUrl) {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (
-    host === 'localhost'
-    || host.endsWith('.localhost')
-    || host === '::1'
-    || host === '0.0.0.0'
-    || isLoopbackIpv4(host)
-  ) {
-    return true
-  }
-  if (isPrivateLanIpv4(host) && parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443') {
-    return true
-  }
-  return false
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' || isLoopbackIpv4(host)) return true
+  return isPrivateLanIpv4(host) && parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443'
 }
 
 // Cancel any active in-page element picker cleanly without throwing.

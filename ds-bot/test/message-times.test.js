@@ -65,11 +65,14 @@ test('a user message hides its clock and carries the exact time as a title, in i
   for (const [sessionId, where] of [['b', 'own chat'], ['room-1', 'group']]) {
     const out = UserMessageCell(userProps({}, sessionId))
     // No visible per-message clock, and no empty time strip: the exact time
-    // rides the message row as a plain title tooltip.
+    // rides the message stack as a plain title tooltip, away from the hover tools.
     assert.equal(times(out).length, 0, where)
     assert.equal(out.props.className, 'bt-umsg', where)
-    assert.equal(typeof out.props.title, 'string', where)
-    assert.match(out.props.title, /\d{4}.*\d{1,2}:\d{2}/, where)
+    assert.equal(out.props.title, undefined, where)
+    const [stack] = find(out, node => node.props?.className === 'bt-ustack')
+    assert.equal(typeof stack.props.title, 'string', where)
+    assert.match(stack.props.title, /\d{4}.*\d{1,2}:\d{2}/, where)
+    assert.equal(find(out, node => node.props?.className === 'bt-ubody' && node.props?.title !== undefined).length, 0, where)
   }
 })
 
@@ -78,6 +81,8 @@ test('a user message without a real time draws no time node and no title', () =>
     const out = UserMessageCell(userProps({ time }))
     assert.equal(times(out).length, 0)
     assert.equal(out.props.title, undefined)
+    const [stack] = find(out, node => node.props?.className === 'bt-ustack')
+    assert.equal(stack.props.title, undefined)
   }
 })
 

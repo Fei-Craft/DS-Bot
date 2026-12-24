@@ -121,6 +121,8 @@ export const ThumbUpIcon = lineIcon(['M6.5 9.25v7.25H4a1 1 0 0 1-1-1v-5.25a1 1 0
 export const ThumbDownIcon = lineIcon(['M6.5 10.75V3.5H4a1 1 0 0 0-1 1v5.25a1 1 0 0 0 1 1z', 'M6.5 10.75l2.8 5.5a1.5 1.5 0 0 0 2.7-1.1l-.65-3.15h4.1a1.5 1.5 0 0 0 1.46-1.84l-1.12-4.75a1.5 1.5 0 0 0-1.46-1.16H6.5'])
 export const PauseIcon = lineIcon(['M7.5 5v10', 'M12.5 5v10'])
 export const ResumeIcon = lineIcon(['M7 4.8v10.4a.5.5 0 0 0 .77.42l8-5.2a.5.5 0 0 0 0-.84l-8-5.2A.5.5 0 0 0 7 4.8z'])
+export const VolumeIcon = lineIcon(['M3.5 8h3.2l4.3-3.5v11L6.7 12H3.5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z', 'M14 7.5a3.5 3.5 0 0 1 0 5', 'M16.2 5.4a6.4 6.4 0 0 1 0 9.2'])
+export const MicOffIcon = lineIcon(['M3 3l14 14', 'M7.5 7.5V5.5a2.5 2.5 0 0 1 5 0v4.2', 'M12.5 11.8a2.5 2.5 0 0 1-4.8-.6', 'M4.5 9.5a5.5 5.5 0 0 0 8.2 4.8', 'M15.2 11.1c.2-.5.3-1 .3-1.6', 'M10 15v2.5'])
 export const TrashIcon = lineIcon(['M3.5 5.5h13', 'M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5', 'M5 5.5l.7 10A1.5 1.5 0 0 0 7.2 17h5.6a1.5 1.5 0 0 0 1.5-1.5l.7-10', 'M8.5 9v4.5M11.5 9v4.5'])
 export const DuplicateIcon = lineIcon(['M7 7h8.5v9.5H7z', 'M4.5 13V3.5H13', 'M11.25 9.5v4.5M9 11.75h4.5'])
 // For the desktop window, in place of DSH's settings icons (app/ui/src/primitives.js):
@@ -137,6 +139,22 @@ export const TerminalIcon = lineIcon(['M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 
 export const FolderIcon = lineIcon(['M3 6A1.5 1.5 0 0 1 4.5 4.5h3.2l1.8 2h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z'])
 // One speech bubble with two text lines: a side chat.
 export const MonitorIcon = lineIcon(['M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z', 'M8 17.5h4', 'M10 14.5v3'])
+// Dedicated Computer Use emblem: a display frame with an active pointer cursor entering the corner.
+export function ComputerUseIcon() {
+  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', 'aria-hidden': true },
+    h('path', {
+      d: 'M9 14.5H4A1.5 1.5 0 0 1 2.5 13V5.5A1.5 1.5 0 0 1 4 4h12a1.5 1.5 0 0 1 1.5 1.5V9',
+      stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
+    }),
+    h('path', {
+      d: 'M6.5 17h3.5M8.25 14.5V17',
+      stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
+    }),
+    h('path', {
+      d: 'M12.2 10.2l5.6 3.2-2.45.65-1.1 2.35-2.05-6.2z',
+      fill: 'currentColor', stroke: 'currentColor', strokeWidth: 0.75, strokeLinejoin: 'round',
+    }))
+}
 export const SideIcon = lineIcon(['M4.5 4h11A1.5 1.5 0 0 1 17 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9L5.5 16v-3h-1A1.5 1.5 0 0 1 3 11.5v-6A1.5 1.5 0 0 1 4.5 4z', 'M6.5 7h7', 'M6.5 10h4.5'])
 // An arrow stuck in a target: a group's goal.
 export const GoalIcon = lineIcon(['M15.1 8.8A6.5 6.5 0 1 1 11.2 4.9', 'M9 8a3 3 0 1 0 0 6 3 3 0 1 0 0-6', 'M9 11l7.5-7.5', 'M14.6 2.8v2.6h2.6'])

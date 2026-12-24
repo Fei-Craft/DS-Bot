@@ -2,32 +2,59 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
+import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { install as installModels } from '../src/host/models.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
+import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
 
 // A DSH with the official DeepSeek route, an account route, and the pi-ai adapter: its
 // directory offers catalog providers, and its settings take path writes the way DSH's
 // do, under a revision. Routes come and go with the pi-ai section.
-function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthropic: ['claude-a', 'claude-b'], moonshotai: ['kimi-k3'] }, resolveModelInfo } = {}) {
+function dsh({ keys = {}, readOnly = [], user = {}, base = {}, deepseekUser = {}, deepseekBase = { apiKeyEnv: 'DEEPSEEK_API_KEY' }, catalog = { anthropic: ['claude-a', 'claude-b'], moonshotai: ['kimi-k3'] }, resolveModelInfo, contextRuntime } = {}) {
   const store = { ...keys }
   const writes = []
   const listeners = new Map()
   let revision = 0
+  let dsRevision = 0
   let pi = { user: structuredClone(user), base: structuredClone(base) }
-  const piValue = () => ({ providers: { ...pi.base.providers, ...pi.user.providers } })
+  let ds = { user: structuredClone(deepseekUser), base: structuredClone(deepseekBase) }
+  // DSH settings merge at the leaf level: a base-layer field the user layer
+  // does not restate stays effective, and a user-layer field overrides it.
+  const piValue = () => {
+    const providers = {}
+    for (const id of new Set([...Object.keys(pi.base.providers ?? {}), ...Object.keys(pi.user.providers ?? {})])) {
+      providers[id] = { ...pi.base.providers?.[id], ...pi.user.providers?.[id] }
+    }
+    return { providers }
+  }
+  const dsValue = () => ({ ...ds.base, ...ds.user })
   const routes = () => Object.keys(piValue().providers)
   const services = {
     settings: {
       describe: () => [
-        { ns: 'llm-deepseek', revision: 0, value: { apiKeyEnv: 'DEEPSEEK_API_KEY' }, user: {}, base: { apiKeyEnv: 'DEEPSEEK_API_KEY' } },
+        { ns: 'llm-deepseek', revision: dsRevision, value: dsValue(), user: structuredClone(ds.user), base: structuredClone(ds.base) },
         { ns: 'llm-deepseek-account', revision: 0, value: {}, user: {}, base: {} },
         { ns: 'llm-pi-ai', revision, value: piValue(), user: structuredClone(pi.user), base: structuredClone(pi.base) },
       ],
       mutate: async (ns, ops, expected) => {
+        if (ns === 'llm-deepseek') {
+          if (expected !== dsRevision) throw new Error(`settings namespace "${ns}" changed since it was read`)
+          const next = structuredClone(ds.user)
+          for (const op of ops) {
+            const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+            if (op.op === 'set') parent[op.path.at(-1)] = op.value
+            else delete parent[op.path.at(-1)]
+          }
+          writes.push([ns, ops])
+          ds = { ...ds, user: next }
+          dsRevision += 1
+          return
+        }
         if (expected !== revision) throw new Error(`settings namespace "${ns}" changed since it was read`)
         const next = structuredClone(pi.user)
         for (const op of ops) {
@@ -36,7 +63,8 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthr
           else delete parent[op.path.at(-1)]
         }
         for (const [id, profile] of Object.entries(next.providers ?? {})) {
-          if (!(id in catalog) && !(profile.models?.length > 0)) throw new Error(`llm-pi-ai: provider "${id}" resolves no models`)
+          const effectiveModels = profile.models ?? pi.base.providers?.[id]?.models
+          if (!(id in catalog) && !(effectiveModels?.length > 0)) throw new Error(`llm-pi-ai: provider "${id}" resolves no models`)
         }
         writes.push([ns, ops])
         pi = { ...pi, user: next }
@@ -71,7 +99,7 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthr
       ...(resolveModelInfo ? { resolveModelInfo } : {}),
     },
   }
-  const rt = { ctx, state: { bots: {} } }
+  const rt = { ctx, state: { bots: {} }, ...(contextRuntime ? { contextRuntime } : {}) }
   installModels(rt)
   install(rt)
   return { rt, store, writes, listeners, discovered }
@@ -219,6 +247,537 @@ test('existing custom routes and custom-endpoint catalog routes backfill missing
   writes.length = 0
   await rt.providersView()
   assert.deepEqual(writes, [])
+})
+
+test('local OpenAI-compatible routes keep images inline in PNG/JPEG instead of WebP (#3964)', async () => {
+  const user = {
+    providers: {
+      // llama.cpp on loopback: stb_image there cannot decode WebP, so the route
+      // must carry budgets past the normalization caps and pass bytes through.
+      'mini-local': {
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+      // A LAN address counts as local too; an explicit byte budget is kept.
+      'lan-box': {
+        api: 'openai-completions',
+        baseURL: 'http://192.168.1.20:1234/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        requestImageMaxBytes: 2 * 1024 * 1024,
+        models: [{ id: 'qwen-vl' }],
+      },
+      // A remote gateway accepts WebP and keeps pi-ai's inline defaults untouched.
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://gateway.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+      // A local Anthropic-messages route is not an OpenAI-completions route.
+      'local-Muse': {
+        api: 'anthropic-messages',
+        baseURL: 'http://localhost:9999/v1',
+        models: [{ id: 'claude-a' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user, catalog: { anthropic: ['claude-a'] } })
+  await rt.providersView()
+  assert.deepEqual(writes, [['llm-pi-ai', [
+    { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ]]])
+  // A second read sees every budget in place and writes nothing again.
+  writes.length = 0
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+  // The written budgets satisfy the real dsh-llm-pi-ai schema.
+  const section = rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai')
+  const validated = PiAiConfig(section.value).providers.get()
+  assert.equal(validated['mini-local'].requestImageMaxBytes, 4 * 1024 * 1024)
+  assert.equal(validated['lan-box'].requestImageMaxBytes, 2 * 1024 * 1024)
+  assert.equal(validated['relay'].requestImageMaxBytes, 1024 * 1024)
+})
+
+test('a local custom route saved without a protocol still keeps images inline (#3964)', async () => {
+  const user = {
+    providers: {
+      // DSH Models page legacy shape: no `api`, no catalog protocol for the id.
+      'mini-local': {
+        baseURL: 'http://localhost:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+      // Same legacy shape pointed at a remote gateway: no budget is written.
+      'remote-legacy': {
+        baseURL: 'https://gateway.example/v1',
+        compat: { supportsDeveloperRole: false },
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  assert.deepEqual(writes, [['llm-pi-ai', [
+    { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ]]])
+})
+
+test('domain names that merely look like private IPs are not local for the image budget (#3964)', async () => {
+  // Public DNS names starting with a private-range prefix must not be
+  // mistaken for loopback/private literals: only real IP literals (plus
+  // `localhost` / `*.localhost`) count.
+  const remoteURLs = [
+    'http://10.gateway.example:8686/v1',
+    'http://192.168.corp.example:8686/v1',
+    'http://fc00.example:8686/v1',
+    'http://fe80.gateway.example:8686/v1',
+  ]
+  for (const baseURL of remoteURLs) {
+    const user = {
+      providers: {
+        'mini-local': {
+          api: 'openai-completions',
+          baseURL,
+          compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+          models: [{ id: 'qwen-vl' }],
+        },
+      },
+    }
+    const { rt, writes } = dsh({ user })
+    await rt.providersView()
+    assert.deepEqual(writes, [], baseURL)
+  }
+  // `*.localhost` is loopback by definition and does count.
+  const user = {
+    providers: {
+      'mini-local': {
+        api: 'openai-completions',
+        baseURL: 'http://mini.localhost:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  assert.deepEqual(writes, [['llm-pi-ai', [
+    { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ]]])
+})
+
+test('the startup scan never deletes a hand-set 4 MiB budget on a remote route by value alone (#3964)', async () => {
+  // A remote route whose user hand-set requestImageMaxBytes to exactly
+  // 4 MiB is indistinguishable by value from an auto-filled leftover.
+  // The startup scan must leave it alone; only an explicit local→remote
+  // move through saveProvider may clean up auto-filled values.
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://gateway.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        requestImageMaxBytes: 4 * 1024 * 1024,
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+  const validated = PiAiConfig(rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').value).providers.get()
+  assert.equal(validated.relay.requestImageMaxBytes, 4 * 1024 * 1024)
+})
+
+test('no path ever deletes a persisted image budget, whatever its provenance (#3964)', async () => {
+  // Once persisted, a budget value's provenance can never be verified
+  // again: writes through DSH's own Models page cannot be intercepted, so
+  // even a machine-filled value may since have been re-entered by the user.
+  // Every flavor below must therefore survive both the scan and an explicit
+  // local→remote move untouched. A leftover 4 MiB on a remote route merely
+  // keeps larger images inline — visible, overridable, and never silently
+  // destructive the way a wrong deletion would be.
+  const user = {
+    providers: {
+      // Machine-filled by the scan in this very run.
+      'moved-auto': {
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+      // Hand-set to exactly the auto value.
+      'moved-exact': {
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        requestImageMaxBytes: 4 * 1024 * 1024,
+        models: [{ id: 'qwen-vl' }],
+      },
+      // Hand-set to any other value.
+      'moved-manual': {
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        requestImageMaxBytes: 2 * 1024 * 1024,
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  // The scan backfills the one budgetless local route and nothing else.
+  await rt.providersView()
+  assert.deepEqual(writes, [['llm-pi-ai', [
+    { op: 'set', path: ['providers', 'moved-auto', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ]]])
+  for (const [id, mib] of [['moved-auto', 4], ['moved-exact', 4], ['moved-manual', 2]]) {
+    const detail = await rt.providerDetail(id)
+    writes.length = 0
+    await rt.saveProvider({ provider: id, revision: detail.revision, patch: { baseURL: 'https://gateway.example/v1' } })
+    const ops = writes.flatMap(([, list]) => list)
+    assert.ok(!ops.some(op => op.op === 'unset' && op.path.at(-1) === 'requestImageMaxBytes'), `${id}: budget unset`)
+    const raw = rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').user.providers[id]
+    assert.equal(raw.requestImageMaxBytes, mib * 1024 * 1024, id)
+  }
+  // The scan after the moves writes nothing either: remote routes get no
+  // backfill, and their existing values — machine-filled or not — stand.
+  writes.length = 0
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+})
+
+test('a user-edited then re-entered 4 MiB budget survives the move end to end (#3964)', async () => {
+  // The full provenance trap, exercised as behavior: machine fill, user
+  // edit away, user re-entry at exactly the auto value, then a move to a
+  // remote endpoint. With no deletion machinery anywhere, the value is
+  // simply never at risk.
+  const user = {
+    providers: {
+      'mini-local': {
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt } = dsh({ user })
+  await rt.providersView()
+  const section = () => rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai')
+  const layer = () => section().user.providers['mini-local']
+  assert.equal(layer().requestImageMaxBytes, 4 * 1024 * 1024)
+  // User edits away, then re-enters exactly 4 MiB, as DSH's page would.
+  for (const value of [3 * 1024 * 1024, 4 * 1024 * 1024]) {
+    await rt.ctx.get('settings').mutate('llm-pi-ai', [
+      { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value },
+    ], section().revision)
+    await rt.providersView()
+  }
+  const detail = await rt.providerDetail('mini-local')
+  await rt.saveProvider({ provider: 'mini-local', revision: detail.revision, patch: { baseURL: 'https://gateway.example/v1' } })
+  assert.equal(layer().requestImageMaxBytes, 4 * 1024 * 1024)
+})
+
+test('loopback-adjacent hosts count as local for the image budget (#3964)', async () => {
+  const localURLs = [
+    'http://0.0.0.0:8686/v1',
+    'http://[::ffff:127.0.0.1]:8686/v1',
+    'http://[fd00::1]:8686/v1',
+    'http://[fe80::1]:8686/v1',
+  ]
+  for (const baseURL of localURLs) {
+    const user = {
+      providers: {
+        'mini-local': {
+          api: 'openai-completions',
+          baseURL,
+          compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+          models: [{ id: 'qwen-vl' }],
+        },
+      },
+    }
+    const { rt, writes } = dsh({ user })
+    await rt.providersView()
+    assert.deepEqual(writes, [['llm-pi-ai', [
+      { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+    ]]], baseURL)
+  }
+  // A public IPv6 literal is not local.
+  const remote = {
+    providers: {
+      'mini-local': {
+        api: 'openai-completions',
+        baseURL: 'http://[2606:4700::1]:8686/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user: remote })
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+})
+
+test('a base-layer explicit image budget is never overwritten by a user-layer local endpoint (#3964)', async () => {
+  // The preset in `base` hand-set 2 MiB; the user layer only points the
+  // endpoint at loopback. The scan judges the merged route and must not
+  // overwrite the base-layer value with the auto-filled 4 MiB.
+  const base = {
+    providers: {
+      'mini-local': {
+        api: 'openai-completions',
+        baseURL: 'https://gateway.example/v1',
+        requestImageMaxBytes: 2 * 1024 * 1024,
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const user = {
+    providers: {
+      'mini-local': { baseURL: 'http://127.0.0.1:8686/v1' },
+    },
+  }
+  const { rt, writes } = dsh({ user, base })
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+  const validated = PiAiConfig(rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').value).providers.get()
+  assert.equal(validated['mini-local'].requestImageMaxBytes, 2 * 1024 * 1024)
+})
+
+test('a local endpoint inherited only from base still gets the image budget backfilled (#3964)', async () => {
+  // The route's local baseURL lives only in `base` (preset/catalog), the
+  // user layer carries just a key reference. The merged route is local
+  // and neither layer set a budget, so the user layer gets the backfill.
+  const base = {
+    providers: {
+      'mini-local': {
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:8686/v1',
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const user = {
+    providers: {
+      'mini-local': { apiKeyEnv: 'MINI_LOCAL_API_KEY' },
+    },
+  }
+  const { rt, writes } = dsh({ user, base })
+  await rt.providersView()
+  assert.deepEqual(writes, [['llm-pi-ai', [
+    { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ]]])
+})
+
+test('schema-expanded inherited defaults never masquerade as explicit image budgets (#3964)', async () => {
+  // Real DSH SettingsForms.describe() validates `base` through PiAiConfig, which injects
+  // requestImageMaxBytes: 1 MiB even when the raw inherited config never set it. Both the
+  // startup scan and saveProvider must read configEditor's raw inherited config for explicit
+  // provenance; otherwise the schema default is mistaken for a user choice and 4 MiB is skipped.
+  const rawInheritedProviders = {
+    'mini-local': {
+      baseURL: 'http://127.0.0.1:8686/v1',
+      models: [{ id: 'qwen-vl' }],
+    },
+  }
+  const expandedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+  assert.equal(expandedBase['mini-local'].requestImageMaxBytes, 1024 * 1024)
+  const build = () => {
+    const stack = dsh({
+      base: { providers: structuredClone(expandedBase) },
+      user: { providers: { 'mini-local': { apiKeyEnv: 'MINI_LOCAL_API_KEY' } } },
+    })
+    const originalGet = stack.rt.ctx.get
+    stack.rt.ctx.get = name => (name === 'configEditor'
+      ? { configuration: () => [{ entry: { options: { id: 'llm-pi-ai' } }, inherited: { providers: structuredClone(rawInheritedProviders) }, override: {} }] }
+      : originalGet(name))
+    return stack
+  }
+
+  // Startup scan backfills the real local 4 MiB because neither raw inherited nor user set it.
+  const scanned = build()
+  await scanned.rt.providersView()
+  assert.deepEqual(scanned.writes, [['llm-pi-ai', [
+    { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ]]])
+
+  // A remote→local save performs the same backfill instead of trusting the schema-expanded 1 MiB.
+  const moved = dsh({
+    base: { providers: structuredClone(expandedBase) },
+    user: { providers: { 'mini-local': { apiKeyEnv: 'MINI_LOCAL_API_KEY', baseURL: 'https://gateway.example/v1' } } },
+  })
+  const originalMoveGet = moved.rt.ctx.get
+  moved.rt.ctx.get = name => (name === 'configEditor'
+    ? { configuration: () => [{ entry: { options: { id: 'llm-pi-ai' } }, inherited: { providers: structuredClone(rawInheritedProviders) }, override: {} }] }
+    : originalMoveGet(name))
+  const detail = await moved.rt.providerDetail('mini-local')
+  moved.writes.length = 0
+  await moved.rt.saveProvider({ provider: 'mini-local', revision: detail.revision, patch: { baseURL: 'http://127.0.0.1:8686/v1' } })
+  const budgetOps = moved.writes.flatMap(([, list]) => list).filter(op => op.path.at(-1) === 'requestImageMaxBytes')
+  assert.deepEqual(budgetOps, [
+    { op: 'set', path: ['providers', 'mini-local', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ])
+})
+
+test('raw inherited image budgets set by hand are preserved exactly (#3964)', async () => {
+  for (const mib of [1, 2]) {
+    const bytes = mib * 1024 * 1024
+    const rawInheritedProviders = {
+      'mini-local': {
+        baseURL: 'http://127.0.0.1:8686/v1',
+        requestImageMaxBytes: bytes,
+        models: [{ id: 'qwen-vl' }],
+      },
+    }
+    const expandedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+    const { rt, writes } = dsh({
+      base: { providers: structuredClone(expandedBase) },
+      user: { providers: { 'mini-local': { apiKeyEnv: 'MINI_LOCAL_API_KEY' } } },
+    })
+    const originalGet = rt.ctx.get
+    rt.ctx.get = name => (name === 'configEditor'
+      ? { configuration: () => [{ entry: { options: { id: 'llm-pi-ai' } }, inherited: { providers: structuredClone(rawInheritedProviders) }, override: {} }] }
+      : originalGet(name))
+    await rt.providersView()
+    assert.deepEqual(writes, [], `${mib} MiB must not be overwritten by the scan`)
+    const validated = PiAiConfig(rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').value).providers.get()
+    assert.equal(validated['mini-local'].requestImageMaxBytes, bytes)
+
+    const detail = await rt.providerDetail('mini-local')
+    writes.length = 0
+    await rt.saveProvider({ provider: 'mini-local', revision: detail.revision, patch: { baseURL: 'https://gateway.example/v1' } })
+    assert.equal(writes.flatMap(([, list]) => list).some(op => op.path.at(-1) === 'requestImageMaxBytes'), false, `${mib} MiB must not be rewritten by the move`)
+    const raw = rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').user.providers['mini-local']
+    assert.equal(raw.requestImageMaxBytes, undefined, 'the user layer stays silent because inheritance already supplies the hand-set value')
+  }
+})
+
+test('structurally abnormal raw inherited config falls back to the expanded base without overwriting it (#3964)', async () => {
+  // configEditor is the only provenance seam. When its raw inherited config is not a
+  // readable plain-object shape (array, garbage `providers`, or a non-object provider
+  // entry), nothing can distinguish a hand-set value from a schema default. The scan
+  // must then treat the schema-expanded base conservatively — keeping a visible 2 MiB
+  // instead of overwriting it with the machine 4 MiB.
+  const rawCleanProviders = {
+    'mini-local': {
+      baseURL: 'http://127.0.0.1:8686/v1',
+      requestImageMaxBytes: 2 * 1024 * 1024,
+      models: [{ id: 'qwen-vl' }],
+    },
+  }
+  const expandedBase = PiAiConfig({ providers: structuredClone(rawCleanProviders) }).providers.get()
+  assert.equal(expandedBase['mini-local'].requestImageMaxBytes, 2 * 1024 * 1024)
+  const malformedInherited = [
+    [['providers', structuredClone(rawCleanProviders)]], // array masquerading as the config object
+    { providers: [] }, // providers is an array, not a map
+    { providers: 'bad' }, // providers is a primitive
+    { providers: { 'mini-local': 'bad' } }, // the provider entry is a primitive
+  ]
+  for (const inherited of malformedInherited) {
+    const { rt, writes } = dsh({
+      base: { providers: structuredClone(expandedBase) },
+      user: { providers: { 'mini-local': { apiKeyEnv: 'MINI_LOCAL_API_KEY' } } },
+    })
+    const originalGet = rt.ctx.get
+    rt.ctx.get = name => (name === 'configEditor'
+      ? { configuration: () => [{ entry: { options: { id: 'llm-pi-ai' } }, inherited: structuredClone(inherited), override: {} }] }
+      : originalGet(name))
+    await rt.providersView()
+    const budgetWrites = writes.flatMap(([, list]) => list).filter(op => op.path.at(-1) === 'requestImageMaxBytes')
+    assert.deepEqual(budgetWrites, [], `abnormal inherited shape ${JSON.stringify(inherited)} must fall back conservatively, never writing the machine 4 MiB over a visible hand-set budget`)
+    const validated = PiAiConfig(rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').value).providers.get()
+    assert.equal(validated['mini-local'].requestImageMaxBytes, 2 * 1024 * 1024, 'the hand-set 2 MiB survives')
+  }
+
+  // Positive control: the same clean inherited shape still counts as readable provenance
+  // and preserves the hand-set 2 MiB through the raw path, identical outcome here because
+  // both paths agree — the regression above is what separates them when they disagree.
+  const { rt, writes } = dsh({
+    base: { providers: structuredClone(expandedBase) },
+    user: { providers: { 'mini-local': { apiKeyEnv: 'MINI_LOCAL_API_KEY' } } },
+  })
+  const originalGet = rt.ctx.get
+  rt.ctx.get = name => (name === 'configEditor'
+    ? { configuration: () => [{ entry: { options: { id: 'llm-pi-ai' } }, inherited: { providers: structuredClone(rawCleanProviders) }, override: {} }] }
+    : originalGet(name))
+  await rt.providersView()
+  assert.deepEqual(writes.flatMap(([, list]) => list).filter(op => op.path.at(-1) === 'requestImageMaxBytes'), [])
+})
+
+test('moving a non-pi-ai route local never writes pi-ai-only image budget fields (#3964)', async () => {
+  // DeepSeek lives in llm-deepseek, whose schema does not accept requestImageMaxBytes.
+  // A remote→local move there must save the endpoint only and never write pi-ai-only fields.
+  const { rt, writes } = dsh()
+  const detail = await rt.providerDetail('deepseek-official')
+  writes.length = 0
+  await rt.saveProvider({ provider: 'deepseek-official', revision: detail.revision, patch: { baseURL: 'http://127.0.0.1:8686/v1' } })
+  const ops = writes.flatMap(([, list]) => list)
+  assert.deepEqual(ops, [{ op: 'set', path: ['baseURL'], value: 'http://127.0.0.1:8686/v1' }])
+  assert.equal(ops.some(op => op.path.at(-1) === 'requestImageMaxBytes'), false)
+})
+
+test('a catalog route without a stored protocol does not inherit the openai fallback for image backfill (#3964)', async () => {
+  // Anthropic's catalog protocol is anthropic-messages, but the route often stores no `api`.
+  // saveProvider must judge that stored absence, not its write-time openai-completions fallback:
+  // moving its endpoint to a local host must not write the OpenAI-only 4 MiB budget.
+  const user = {
+    providers: {
+      anthropic: {
+        baseURL: 'https://proxy.example/anthropic',
+        models: [{ id: 'claude-a' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user, catalog: { anthropic: ['claude-a'] } })
+  await rt.providersView()
+  writes.length = 0
+  const detail = await rt.providerDetail('anthropic')
+  await rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: { baseURL: 'http://127.0.0.1:8686/v1' } })
+  const ops = writes.flatMap(([, list]) => list)
+  assert.equal(ops.some(op => op.path.at(-1) === 'requestImageMaxBytes'), false)
+  const raw = rt.ctx.get('settings').describe().find(item => item.ns === 'llm-pi-ai').user.providers.anthropic
+  assert.equal(raw.requestImageMaxBytes, undefined)
+})
+
+test('moving an explicit openai-completions route from remote to local backfills the image budget (#3964)', async () => {
+  // Positive control for the same path: a route that really is OpenAI-compatible and local
+  // gets exactly one 4 MiB write.
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://gateway.example/v1',
+        models: [{ id: 'qwen-vl' }],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  writes.length = 0
+  const detail = await rt.providerDetail('relay')
+  await rt.saveProvider({ provider: 'relay', revision: detail.revision, patch: { baseURL: 'http://127.0.0.1:8686/v1' } })
+  const ops = writes.flatMap(([, list]) => list)
+  assert.deepEqual(ops.filter(op => op.path.at(-1) === 'requestImageMaxBytes'), [
+    { op: 'set', path: ['providers', 'relay', 'requestImageMaxBytes'], value: 4 * 1024 * 1024 },
+  ])
+})
+
+test('a newly added local custom route carries the inline image budgets (#3964)', async () => {
+  const { rt, writes } = dsh()
+  await rt.addProvider({
+    custom: true,
+    name: 'MiniLocal',
+    provider: 'mini-local',
+    api: 'openai-completions',
+    baseURL: 'http://localhost:8686/v1',
+    models: [{ id: 'qwen-vl', inputModalities: ['text', 'image'] }],
+  })
+  const profile = writes.at(-1)[1].find(op => op.op === 'set' && op.path[0] === 'providers').value
+  assert.equal(profile.requestImageMaxBytes, 4 * 1024 * 1024)
+  // And the profile validates against the real dsh-llm-pi-ai schema.
+  const validated = PiAiConfig({ providers: { 'mini-local': profile } }).providers.get()['mini-local']
+  assert.equal(validated.requestImageMaxBytes, 4 * 1024 * 1024)
 })
 
 test('a custom gateway model whose id matches a built-in catalog model inherits its context window and image support when the endpoint omits them', async () => {
@@ -1382,4 +1941,434 @@ test('built-in preset routes satisfy real dsh-llm-pi-ai resolution and emit expe
   assert.equal(afterReset.compat?.thinkingFormat, 'zai')
   assert.equal(afterReset.compat?.supportsReasoningEffort, true)
   assert.deepEqual(afterReset.models.find(m => m.id === 'glm-4.7')?.compat, { supportsReasoningEffort: false })
+})
+
+test('#4057: enableAdaptiveCompat writes the flag only onto the one model entry, leaf-faithful per shape', async () => {
+  // Writes that carry the adaptive switch, whether as a leaf path or inside a rewritten models array.
+  const touchesAdaptive = ([, ops]) => ops.some(op => op.path?.includes('forceAdaptiveThinking') || JSON.stringify(op.value ?? {}).includes('forceAdaptiveThinking'))
+  // A hand-declared anthropic-messages route whose models list lacks the switch: the
+  // write rewrites the effective models array wholesale (DSH merges arrays whole)
+  // with the flag on exactly the one model the endpoint proved adaptive-only — the
+  // sibling entry keeps every byte it had.
+  const route = {
+    api: 'anthropic-messages', baseURL: 'https://relay.example', apiKeyEnv: 'RELAY_API_KEY',
+    models: [
+      { id: 'opus55', reasoningEfforts: { off: null, low: 'low', high: 'high' } },
+      { id: 'sonnet5', reasoningEfforts: { off: null, low: 'low' }, contextWindow: 200000 },
+    ],
+  }
+  const { rt, writes } = dsh({ user: { providers: { relay: route } } })
+  assert.equal(await rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  const adaptiveWrites = writes.filter(touchesAdaptive)
+  assert.equal(adaptiveWrites.length, 1)
+  const [ns, ops] = adaptiveWrites[0]
+  assert.equal(ns, 'llm-pi-ai')
+  assert.deepEqual(ops, [{ op: 'set', path: ['providers', 'relay', 'models'], value: [
+    { id: 'opus55', reasoningEfforts: { off: null, low: 'low', high: 'high' }, compat: { forceAdaptiveThinking: true } },
+    { id: 'sonnet5', reasoningEfforts: { off: null, low: 'low' }, contextWindow: 200000 },
+  ] }])
+
+  // The flag already standing — on the entry, or as the route default — writes nothing.
+  const flagged = dsh({ user: { providers: { relay: { ...route, models: [{ id: 'opus55', compat: { forceAdaptiveThinking: true } }] } } } })
+  assert.equal(await flagged.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(flagged.writes.filter(touchesAdaptive).length, 0)
+  const routeDefault = dsh({ user: { providers: { relay: { ...route, compat: { forceAdaptiveThinking: true }, models: [{ id: 'opus55' }] } } } })
+  assert.equal(await routeDefault.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(routeDefault.writes.filter(touchesAdaptive).length, 0)
+
+  // A modelOverrides-backed model takes the leaf write instead: overrides merge key
+  // by key, so nothing else needs restating.
+  const overridden = dsh({ user: { providers: { moonshotai: { apiKeyEnv: 'MOONSHOTAI_API_KEY', modelOverrides: { 'kimi-k3': { reasoningEfforts: { off: null, low: 'low' } } } } } } })
+  // moonshotai is a completions catalog route: the anthropic-only switch does not apply.
+  assert.equal(await overridden.rt.enableAdaptiveCompat('moonshotai', 'kimi-k3'), true)
+  assert.equal(overridden.writes.filter(touchesAdaptive).length, 0)
+  const anthropicOverride = dsh({ user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY', modelOverrides: { 'claude-a': { reasoningEfforts: { off: null, low: 'low' } } } } } } })
+  assert.equal(await anthropicOverride.rt.enableAdaptiveCompat('anthropic', 'claude-a'), true)
+  assert.deepEqual(anthropicOverride.writes.filter(touchesAdaptive), [['llm-pi-ai', [{ op: 'set', path: ['providers', 'anthropic', 'modelOverrides', 'claude-a', 'compat', 'forceAdaptiveThinking'], value: true }]]])
+
+  // A catalog model served unchanged writes nothing and lets the step-up proceed on
+  // the catalog's own word.
+  const catalogServed = dsh({ user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } } })
+  assert.equal(await catalogServed.rt.enableAdaptiveCompat('anthropic', 'claude-a'), true)
+  assert.equal(catalogServed.writes.filter(touchesAdaptive).length, 0)
+
+  // A non-anthropic route never takes the write — the switch does not exist there.
+  const completions = dsh({ user: { providers: { relay: { ...route, api: 'openai-completions' } } } })
+  assert.equal(await completions.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(completions.writes.filter(touchesAdaptive).length, 0)
+
+  // No settings plane at all is inapplicable, not a refusal.
+  const bare = dsh()
+  bare.rt.ctx.get = () => undefined
+  assert.equal(await bare.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+})
+
+test('every built-in preset model satisfies real dsh-compaction-basic budget on model switch', async (t) => {
+  const builtProfiles = {}
+  for (const preset of builtinPresets()) {
+    if (!Array.isArray(preset.models) || preset.models.length === 0) continue
+    const f = dsh()
+    f.rt.ctx.llm.discoverModels = async () => []
+    await f.rt.addProvider({ provider: preset.id, key: `key-${preset.id}` })
+    builtProfiles[preset.id] = f.writes[0][1][0].value
+  }
+  const root = new Context()
+  root.provide('tokenMeter', {
+    measure: () => ({ totalTokens: 100, nodes: [] }),
+    estimateMessage: message => TokenMeter.prototype.estimateMessage(message),
+  })
+  root.provide('sessions', { flush: async () => {} })
+  await root.plugin(LlmRuntime)
+  await root.plugin(PiAiPlugin, { providers: builtProfiles })
+  await root.plugin(BasicCompactionEngine)
+  await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
+  t.after(() => root.fiber.dispose())
+
+  const agent = {
+    options: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    session: {
+      id: 'preset-compaction-check',
+      seq: 0,
+      surface: { nodes: [], replaceGeneration: 0 },
+      requestHeader: () => ({ config: { provider: 'deepseek-official', model: 'deepseek-flash' } }),
+    },
+  }
+  const signal = new AbortController().signal
+  const failures = []
+  for (const [provider, profile] of Object.entries(builtProfiles)) {
+    for (const model of profile.models) {
+      try {
+        await root.waterfall('agent/request', { agent, signal }, () => ({ provider, model: model.id }))
+      } catch (error) {
+        failures.push(`${provider}/${model.id} (W=${model.contextWindow}, maxTokens=${model.maxTokens}): ${error?.code ?? ''} ${error?.message ?? error}`)
+      }
+    }
+  }
+  assert.deepEqual(failures, [])
+})
+
+test('maxTokensFitsWindow and sanitizeMaxTokens match compaction-basic budget boundaries', () => {
+  const { maxTokensFitsWindow, sanitizeMaxTokens } = providersHost
+  assert.equal(typeof maxTokensFitsWindow, 'function')
+  assert.equal(typeof sanitizeMaxTokens, 'function')
+  const invalidPairs = [
+    [1_048_576, 1_048_576],
+    [500_000, 500_000],
+    [256_000, 256_000],
+    [1_000_000, 1_048_576],
+    [undefined, 1_048_576],
+    [204_800, 131_072],
+    [128_000, 64_000],
+    [78_020, 1],
+    [32_000, 32_000],
+    [128_000, 0],
+    [128_000, -1],
+    [128_000, 1.5],
+    [128_000, undefined],
+  ]
+  for (const [w, m] of invalidPairs) {
+    assert.equal(maxTokensFitsWindow(w, m), false, `expected invalid: ${w}/${m}`)
+    assert.equal(sanitizeMaxTokens(w, m), undefined, `expected sanitized undefined: ${w}/${m}`)
+  }
+  const validPairs = [
+    [1_000_000, 393_216],
+    [128_000, 16_384],
+    [32_000, 4_096],
+    [64_000, 8_192],
+    [204_800, 65_536],
+    [undefined, 131_072],
+    [78_021, 1],
+    [78_019, 1_000],
+  ]
+  for (const [w, m] of validPairs) {
+    assert.equal(maxTokensFitsWindow(w, m), true, `expected valid: ${w}/${m}`)
+    assert.equal(sanitizeMaxTokens(w, m), m, `expected preserved: ${w}/${m}`)
+  }
+})
+
+test('discoverModels strips oversized maxTokens across pi-ai and deepseek listings while preserving valid entries', async () => {
+  const { rt } = dsh({ keys: { DEEPSEEK_API_KEY: 'sk-ds-test-1234' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'DEEPSEEK_API_KEY' ? { value: 'sk-ds-test-1234', source: 'file' } : undefined)
+  rt.ctx.llm.discoverModels = async () => [
+    { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'd-default-1m', maxTokens: 1_048_576 },
+    { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ]
+  const found = await rt.discoverModels({ baseURL: 'https://gw.example/v1', api: 'openai-completions', key: 'sk-gw' })
+  const byId = Object.fromEntries(found.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(byId[bad].maxTokens, undefined, `${bad} must drop oversized maxTokens`)
+  }
+  assert.equal(byId['ok-1m'].maxTokens, 393_216)
+  assert.equal(byId['ok-128k'].maxTokens, 16_384)
+  assert.equal(byId['ok-32k'].maxTokens, 4_096)
+
+  const dsFound = await rt.discoverModels(
+    { provider: 'deepseek-official', source: 'remote' },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({
+        data: [
+          { id: 'ds-dirty', capabilities: { context_window: 204_800, max_output_tokens: 131_072 } },
+          { id: 'ds-default-dirty', capabilities: { max_output_tokens: 1_048_576 } },
+          { id: 'ds-ok', capabilities: { context_window: 128_000, max_output_tokens: 16_384 } },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    },
+  )
+  assert.deepEqual(dsFound, [
+    { id: 'ds-dirty', contextWindow: 204_800 },
+    { id: 'ds-default-dirty' },
+    { id: 'ds-ok', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
+})
+
+test('addProvider sanitizes custom and discovered models and rejects explicit invalid maxTokens on manual edits', async () => {
+  const dirtyAndValid = [
+    { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'd-default-1m', maxTokens: 1_048_576 },
+    { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ]
+  const custom = dsh()
+  await custom.rt.addProvider({
+    custom: true,
+    provider: 'gw',
+    api: 'openai-completions',
+    baseURL: 'https://gw.example/v1',
+    models: dirtyAndValid,
+  })
+  const savedCustom = Object.fromEntries(custom.writes[0][1][0].value.models.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(savedCustom[bad].maxTokens, undefined, `custom ${bad} must strip oversized maxTokens`)
+  }
+  assert.equal(savedCustom['ok-1m'].maxTokens, 393_216)
+  assert.equal(savedCustom['ok-128k'].maxTokens, 16_384)
+  assert.equal(savedCustom['ok-32k'].maxTokens, 4_096)
+
+  const presetAuto = dsh()
+  presetAuto.rt.ctx.llm.discoverModels = async () => dirtyAndValid
+  await presetAuto.rt.addProvider({ provider: 'modelgo', key: 'mgk_clean' })
+  const savedPreset = Object.fromEntries(presetAuto.writes[0][1][0].value.models.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(savedPreset[bad].maxTokens, undefined, `preset ${bad} must strip oversized maxTokens`)
+  }
+  assert.equal(savedPreset['ok-1m'].maxTokens, 393_216)
+  assert.equal(savedPreset['ok-128k'].maxTokens, 16_384)
+  assert.equal(savedPreset['ok-32k'].maxTokens, 4_096)
+
+  const cat = dsh({ catalog: { minimax: ['MiniMax-M2.7'] } })
+  cat.rt.ctx.llm.discoverModels = async () => [{ id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 }]
+  await assert.rejects(
+    cat.rt.addProvider({ provider: 'minimax', config: { modelOverrides: { 'MiniMax-M2.7': { maxTokens: 131_072 } } } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(cat.writes.length, 0)
+
+  const presetManual = dsh()
+  await assert.rejects(
+    presetManual.rt.addProvider({ provider: 'modelgo', key: 'mgk_bad', config: { models: [{ id: 'm', contextWindow: 204_800, maxTokens: 131_072 }] } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(presetManual.writes.length, 0)
+})
+
+test('saveProvider rejects explicit invalid maxTokens on models and modelOverrides while keeping valid entries', async () => {
+  const user = {
+    providers: {
+      relay: { api: 'openai-completions', baseURL: 'https://relay.example/v1', models: [{ id: 'a' }] },
+      minimax: { apiKeyEnv: 'MINIMAX_API_KEY' },
+      narrow: { api: 'openai-completions', baseURL: 'https://narrow.example/v1', defaultContextWindow: 204_800, models: [{ id: 'n' }] },
+    },
+  }
+  const { rt, writes } = dsh({ user, catalog: { minimax: ['MiniMax-M2.7'] } })
+  rt.ctx.llm.discoverModels = async (_ns, req) => (req?.provider === 'minimax'
+    ? [{ id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 }]
+    : [])
+  const relayDetail = await rt.providerDetail('relay')
+  writes.length = 0
+
+  for (const bad of [
+    { id: 'a', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'a', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'a', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'a', maxTokens: 1_048_576 },
+    { id: 'a', contextWindow: 204_800, maxTokens: 131_072 },
+  ]) {
+    await assert.rejects(
+      rt.saveProvider({ provider: 'relay', revision: relayDetail.revision, patch: { models: [bad] } }),
+      err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+      `expected rejection for ${JSON.stringify(bad)}`,
+    )
+  }
+  assert.equal(writes.length, 0)
+
+  const mmDetail = await rt.providerDetail('minimax')
+  await assert.rejects(
+    rt.saveProvider({ provider: 'minimax', revision: mmDetail.revision, patch: { modelOverrides: { 'MiniMax-M2.7': { maxTokens: 131_072 } } } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  const narrowDetail = await rt.providerDetail('narrow')
+  await assert.rejects(
+    rt.saveProvider({ provider: 'narrow', revision: narrowDetail.revision, patch: { models: [{ id: 'n', maxTokens: 131_072 }] } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(writes.length, 0)
+
+  await rt.saveProvider({
+    provider: 'relay',
+    revision: relayDetail.revision,
+    patch: {
+      models: [
+        { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+        { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+        { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+      ],
+    },
+  })
+  assert.deepEqual(writes.at(-1)[1][0].value, [
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ])
+})
+
+test('saveProviderModels never resurrects stale dirty maxTokens and cleans incoming oversized values', async () => {
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [
+          { id: 'm-shrink', contextWindow: 1_000_000, maxTokens: 131_072 },
+          { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+        ],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  const rev = rt.ctx.get('settings').describe().find(s => s.ns === 'llm-pi-ai').revision
+  await rt.ctx.get('settings').mutate('llm-pi-ai', [{
+    op: 'set',
+    path: ['providers', 'relay', 'models'],
+    value: [
+      { id: 'm-shrink', contextWindow: 1_000_000, maxTokens: 131_072 },
+      { id: 'm-dirty-saved', contextWindow: 1_048_576, maxTokens: 1_048_576, compat: { supportsStore: false } },
+      { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    ],
+  }], rev)
+  writes.length = 0
+
+  await rt.saveProviderModels({
+    provider: 'relay',
+    models: [
+      { id: 'm-shrink', contextWindow: 204_800 },
+      { id: 'm-dirty-saved', contextWindow: 1_048_576 },
+      { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+      { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+      { id: 'd-default-1m', maxTokens: 1_048_576 },
+      { id: 'ok-1m' },
+      { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+      { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+    ],
+  })
+  const saved = Object.fromEntries(writes.at(-1)[1][0].value.map(m => [m.id, m]))
+  assert.equal(saved['m-shrink'].maxTokens, undefined)
+  assert.equal(saved['m-dirty-saved'].maxTokens, undefined)
+  assert.deepEqual(saved['m-dirty-saved'].compat, { supportsStore: false })
+  assert.equal(saved['d-500k'].maxTokens, undefined)
+  assert.equal(saved['d-256k'].maxTokens, undefined)
+  assert.equal(saved['d-default-1m'].maxTokens, undefined)
+  assert.equal(saved['ok-1m'].maxTokens, 393_216)
+  assert.equal(saved['ok-128k'].maxTokens, 16_384)
+  assert.equal(saved['ok-32k'].maxTokens, 4_096)
+})
+
+test('boot-time repairRoutes self-heals oversized maxTokens idempotently across models, modelOverrides, and llm-deepseek', async () => {
+  let clearedWindows = 0
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [
+          { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576, input: ['text', 'image'] },
+          { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+          { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+          { id: 'd-default-1m', maxTokens: 1_048_576 },
+          { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+          { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+          { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+          { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+        ],
+      },
+      minimax: {
+        apiKeyEnv: 'MINIMAX_API_KEY',
+        modelOverrides: {
+          'MiniMax-M2.7': { maxTokens: 131_072 },
+          'MiniMax-M2.7-highspeed': { contextWindow: 204_800, maxTokens: 131_072 },
+          'MiniMax-M3': { maxTokens: 393_216 },
+        },
+      },
+    },
+  }
+  const deepseekUser = {
+    models: [
+      { id: 'deepseek-dirty', contextWindow: 128_000, maxTokens: 128_000 },
+      { id: 'deepseek-ok', contextWindow: 128_000, maxTokens: 16_384 },
+    ],
+  }
+  const { rt, writes } = dsh({
+    user,
+    deepseekUser,
+    catalog: { minimax: ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M3'] },
+    contextRuntime: { clearWindowCache: () => { clearedWindows += 1 } },
+  })
+  rt.ctx.llm.discoverModels = async (_ns, req) => (req?.provider === 'minimax'
+    ? [
+        { id: 'MiniMax-M2.7', contextWindow: 204_800 },
+        { id: 'MiniMax-M2.7-highspeed', contextWindow: 204_800 },
+        { id: 'MiniMax-M3', contextWindow: 1_000_000 },
+      ]
+    : [])
+
+  await rt.providersView()
+  assert.ok(clearedWindows >= 1, 'boot repair clears cached context windows')
+  const sections = rt.ctx.get('settings').describe()
+  const piUser = sections.find(s => s.ns === 'llm-pi-ai').user.providers
+  assert.deepEqual(piUser.relay.models, [
+    { id: 'd-1m', contextWindow: 1_048_576, input: ['text', 'image'] },
+    { id: 'd-500k', contextWindow: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000 },
+    { id: 'd-default-1m' },
+    { id: 'd-204k', contextWindow: 204_800 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ])
+  assert.deepEqual(piUser.minimax.modelOverrides, {
+    'MiniMax-M2.7-highspeed': { contextWindow: 204_800 },
+    'MiniMax-M3': { maxTokens: 393_216 },
+  })
+  assert.deepEqual(sections.find(s => s.ns === 'llm-deepseek').user.models, [
+    { id: 'deepseek-dirty', contextWindow: 128_000 },
+    { id: 'deepseek-ok', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
+
+  writes.length = 0
+  const beforeSecond = clearedWindows
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+  assert.equal(clearedWindows, beforeSecond)
 })

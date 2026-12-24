@@ -319,7 +319,7 @@ export const contentText = content => (content ?? [])
   .join('\n')
 // A name can contain brackets. Generated headers end at the newline; without a
 // newline, a legacy inline header still stops at its first closing bracket.
-export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
+export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
 export const currentPart = bot => bot.sessionId ?? bot.id
 // The prompts in a due scheduled task's message. DSH frames it for the model: one
 // task as `reminder_prompt_json: "…"`, several as `reminders_json: [{reminder_prompt}]`.
@@ -345,6 +345,8 @@ export function reminderPrompts(text) {
 // cannot import the host module, so both sides carry the one-line contract verbatim.
 const SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/
 export const isScheduleChangeText = text => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? '').trimStart())
+export const LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/
+export const stripLiveVoiceHeader = text => String(text ?? '').replace(LIVE_VOICE_HEADER_RE, '')
 export const stripHeader = text => text.replace(HEADER, '')
 
 // Of the Bots in a conversation, the one whose memory changed last, by the host's
@@ -387,13 +389,18 @@ export function isHiddenTurn(roster, sessionId, turn) {
 export const toolName = root => root.name || root.call?.name
 
 export function toolArgs(root) {
-  if (typeof root.args?.text === 'function') {
-    return { text: key => root.args.text(key) ?? undefined, value: key => (typeof root.args.value === 'function' ? root.args.value(key) : undefined) }
+  const args = root?.args
+  if (typeof args?.text === 'function') {
+    return {
+      text: k => args.text(k) ?? undefined,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => { const v = args.value?.(k); return v !== undefined ? v : args.text(k) ?? undefined },
+    }
   }
   let parsed
   const object = () => {
     if (parsed === undefined) {
-      try { parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? '') } catch { parsed = null }
+      try { parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? '') } catch { parsed = null }
       if (typeof parsed !== 'object' || Array.isArray(parsed)) parsed = null
     }
     return parsed
@@ -549,4 +556,17 @@ export function runStatsOf(values) {
     })
   }
   return shown
+}
+
+// Find the session currently retained by the main view without allocating an
+// `Object.values(list.byId)` array on every session-list subscriber tick.
+export function mainViewSessionOf(list) {
+  const byId = list?.byId
+  if (!byId || typeof byId !== 'object') return undefined
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue
+    const session = byId[key]
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session
+  }
+  return undefined
 }

@@ -206,7 +206,9 @@ test('a group reply hides its clock, carries the exact time as a title, and stil
   assert.equal(findAll(out, node => node.props?.className === 'bt-group-time').length, 0)
   const messages = findAll(out, node => node.props?.className === 'bt-group-msg')
   assert.equal(messages.length, 2)
-  assert.deepEqual(messages.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
+  assert.equal(messages.some(node => node.props.title !== undefined), false)
+  const names = findAll(out, node => node.props?.className === 'bt-group-name')
+  assert.deepEqual(names.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
   const tooks = findAll(out, node => node.props?.className === 'bt-group-took')
   assert.deepEqual(tooks.map(text), ['1m 8s', '2s'])
   assert.deepEqual(tooks.map(node => node.props.title), ['Ran for 1m 8s', 'Ran for 2s'])
@@ -271,7 +273,8 @@ test('a group post drawn from its trigger shows the time it came in', () => {
   assert.equal(findAll(out, entry => entry.props?.className === 'bt-group-time').length, 0)
   const posts = findAll(out, entry => entry.props?.className === 'bt-group-msg')
   assert.equal(posts.length, 1)
-  assert.equal(posts[0].props.title, `Today ${clockOf(time)}`)
+  const [postName] = findAll(posts[0], entry => entry.props?.className === 'bt-group-name')
+  assert.equal(postName.props.title, `Today ${clockOf(time)}`)
   effects = []
 })
 

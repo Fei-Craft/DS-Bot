@@ -48,14 +48,28 @@ afterEach(async () => {
   }
 })
 
-async function waitUntil(predicate, timeoutMs = 8_000, intervalMs = 15) {
-  const deadline = Date.now() + timeoutMs
+// Positive-wait floor: every waitUntil below waits for forward progress the host
+// must eventually deliver (writer starts, work B queued, statuses settle). Under
+// windows-latest load the real DSH round-trips behind the 8s default can overrun
+// it even though nothing is stranded (#3767); the same floor pattern as #3745.
+// Negative-shaped waits must never use the floor: they assert something does NOT
+// happen within a window, so a platform-inflated window would weaken them.
+const WAIT_TIMEOUT_FLOOR_MS = process.platform === 'win32' ? 30_000 : 8_000
+
+async function waitUntil(predicate, timeoutMs = WAIT_TIMEOUT_FLOOR_MS, intervalMs = 15) {
+  const effectiveTimeoutMs = Math.max(timeoutMs, WAIT_TIMEOUT_FLOOR_MS)
+  // A string in the interval slot is the caller's label (12s calls below pass it
+  // positionally); keep it in the timeout error instead of feeding a string
+  // into setTimeout as the delay.
+  const label = typeof intervalMs === 'string' ? intervalMs : undefined
+  const stepMs = typeof intervalMs === 'number' ? intervalMs : 15
+  const deadline = Date.now() + effectiveTimeoutMs
   while (Date.now() < deadline) {
     const value = await predicate()
     if (value) return value
-    await new Promise(r => setTimeout(r, intervalMs))
+    await new Promise(r => setTimeout(r, stepMs))
   }
-  throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
+  throw new Error(`waitUntil timed out after ${effectiveTimeoutMs}ms${label ? ` (${label})` : ''}`)
 }
 
 async function* textStream(text) {
@@ -310,7 +324,7 @@ describe('#1656 real-runtime: interrupted delegated bot must not strand sibling 
     }))
 
     // Writer must start work A and hang mid-turn.
-    await waitUntil(() => llmCalls.some(c => c.sessionId === 'sess-worker'), 8_000)
+    await waitUntil(() => llmCalls.some(c => c.sessionId === 'sess-worker'), WAIT_TIMEOUT_FLOOR_MS)
     const worksA = rt.coordDb.listWorks({ botId: 'worker', kind: 'task', limit: 10 })
     assert.equal(worksA.length, 1)
     const workA = worksA[0]
@@ -322,7 +336,7 @@ describe('#1656 real-runtime: interrupted delegated bot must not strand sibling 
       content: [{ type: 'text', text: 'Also queue follow-up task B for Writer' }],
       source: { kind: 'user' },
     }))
-    await waitUntil(() => rt.coordDb.listWorks({ botId: 'worker', kind: 'task', limit: 10 }).length === 2, 8_000)
+    await waitUntil(() => rt.coordDb.listWorks({ botId: 'worker', kind: 'task', limit: 10 }).length === 2, WAIT_TIMEOUT_FLOOR_MS)
     const workB = rt.coordDb.listWorks({ botId: 'worker', kind: 'task', limit: 10 }).find(w => w.workId !== workA.workId)
     bDelegated = true
 

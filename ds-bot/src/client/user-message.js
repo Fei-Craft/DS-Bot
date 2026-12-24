@@ -9,13 +9,13 @@ import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/sec
 import { call } from './api.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, ImageIcon } from './icons.js'
-import { DeepViewFileRows } from './ui/deep-view.js'
+import { DeepViewFileRows } from './ui/deep-view-row.js'
 import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, clockTime } from './text.js'
+import { clockLabel, stripLiveVoiceHeader } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
 import { HoverTip } from './ui/hover.js'
@@ -74,7 +74,7 @@ export function contentParts(content) {
     else rest.push(block)
   }
   // Joined as the group host joins them, so a mention never spans two blocks here only.
-  return { text: texts.join('\n'), attachments, rest }
+  return { text: stripLiveVoiceHeader(texts.join('\n')), attachments, rest }
 }
 
 // The contents as DSH's own user row prepares them for its content factory: its text
@@ -90,7 +90,7 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else extraBlocks.push(block)
   }
   return {
-    text: texts.join(''),
+    text: stripLiveVoiceHeader(texts.join('')),
     attachments,
     extraBlocks,
     facts: {
@@ -389,8 +389,6 @@ function CopyButton({ text }) {
     h('button', { type: 'button', className: 'bt-tool', 'aria-label': label, onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon)))
 }
 
-const clock = time => (typeof time === 'number' ? clockTime(time) : undefined)
-
 // A message that came in over IM or the local API names its source: "via Telegram" or "via API · <Token>".
 export const viaOf = (source, roster) => {
   const rpcId = source?.rpcId
@@ -432,7 +430,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
   })
   return h(Fragment, null,
     attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages }) : null,
-    text !== '' || rest.length > 0 ? h('div', { className: 'bt-ubody', title: clock(data.time), 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
+    text !== '' || rest.length > 0 ? h('div', { className: 'bt-ubody', 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, body) : body,
       control,
       rest.map((block, index) => (ui.JsonBlock ? h(ui.JsonBlock, { key: index, label: t('Content'), payload: block }) : null))) : null,
@@ -453,7 +451,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
     interactive: true,
   })
   return h(Fragment, null,
-    h('div', { className: 'bt-uhost', title: clock(data.time), 'data-folded': folded || undefined, onClick },
+    h('div', { className: 'bt-uhost', 'data-folded': folded || undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, content) : content,
       control),
     referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
@@ -481,6 +479,7 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const text = prepared?.text ?? contentParts(data.content).text
   const mentionRefs = useSessionMentions(sessionId, text.includes('@') ? data.seq : undefined)
   const steering = node.kind === 'steering'
+  const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : undefined
   const via = projects
     ? ((apiName ? `api:${apiName}` : undefined) ?? viaOf(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq])
     : picked
@@ -517,8 +516,8 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
     setToolsOpen(value => !value)
   }
   const fold = { data, text, shown, folded, control, onClick: tapTools }
-  return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, title: Number.isFinite(data.time) ? clockLabel(data.time) : undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt', sessionEventMessageId(data.seq)) },
-    h('div', { className: 'bt-ustack' },
+  return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt', sessionEventMessageId(data.seq)) },
+    h('div', { className: 'bt-ustack', title: timeTitle },
       prepared === undefined
         ? h(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs })
         : h(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, mentionRefs: shownMentionRefs }),
@@ -542,14 +541,14 @@ export const USER_MESSAGE_CSS = `
 .bt-umention[data-static]:hover{text-decoration:none}
 .bt-umention>:first-child{flex:none}
 .bt-uattach{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;max-width:100%}
-.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
+.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;max-width:100%;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
 .bt-ufile-icon{flex:none;width:28px;height:28px}
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
+.bt-uimg-btn{box-sizing:border-box;padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:min(240px,100%);max-height:220px;line-height:0}
 .bt-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
+.bt-uimg{display:block;max-width:min(240px,100%);max-height:220px;width:auto;height:auto;object-fit:cover}
 .bt-lightbox{display:grid;place-items:center}
 .bt-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .bt-lightbox-close:hover{background:var(--bt-hover)}

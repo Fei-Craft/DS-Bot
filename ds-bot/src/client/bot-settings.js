@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { paintCss } from './inks.js'
-import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from './characters.js'
+import { paintCss } from '../shared/inks.js'
+import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from '../shared/characters.js'
 import { isMainOf } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
@@ -9,7 +9,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
 import { CodeModeMenu, codeModeHint } from './code-mode-menu.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
-import { botEngineOf } from './agent-routes.js'
+import { botEngineOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { Collapse } from './ui/popover.js'
 import { WorkingFolders } from './folder-menu.js'
@@ -52,7 +52,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   const confirmGenRef = useRef(0)
   const currentEngine = botEngineOf(bot)
   const engineName = currentEngine === undefined
-    ? t('Built-in engine')
+    ? t('Model API')
     : ((roster?.models ?? []).find(model => model.provider === currentEngine)?.providerName ?? currentEngine)
   useEffect(() => {
     confirmGenRef.current += 1
@@ -264,7 +264,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         h('span', { className: 'bt-bs-sub' }, [bot.role, isMainBot ? t('Main Bot') : ''].filter(Boolean).join(' · ') || t('Bot')))),
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
-      h(Row, { label: t('Label'), hint: t('Optional. Shown under the name.') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
+      h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
     h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
@@ -310,7 +310,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         onChange: value => save({ private: value }),
       })),
     h(Card, { title: t('Instructions') },
-      h(Row, { label: t('What this Bot does'), hint: t('Its job on the team. Part of the Bot\'s system prompt.'), stack: true },
+      h(Row, { label: t('What this Bot does'), stack: true },
         h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t('What this Bot is responsible for…'), onSave: instructions => save({ instructions }) }))),
     h(BotCapabilitiesCard, { bot, roster, actions, run, Card, disabled: readOnly }),
     h(BotComputerCard, { bot, roster, actions, run, Card, Row, disabled: readOnly }),
@@ -333,7 +333,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     // The Main Bot tile is always first and always shown, like in the context menu.
     h(ChatBackgroundSection, { owner: bot, ownerKind: 'bot', actions, run, Section: Card, disabled: readOnly }),
     isTile ? null : h(Card, { title: t('Sidebar') },
-      h(SwitchRow, { label: t('Pin'), hint: t('Kept above the other chats.'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned })) }),
+      h(SwitchRow, { label: t('Pin'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned })) }),
       isMainBot ? null : h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: bot.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(bot.id, { hidden })) })),
     h(Card, { title: t('Manage') },
       bot.private === true ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row', disabled: readOnly, onClick: duplicate },
@@ -342,7 +342,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       isMainBot ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, 'data-confirm': confirming || undefined, onClick: remove },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: bot.name }) : t('Delete Bot')),
-          h('span', { className: 'bt-set-hint' }, confirming ? [t('Click again to delete. Its chats are archived.'), ...deleteConsequences(bot, roster)].join(' ') : t('Removes the Bot from the team.'))),
+          confirming ? h('span', { className: 'bt-set-hint' }, [t('Click again to delete. Its chats are archived.'), ...deleteConsequences(bot, roster)].join(' ')) : null),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))))
 }
 
@@ -405,7 +405,7 @@ label.bt-bs-row{cursor:text}
 .bt-look-color input{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:6px;background:none;cursor:pointer}
 .bt-look-color input::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-color input::-webkit-color-swatch{border:0;border-radius:6px}
-.bt-look-warn{flex-basis:100%;padding-left:32px;color:var(--bt-warn);font-size:11px}
+.bt-look-warn{flex-basis:100%;box-sizing:border-box;padding-left:32px;color:var(--bt-warn);font-size:11px}
 .bt-look-pair{display:flex;gap:16px}
 .bt-look-cin{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}

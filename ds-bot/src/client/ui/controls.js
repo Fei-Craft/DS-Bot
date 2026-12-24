@@ -107,10 +107,11 @@ export function Switch({ on, label, disabled = false, className = '', onChange }
   }, h('span', { className: 'bt-switch-knob', 'aria-hidden': true }))
 }
 
-export function SwitchRow({ label, hint = null, on, disabled = false, onChange, className = '', tour = null }) {
+export function SwitchRow({ label, hint = null, on, disabled = false, onChange, className = '', tour = null, settingId = null }) {
   return h('div', {
     className: className ? `bt-set-row bt-bs-row ${className}` : 'bt-set-row bt-bs-row',
     'data-tour': tour || undefined,
+    'data-setting': settingId || undefined,
   },
   h('span', { className: 'bt-set-copy' },
     h('span', { className: 'bt-bs-label' }, label),
@@ -175,10 +176,11 @@ export function InlineText({ label, value, placeholder, required = false, maxLen
   })
 }
 
-export function SettingSection({ title = null, action = null, className = '', tour = null, children }) {
+export function SettingSection({ title = null, action = null, className = '', tour = null, settingId = null, children }) {
   return h('section', {
     className: className ? `bt-set-section ${className}` : 'bt-set-section',
     'data-tour': tour || undefined,
+    'data-setting': settingId || undefined,
   },
   action ? h('div', { className: 'bt-la-sec-head' }, title ? h('h3', null, title) : null, action) : title ? h('h3', null, title) : null,
   h('div', { className: 'bt-set-card' }, children))
@@ -188,11 +190,12 @@ export function SettingCard({ title = null, children }) {
   return h(SettingSection, { title }, children)
 }
 
-export function SettingRow({ label, hint = null, stack = false, asLabel = false, className = '', tour = null, children = null }) {
+export function SettingRow({ label, hint = null, stack = false, asLabel = false, className = '', tour = null, settingId = null, children = null }) {
   if (asLabel) {
     return h('label', {
       className: [stack ? 'bt-set-row bt-bs-row bt-bs-stack' : 'bt-set-row bt-bs-row', className].filter(Boolean).join(' '),
       'data-tour': tour || undefined,
+      'data-setting': settingId || undefined,
     },
     h('span', { className: 'bt-set-copy' },
       h('span', { className: 'bt-bs-label' }, label),
@@ -202,6 +205,7 @@ export function SettingRow({ label, hint = null, stack = false, asLabel = false,
   return h('div', {
     className: [stack ? 'bt-set-row bt-bs-stack' : 'bt-set-row', className].filter(Boolean).join(' '),
     'data-tour': tour || undefined,
+    'data-setting': settingId || undefined,
   },
   h('div', { className: 'bt-set-copy' },
     h('span', null, label),

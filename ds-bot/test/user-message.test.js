@@ -163,10 +163,13 @@ test('the shell keeps the exact time as a tooltip, the copy of the whole text an
   const text = lines(60)
   const { props } = hostProps([{ type: 'text', text }])
   const tree = render(current, { ...props, node: { ...props.node, kind: 'steering' } })
-  // No visible clock strip at all; the exact time rides the row as a title.
+  // No visible clock strip at all; the exact time rides the message stack as a title,
+  // not the row container, so HoverTip tools never see it inherited as a native tooltip.
   assert.equal(find(tree, node => node.props?.className === 'bt-utime').length, 0)
   assert.equal(tree.props.className, 'bt-umsg')
-  assert.equal(typeof tree.props.title, 'string')
+  assert.equal(tree.props.title, undefined)
+  const [stack] = find(tree, node => node.props?.className === 'bt-ustack')
+  assert.equal(typeof stack.props.title, 'string')
   assert.equal(find(tree, node => node.props?.['data-steering'] === true).length, 1)
   const [copy] = find(tree, node => node.type?.name === 'CopyButton')
   assert.equal(copy.props.text, text)

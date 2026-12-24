@@ -109,6 +109,32 @@ test('the bundled report skill can be invoked by the model and by the user with 
   assert.equal(unpackedPath(join('opt', suffix)), join('opt', suffix))
 })
 
+test('a JSON-encoded issue preview still requires the exact draft, chat and confirmation', async t => {
+  const { call, show, team, stop } = await start()
+  t.after(stop)
+  let writes = 0
+  rt.publishDsBotIssue = async () => { writes += 1 }
+  const draft = await prepareIssue()
+  const encoded = { ...draft, view: JSON.stringify(draft.view) }
+  const wrapped = await show('writer-now', { view: JSON.stringify(draft) })
+  assert.match(wrapped.text, /Pass the show_view arguments separately/)
+  assert.equal(wrapped.concluded, false)
+  const changed = structuredClone(draft.view)
+  changed.children[1].text = 'Different report'
+  assert.match((await show('writer-now', { ...draft, view: JSON.stringify(changed) })).text, /draft changed or expired/)
+  assert.match((await show('chief', encoded)).text, /draft changed or expired/)
+  const result = await show('writer-now', encoded)
+  assert.equal(result.concluded, true, result.text)
+  const pending = (await team()).views['writer-now']
+  assert.deepEqual(pending.view, draft.view)
+  assert.match((await show('writer-now', encoded)).text, /draft changed or expired/)
+  assert.equal(writes, 0)
+  const reply = { sessionId: 'writer-now', viewId: pending.id, action: draft.view.children.at(-1).id, values: { confirmed: true } }
+  assert.equal((await call('view-reply', reply)).ok, true)
+  assert.equal((await call('view-reply', reply)).ok, false)
+  assert.equal(writes, 1)
+})
+
 test('only the matching affirmative view reply publishes the redacted issue shown to the user', async (t) => {
   const { call, show, team, sent, stop } = await start()
   t.after(stop)

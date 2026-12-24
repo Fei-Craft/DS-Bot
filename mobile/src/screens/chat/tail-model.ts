@@ -12,6 +12,7 @@ export interface TailBtwCard { id: string; partId?: string; question?: string; a
 
 export type TailCardSpec =
   | { kind: 'blocked'; id: 'blocked'; focusKey: 'blocked'; bot: Bot; providerName?: string }
+  | { kind: 'failure'; id: 'failure'; focusKey: 'failure'; failure: { code?: string; message?: string; provider?: string; status?: number }; botId: string; botName: string; sessionId: string; providerName?: string }
   | { kind: 'computer-ask'; id: string; focusKey: string; ask: TailComputerAsk }
   | { kind: 'computer-hold'; id: 'handoff:computer'; focusKey: 'handoff:computer'; hold: TailComputerHold; botId: string }
   | { kind: 'learning'; id: string; focusKey: string; proposal: LearningProposal }
@@ -27,6 +28,7 @@ export type TailCardSpec =
 
 export interface TailInput {
   blocked?: { bot: Bot; providerName?: string }
+  failure?: { failure: { code?: string; message?: string; provider?: string; status?: number }; botId: string; botName: string; sessionId: string; providerName?: string }
   computerAsks?: TailComputerAsk[]
   computerHold?: { hold: TailComputerHold; botId: string }
   learning?: LearningProposal[]
@@ -52,6 +54,7 @@ export interface TailInput {
 export function buildTailCards(input: TailInput): TailCardSpec[] {
   const cards: TailCardSpec[] = []
   if (input.blocked !== undefined) cards.push({ kind: 'blocked', id: 'blocked', focusKey: 'blocked', bot: input.blocked.bot, ...(input.blocked.providerName !== undefined ? { providerName: input.blocked.providerName } : {}) })
+  if (input.failure !== undefined) cards.push({ kind: 'failure', id: 'failure', focusKey: 'failure', failure: input.failure.failure, botId: input.failure.botId, botName: input.failure.botName, sessionId: input.failure.sessionId, ...(input.failure.providerName !== undefined ? { providerName: input.failure.providerName } : {}) })
   for (const ask of input.computerAsks ?? []) {
     cards.push({ kind: 'computer-ask', id: `computer-ask:${ask.id}`, focusKey: `computer-ask:${ask.id}`, ask })
   }

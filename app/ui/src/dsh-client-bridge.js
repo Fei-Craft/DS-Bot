@@ -7,7 +7,6 @@ import * as ReactDom from 'react-dom'
 import * as ReactDomClient from 'react-dom/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
-import * as DshClientUiSlots from '@deepseek-ai/dsh-client-ui-slots'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
 import * as OwnPrimitives from './primitives.js'
@@ -358,12 +357,114 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
   }
 }
 
-let cachedPrimitivesPromise = null
-async function loadDshPrimitives() {
-  if (!cachedPrimitivesPromise) {
-    cachedPrimitivesPromise = import('./dsh-client-primitives-entry.js').catch(() => OwnPrimitives)
+function extractModuleNamespace(mod) {
+  if (!mod || typeof mod !== 'object') return null
+  const keys = Object.keys(mod).filter(k => k !== 'default' && k !== '__esModule')
+  // DSH 0.3.0 package roots are empty Host plugin stubs exporting only `{ apply() {} }`,
+  // while `/client` bundles are side-effect `__ModuleLoader__.load(...)` scripts with zero
+  // ESM exports. Require at least one real client export before treating `mod` as an ESM seed.
+  if (keys.length > 0 && !(keys.length === 1 && keys[0] === 'apply')) return mod
+  if (mod.default && typeof mod.default === 'object') {
+    const defKeys = Object.keys(mod.default).filter(k => k !== '__esModule')
+    if (defKeys.length > 0 && !(defKeys.length === 1 && defKeys[0] === 'apply')) return mod.default
   }
-  return cachedPrimitivesPromise
+  return null
+}
+
+const DEFAULT_SEED_DESCRIPTORS = new Map([
+  ['@deepseek-ai/dsh-client-ui-primitives', {
+    packageName: '@deepseek-ai/dsh-client-ui-primitives',
+    assetsBase: '/api/ui-plugins/files/%40deepseek-ai%2Fdsh-client-ui-primitives/',
+    clientDir: '',
+  }],
+  ['@deepseek-ai/dsh-client-ui-slots', {
+    packageName: '@deepseek-ai/dsh-client-ui-slots',
+    assetsBase: '/api/ui-plugins/files/%40deepseek-ai%2Fdsh-client-ui-slots/',
+    clientDir: '',
+  }],
+])
+
+const SHARED_LOADER_SYM = Symbol.for('ds-bot.dsh-client-bridge.shared-loader')
+
+function ensureSharedModuleLoader(targetGlobal) {
+  const existing = targetGlobal.__ModuleLoader__
+  if (existing && existing[SHARED_LOADER_SYM]) return existing[SHARED_LOADER_SYM]
+  const listeners = new Set()
+  const upstreamLoad = existing && typeof existing.load === 'function' ? existing.load.bind(existing) : null
+  const queued = existing && Array.isArray(existing.pendingQueue) ? existing.pendingQueue.splice(0) : []
+  const buffered = [...queued]
+  const dispatch = (registration) => {
+    if (listeners.size === 0) {
+      buffered.push(registration)
+    } else {
+      let firstError = null
+      for (const listener of Array.from(listeners)) {
+        try {
+          listener(registration)
+        } catch (error) {
+          firstError ??= error
+        }
+      }
+      if (firstError !== null) throw firstError
+    }
+    if (upstreamLoad) upstreamLoad(registration)
+  }
+  const api = {
+    add(listener) {
+      listeners.add(listener)
+      if (buffered.length > 0) {
+        const items = buffered.splice(0)
+        for (const item of items) {
+          try { listener(item) } catch { /* ignore stale queued item */ }
+        }
+      }
+      return () => { listeners.delete(listener) }
+    },
+    dispatch,
+  }
+  const loaderObj = { mode: 'live', load: dispatch }
+  Object.defineProperty(loaderObj, SHARED_LOADER_SYM, { value: api, enumerable: false })
+  targetGlobal.__ModuleLoader__ = loaderObj
+  return api
+}
+
+const defaultBundledModules = new Map()
+function loadDefaultBundledModule(pkgId, importFn, targetGlobal) {
+  let cached = defaultBundledModules.get(pkgId)
+  if (!cached) {
+    cached = (async () => {
+      const registrations = []
+      const shared = targetGlobal ? ensureSharedModuleLoader(targetGlobal) : null
+      const unsubscribe = shared
+        ? shared.add((registration) => {
+            if (registration && stripClientSuffix(registration.id) === pkgId) {
+              registrations.push(registration)
+            }
+          })
+        : null
+      const needWindowShim = targetGlobal === globalThis && typeof globalThis.window === 'undefined'
+      if (needWindowShim) {
+        try { globalThis.window = targetGlobal } catch { /* ignore non-writable global */ }
+      }
+      try {
+        const mod = await importFn()
+        if (extractModuleNamespace(mod) === null && registrations.length === 0) {
+          defaultBundledModules.delete(pkgId)
+        }
+        return { mod, registrations }
+      } finally {
+        unsubscribe?.()
+        if (needWindowShim && globalThis.window === targetGlobal) {
+          try { delete globalThis.window } catch { /* ignore */ }
+        }
+      }
+    })().catch((error) => {
+      defaultBundledModules.delete(pkgId)
+      throw error
+    })
+    defaultBundledModules.set(pkgId, cached)
+  }
+  return cached
 }
 
 function defaultLoadScript(url) {
@@ -413,42 +514,129 @@ export function createDshClientLoader({
   scriptLoader = defaultLoadScript,
   fetchImpl = globalThis.fetch,
   seedOverrides = null,
+  seedLoaders = null,
+  seedDescriptors = null,
 } = {}) {
   const factories = new Map()
   const loadCache = new Map()
-  const descriptors = new Map()
+  const materializedMeta = new Map()
+  const descriptors = new Map(DEFAULT_SEED_DESCRIPTORS)
+  if (seedDescriptors && typeof seedDescriptors === 'object') {
+    for (const [key, desc] of Object.entries(seedDescriptors)) {
+      if (desc && typeof desc === 'object') descriptors.set(stripClientSuffix(key), desc)
+    }
+  }
   const pendingScripts = new Map()
   const materializing = new Set()
+  const mountedMetaSheets = new Set()
+  let detachGlobalLoader = null
+
+  const clearMountedMetaSheets = (ownerId) => {
+    const prefix = `${ownerId}:`
+    for (const key of Array.from(mountedMetaSheets)) {
+      if (key.startsWith(prefix)) mountedMetaSheets.delete(key)
+    }
+  }
+
+  const mountMetaStylesheets = (ownerId, meta, requireFn, doc = typeof document !== 'undefined' ? document : null) => {
+    if (!doc?.head || !meta) return
+    let resolvedMeta = meta
+    if (typeof meta === 'function') {
+      try { resolvedMeta = meta() } catch { return }
+    }
+    const sheets = resolvedMeta?.stylesheets
+    if (!sheets || typeof sheets !== 'object') return
+    const context = { asset: requireFn.asset }
+    for (const [sheetId, sheet] of Object.entries(sheets)) {
+      const sheetKey = `${ownerId}:${sheetId}`
+      if (mountedMetaSheets.has(sheetKey)) continue
+      let cssText = ''
+      try {
+        cssText = typeof sheet?.text === 'function'
+          ? sheet.text(context)
+          : (typeof sheet?.text === 'string' ? sheet.text : (typeof sheet === 'string' ? sheet : ''))
+      } catch {
+        continue
+      }
+      if (!cssText) continue
+      const style = doc.createElement('style')
+      style.setAttribute('data-plugin', ownerId)
+      style.setAttribute('data-dsh-sheet', sheetKey)
+      style.textContent = cssText
+      doc.head.append(style)
+      mountedMetaSheets.add(sheetKey)
+    }
+  }
+
+  const register = (registration) => {
+    if (!registration || typeof registration.id !== 'string' || typeof registration.factory !== 'function') {
+      throw new TypeError('dsh-bridge: __ModuleLoader__.load requires { id, factory }')
+    }
+    const ownerId = stripClientSuffix(registration.id)
+    if (registration.chunk !== undefined && !CLIENT_CHUNK_RE.test(registration.chunk)) {
+      throw new Error(`dsh-bridge: invalid package-local chunk ${JSON.stringify(registration.chunk)}`)
+    }
+    const key = registration.chunk === undefined ? ownerId : `${ownerId}/${registration.chunk}`
+    const deps = Array.isArray(registration.deps)
+      ? registration.deps.filter(item => typeof item === 'string' && item !== '')
+      : []
+    factories.set(key, { factory: registration.factory, meta: registration.meta, deps })
+  }
 
   const installGlobalLoader = () => {
-    const register = (registration) => {
-      if (!registration || typeof registration.id !== 'string' || typeof registration.factory !== 'function') {
-        throw new TypeError('dsh-bridge: __ModuleLoader__.load requires { id, factory }')
-      }
-      const ownerId = stripClientSuffix(registration.id)
-      if (registration.chunk !== undefined && !CLIENT_CHUNK_RE.test(registration.chunk)) {
-        throw new Error(`dsh-bridge: invalid package-local chunk ${JSON.stringify(registration.chunk)}`)
-      }
-      const key = registration.chunk === undefined ? ownerId : `${ownerId}/${registration.chunk}`
-      factories.set(key, { factory: registration.factory })
-    }
-    const existing = targetGlobal.__ModuleLoader__
-    if (existing && Array.isArray(existing.pendingQueue)) {
-      const queued = existing.pendingQueue.splice(0)
-      for (const item of queued) {
-        try { register(item) } catch { /* ignore stale queued item */ }
+    if (detachGlobalLoader !== null) return
+    const shared = ensureSharedModuleLoader(targetGlobal)
+    detachGlobalLoader = shared.add(register)
+  }
+
+  const resolveBundledSeed = async (pkgId, customLoader, defaultImport, seeds, fallback) => {
+    const materializeIfRegistered = () => {
+      if (!loadCache.has(pkgId) && !factories.has(pkgId)) return null
+      try {
+        const ns = extractModuleNamespace(materialize(pkgId, pkgId, seeds))
+        if (!ns) loadCache.delete(pkgId)
+        return ns
+      } catch {
+        return null
       }
     }
-    targetGlobal.__ModuleLoader__ = {
-      mode: 'live',
-      load: register,
+
+    const preRegistered = materializeIfRegistered()
+    if (preRegistered) return preRegistered
+
+    let mod = null
+    try {
+      if (typeof customLoader === 'function') {
+        mod = await customLoader({ targetGlobal, register })
+      } else {
+        const loaded = await loadDefaultBundledModule(pkgId, defaultImport, targetGlobal)
+        mod = loaded.mod
+        for (const reg of loaded.registrations) {
+          const ownerId = stripClientSuffix(reg.id)
+          const key = reg.chunk === undefined ? ownerId : `${ownerId}/${reg.chunk}`
+          if (!factories.has(key)) register(reg)
+        }
+      }
+    } catch {
+      // Fall through: __ModuleLoader__.load may still have registered before throwing,
+      // otherwise we fall back cleanly (e.g. OwnPrimitives in Node/SSR).
     }
+
+    // DSH 0.2.2-rc.5: direct ESM named exports.
+    const direct = extractModuleNamespace(mod)
+    if (direct) return direct
+
+    // DSH 0.3.0-rc.2: `/client` side-effect script registering via `__ModuleLoader__.load`.
+    const materialized = materializeIfRegistered()
+    if (materialized) return materialized
+
+    return fallback
   }
 
   let seedsPromise = null
   const getSeeds = () => {
     seedsPromise ??= (async () => {
-      const primitives = seedOverrides?.['@deepseek-ai/dsh-client-ui-primitives'] ?? await loadDshPrimitives()
+      installGlobalLoader()
       const baseSeeds = new Map([
         ['react', React],
         ['react/jsx-runtime', ReactJsxRuntime],
@@ -456,16 +644,47 @@ export function createDshClientLoader({
         ['react-dom/client', ReactDomClient],
         ['@deepseek-ai/cordis', Cordis],
         ['@deepseek-ai/dsh-client-store', DshClientStore],
-        ['@deepseek-ai/dsh-client-ui-slots', DshClientUiSlots],
-        ['@deepseek-ai/dsh-client-ui-primitives', primitives],
       ])
       if (seedOverrides && typeof seedOverrides === 'object') {
         for (const [key, value] of Object.entries(seedOverrides)) {
-          baseSeeds.set(key, value)
+          if (value !== undefined) baseSeeds.set(key, value)
         }
       }
+      let slotsFromFallback = false
+      if (!baseSeeds.has('@deepseek-ai/dsh-client-ui-slots')) {
+        const slots = await resolveBundledSeed(
+          '@deepseek-ai/dsh-client-ui-slots',
+          seedLoaders?.['@deepseek-ai/dsh-client-ui-slots'],
+          () => import('./dsh-client-slots-entry.js'),
+          baseSeeds,
+          null,
+        )
+        if (slots) {
+          baseSeeds.set('@deepseek-ai/dsh-client-ui-slots', slots)
+        } else {
+          slotsFromFallback = true
+          baseSeeds.set('@deepseek-ai/dsh-client-ui-slots', {})
+        }
+      }
+      if (!baseSeeds.has('@deepseek-ai/dsh-client-ui-primitives')) {
+        const primitives = await resolveBundledSeed(
+          '@deepseek-ai/dsh-client-ui-primitives',
+          seedLoaders?.['@deepseek-ai/dsh-client-ui-primitives'],
+          () => import('./dsh-client-primitives-entry.js'),
+          baseSeeds,
+          OwnPrimitives,
+        )
+        baseSeeds.set('@deepseek-ai/dsh-client-ui-primitives', primitives)
+      }
+      if (slotsFromFallback) {
+        // Do not pin an empty slots fallback across subsequent loads after global setup changes.
+        seedsPromise = null
+      }
       return baseSeeds
-    })()
+    })().catch((error) => {
+      seedsPromise = null
+      throw error
+    })
     return seedsPromise
   }
 
@@ -482,7 +701,11 @@ export function createDshClientLoader({
 
   const materialize = (key, ownerId, seeds) => {
     const cached = loadCache.get(key)
-    if (cached !== undefined) return cached
+    if (cached !== undefined) {
+      const savedMeta = materializedMeta.get(key)
+      if (savedMeta) mountMetaStylesheets(ownerId, savedMeta.meta, savedMeta.requireFn)
+      return cached
+    }
     const registered = factories.get(key)
     if (!registered) {
       throw new Error(`dsh-bridge: no registered factory for "${key}"`)
@@ -494,6 +717,17 @@ export function createDshClientLoader({
     const before = untaggedStyles()
     try {
       const requireFn = (spec) => {
+        if (typeof spec === 'string' && spec.startsWith('./')) {
+          const fileName = spec.slice(2)
+          if (!CLIENT_CHUNK_RE.test(fileName)) {
+            throw new Error(`dsh-bridge: invalid chunk request ${JSON.stringify(spec)}`)
+          }
+          const chunkKey = `${ownerId}/${fileName}`
+          const chunkHit = loadCache.get(chunkKey)
+          if (chunkHit !== undefined) return chunkHit
+          if (factories.has(chunkKey)) return materialize(chunkKey, ownerId, seeds)
+          throw new Error(`dsh-bridge: chunk "${chunkKey}" is not registered`)
+        }
         if (seeds.has(spec)) return seeds.get(spec)
         const normalized = stripClientSuffix(spec)
         if (seeds.has(normalized)) return seeds.get(normalized)
@@ -503,33 +737,61 @@ export function createDshClientLoader({
         throw new Error(`dsh-bridge: require("${spec}") is not available in DS Bot desktop`)
       }
       requireFn.asset = (ref) => resolvePluginAssetUrl(descriptors.get(ownerId), ref)
-      requireFn.async = async (spec) => {
+      const ensureChunkWithDeps = async (chunkFile, extraDeps = [], seen = new Set()) => {
+        if (!CLIENT_CHUNK_RE.test(chunkFile)) {
+          throw new Error(`dsh-bridge: invalid chunk request ${JSON.stringify(`./${chunkFile}`)}`)
+        }
+        const chunkKey = `${ownerId}/${chunkFile}`
+        if (seen.has(chunkKey)) return chunkKey
+        seen.add(chunkKey)
+        const desc = descriptors.get(ownerId)
+        if (!factories.has(chunkKey) && !loadCache.has(chunkKey)) {
+          const chunkUrl = resolveChunkUrl(desc, chunkFile)
+          await loadScriptOnce(chunkUrl)
+          if (!factories.has(chunkKey)) {
+            throw new Error(`dsh-bridge: chunk ${chunkUrl} loaded without registering "${chunkKey}"`)
+          }
+        }
+        const depSpecs = [
+          ...(Array.isArray(extraDeps) ? extraDeps : []),
+          ...(factories.get(chunkKey)?.deps ?? []),
+        ]
+        const localDeps = []
+        for (const dep of depSpecs) {
+          if (typeof dep !== 'string' || !dep.startsWith('./')) continue
+          const depFile = dep.slice(2)
+          if (!CLIENT_CHUNK_RE.test(depFile)) {
+            throw new Error(`dsh-bridge: invalid chunk dependency ${JSON.stringify(dep)}`)
+          }
+          localDeps.push(depFile)
+        }
+        if (localDeps.length > 0) {
+          await Promise.all(localDeps.map(depFile => ensureChunkWithDeps(depFile, [], seen)))
+        }
+        return chunkKey
+      }
+      requireFn.async = async (spec, options) => {
         if (typeof spec === 'string' && spec.startsWith('./')) {
           const fileName = spec.slice(2)
-          if (!CLIENT_CHUNK_RE.test(fileName)) {
-            throw new Error(`dsh-bridge: invalid chunk request ${JSON.stringify(spec)}`)
-          }
-          const chunkKey = `${ownerId}/${fileName}`
+          const extraDeps = Array.isArray(options)
+            ? options
+            : (Array.isArray(options?.deps) ? options.deps : [])
+          const chunkKey = await ensureChunkWithDeps(fileName, extraDeps)
           if (loadCache.has(chunkKey)) return loadCache.get(chunkKey)
-          if (!factories.has(chunkKey)) {
-            const desc = descriptors.get(ownerId)
-            const chunkUrl = resolveChunkUrl(desc, fileName)
-            await loadScriptOnce(chunkUrl)
-            if (!factories.has(chunkKey)) {
-              throw new Error(`dsh-bridge: chunk ${chunkUrl} loaded without registering "${chunkKey}"`)
-            }
-          }
           return materialize(chunkKey, ownerId, seeds)
         }
         return requireFn(spec)
       }
       const exportsObj = registered.factory(requireFn)
+      mountMetaStylesheets(ownerId, registered.meta, requireFn)
       claimStyles(ownerId, before)
       loadCache.set(key, exportsObj)
+      if (registered.meta !== undefined) materializedMeta.set(key, { meta: registered.meta, requireFn })
       return exportsObj
     } catch (error) {
       claimStyles(ownerId, before)
       removeOwnedPluginStyles(ownerId)
+      clearMountedMetaSheets(ownerId)
       throw error
     } finally {
       materializing.delete(key)
@@ -545,7 +807,14 @@ export function createDshClientLoader({
     for (const key of Array.from(loadCache.keys())) {
       if (key === normalized || key.startsWith(`${normalized}/client.`)) loadCache.delete(key)
     }
+    for (const key of Array.from(materializedMeta.keys())) {
+      if (key === normalized || key.startsWith(`${normalized}/client.`)) materializedMeta.delete(key)
+    }
+    if (DEFAULT_SEED_DESCRIPTORS.has(normalized)) {
+      seedsPromise = null
+    }
     removeOwnedPluginStyles(normalized)
+    clearMountedMetaSheets(normalized)
   }
 
   const createDshContext = (ctx, runtime, ownerId) => {
@@ -561,6 +830,28 @@ export function createDshClientLoader({
     ctx.effect(() => () => themeBridge.dispose())
 
     const locale = getAppLocale()
+    const uiResponsive = {
+      isMobile: () => (
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? Boolean(window.matchMedia('(pointer: coarse) and (max-width: 767px)').matches)
+          : false
+      ),
+      matchMedia: (query) => (
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia(query)
+          : {
+              matches: false,
+              media: String(query ?? ''),
+              onchange: null,
+              addEventListener: () => {},
+              removeEventListener: () => {},
+              addListener: () => {},
+              removeListener: () => {},
+              dispatchEvent: () => false,
+            }
+      ),
+    }
+    const resources = { resolve: () => undefined, read: () => undefined }
     const eventBus = new Map()
     const localServices = new Map([
       ['slots', ctx.slots],
@@ -568,6 +859,8 @@ export function createDshClientLoader({
       ['connection', connection],
       ['remote', remote],
       ['theme', themeBridge.service],
+      ['uiResponsive', uiResponsive],
+      ['resources', resources],
     ])
 
     const fallbackLayout = {
@@ -583,7 +876,20 @@ export function createDshClientLoader({
       if (name === 'layout') return resolveLayout()
       if (localServices.has(name)) return localServices.get(name)
       if (typeof name === 'string' && name.startsWith('remote.')) {
-        return remote[name.slice('remote.'.length)]
+        const ns = name.slice('remote.'.length)
+        if (ns === '' || ns === '__proto__' || Object.hasOwn(Object.prototype, ns)) return undefined
+        return remote[ns]
+      }
+      if (typeof name === 'string' && name.startsWith('uiSession.')) {
+        const prop = name.slice('uiSession.'.length)
+        if (prop === '' || prop === '__proto__' || Object.hasOwn(Object.prototype, prop)) return undefined
+        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        if (direct !== undefined) return direct
+        const sessionService = resolveService('uiSession')
+        if (sessionService && typeof sessionService === 'object' && Object.hasOwn(sessionService, prop)) {
+          return sessionService[prop]
+        }
+        return undefined
       }
       return ctx.get?.(name) ?? runtime?.get?.(name)
     }
@@ -612,10 +918,18 @@ export function createDshClientLoader({
       connection,
       remote,
       theme: themeBridge.service,
+      uiResponsive,
+      resources,
       get layout() { return resolveLayout() },
+      get uiSession() { return resolveService('uiSession') },
+      get 'uiSession.adapter'() { return resolveService('uiSession.adapter') },
+      get 'uiSession.sessionStatus'() { return resolveService('uiSession.sessionStatus') },
+      get 'uiSession.pendingInteractions'() { return resolveService('uiSession.pendingInteractions') },
+      get sessions() { return resolveService('sessions') },
+      get workspaces() { return resolveService('workspaces') },
       logger,
       get: resolveService,
-      has: (name) => name === 'layout' || localServices.has(name) || Boolean(ctx.has?.(name)),
+      has: (name) => resolveService(name) !== undefined,
       provide: (name, value) => {
         localServices.set(name, value)
         const disposeRuntime = ctx.provide?.(name, value)
@@ -716,6 +1030,7 @@ export function createDshClientLoader({
       const dshCtx = createDshContext(ctx, runtime, ownerId)
       ctx.effect(() => () => {
         removeOwnedPluginStyles(ownerId)
+        clearMountedMetaSheets(ownerId)
       })
       return applyFn(dshCtx, {})
     }

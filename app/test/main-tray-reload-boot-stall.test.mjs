@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { hostAuthCookieName } from '../src/frame-navigation.mjs'
 import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { startApp, trayMenu, waitFor, window } from './helpers/app-harness.mjs'
@@ -31,6 +32,7 @@ test('a first load that stalls without the renderer hanging is stopped and loade
   assert.equal(contents.forcedCrashes, 1)
   await waitFor(() => win.loaded.length > loads, 'load the team view again', 3000)
   assert.ok(win.loaded.at(-1).includes('token='), 'the launch URL the Host never answered is the way in')
-  assert.ok(state.cookies.some(cookie => cookie.name === 'dsh-auth'), 'signed in')
+  const expectedCookieName = hostAuthCookieName(win.loaded.at(-1))
+  assert.ok(state.cookies.some(cookie => cookie.name === expectedCookieName), 'signed in')
   await waitFor(() => /main renderer gone \(reason=killed/u.test(log()), 'log the stopped renderer')
 })

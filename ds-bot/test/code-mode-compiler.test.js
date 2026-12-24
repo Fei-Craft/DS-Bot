@@ -363,9 +363,11 @@ describe('code-mode sdk-gen.js', () => {
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('ask_user'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('message_bot'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_handoff'))
+    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_exec'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('mail_send'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('run_code'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('wait_for_script'))
+    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('delete_section'))
     assert.ok(DEFAULT_PROGRAM_TOOLS.has('read'))
     assert.ok(DEFAULT_PROGRAM_TOOLS.has('apply_patch'))
     assert.ok(DEFAULT_PROGRAM_TOOLS.has('office_render'))
@@ -380,6 +382,7 @@ describe('code-mode sdk-gen.js', () => {
     assert.equal(isProgramTool('mcp__github__list_issues', 'hybrid'), true)
     assert.equal(isProgramTool('browser_snapshot', 'hybrid'), true)
     assert.equal(isProgramTool('browser_handoff', 'hybrid'), false)
+    assert.equal(isProgramTool('browser_exec', 'hybrid'), false)
     assert.equal(isProgramTool('mail_read', 'hybrid'), true)
     assert.equal(isProgramTool('mail_send', 'hybrid'), false)
     assert.equal(isProgramTool('ask_user', 'hybrid'), false)
@@ -402,11 +405,14 @@ describe('code-mode sdk-gen.js', () => {
     assert.equal(isDirectTool('bash', 'script'), false)
     assert.equal(isDirectTool('mcp__github__list_issues', 'script'), false)
 
-    // code-only mode: everything except run_code/wait_for_script is programmatic
+    // code-only mode: everything except run_code/wait_for_script/browser_exec is programmatic
     assert.equal(isProgramTool('ask_user', 'code-only'), true)
+    assert.equal(isProgramTool('browser_handoff', 'code-only'), true)
+    assert.equal(isProgramTool('browser_exec', 'code-only'), false)
     assert.equal(isProgramTool('run_code', 'code-only'), false)
     assert.equal(isProgramTool('wait_for_script', 'code-only'), false)
     assert.equal(isDirectTool('ask_user', 'code-only'), false)
+    assert.equal(isDirectTool('browser_exec', 'code-only'), false)
     assert.equal(isDirectTool('run_code', 'code-only'), true)
     assert.equal(isDirectTool('wait_for_script', 'code-only'), true)
   })
@@ -746,5 +752,66 @@ describe('code-mode preflight.js', () => {
     })
     assert.equal(badRes.ok, false)
     assert.match(badRes.diagnostics[0].message, /property "lineNumbers" expects boolean, got string/)
+  })
+
+  test('terminates cleanly on cyclic allOf tool schemas', () => {
+    const refCyclicSchema = {
+      $defs: {
+        Node: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            count: { type: 'integer' },
+          },
+          required: ['id'],
+          additionalProperties: false,
+          allOf: [{ $ref: '#/$defs/Node' }],
+        },
+      },
+      $ref: '#/$defs/Node',
+    }
+    const directCyclicSchema = {
+      type: 'object',
+      properties: { label: { type: 'string' } },
+      required: ['label'],
+      additionalProperties: false,
+      allOf: [],
+    }
+    directCyclicSchema.allOf.push(directCyclicSchema)
+
+    const cyclicBindings = [
+      { path: ['cyclic_ref'], toolName: 'cyclic_ref', dotPath: 'cyclic_ref' },
+      { path: ['cyclic_direct'], toolName: 'cyclic_direct', dotPath: 'cyclic_direct' },
+    ]
+    const cyclicSchemas = new Map([
+      ['cyclic_ref', refCyclicSchema],
+      ['cyclic_direct', directCyclicSchema],
+    ])
+
+    const okRes = preflightScript({
+      code: [
+        'await tools.cyclic_ref({ id: "n1", count: 3 })',
+        'await tools.cyclic_direct({ label: "ok" })',
+      ].join('\n'),
+      bindings: cyclicBindings,
+      toolSchemas: cyclicSchemas,
+    })
+    assert.equal(okRes.ok, true, okRes.message)
+    assert.equal(okRes.calls.length, 2)
+
+    const badRes = preflightScript({
+      code: [
+        'await tools.cyclic_ref({ count: "three" })',
+        'await tools.cyclic_direct({ extra: 1 })',
+      ].join('\n'),
+      bindings: cyclicBindings,
+      toolSchemas: cyclicSchemas,
+    })
+    assert.equal(badRes.ok, false)
+    const msgs = badRes.diagnostics.map(d => d.message)
+    assert.ok(msgs.some(m => m.includes('missing required property "id"')))
+    assert.ok(msgs.some(m => m.includes('property "count" expects integer, got string')))
+    assert.ok(msgs.some(m => m.includes('missing required property "label"')))
+    assert.ok(msgs.some(m => m.includes('unknown property "extra"')))
   })
 })

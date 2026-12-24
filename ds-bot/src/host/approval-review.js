@@ -8,6 +8,8 @@ import { isFileTool } from './native-targets.js'
 
 export const REVIEW_TIMEOUT_MS = 30_000
 const INPUT_MAX = 96_000
+const CONTEXT_TRIM_LIMIT = 2_000
+const CONTEXT_TRIM_SUFFIX = '\n[…truncated by the host for review budget]'
 const INSPECT_MAX_CALLS = 6
 const INSPECT_TEXT_MAX = 32 * 1024
 // A failure of the automatic review itself, never a verdict on the action. The
@@ -495,6 +497,109 @@ export function externalAgentStructuredPayload(action) {
   return undefined
 }
 
+// Explicit absolute path validation for external-agent structured file tools
+// when the CLI's live cwd is unknown. Rejects drive-relative Windows paths
+// (`/foo`, `\foo`, `C:foo`), Windows device namespaces (`\\.\`, `\\?\`),
+// parent traversal segments (`..`), NUL/line-break control chars, and
+// leading/trailing whitespace so ambiguous targets stay fail-closed.
+export function isExplicitAbsolutePath(value, platform = process.platform) {
+  if (typeof value !== 'string' || value.length === 0) return false
+  if (value.includes('\0') || value.includes('\r') || value.includes('\n')) return false
+  if (value.trim() !== value) return false
+  if (value.split(/[\\/]/).some(segment => segment === '..')) return false
+  if (platform === 'win32') {
+    if (/^[A-Za-z]:[\\/]/.test(value)) return true
+    if (/^\\\\(?![.?]\\)[^\\/\s]+\\[^\\/\s]+(?:\\|$)/.test(value)) return true
+    if (/^\/\/(?![.?]\/)[^\\/\s]+\/[^\\/\s]+(?:\/|$)/.test(value)) return true
+    return false
+  }
+  return value.startsWith('/')
+}
+
+const CLAUDE_EXPLICIT_PATH_TOOLS = {
+  Write: 'file_path',
+  Edit: 'file_path',
+  MultiEdit: 'file_path',
+  NotebookEdit: 'notebook_path',
+}
+
+// Claude Code's structured file-edit tools name their own target path directly;
+// when that path is unambiguously absolute, preflight can pass without faking
+// a working directory. Shells, unknown tools, and relative targets stay manual.
+function externalActionHasExplicitAbsoluteTarget(structured, platform = process.platform) {
+  if (!structured || typeof structured !== 'object') return false
+  const req = structured.request && typeof structured.request === 'object' && !Array.isArray(structured.request)
+    ? structured.request
+    : structured
+  if (req.subtype !== 'can_use_tool') return false
+  const tool = req.tool_name
+  if (typeof tool !== 'string' || !Object.hasOwn(CLAUDE_EXPLICIT_PATH_TOOLS, tool)) return false
+  const input = req.input
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  const pathField = CLAUDE_EXPLICIT_PATH_TOOLS[tool]
+  if (!isExplicitAbsolutePath(input[pathField], platform)) return false
+  if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
+    for (const edit of input.edits) {
+      if (!edit || typeof edit !== 'object') continue
+      for (const key of ['file_path', 'path']) {
+        if (edit[key] !== undefined && !isExplicitAbsolutePath(edit[key], platform)) return false
+      }
+    }
+  }
+  return true
+}
+
+const isPinnedContextLine = line => line?.source === 'user' || line?.source === 'snapshot'
+
+function trimContextText(text, limit) {
+  if (typeof text !== 'string' || text.length <= limit) return text
+  let end = limit
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1)
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  }
+  return `${text.slice(0, end)}${CONTEXT_TRIM_SUFFIX}`
+}
+
+// Deterministically fits an already-redacted review payload into INPUT_MAX.
+// Preserves the full action and every verified `user` / `snapshot` line
+// verbatim; trims overly long `assistant` lines first, then other long
+// trimmable lines, and drops oldest trimmable lines if still over budget.
+// Runs AFTER structural redaction so credentials spanning a trim boundary
+// are already redacted before any slice occurs.
+function budgetReviewInput(redacted, limit = INPUT_MAX) {
+  const fullText = JSON.stringify(redacted)
+  if (fullText.length <= limit) return fullText
+  const serialize = context => JSON.stringify({ tool: redacted.tool, action: redacted.action, context })
+  const pinnedOnly = redacted.context.filter(isPinnedContextLine)
+  const pinnedText = serialize(pinnedOnly)
+  if (pinnedText.length > limit) return pinnedText
+
+  let lines = redacted.context.map(line => (
+    line?.source === 'assistant' && typeof line.text === 'string' && line.text.length > CONTEXT_TRIM_LIMIT
+      ? { ...line, text: trimContextText(line.text, CONTEXT_TRIM_LIMIT) }
+      : line
+  ))
+  let text = serialize(lines)
+  if (text.length <= limit) return text
+
+  lines = lines.map(line => (
+    !isPinnedContextLine(line) && typeof line.text === 'string' && line.text.length > CONTEXT_TRIM_LIMIT
+      ? { ...line, text: trimContextText(line.text, CONTEXT_TRIM_LIMIT) }
+      : line
+  ))
+  text = serialize(lines)
+  if (text.length <= limit) return text
+
+  while (text.length > limit) {
+    const dropIndex = lines.findIndex(line => !isPinnedContextLine(line))
+    if (dropIndex === -1) break
+    lines = [...lines.slice(0, dropIndex), ...lines.slice(dropIndex + 1)]
+    text = serialize(lines)
+  }
+  return text
+}
+
 // ---------------------------------------------------------------------------
 // The host's own hard floor. It never judges risk and never approves anything;
 // it recognizes only the shapes that are unconditionally refused no matter
@@ -947,22 +1052,78 @@ async function runInspection(rt, scope, inspect, signal) {
 
 // ---------------------------------------------------------------------------
 
-export async function reviewApproval(rt, { request, owner, evidence, validateEvidence, signal, onModel }) {
-  if (!evidence) throw reviewError('evidence-incomplete', 'The exact action is unavailable for automatic review')
+// Mandatory local-human-only approval categories & tools. These boundaries can
+// NEVER be auto-approved by the review model, external IM/API channels, or
+// Full access: they always require explicit local human confirmation.
+export const MANDATORY_EVIDENCE_KINDS = new Set([
+  'privacy',
+  'plugin',
+  'plugin-manager',
+  'browser',
+  'script-schedule',
+  'folder',
+])
+
+export const MANDATORY_TOOLS = new Set([
+  'plugin_manager',
+  'schedule_script',
+])
+
+export const FOLDER_APPROVAL_TOOLS = new Set([
+  'create_bot',
+  'update_bot',
+  'update_group',
+  'working_directory',
+])
+
+export const isBrowserApprovalTool = tool => (
+  typeof tool === 'string'
+  && /^(?:browser_|ego[_-]|chrome_|devtools_|read_browser$|open_browser$)/i.test(tool)
+)
+
+export const isMandatoryApprovalTool = tool => (
+  MANDATORY_TOOLS.has(tool)
+  || FOLDER_APPROVAL_TOOLS.has(tool)
+  || isBrowserApprovalTool(tool)
+)
+
+export const isMandatoryApproval = (request, evidence) => (
+  request?.privacy === true
+  || request?.localHumanOnly === true
+  || evidence?.localHumanOnly === true
+  || MANDATORY_EVIDENCE_KINDS.has(evidence?.kind)
+  || isMandatoryApprovalTool(request?.toolName)
+  || isMandatoryApprovalTool(evidence?.tool)
+)
+
+export function mandatoryManualReasonCode(request, evidence) {
+  if (request?.privacy === true || evidence?.kind === 'privacy') return 'protected-evidence'
+  if (evidence?.kind === 'browser' && evidence.action?.evidenceComplete !== true) return 'evidence-incomplete'
+  return 'policy-manual'
+}
+
+export async function reviewApproval(rt, { request, owner, evidence, validateEvidence, signal, onModel, localHumanOnly = false }) {
   // Privacy payloads are protected content: they never reach the general review
   // model, so the request stays on its manual path with its own guards.
-  if (evidence.kind === 'privacy') throw reviewError('protected-evidence', 'A privacy request is reviewed by the user, not the model')
-  // A folder grant changes the durable write boundary; that decision stays human.
-  if (evidence.kind === 'folder' && evidence.persistent === true) throw reviewError('policy-manual', 'A durable folder grant is reviewed by the user, not the model')
-  // Plugin installs, removals, toggles, updates, and consent changes persist across the team and can execute host code; always ask the human user.
-  if (evidence.kind === 'plugin' || request.toolName === 'plugin_manager') throw reviewError('policy-manual', 'A plugin change is reviewed by the user, not the model')
-  if (evidence.kind === 'browser' && evidence.action?.evidenceComplete !== true) {
+  if (request?.privacy === true || evidence?.kind === 'privacy') {
+    throw reviewError('protected-evidence', 'A privacy request is reviewed by the user, not the model')
+  }
+  if (evidence?.kind === 'browser' && evidence.action?.evidenceComplete !== true) {
     throw reviewError('evidence-incomplete', 'The browser action needs more evidence; review it manually')
   }
-  if (evidence.kind === 'external-agent' && (typeof evidence.cwd !== 'string' || !isAbsolute(evidence.cwd))) {
+  // All local-human-only / mandatory categories (scheduled scripts, plugins,
+  // browser writes, durable folder grants, and explicitly flagged local-only
+  // requests) stay strictly human and never reach the review model.
+  if (localHumanOnly === true || isMandatoryApproval(request, evidence)) {
+    throw reviewError('policy-manual', 'This protected action is reviewed by the user locally, not the model')
+  }
+  if (!evidence) throw reviewError('evidence-incomplete', 'The exact action is unavailable for automatic review')
+  const structuredExternal = evidence.kind === 'external-agent' ? externalAgentStructuredPayload(evidence.action) : undefined
+  const hasValidExternalCwd = evidence.kind === 'external-agent' && typeof evidence.cwd === 'string' && isAbsolute(evidence.cwd)
+  if (evidence.kind === 'external-agent' && !hasValidExternalCwd && !externalActionHasExplicitAbsoluteTarget(structuredExternal)) {
     throw reviewError('target-unknown', 'The external runtime working directory is unavailable; review it manually')
   }
-  if (evidence.kind === 'external-agent' && externalAgentStructuredPayload(evidence.action) === undefined) {
+  if (evidence.kind === 'external-agent' && structuredExternal === undefined) {
     throw reviewError('evidence-incomplete', 'The external action carries only display text; review it manually')
   }
   const execution = evidence.kind === 'tool' ? evidence : evidence.execution
@@ -1040,7 +1201,11 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
       }
     }
     if (evidence.kind === 'external-agent') {
-      return { kind: 'external-agent', cwd: evidence.cwd, action: externalAgentStructuredPayload(evidence.action) }
+      return {
+        kind: 'external-agent',
+        ...(hasValidExternalCwd ? { cwd: evidence.cwd } : {}),
+        action: structuredExternal,
+      }
     }
     return { kind: 'tool', tool: execution?.tool ?? request.toolName, arguments: execution?.arguments ?? {} }
   })()
@@ -1050,27 +1215,28 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   // withholds the entire call; what crosses is the structurally redacted
   // form. Shape survives so judgment survives; the material itself never
   // leaves the host.
-  const buildInitialInput = () => {
-    const structure = {
-      tool: request.toolName,
-      action: payloadAction,
-      context: fullContext,
-    }
-    const raw = JSON.stringify(structure)
-    return { raw, text: JSON.stringify(redactValue(structure)) }
+  const initialStructure = {
+    tool: request.toolName,
+    action: payloadAction,
+    context: fullContext,
+  }
+  const initialRaw = JSON.stringify(initialStructure)
+  // Secret substitution would hide the very data being approved. Keep that
+  // case manual — the scan runs on the FULL unmodified raw payload BEFORE
+  // structural redaction, budgeting, or INPUT_MAX checks so secrets in
+  // trimmed or dropped context lines are never missed or masked.
+  if (rt.redactSecrets && rt.redactSecrets(initialRaw) !== initialRaw) {
+    throw reviewError('protected-evidence', 'The action contains protected information; review it manually')
+  }
+  const firstInput = { raw: initialRaw, text: budgetReviewInput(redactValue(initialStructure), INPUT_MAX) }
+  if (firstInput.text.length > INPUT_MAX) {
+    throw reviewError('input-limit', 'The action and context are too large for automatic review')
   }
   const buildEvidenceInput = item => {
     const structure = { evidence: [item] }
     const raw = JSON.stringify(structure)
     return { raw, text: JSON.stringify(redactValue(structure)) }
   }
-
-  const firstInput = buildInitialInput()
-  if (firstInput.text.length > INPUT_MAX) throw reviewError('input-limit', 'The action and context are too large for automatic review')
-  // Secret substitution would hide the very data being approved. Keep that
-  // case manual — the scan runs on the raw payload, before any structural
-  // redaction could hide the match.
-  if (rt.redactSecrets && rt.redactSecrets(firstInput.raw) !== firstInput.raw) throw reviewError('protected-evidence', 'The action contains protected information; review it manually')
   onModel(ref)
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model)
 
@@ -1118,7 +1284,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
     if (inspectionsUsed > INSPECT_MAX_CALLS) throw reviewError('input-limit', 'The review used up its inspection budget')
     // The inspection runs under the action's own readable scope — the working
     // directory of the action, no wider. Its result is data, never a command.
-    const scope = { cwd: execution?.cwd ?? evidence.cwd, fullContext }
+    const scope = { cwd: execution?.cwd ?? (hasValidExternalCwd ? evidence.cwd : undefined), fullContext }
     const inspectionResult = await runInspection(rt, scope, inspection, signal).catch(error => ({ data: { error: String(error?.message ?? error).slice(0, 200) }, observations: [] }))
     observations.push(...inspectionResult.observations)
     const result = inspectionResult.data
