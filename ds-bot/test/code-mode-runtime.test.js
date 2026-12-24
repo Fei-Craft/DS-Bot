@@ -311,7 +311,7 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   })
   assert.deepEqual(grepped.value, [{ path: 'a.js', lineNumber: 3, line: '// TODO' }])
 
-  const imgBlock = { type: 'image', source: { type: 'attachment', attachmentId: 'att-1', mediaType: 'image/png' } }
+  const imgBlock = { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png' } }
   const imgResult = adaptToolResult('read_image', { file_path: 'shot.png' }, {
     isError: false,
     value: { path: '/repo/shot.png' },
@@ -319,6 +319,11 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   })
   assert.deepEqual(imgResult.value, { ...imgBlock, path: '/repo/shot.png' })
   assert.equal(imgResult.imageBlocks.length, 1)
+  assert.deepEqual(adaptToolResult('read_image', { file_path: 'shot.png' }, {
+    isError: false,
+    value: { path: '/repo/shot.png', image: imgBlock.attachment },
+    content: [],
+  }).value, { ...imgBlock, path: '/repo/shot.png' })
 
   assert.throws(
     () => adaptToolResult('bash', { command: 'false' }, { isError: true, error: { message: 'boom', code: 'E_FAIL' }, content: [] }),
@@ -531,6 +536,11 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     assert.equal(blocks[2].type, 'text')
     assert.equal(blocks[2].text, 'ping [REDACTED]')
     assert.deepEqual(ledger.drainBufferedBlocks(), [])
+    // Cancelled while an image is being stored: what is left does not wait for it.
+    const cut = new ScriptOutputLedger({ storeImage: () => new Promise(() => {}) })
+    cut.admitImage({ source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } })
+    assert.deepEqual(cut.drainBufferedBlocks({ running: true }), [])
+    assert.deepEqual(cut.drainBufferedBlocks(), [{ type: 'text', text: '[Image not shown: the script ended before it was saved]' }])
 
     // Verify log contents: secret redacted, read stub present, r1/text/error sections present
     const logContent = readFileSync(ledger.logPath, 'utf8')

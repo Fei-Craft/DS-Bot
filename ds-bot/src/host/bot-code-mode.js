@@ -17,7 +17,7 @@ const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
 
 const ACTIVE_MODES = new Set(['layered', 'hybrid', 'script', 'code-only'])
 
-export function deliverCodeModeNotice(agent, text, warn, { own = false } = {}) {
+export function deliverCodeModeNotice(agent, text, warn, { own = false, images = [] } = {}) {
   if (!agent || agent.ctx?.fiber?.disposed === true) return false
   const body = typeof text === 'string' ? text : String(text ?? '')
   if (body === '') return false
@@ -26,7 +26,7 @@ export function deliverCodeModeNotice(agent, text, warn, { own = false } = {}) {
   const hasEnqueue = typeof agent.enqueue === 'function'
   if (!hasFollowup && !hasInject && !hasEnqueue) return false
   const message = createUserMessage({
-    content: [{ type: 'text', text: body }],
+    content: [{ type: 'text', text: body }, ...images],
     source: { kind: 'code-mode', internal: true, ...(own ? { own } : {}) },
   })
   try {
@@ -294,13 +294,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (restore && scopes.get(id)?.agent !== held.agent) await restoreNative(id, held.agent, held.key)
   }
 
-  const deliverBackgroundNotice = (sessionId, text, own) => {
+  const deliverBackgroundNotice = (sessionId, text, about) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
     // A tool result is masked on its way to the model. A notice does not go that way.
     return deliverCodeModeNotice(agent, rt.redactSecrets?.(text) ?? text, (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
-    }, { own })
+    }, about)
   }
 
   const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error, own }) => {
@@ -310,11 +310,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       closingLine,
       error ? `Error: ${error}` : '',
     ].filter(Boolean)
-    deliverBackgroundNotice(sessionId, textParts.join('\n'), own)
+    deliverBackgroundNotice(sessionId, textParts.join('\n'), { own, images: (blocks ?? []).filter(b => b.type === 'image') })
   }
 
   const onNotify = ({ sessionId, toolCallId, message, own }) => {
-    deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`, own)
+    deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`, { own })
   }
 
   const getSessionStore = id => {
