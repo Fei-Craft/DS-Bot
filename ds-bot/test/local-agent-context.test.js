@@ -860,61 +860,189 @@ test('#4223: native Codex and Claude usage samples still rely on explicit compac
   }
 })
 
-test('#4223 Margo-1: unconfirmed silent compaction rolls back cleanly on unread failure and commits on confirmation', () => {
-  // (a) Unconfirmed drop followed by rollbackUnread leaves compactions, callbacks, promptHash, memory, and baseline intact.
-  const rolled = compactionProbe({ promptHash: 'H', compactions: 0 })
-  const oldMemory = { id: 'm1', kind: 'ds-bot-own-memory', text: 'stale memory' }
+// Drives the real AcpEngine.prompt() through adapter.startTurn with a stubbed ACP peer
+// transport (no child process, no POSIX assumptions) so beforeDispatch(true), promptSeq
+// increments, session/prompt onSent, live.push and rollbackUnread all run for real.
+function compactionLifecycleProbe({ holdModeGate } = {}) {
+  const p = compactionProbe()
+  const { adapter, live, usage, explicit, update, callbacks } = p
+  const engine = live.engine
+  const session = live.engineSession
+  session.push = event => live.push(event)
+  live.turnConfirmed = true
+  live.dispatched = false
+  live.state = 'idle'
+  live.promptHash = 'hash-before'
+  live.handed = 1
+  const peerRequests = []
+  const rpcs = []
+  engine.peer = {
+    request(method, params, opts) {
+      const deferred = Promise.withResolvers()
+      peerRequests.push({ method, params, opts })
+      rpcs.push(deferred)
+      opts?.onSent?.()
+      return deferred.promise
+    },
+  }
+  engine.ensure = async () => engine.peer
+  engine.waitForPrompt = async () => {}
+  engine.modeHeld = () => true
+  engine.holdMode = holdModeGate ? async () => holdModeGate.promise : async () => {}
+  const confirmText = text => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  const startPrompt = () => adapter.startTurn(live, [{ type: 'text', text: 'hello' }], AbortSignal.timeout(30_000), undefined)
+  const seedHandoff = () => {
+    const flushedMemory = { id: 'flushed-mem', kind: 'ds-bot-own-memory', text: 'unconfirmed memory snapshot' }
+    const keepOther = { kind: 'working-directory', text: 'keep' }
+    adapter.markHanded(live, 2, 'hash-sent', 'hash-before')
+    live.promptHash = 'hash-sent'
+    live.flushedContext = [flushedMemory]
+    live.pendingContext = [keepOther]
+    return { flushedMemory, keepOther }
+  }
+  const cleanup = () => {
+    for (const rpc of rpcs) rpc.resolve({ stopReason: 'end_turn' })
+    adapter.dispose()
+  }
+  return { adapter, live, session, engine, usage, explicit, update, confirmText, startPrompt, seedHandoff, callbacks, peerRequests, rpcs, cleanup }
+}
+
+const flushTicks = async (n = 4) => { for (let i = 0; i < n; i += 1) await new Promise(resolve => setImmediate(resolve)) }
+
+test('#4223 R2 (a): real ACP prompt clears pendingAttempt before confirmation; steep drop stays deferred and rolls back fully on unread failure', async (t) => {
+  const env = compactionLifecycleProbe()
+  t.after(env.cleanup)
+  env.usage(509_863)
+  const handoff = env.seedHandoff()
+  await env.startPrompt()
+  await flushTicks()
+
+  assert.equal(env.peerRequests.length, 1)
+  assert.equal(env.peerRequests[0].method, 'session/prompt')
+  // Production state right after AcpEngine.prompt's beforeDispatch(true) + session/prompt send:
+  assert.equal(env.live.pendingAttempt, undefined, 'beforeDispatch(true) must have cleared pendingAttempt')
+  assert.equal(env.live.dispatched, true, 'session/prompt must be on the wire')
+  assert.equal(env.live.turnConfirmed, false, 'turn is still unconfirmed before first reply event')
+  assert.equal(env.session.promptSeq, 1)
+
+  env.usage(53_457)
+  assert.equal(env.live.compactions, 0, 'steep drop before turn confirmation must be deferred even with pendingAttempt cleared')
+  assert.deepEqual(env.callbacks, [], 'no onCompaction callback before turn confirmation')
+  assert.equal(env.live.promptHash, 'hash-sent', 'deferred compaction must not clear promptHash early')
+
+  // Fail before confirmation on the wire (real AcpEngine rejection path), then run unread rollback.
+  env.rpcs[0].reject(Object.assign(new Error('agent failed before confirming turn'), { code: -32603 }))
+  await flushTicks()
+  assert.equal(env.live.turnConfirmed, false)
+  env.adapter.rollbackUnread(env.live, 's1')
+
+  assert.equal(env.live.compactions, 0, 'compactions must stay unadvanced after rollback')
+  assert.equal(env.adapter.recordOf(env.live).compactions ?? 0, 0, 'saved context epoch must stay unadvanced')
+  assert.deepEqual(env.callbacks, [], 'onCompaction must never have fired')
+  assert.equal(env.live.promptHash, 'hash-before', 'promptHash must roll back to promptHashBefore')
+  assert.equal(env.live.handed, 1, 'handed marker must roll back to handedBefore')
+  assert.ok(env.live.pendingContext.some(entry => entry === handoff.flushedMemory), 'flushed memory context must be restored')
+  assert.ok(env.live.pendingContext.some(entry => entry === handoff.keepOther))
+  assert.equal(env.live.deferredInferredCompaction, undefined, 'deferred record must be discarded')
+  assert.equal(env.live.lastContextSample?.used, 509_863, 'lastContextSample must return to pre-drop baseline')
+})
+
+test('#4223 R2 (b-post): drop deferred after promptSeq increment commits once on confirmation and dedups trailing explicit completed', async (t) => {
+  const env = compactionLifecycleProbe()
+  t.after(env.cleanup)
+  env.usage(509_863)
+  await env.startPrompt()
+  await flushTicks()
+  assert.equal(env.session.promptSeq, 1)
+  assert.equal(env.live.pendingAttempt, undefined)
+  assert.equal(env.live.turnConfirmed, false)
+
+  env.usage(53_457)
+  assert.equal(env.live.compactions, 0)
+  env.confirmText('first confirmed output')
+  assert.equal(env.live.compactions, 1, 'deferred compaction commits exactly once on first confirming text')
+  assert.deepEqual(env.callbacks, [1])
+
+  env.explicit('completed')
+  assert.equal(env.live.compactions, 1, 'same-turn trailing explicit completed must dedup against committed inferred compaction')
+  assert.deepEqual(env.callbacks, [1])
+})
+
+test('#4223 R2 (b-pre): drop deferred before promptSeq increment still records current promptSeq for trailing completed dedup', async (t) => {
+  const holdModeGate = Promise.withResolvers()
+  const env = compactionLifecycleProbe({ holdModeGate })
+  t.after(env.cleanup)
+  env.usage(509_863)
+  const started = env.startPrompt()
+  await flushTicks()
+  // ACP prompt is still awaiting holdMode: before beforeDispatch(true) and before promptSeq += 1.
+  assert.equal(env.session.promptSeq ?? 0, 0, 'promptSeq has not incremented yet inside AcpEngine.prompt holdMode')
+  assert.equal(env.live.turnConfirmed, false)
+  assert.equal(env.peerRequests.length, 0)
+
+  env.usage(53_457)
+  assert.equal(env.live.compactions, 0, 'drop during pre-dispatch holdMode is deferred')
+
+  holdModeGate.resolve()
+  await started
+  await flushTicks()
+  assert.equal(env.session.promptSeq, 1, 'AcpEngine.prompt incremented promptSeq after defer')
+  assert.equal(env.live.pendingAttempt, undefined, 'beforeDispatch(true) ran during continuation')
+  assert.equal(env.live.turnConfirmed, false)
+
+  env.confirmText('confirmed after promptSeq advanced')
+  assert.equal(env.live.compactions, 1)
+  assert.deepEqual(env.callbacks, [1])
+  env.explicit('completed')
+  assert.equal(env.live.compactions, 1, 'trailing explicit completed must dedup using current promptSeq, not stale defer-time promptSeq')
+  assert.deepEqual(env.callbacks, [1])
+})
+
+test('#4223 R2 (c): unconfirmed inferred drop plus bare explicit completed merge once and both roll back or commit once', async (t) => {
+  // Rollback branch: drop + bare completed merge into one deferred entry and rollback leaves zero dirty state.
+  const rolled = compactionLifecycleProbe()
+  t.after(rolled.cleanup)
   rolled.usage(509_863)
-  Object.assign(rolled.live, {
-    promptHash: 'H',
-    promptHashBefore: 'H',
-    handed: 2,
-    handedBefore: 1,
-    flushedContext: [oldMemory],
-    pendingContext: [],
-    pendingAttempt: { blocks: [] },
-    turnConfirmed: false,
-    handedRolledBack: false,
-  })
+  const handoff = rolled.seedHandoff()
+  await rolled.startPrompt()
+  await flushTicks()
   rolled.usage(53_457)
-  assert.equal(rolled.live.compactions, 0, 'unconfirmed drop must not increment compactions yet')
-  assert.deepEqual(rolled.callbacks, [], 'unconfirmed drop must not fire onCompaction yet')
-  assert.equal(rolled.live.promptHash, 'H')
+  rolled.explicit('completed')
+  assert.equal(rolled.live.compactions, 0, 'bare explicit completed during unconfirmed turn must not record immediately')
+  assert.deepEqual(rolled.callbacks, [])
   assert.ok(rolled.live.deferredInferredCompaction !== undefined)
 
   rolled.adapter.rollbackUnread(rolled.live, 's1')
   assert.equal(rolled.live.compactions, 0)
   assert.deepEqual(rolled.callbacks, [])
-  assert.equal(rolled.live.promptHash, 'H')
-  assert.equal(rolled.live.handed, 1)
-  assert.deepEqual(rolled.live.pendingContext, [oldMemory])
   assert.equal(rolled.live.deferredInferredCompaction, undefined)
-  assert.equal(rolled.live.lastContextSample?.used, 509_863, 'pre-drop usage baseline must be restored on rollback')
+  assert.equal(rolled.live.lastContextSample?.used, 509_863)
+  assert.equal(rolled.live.promptHash, 'hash-before')
+  assert.ok(rolled.live.pendingContext.some(entry => entry === handoff.flushedMemory))
 
-  // (b) Confirming event (text or done) commits the deferred inferred compaction exactly once.
-  for (const confirmEvent of [{ type: 'text', text: 'ok' }, { type: 'done' }]) {
-    const confirmed = compactionProbe({ promptHash: 'H', compactions: 0 })
-    confirmed.usage(509_863)
-    Object.assign(confirmed.live, {
-      promptHash: 'H',
-      promptHashBefore: 'H',
-      handed: 2,
-      handedBefore: 1,
-      flushedContext: [oldMemory],
-      pendingContext: [{ kind: 'ds-bot-own-memory', text: 'pending' }],
-      pendingAttempt: { blocks: [] },
-      turnConfirmed: false,
-      dispatched: true,
-    })
-    confirmed.usage(53_457)
-    assert.equal(confirmed.live.compactions, 0, confirmEvent.type)
-    confirmed.live.push(confirmEvent)
-    assert.equal(confirmed.live.compactions, 1, confirmEvent.type)
-    assert.deepEqual(confirmed.callbacks, [1], confirmEvent.type)
-    assert.equal(confirmed.live.promptHash, undefined, confirmEvent.type)
-    assert.deepEqual(confirmed.live.pendingContext, [], confirmEvent.type)
-    assert.equal(confirmed.live.deferredInferredCompaction, undefined, confirmEvent.type)
-  }
+  // Confirm branch: merged deferred records exactly once and trailing duplicate completed dedups.
+  const confirmed = compactionLifecycleProbe()
+  t.after(confirmed.cleanup)
+  confirmed.usage(509_863)
+  await confirmed.startPrompt()
+  await flushTicks()
+  confirmed.usage(53_457)
+  confirmed.explicit('completed')
+  assert.equal(confirmed.live.compactions, 0)
+  confirmed.confirmText('ok')
+  assert.equal(confirmed.live.compactions, 1, 'merged drop + explicit completed must commit once, not twice')
+  assert.deepEqual(confirmed.callbacks, [1])
+  confirmed.explicit('completed')
+  assert.equal(confirmed.live.compactions, 1)
+  assert.deepEqual(confirmed.callbacks, [1])
+
+  // Idle boundary: with no unconfirmed turn (turnConfirmed === true), explicit completed still records immediately.
+  const idle = compactionLifecycleProbe()
+  t.after(idle.cleanup)
+  assert.equal(idle.live.turnConfirmed, true)
+  idle.explicit('completed')
+  assert.equal(idle.live.compactions, 1, 'idle explicit completed without started is unchanged')
+  assert.deepEqual(idle.callbacks, [1])
 })
 
 test('#4223 Margo-2: late-compaction dedup closes after regrowth or next turn and preserves usage baseline', () => {

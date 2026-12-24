@@ -1061,13 +1061,16 @@ export class LocalAgentAdapter extends LlmAdapter {
         const deferred = live.deferredInferredCompaction
         live.deferredInferredCompaction = undefined
         if (deferred !== undefined) {
+          if (deferred.staleContext === true) live.context = { ...live.context, stale: true }
           if (live.lastContextSample !== undefined && withinLateCompactionWindow({
             inferredTrough: deferred.trough,
             inferredPeak: deferred.peak,
           }, live.lastContextSample.used)) {
             live.lastContextSample.inferredPeak = deferred.peak
             live.lastContextSample.inferredTrough = deferred.trough
-            live.lastContextSample.inferredPromptSeq = deferred.promptSeq
+            // Use the current promptSeq (not the defer-time one): AcpEngine.prompt
+            // increments session.promptSeq after beforeDispatch(true).
+            live.lastContextSample.inferredPromptSeq = live.engineSession?.promptSeq ?? deferred.promptSeq ?? 0
           }
           this.recordCompletedCompaction(live)
         } else if (hadFlushed) {
@@ -1379,7 +1382,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (inferredFrom !== undefined) {
         const promptSeq = live.engineSession?.promptSeq ?? 0
-        if (live.pendingAttempt !== undefined && live.turnConfirmed !== true) {
+        if (live.turnConfirmed !== true) {
           // Defer recording until a turn-confirming event arrives so an unread rollback
           // never leaves compactions, epoch, or memory out of sync with promptHash.
           live.deferredInferredCompaction = {
@@ -1417,6 +1420,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (event.status !== 'completed') {
       live.lastContextSample = undefined
       if (during !== undefined && live.context?.stale === true) live.context = during.before
+      return
+    }
+    if (during === undefined && live.turnConfirmed !== true) {
+      // A bare explicit completion during an unconfirmed turn must also defer:
+      // merge with any pending inferred entry so confirmation commits once and
+      // rollbackUnread discards both together.
+      if (live.deferredInferredCompaction === undefined) {
+        live.deferredInferredCompaction = { prevSample: live.lastContextSample }
+      }
+      live.deferredInferredCompaction.staleContext = true
       return
     }
     if (during === undefined && hasLateDedup) {
