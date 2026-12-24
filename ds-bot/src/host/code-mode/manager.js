@@ -324,7 +324,8 @@ export class ScriptRunManager {
       }
       if (run.activeWaiters === 0 && !run.disposed) {
         try {
-          this.onNotify?.({ sessionId, toolCallId, message })
+          // The text the ledger took: secrets are masked in it, and an object is JSON.
+          this.onNotify?.({ sessionId, toolCallId, message: admitted?.entry?.text ?? message })
         } catch {
           // Isolate notification callback errors from script execution.
         }
