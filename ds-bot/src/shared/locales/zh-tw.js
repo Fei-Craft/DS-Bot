@@ -39,6 +39,8 @@ export function convertHostErrors(pairs) {
 const DELTA_DICT = {
   "Session is open in another window": "該會話已在其他視窗開啟",
   "Open X Developer Console": "開啟 X 開發者控制台",
+  "Follow the profile setting (Layered by default).": "跟隨配置預設設定（預設分層併發）。",
+  "Layered": "分層併發",
   "Open DS Bot": "開啟 DS Bot",
   "One-time reference: not saved to Settings → Secrets, deleted on first use, and expires in 24 hours.": "一次性參考：不會存進「設定 → 金鑰」，首次使用即刪除，24 小時後失效。",
   "ChatGPT sign-in requires the DS Bot desktop app and OS-backed secure storage.": "ChatGPT 登入需要 DS Bot 桌面應用和作業系統安全儲存支援。",
