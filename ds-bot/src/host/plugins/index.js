@@ -2950,7 +2950,7 @@ function oversizedConsentMessage(hashError) {
         }
         if (res?.application === 'restart-required') {
           enforcementDisabled.delete(backing.pkgName)
-          pendingRestartPackages.set(backing.pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          setPendingEnableRestart(backing.pkgName, res.restartReason)
           await refreshBundles()
           if (stopped || isReadOnly()) return
           await activateFallback({
@@ -3240,7 +3240,7 @@ function oversizedConsentMessage(hashError) {
         }
         if (res?.application === 'restart-required') {
           enforcementDisabled.delete(actualPkg)
-          pendingRestartPackages.set(actualPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          setPendingEnableRestart(actualPkg, res.restartReason)
           await refreshBundles()
           if (stopped) return
           await activateFallback({
@@ -4138,7 +4138,7 @@ function oversizedConsentMessage(hashError) {
               if (res?.application === 'restart-required') {
                 enforcementDisabled.delete(bundle.name)
                 clearBlockedStatusForKeys(matchedKeys)
-                pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+                setPendingEnableRestart(bundle.name, res.restartReason)
                 await refreshBundles()
                 if (stopped || isReadOnly()) return
               } else if (res?.application === 'applied') {
@@ -4419,7 +4419,7 @@ function oversizedConsentMessage(hashError) {
               clearBlockedStatusForKeys(keysToClear)
               // Still waiting on a host restart to load the re-enabled bundle: keep
               // the current masked state until then instead of unmasking early.
-              pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              setPendingEnableRestart(bundle.name, res.restartReason)
               await refreshBundles()
               if (stopped || isReadOnly()) return
             } else if (res?.application === 'applied') {
@@ -5781,7 +5781,7 @@ function oversizedConsentMessage(hashError) {
           }
           if (res?.application === 'restart-required') {
             enforcementDisabled.delete(bundle.name)
-            pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+            setPendingEnableRestart(bundle.name, res.restartReason)
           }
           // First-time activation consent baselines here too (idempotent with the
           // reconcile-path recording) so a crash between enable and reconcile never
@@ -6758,7 +6758,7 @@ function oversizedConsentMessage(hashError) {
         }
       } else if (res?.application === 'restart-required') {
         enforcementDisabled.delete(pkgName)
-        pendingRestartPackages.set(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+        setPendingEnableRestart(pkgName, res.restartReason)
       } else if (res?.application === 'applied') {
         const current = (await refreshBundles()).get(pkgName)
         if (current?.enabled === true) {
@@ -7518,7 +7518,7 @@ function oversizedConsentMessage(hashError) {
             const res = await pm.setBundleEnabled(pkg, true)
             if (res?.application === 'restart-required') {
               enforcementDisabled.delete(pkg)
-              pendingRestartPackages.set(pkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              setPendingEnableRestart(pkg, res.restartReason)
             } else if (res?.application === 'applied') {
               const current = (await refreshBundles()).get(pkg)
               if (current?.enabled === true) {
@@ -7662,7 +7662,7 @@ function oversizedConsentMessage(hashError) {
             const res = await pm.setBundleEnabled(bundle.name, true)
             if (res?.application === 'restart-required') {
               enforcementDisabled.delete(bundle.name)
-              pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              setPendingEnableRestart(bundle.name, res.restartReason)
             } else if (res?.application === 'applied') {
               const current = (await refreshBundles()).get(bundle.name)
               if (current?.enabled === true) {
@@ -8263,8 +8263,8 @@ function oversizedConsentMessage(hashError) {
           : { activationKind: 'dsh', entry, bundle }
         const nativeId = spec?.descriptor?.id ?? findNativeForPackage(cleanPkg)?.id ?? null
 
-        const hostTrusted = isHostTrustedBundle(bundle)
         const reservedEngineCua = cleanPkg === RESERVED_CUA_BUNDLE
+        const hostTrusted = !reservedEngineCua && isHostTrustedBundle(bundle)
         const consentGoverned = !reservedEngineCua && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
         let multiGate = null
         let preInputs = null
@@ -8439,8 +8439,8 @@ function oversizedConsentMessage(hashError) {
 
         const catalogEntries = peekCatalog().entries
         const targetId = pkgName ? fallbackBundleKeyFor(pkgName, catalogEntries) : `dsh:${cleanEntryId}`
-        if (backingBundle && !isHostTrustedBundle(backingBundle)) {
-          const reservedEngineCua = pkgName === RESERVED_CUA_BUNDLE
+        const reservedEngineCua = pkgName === RESERVED_CUA_BUNDLE
+        if (backingBundle && (reservedEngineCua || !isHostTrustedBundle(backingBundle))) {
           const consentGoverned = !reservedEngineCua && isDsBotManagedBundle(backingBundle, catalogEntries)
           const multiGate = await evaluateMultiKeyBundleGate(pkgName, backingBundle, catalogEntries, {
             consentGoverned,

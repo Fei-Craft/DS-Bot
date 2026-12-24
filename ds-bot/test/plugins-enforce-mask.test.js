@@ -6,7 +6,7 @@
 // When the approval is restored and the auto re-enable succeeds, that knowledge must be
 // cleared and the masks reapplied again.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -4350,4 +4350,51 @@ test('R24-P1-2 & P2: per-entry explicit tool masking on restart-required disable
   assert.equal(instDisabled.ok, true)
   assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r24_entry_a_tool'), true, 'disabled reinstall with pending non-HMR entry must persist mask')
+})
+
+test('R25-P1: host-trusted @deepseek-ai/dsh-cua-bundle still undergoes full-tree integrity verification before Engine Settings enable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r25-p1-cua-')
+  const outsideFile = join(tempDir(t, 'ds-bot-enforce-mask-r25-outside-'), 'secret.txt')
+  writeFileSync(outsideFile, 'outside\n')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  symlinkSync(outsideFile, join(dir, 'escape.txt'))
+  const pkg = '@deepseek-ai/dsh-cua-bundle'
+  const entryId = 'entry:r25-cua'
+  const calls = []
+  const cuaBundle = {
+    ...makeBundle(pkg, dir, false),
+    availability: 'installation',
+    removable: false,
+    source: undefined,
+    rows: [{ entryId, moduleName: pkg }],
+  }
+  const pm = makePluginManager([cuaBundle], calls, {
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId, id: entryId, moduleName: pkg, bundleName: pkg, enabled: false }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({}),
+    services: {
+      pluginManager: pm,
+      loader: { async import() { return { resolveBundleDir: () => dir } } },
+      profileContext: { installAnchor: dir, dir, name: 'ds-bot' },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+
+  const callsBefore = calls.length
+  const bundleEnable = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(bundleEnable.ok, false, 'host-trusted CUA bundle with symlink escape must fail closed before setBundleEnabled')
+  assert.equal(bundleEnable.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBefore), [], 'setBundleEnabled must never run for unverifiable CUA bundle')
+
+  const pluginEnable = await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })
+  assert.equal(pluginEnable.ok, false, 'host-trusted CUA entry with symlink escape must fail closed before setPluginEnabled')
+  assert.equal(pluginEnable.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBefore), [], 'setPluginEnabled must never run for unverifiable CUA bundle')
 })
