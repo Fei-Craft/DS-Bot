@@ -465,6 +465,10 @@ export function install(rt) {
         await rt.save()
         return before === undefined ? 'You had no return set.' : `Called off the return at ${clock(before.at)} (${before.for}).`
       }
+      // Work handed on by a teammate can be such work too, whatever this Bot is set to.
+      if (ownWork(id) && !enabled(bot)) {
+        refuse('Not set: the user has not asked for this, and has switched off that you work on by yourself, so nothing would wake you for it. Finish it now, or say in your answer what is left.')
+      }
       const raw = String(args.for ?? '').replace(/\s+/g, ' ').trim()
       if (raw === '') refuse('Say what you will do when you are back.')
       const about = rt.redactSecrets?.(raw) ?? raw

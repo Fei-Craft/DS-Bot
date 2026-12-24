@@ -43,10 +43,12 @@ export function install(rt) {
   // What a Session runs on: its group's preset, else its Bot's. Full access says "do not ask
   // me about what I told you to do", so what nobody told the Bot to do (`ownWork`,
   // initiative.js) runs on "Review for me" instead. That is asked each time and never kept,
-  // so there is nothing to give back once the turn is over.
+  // so there is nothing to give back once the turn is over. The same goes for a Session the user
+  // gave full access by hand in DSH, whatever the Bot is set to (`held`, see `syncOwnWork`).
   const presetFor = (bot, room, sessionId) => {
     const preset = room?.permission ?? bot?.permission
-    return rt.ownWork?.(sessionId) === true && (preset ?? defaultPreset()) === FULL_ACCESS ? 'review' : preset
+    return rt.ownWork?.(sessionId) === true
+      && ((preset ?? defaultPreset()) === FULL_ACCESS || bot?.pace?.held?.[sessionId] !== undefined) ? 'review' : preset
   }
 
   const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
@@ -398,23 +400,22 @@ export function install(rt) {
     if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return
     const bot = rt.botOf?.(rt.chatOwners?.get(sessionId))
     if (bot === undefined) return
-    const wanted = presetFor(bot, undefined, sessionId)
-    const hold = wanted !== bot.permission
     const before = bot.pace?.held?.[sessionId]
-    if (hold === (before !== undefined)) return
+    const own = rt.ownWork?.(sessionId) === true
+    if (!own && before === undefined) return
     const mode = sandboxModeOf(agent.session)
-    if (hold) {
+    if (own) {
+      const narrow = mode !== FULL_ACCESS
+      if (narrow && (before !== undefined || presetFor(bot, undefined, sessionId) === bot.permission)) return
       if (!canHold()) throw new Error(NO_REVIEW)
-      if (mode !== FULL_ACCESS) return
+      if (narrow) return
       const was = presets().current(agent.session)
       presets().set(agent.session, 'workspace-write')
       const pace = bot.pace ??= {}
       // Parts of the chat that are over are never written to again.
       pace.held = { ...Object.fromEntries(Object.entries(pace.held ?? {}).filter(([id]) => rt.chatOwners.get(id) === bot.id)), [sessionId]: was }
     } else {
-      const back = wanted ?? defaultPreset()
-      if (back !== FULL_ACCESS) writePreset(agent, sessionId, back)
-      else if (mode === 'workspace-write') {
+      if (mode === 'workspace-write') {
         try {
           presets().set(agent.session, before)
         } catch {
@@ -429,7 +430,9 @@ export function install(rt) {
 
   // Asked before a turn nobody asked for is started: without review it could not be held.
   function checkOwnWork(bot) {
-    if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !canHold()) throw new Error(NO_REVIEW)
+    const agent = ctx.get?.('agents')?.get?.(rt.chatOf(bot.id))
+    const full = (bot.permission ?? defaultPreset()) === FULL_ACCESS || (agent !== undefined && sandboxModeOf(agent.session) === FULL_ACCESS)
+    if (full && !canHold()) throw new Error(NO_REVIEW)
   }
 
   // Whether a model answers this Session's approval requests. A Session the user made stricter

@@ -365,10 +365,56 @@ test('what nobody asked for runs on review where the Bot has Full access', async
   })
   await t.test('other presets stay as they are', async (t) => {
     const host = await start(t, { bot: { permission: 'workspace-write' } })
+    host.modes.set('b', 'workspace-write')
     await host.ownTurn()
     assert.equal(host.permission(), 'workspace-write')
     assert.deepEqual(host.presets, [])
   })
+  await t.test('Full access the user gave the chat by hand counts too, and comes back', async (t) => {
+    for (const permission of ['workspace-write', undefined]) {
+      const host = await start(t, { bot: { permission } })
+      assert.deepEqual([host.modes.get('b'), host.permission()], [undefined, permission], 'the chat has full access, the Bot is not set to it')
+      await host.ownTurn()
+      assert.equal(host.modes.get('b'), 'workspace-write')
+      assert.equal(host.permission(), 'review')
+      assert.equal(host.rt.reviewedByModel(host.bot(), undefined, 'b'), true)
+      // Given again in the middle of it.
+      host.modes.set('b', 'danger-full-access')
+      host.policies.set('b', 'never')
+      await host.beforeTool('b')
+      assert.equal(host.modes.get('b'), 'workspace-write')
+      host.end('b')
+      await delay(5)
+      assert.deepEqual([host.modes.get('b'), host.policies.get('b')], ['danger-full-access', 'never'])
+      assert.equal(host.permission(), permission)
+      assert.equal(host.bot().pace.held, undefined)
+    }
+  })
+  await t.test('and without a way to review it is not woken at all', async (t) => {
+    const host = await start(t, { bot: { permission: 'workspace-write' } })
+    host.agentOf('b')
+    assert.doesNotThrow(() => host.rt.checkOwnWork(host.bot()))
+    const { get } = host.ctx
+    host.ctx.get = key => (key === 'permissionPresets' ? undefined : get(key))
+    assert.throws(() => host.rt.checkOwnWork(host.bot()), /review is unavailable/)
+    host.modes.set('b', 'workspace-write')
+    assert.doesNotThrow(() => host.rt.checkOwnWork(host.bot()))
+  })
+})
+
+test('a Bot that must not work by itself is not promised a return in work a teammate began', async (t) => {
+  const host = await start(t, { bot: { initiative: false } })
+  const ask = own => ({ content: textBlock('Check the build'), source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'a', exchangeId: `x${own}`, ...(own ? { own } : {}) } })
+  host.open('b', ask(true))
+  await assert.rejects(host.comeBack({ in_minutes: 10, for: 'See the build' }), /^Error: Not set: .*Finish it now/)
+  assert.equal(host.bot().pace.next, undefined)
+  assert.equal(await host.comeBack({ in_minutes: 0 }), 'You had no return set.')
+  host.end('b')
+  host.open('b', ask(false))
+  assert.match(await host.comeBack({ in_minutes: 10, for: 'See the build' }), /^You will be back at/)
+  host.end('b')
+  await delay(30)
+  assert.equal(host.bot().pace.next.for, 'See the build', 'and that one stays')
 })
 
 test('what takes long to prepare is not taken for lost', async (t) => {
@@ -1232,8 +1278,11 @@ test('a saved pace is read back, and what cannot be read is dropped', () => {
   assert.equal(cleanPace([]), undefined)
   assert.deepEqual(cleanPace({ userAt: 'x', owed: 'yes', next: { at: 1 }, turn: { kind: 'other' } }), {})
   assert.deepEqual(cleanPace({ alone: 1, begun: ['j', 3], held: { b: 'custom', c: 2 } }), { begun: ['j'], held: { b: 'custom' } })
-  const pace = { userAt: 1, owed: true, alone: true, begun: ['j1'], held: { b: 'danger-full-access' }, next: { at: 9, for: 'x', setAt: 2, own: true }, turn: { kind: 'own-time', at: 3 } }
+  const pace = { userAt: 1, owed: true, alone: true, begun: ['j1'], held: { b: 'danger-full-access' }, next: { at: 9, for: 'x', setAt: 2, own: true }, turn: { kind: 'own-time', exchangeId: 'x', at: 3, own: true } }
   assert.deepEqual(cleanPace(pace), pace)
+  const turn = { kind: 'come-back', exchangeId: 'x', at: 3, back: { at: 9, for: 'x', setAt: 2 } }
+  assert.deepEqual(cleanPace({ turn }), { turn })
+  for (const broken of [{ exchangeId: 1 }, { at: 'x' }, { back: { at: 9, for: '' } }, { back: null }]) assert.deepEqual(cleanPace({ turn: { ...turn, ...broken } }), {}, JSON.stringify(broken))
 })
 
 test('the messages say what matters', () => {
