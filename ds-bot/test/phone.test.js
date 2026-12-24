@@ -890,7 +890,7 @@ test('a phone reconnecting mid-stream replays the in-flight reply baseline', asy
 
 // Minimal harness around install() for Tailscale Serve persistence tests: the phone
 // module runs against a stateful fake `tailscale` CLI and a real loopback DirectHostLink.
-function tailscaleHarness(t, home, execFileFn) {
+function tailscaleHarness(t, home, execFileFn, opts = {}) {
   const ctx = fakeContext()
   const rt = {
     home,
@@ -902,7 +902,7 @@ function tailscaleHarness(t, home, execFileFn) {
     notifyLive: () => {},
   }
   installPhone(rt, {
-    probeTailscaleFn: async () => ({
+    probeTailscaleFn: opts.probeTailscaleFn ?? (async () => ({
       installed: true,
       cliPath: '/usr/local/bin/tailscale',
       running: true,
@@ -911,7 +911,7 @@ function tailscaleHarness(t, home, execFileFn) {
       dnsName: 'desk.tail99.ts.net',
       nodeName: 'desk',
       httpsEnabled: true,
-    }),
+    })),
     probeSshFn: async () => ({ available: true, version: 'OpenSSH_9.9' }),
     execFileFn,
   })
@@ -1098,6 +1098,73 @@ test('switching serve ports after an unclean exit preserves the old port ownersh
   const targetBack = `http://127.0.0.1:${viewBack.listening.port}`
   assert.deepEqual(fake.state.config.Web['desk.tail99.ts.net:8443'].Handlers['/'], { Proxy: targetBack })
   assert.deepEqual(phoneJson(home).tailscaleServeOwned, { byPort: { '8443': [targetBack] } })
+})
+
+test('tailscale serve fails fast with actionable error when tailnet HTTPS certificates are disabled (#4520)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-ts-no-https-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale()
+  const run = tailscaleHarness(t, home, fake.execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true,
+      running: true,
+      backendState: 'Running',
+      ip: '127.0.0.1',
+      dnsName: 'desk.tail99.ts.net',
+      nodeName: 'desk',
+      cliPath: '/usr/bin/tailscale',
+      httpsEnabled: false,
+    }),
+  })
+  const view = await until(async () => run.rt.phoneView(), v => v.status === 'offline' && typeof v.error === 'string' && v.error.length > 0)
+  assert.match(view.error, /HTTPS Certificates are not enabled/i)
+  assert.match(view.error, /Tailscale Admin DNS/i)
+  assert.match(view.error, /turn off Tailscale HTTPS/i)
+  assert.equal(
+    fake.state.calls.some(([, args]) => args[0] === 'serve'),
+    false,
+    'must fail fast without invoking tailscale serve when CertDomains is empty',
+  )
+  await assert.rejects(() => run.rt.phoneEndpoint('phone-pair'), /HTTPS Certificates are not enabled/i)
+
+  // Turning off Tailscale HTTPS falls back to Direct IP and brings pairing online.
+  await run.rt.phoneEndpoint('phone-set', { mode: 'tailscale', tailscale: { useServe: false, localPort: 0 }, on: true })
+  const directView = await until(async () => run.rt.phoneView(), v => v.status === 'online' && v.tailscale?.useServe === false)
+  assert.equal(directView.error, undefined)
+  const paired = await run.rt.phoneEndpoint('phone-pair')
+  assert.ok(paired?.pairing?.uri && parsePairingUri(paired.pairing.uri))
+})
+
+test('tailscale serve recovers via phone-probe after tailnet HTTPS certificates are enabled (#4520)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-ts-https-recover-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale()
+  let httpsEnabled = false
+  const run = tailscaleHarness(t, home, fake.execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true,
+      running: true,
+      backendState: 'Running',
+      ip: '127.0.0.1',
+      dnsName: 'desk.tail99.ts.net',
+      nodeName: 'desk',
+      cliPath: '/usr/bin/tailscale',
+      httpsEnabled,
+    }),
+  })
+  const offlineView = await until(async () => run.rt.phoneView(), v => v.status === 'offline' && typeof v.error === 'string' && v.error.length > 0)
+  assert.match(offlineView.error, /click Refresh/i)
+
+  // User enables HTTPS Certificates in Tailscale Admin DNS and clicks Refresh (phone-probe).
+  httpsEnabled = true
+  await run.rt.phoneEndpoint('phone-probe', {})
+  const onlineView = await until(async () => run.rt.phoneView(), v => v.status === 'online' && v.tailscale?.useServe === true)
+  assert.equal(onlineView.error, undefined)
+  const paired = await run.rt.phoneEndpoint('phone-pair')
+  const offer = parsePairingUri(paired?.pairing?.uri)
+  assert.ok(offer && offer.server.startsWith('wss://desk.tail99.ts.net:8443'))
 })
 
 test('phone link coalesces rapid stream text deltas and flushes strictly before phase end', async (t) => {
