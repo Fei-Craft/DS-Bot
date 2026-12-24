@@ -423,3 +423,47 @@ test('turning off shared group permission always confirms unconditionally, even 
     assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['update-room', { id: 'room-1', permission: null }]])
   }
 })
+
+const PERMISSION_NOTE = 'Permission presets are unavailable in this profile.'
+const labelTexts = (tree: Node) => nodes(tree).map(node => node.props.children).flat().filter(child => typeof child === 'string')
+const botProps = { route: { params: { botId: 'b1' } }, navigation: { navigate: () => {}, goBack: () => {} } }
+const botTeam = (permissions: unknown, permission?: string) => ({
+  ...settingsTeam({}),
+  bots: [{ id: 'b1', name: 'Chief', ...(permission === undefined ? {} : { permission }), sessionId: 's-1' }],
+  permissions,
+})
+
+test('BotDetails waits for the permission catalog and still shows a saved preset without it', () => {
+  // The field has not arrived yet: no section and no claim that presets are missing.
+  const pending = labelTexts(screen(botTeam(undefined)).render('BotDetails', botProps))
+  assert.equal(pending.includes('Permissions'), false)
+  assert.equal(pending.includes(PERMISSION_NOTE), false)
+
+  // A confirmed missing catalog explains itself and offers no invented picker.
+  const missing = screen(botTeam(null))
+  const missingTree = missing.render('BotDetails', botProps)
+  const missingLabels = labelTexts(missingTree)
+  assert.ok(missingLabels.includes('Permissions'))
+  assert.ok(missingLabels.includes(PERMISSION_NOTE))
+  assert.equal(permissionRadios(missingTree).length, 0)
+
+  // A saved Bot preset shows its name; undefined adds no claim, null adds the note.
+  for (const [permissions, note] of [[undefined, false], [null, true]] as const) {
+    const labels = labelTexts(screen(botTeam(permissions, 'workspace-write')).render('BotDetails', botProps))
+    assert.ok(labels.includes('Permissions'), `section for ${JSON.stringify(permissions)}`)
+    assert.ok(labels.includes('Workspace'), `saved preset for ${JSON.stringify(permissions)}`)
+    assert.equal(labels.includes(PERMISSION_NOTE), note, `note for ${JSON.stringify(permissions)}`)
+  }
+})
+
+test('group settings keep the shared switch and the saved preset name without a catalog', () => {
+  for (const permissions of [undefined, null] as const) {
+    const team = settingsTeam({ permission: 'workspace-write' }, { permissions })
+    const tree = screen(team).render('GroupSettings', groupProps)
+    const toggle = nodes(tree).find(node => node.props.accessibilityRole === 'switch')
+    assert.ok(toggle, `switch for ${JSON.stringify(permissions)}`)
+    assert.equal(toggle.props.accessibilityState.checked, true)
+    assert.equal(permissionRadios(tree).length, 0, 'no picker without catalog options')
+    assert.ok(labelTexts(tree).includes('Workspace'), `saved preset label for ${JSON.stringify(permissions)}`)
+  }
+})

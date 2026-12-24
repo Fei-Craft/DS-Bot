@@ -388,3 +388,68 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
   // Moving to another part clears the previous part's figures until the new read finishes.
   assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => ({ then() {} }) } }), null)
 })
+
+// #3350: a profile that offers no permission presets used to drop the whole section
+// without a trace. It stays now, with one line saying why and no made-up option.
+const NO_PRESETS = 'Permission presets are unavailable in this profile.'
+const sections = (node, className, out = []) => {
+  if (Array.isArray(node)) { for (const child of node) sections(child, className, out); return out }
+  if (node === null || typeof node !== 'object') return out
+  if (typeof node.type === 'function') return sections(node.type(node.props), className, out)
+  if (node.props?.className === className) out.push(node)
+  for (const child of node.children ?? []) sections(child, className, out)
+  return out
+}
+
+test('the drawer claims no presets only once the catalog has arrived without them', () => {
+  // The field is absent before the state carries it: nothing is claimed and the section stays away.
+  const pending = drawer('a', {}, { ...roster, permissions: undefined })
+  assert.equal(sections(pending, 'bt-drawer-permission').length, 0)
+  assert.equal(textOf(pending).includes(NO_PRESETS), false)
+  // A confirmed missing catalog (null or empty options) explains itself and invents no preset.
+  for (const permissions of [null, { options: [] }, { options: [], defaultPreset: 'workspace-write' }]) {
+    const tree = drawer('a', {}, { ...roster, permissions })
+    const [section] = sections(tree, 'bt-drawer-permission')
+    assert.ok(section, `a section for ${JSON.stringify(permissions)}`)
+    assert.match(textOf(section), /Permissions/)
+    assert.ok(textOf(section).includes(NO_PRESETS), `the note for ${JSON.stringify(permissions)}`)
+    // No preset is invented to fill the space.
+    assert.equal(textOf(section).includes('Workspace'), false)
+  }
+})
+
+test('a saved Bot permission still shows its name when the catalog is missing', () => {
+  const saved = { ...roster, byId: { a: { ...bot, permission: 'workspace-write' } } }
+  // Undefined is not yet known: the saved preset shows and nothing claims the profile lacks presets.
+  const pending = sections(drawer('a', {}, { ...saved, permissions: undefined }), 'bt-drawer-permission')[0]
+  assert.ok(pending)
+  assert.match(textOf(pending), /Permissions/)
+  assert.match(textOf(pending), /Workspace/)
+  assert.equal(textOf(pending).includes(NO_PRESETS), false)
+  // Confirmed absent: the saved preset still shows next to the explanation, with no picker.
+  for (const permissions of [null, { options: [] }]) {
+    const section = sections(drawer('a', {}, { ...saved, permissions }), 'bt-drawer-permission')[0]
+    assert.ok(section, `a section for ${JSON.stringify(permissions)}`)
+    assert.match(textOf(section), /Workspace/)
+    assert.ok(textOf(section).includes(NO_PRESETS))
+  }
+  // Built-in preset names come from their value, not the catalog; danger styling follows the value.
+  const danger = sections(drawer('a', {}, { ...roster, byId: { a: { ...bot, permission: 'danger-full-access' } }, permissions: null }), 'bt-drawer-permission')[0]
+  assert.match(textOf(danger), /Full access/)
+})
+
+test('the drawer lists the presets and no note when the profile offers them', () => {
+  const permissions = {
+    defaultPreset: 'workspace-write',
+    options: [
+      { value: 'workspace-write', name: 'Workspace' },
+      { value: 'danger-full-access', name: 'Full access' },
+      { value: 'review', name: 'Review for me' },
+    ],
+  }
+  const [section] = sections(drawer('a', {}, { ...roster, permissions }), 'bt-drawer-permission')
+  assert.ok(section)
+  assert.match(textOf(section), /Permissions/)
+  assert.match(textOf(section), /Workspace/)
+  assert.equal(textOf(section).includes(NO_PRESETS), false)
+})

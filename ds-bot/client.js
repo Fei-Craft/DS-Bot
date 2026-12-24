@@ -4207,7 +4207,8 @@ var init_zh = __esm({
       "SSH target": "SSH 目标主机",
       "Remote port": "远端端口",
       "SSH port": "SSH 端口",
-      "Identity file": "私钥路径"
+      "Identity file": "私钥路径",
+      "Permission presets are unavailable in this profile.": "当前配置中没有可用的权限预设。"
     };
     Object.assign(ZH, HOST_ZH);
   }
@@ -6755,6 +6756,7 @@ var init_ja = __esm({
       "Failed": "失敗",
       "Request failed": "リクエストに失敗しました",
       "Permissions are not available in this DeepSeek Harness": "この DeepSeek Harness では権限設定を利用できません",
+      "Permission presets are unavailable in this profile.": "このプロファイルでは権限プリセットを利用できません。",
       "Avatar image is too large": "アバター画像のサイズが大きすぎます",
       "A Bot needs a name": "Bot の名前を入力してください",
       "A Bot name cannot contain @, ` or a line break": "Bot の名前に @、`、改行は含められません",
@@ -11509,6 +11511,7 @@ var init_ko = __esm({
       // Host static strings (HOST_ZH)
       "Request failed": "요청 실패",
       "Permissions are not available in this DeepSeek Harness": "이 DeepSeek Harness에서는 권한 설정을 지원하지 않습니다",
+      "Permission presets are unavailable in this profile.": "이 프로필에서는 권한 프리셋을 사용할 수 없습니다.",
       "Avatar image is too large": "아바타 이미지가 너무 큽니다",
       "A Bot needs a name": "Bot 이름을 입력하세요",
       "A Bot name cannot contain @, ` or a line break": "Bot 이름에는 @, ` 또는 줄바꿈을 포함할 수 없습니다",
@@ -16265,6 +16268,7 @@ var init_es = __esm({
       // HOST_ZH merged keys
       "Request failed": "Solicitud fallida",
       "Permissions are not available in this DeepSeek Harness": "Los permisos no están disponibles en este DeepSeek Harness",
+      "Permission presets are unavailable in this profile.": "Los preajustes de permisos no están disponibles en este perfil.",
       "Avatar image is too large": "La imagen de avatar es demasiado grande",
       "A Bot needs a name": "Un Bot necesita un nombre",
       "A Bot name cannot contain @, ` or a line break": "El nombre de un Bot no puede contener @, ` ni saltos de línea",
@@ -20978,6 +20982,7 @@ var init_fr = __esm({
       "Failed": "Échec",
       "Request failed": "Échec de la requête",
       "Permissions are not available in this DeepSeek Harness": "Les autorisations ne sont pas disponibles dans ce DeepSeek Harness",
+      "Permission presets are unavailable in this profile.": "Les préréglages de permissions ne sont pas disponibles dans ce profil.",
       "Avatar image is too large": "L’image d’avatar est trop volumineuse",
       "A Bot needs a name": "Un Bot doit avoir un nom",
       "A Bot name cannot contain @, ` or a line break": "Le nom d’un Bot ne peut pas contenir @, ` ni de saut de ligne",
@@ -25732,6 +25737,7 @@ var init_de = __esm({
       // HOST_ZH + lines 1601-1653
       "Request failed": "Anfrage fehlgeschlagen",
       "Permissions are not available in this DeepSeek Harness": "Berechtigungen werden in diesem DeepSeek Harness nicht unterstützt",
+      "Permission presets are unavailable in this profile.": "Berechtigungsvoreinstellungen sind in diesem Profil nicht verfügbar.",
       "Avatar image is too large": "Das Avatar-Bild ist zu groß",
       "A Bot needs a name": "Ein Bot benötigt einen Namen",
       "A Bot name cannot contain @, ` or a line break": "Ein Bot-Name darf kein @, ` oder Zeilenumbruch enthalten",
@@ -34133,7 +34139,10 @@ var LIVE_ROSTER_FIELDS = [
   { key: "speech", mode: "boolean", fallback: false },
   { key: "telemetryPrompt", mode: "boolean", fallback: false },
   { key: "releaseNotes", mode: "json", fallback: null },
-  { key: "corruptSessions", mode: "json", fallback: {} }
+  { key: "corruptSessions", mode: "json", fallback: {} },
+  // The permission presets: absent until the host's preset service activates, so a
+  // start-up null must be replaceable by a later poll.
+  { key: "permissions", mode: "json", fallback: null }
 ];
 function diffLiveRosterFields(value, base) {
   const next = {};
@@ -93541,8 +93550,33 @@ function roomSubtitle(room2, roster) {
   return [t("{count} members", { count: room2.members.length }), admin ? t("Admin {name}", { name: admin.name }) : t("No admin")].join(" · ");
 }
 function GroupPermission({ room: room2, catalog, update, disabled = false }) {
-  if (!catalog?.options?.length) return null;
+  const options = catalog?.options ?? [];
   const shared2 = room2.permission !== void 0;
+  const note = catalog === void 0 ? null : (0, import_react86.createElement)("div", { className: "bt-note" }, t("Permission presets are unavailable in this profile."));
+  const saved = shared2 ? (0, import_react86.createElement)(
+    "div",
+    { className: "bt-set-row bt-bs-row bt-bs-stack bt-gs-perm bt-veil" },
+    (0, import_react86.createElement)("div", { className: "bt-kv" }, (0, import_react86.createElement)("span", { className: presetDanger(room2.permission) ? "bt-perm-danger" : void 0 }, presetName(room2.permission, catalog)))
+  ) : null;
+  if (options.length === 0) {
+    if (!shared2) {
+      if (catalog === void 0) return null;
+      return (0, import_react86.createElement)(SettingCard, { title: t("Permissions") }, note);
+    }
+    return (0, import_react86.createElement)(
+      SettingCard,
+      { title: t("Permissions") },
+      (0, import_react86.createElement)(SwitchRow, {
+        label: t("Same for every member"),
+        hint: t("Replaces each member's own permissions in this group."),
+        on: true,
+        disabled,
+        onChange: (on2) => update({ permission: on2 ? catalog?.defaultPreset ?? options[0]?.value ?? null : null })
+      }),
+      saved,
+      note
+    );
+  }
   return (0, import_react86.createElement)(
     SettingCard,
     { title: t("Permissions") },
@@ -93551,7 +93585,7 @@ function GroupPermission({ room: room2, catalog, update, disabled = false }) {
       hint: t("Replaces each member's own permissions in this group."),
       on: shared2,
       disabled,
-      onChange: (on2) => update({ permission: on2 ? catalog.defaultPreset ?? catalog.options[0].value : null })
+      onChange: (on2) => update({ permission: on2 ? catalog.defaultPreset ?? options[0].value : null })
     }),
     shared2 ? (0, import_react86.createElement)(
       "div",
@@ -125393,13 +125427,24 @@ var shortUrl = (url) => String(url ?? "").replace(/^https?:\/\//i, "").replace(/
 var EMPTY_TABS = { ids: [], active: null };
 function PermissionRow({ bot, roster, actions, run: run2 }) {
   const catalog = roster.permissions;
-  if (!catalog?.options?.length) return null;
+  const options = catalog?.options ?? [];
+  if (options.length > 0) {
+    return (0, import_react141.createElement)(
+      "div",
+      { className: "bt-drawer-permission" },
+      (0, import_react141.createElement)("div", { className: "bt-section-title" }, t("Permissions")),
+      // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
+      (0, import_react141.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
+    );
+  }
+  const saved = bot.permission;
+  if (catalog === void 0 && saved === void 0) return null;
   return (0, import_react141.createElement)(
     "div",
     { className: "bt-drawer-permission" },
     (0, import_react141.createElement)("div", { className: "bt-section-title" }, t("Permissions")),
-    // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    (0, import_react141.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
+    saved === void 0 ? null : (0, import_react141.createElement)("div", { className: "bt-kv" }, (0, import_react141.createElement)("span", { className: presetDanger(saved) ? "bt-perm-danger" : void 0 }, presetName(saved, catalog))),
+    catalog === void 0 ? null : (0, import_react141.createElement)("div", { className: "bt-note" }, t("Permission presets are unavailable in this profile."))
   );
 }
 function RunStats({ bot, part, running, actions }) {

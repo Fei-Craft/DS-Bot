@@ -428,6 +428,33 @@ test('an unchanged state answer skips the live fields a window already holds', a
   assert.equal(again.activity, undefined)
 })
 
+// A profile's permission presets come from a service that a running host may only publish after
+// the first poll. The live answer has to carry them, or a window keeps the start-up `null` forever
+// and says the profile has no presets while they are right there.
+test('a permission catalog that appears after the first poll reaches an unchanged window', async (t) => {
+  const { call, ctx, stop } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  const first = (await call('state', {})).value
+  assert.equal(first.permissions, null, 'no service yet, so no presets to offer')
+
+  // The service arrives without a team change: `revision` stays where it was.
+  const baseGet = ctx.get
+  ctx.get = name => name === 'permissionPresets'
+    ? { catalog: () => ({ options: [{ value: 'ask', name: 'Ask me' }, { value: 'auto', name: 'Auto' }], defaultPreset: 'ask' }) }
+    : baseGet(name)
+
+  const next = (await call('state', { since: first.revision, models: first.modelsKey, live: first.liveKey })).value
+  assert.equal(next.unchanged, true, 'the team did not change')
+  assert.equal(next.revision, first.revision)
+  assert.deepEqual(next.permissions, { options: [{ value: 'ask', name: 'Ask me' }], defaultPreset: 'ask' }, 'the window is told what the profile offers')
+  assert.notEqual(next.liveKey, first.liveKey, 'and the live answer moved to carry it')
+
+  // And the window that holds that answer is quiet again.
+  const quiet = (await call('state', { since: next.revision, models: first.modelsKey, live: next.liveKey })).value
+  assert.equal(quiet.unchanged, true)
+  assert.equal(quiet.permissions, undefined, 'nothing new to send')
+})
+
 test('a window holding live state gets fresh fields after the host restarts at the same revision', async (t) => {
   const first = start({ version: 1, mainBotIds: ['chief'], bots: { chief: { id: 'chief', sessionId: 'chief', name: 'Chief' } } })
   t.after(first.stop)
