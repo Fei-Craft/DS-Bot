@@ -20,7 +20,7 @@ import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
-const URL_OR_PATH_PATTERN = /^(?:https?:\/\/|file:\/\/|\/|[a-zA-Z]:[\\/])/
+const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
@@ -79,7 +79,7 @@ function parsePositionFromStack(stack, scriptOrigin) {
 }
 
 function validateAndNormalizeImage(value) {
-  const errMsg = 'image() requires an image block { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
+  const errMsg = 'image() requires the image block a tool returned, { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
 
   if (typeof value === 'string') {
     const m = DATA_IMAGE_URI_PATTERN.exec(value)
@@ -102,8 +102,13 @@ function validateAndNormalizeImage(value) {
   }
 
   if (value.type !== 'image') return { error: errMsg }
-  const source = value.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+  // read_image and MCP tools return a stored image. The host checks that it exists.
+  if (typeof value.attachment?.attachmentId === 'string') return { image: { type: 'image', attachment: value.attachment } }
+  // The result an MCP tool declares has the bytes in the block itself.
+  const source = value.source ?? (typeof value.data === 'string'
+    ? { type: 'base64', mediaType: value.mimeType ?? value.mediaType, data: value.data }
+    : undefined)
+  if (source === undefined || source === null || typeof source !== 'object' || Array.isArray(source)) {
     return { error: `${errMsg}; missing source object` }
   }
   if (source.type !== 'base64') {
@@ -115,7 +120,8 @@ function validateAndNormalizeImage(value) {
   if (typeof source.data !== 'string' || source.data.length === 0) {
     return { error: `${errMsg}; source.data must be a non-empty base64 string` }
   }
-  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_OR_PATH_PATTERN.test(source.data)) {
+  // Not a test for a leading slash: the base64 of every JPEG starts with one.
+  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_PATTERN.test(source.data)) {
     return { error: `${errMsg}; source.data must contain raw base64 image bytes` }
   }
   const compact = source.data.replace(/\s+/g, '')
@@ -1920,6 +1926,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1933,6 +1940,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1940,6 +1948,7 @@ function runEvaluation(quickjs, frame, onDone) {
       const header = { type: 'done', hasReturn: false }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -2149,6 +2158,7 @@ function runEvaluation(quickjs, frame, onDone) {
     if (ended || exited) return ctx.undefined
     const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
+    const droppedTimers = activeTimers.size
     clearAllTimers()
     if (storeOps.length > 0) {
       const { skeleton, slots, buffers } = liftStringSlots(storeOps)
@@ -2158,12 +2168,14 @@ function runEvaluation(quickjs, frame, onDone) {
         storeOps: skeleton,
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'exit' }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
