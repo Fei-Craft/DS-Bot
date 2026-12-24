@@ -1,7 +1,7 @@
 // Unified expandable `EventGroup`, `RelayEvent`, `MemoryEvent`, and `GroupReplies`
 // components shared by DM `SessionTranscript`, `ChatRows`, and `ToolCell`.
 // Re-exports pure compaction helpers from `./transcript-compaction.js`.
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { ChangesCard } from './changes-card.js'
 import { goalEventText } from './goal-model.js'
@@ -9,9 +9,11 @@ import { t } from './i18n.js'
 import { ChevronDownIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { BotMark, toolState } from './mark.js'
 import { lruGet, lruSet } from './memo.js'
+import { SPRING_SHAPE, reducedMotion, useLinger } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
+import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
 export {
@@ -32,12 +34,31 @@ const MEMORY_TEAM = /^(team|团队|共享)$/i
 const MEMORY_OWN = /^(own|me|mine|self|yours?|自己|我)$/i
 const MEMORY_GROUP = /^(group|this group|群|本群|群聊)$/i
 const joinLabel = (p, n) => (!n ? p : /[:：]$/.test(p) ? `${p}${n}` : `${p} ${n}`)
+const UPDATE_BOT_FIELDS = ['instructions', 'model', 'role', 'name', 'effort', 'work_dir', 'extra_dirs', 'color', 'avatar', 'section']
+const BATCH_ACTIONS = {
+  update_bot: { headline: 'Updated {count} Bots', prefix: 'Updated', openKind: 'session' },
+  create_bot: { headline: 'Created {count} Bots', prefix: 'Created', openKind: 'session' },
+  message_bot: { headline: 'Messaged {count} Bots', prefix: 'Messaged', openKind: 'exchange' },
+  delegate_work: { headline: 'Delegated to {count} Bots', prefix: 'Delegated to', openKind: 'exchange' },
+  note_bot: { headline: 'Left notes for {count} Bots', prefix: 'Left a note for', openKind: 'exchange' },
+  stop_bot: { headline: 'Stopped {count} Bots', prefix: 'Stopped', openKind: 'exchange' },
+  cancel_work: { headline: 'Cancelled work for {count} Bots', prefix: 'Cancelled work for', openKind: 'exchange' },
+}
 
 function findRosterBot(roster, ref) {
   if (!ref || !roster) return undefined
   if (roster.byId?.[ref]) return roster.byId[ref]
   const low = String(ref).toLowerCase()
   return Array.isArray(roster.bots) ? roster.bots.find(b => typeof b?.name === 'string' && b.name.toLowerCase() === low) : undefined
+}
+
+function changedBotFields(argValue) {
+  if (typeof argValue !== 'function') return ''
+  const fields = []
+  for (const field of UPDATE_BOT_FIELDS) {
+    if (argValue(field) !== undefined) fields.push(field)
+  }
+  return fields.join(', ')
 }
 
 export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {}) {
@@ -50,10 +71,33 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
     bots.push(bot)
   }
   let preview = ''
+  let batchTool = null
+  let homogeneous = true
+  const batchEntries = []
+  const batchBotKeys = new Set()
+  const recordBatch = (tool, target, key, detail = '') => {
+    if (!homogeneous || !BATCH_ACTIONS[tool] || !target?.id) { homogeneous = false; return }
+    const botKey = target.id
+    if (batchTool === null) batchTool = tool
+    else if (batchTool !== tool) { homogeneous = false; return }
+    if (batchBotKeys.has(botKey)) { homogeneous = false; return }
+    batchBotKeys.add(botKey)
+    const spec = BATCH_ACTIONS[tool]
+    const base = joinLabel(t(spec.prefix), target.name)
+    batchEntries.push({
+      key,
+      bot: target,
+      openKind: spec.openKind,
+      title: detail ? `${base} · ${detail}` : base,
+    })
+  }
   const self = roster?.byId?.[sessionId]
+  let idx = 0
   for (const item of Array.isArray(items) ? items : []) {
+    idx += 1
     if (!item) continue
     if (item.kind === 'event') {
+      homogeneous = false
       const evKind = item.eventKind ?? item.role
       switch (evKind) {
         case 'update': preview = t('Profile updated'); break
@@ -72,59 +116,92 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
       continue
     }
     if (item.kind === 'tool' && item.block) {
+      let itemCalls = 0
       for (const call of walkCalls(item.block)) {
         const tool = toolName(call)
-        const { text: arg } = toolArgs(call)
+        const { text: arg, value: argValue } = toolArgs(call)
         const res = contentText(call.content)
+        const entryKey = `${call.callId ?? item.key ?? idx}:${itemCalls}`
         switch (tool) {
           case 'wait_for_script':
+            homogeneous = false
             preview = arg('action') === 'kill' ? t('Stopped script') : arg('action') === 'status' ? t('Checked script status') : t('Script finished')
             break
           case 'message_bot': {
             const target = findRosterBot(roster, arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-            addBot(target); preview = joinLabel(t('Messaged'), target.name); break
+            addBot(target); preview = joinLabel(t('Messaged'), target.name)
+            recordBatch(tool, target, entryKey)
+            itemCalls += 1
+            break
           }
           case 'delegate_work': {
             const target = findRosterBot(roster, arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-            addBot(target); preview = joinLabel(/^Paused work\b/.test(res) ? t('Paused delegation to') : t('Delegated to'), target.name); break
+            const paused = /^Paused work\b/.test(res)
+            addBot(target); preview = joinLabel(paused ? t('Paused delegation to') : t('Delegated to'), target.name)
+            if (paused) homogeneous = false
+            else recordBatch(tool, target, entryKey)
+            itemCalls += 1
+            break
           }
           case 'note_bot': {
             const target = findRosterBot(roster, arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-            addBot(target); preview = joinLabel(t('Left a note for'), target.name); break
+            addBot(target); preview = joinLabel(t('Left a note for'), target.name)
+            recordBatch(tool, target, entryKey)
+            itemCalls += 1
+            break
           }
           case 'cancel_work': {
             const raw = arg('target')
             const target = findRosterBot(roster, raw)
-            if (target) { addBot(target); preview = joinLabel(t('Cancelled work for'), target.name) }
-            else preview = raw ? t('Cancelled work {ref}', { ref: raw }) : t('Cancelled work')
+            if (target) {
+              addBot(target); preview = joinLabel(t('Cancelled work for'), target.name)
+              recordBatch(tool, target, entryKey)
+            } else {
+              homogeneous = false
+              preview = raw ? t('Cancelled work {ref}', { ref: raw }) : t('Cancelled work')
+            }
+            itemCalls += 1
             break
           }
-          case 'ask_back': preview = t('Asked caller for input'); break
-          case 'answer_work': preview = t('Answered teammate'); break
+          case 'ask_back': homogeneous = false; preview = t('Asked caller for input'); break
+          case 'answer_work': homogeneous = false; preview = t('Answered teammate'); break
           case 'stop_bot': {
             const target = findRosterBot(roster, arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
-            addBot(target); preview = joinLabel(t('Stopped'), target.name); break
+            addBot(target); preview = joinLabel(t('Stopped'), target.name)
+            recordBatch(tool, target, entryKey)
+            itemCalls += 1
+            break
           }
           case 'create_bot': {
             const created = findRosterBot(roster, arg('name'))
-            if (created) { addBot(created); preview = joinLabel(t('Created'), created.name) }
+            if (created) {
+              addBot(created); preview = joinLabel(t('Created'), created.name)
+              recordBatch(tool, created, entryKey)
+            } else homogeneous = false
+            itemCalls += 1
             break
           }
           case 'update_bot': {
             const target = findRosterBot(roster, arg('name')) ?? findRosterBot(roster, arg('bot')) ?? (!arg('bot') ? self : undefined)
-            if (target) { addBot(target); preview = joinLabel(t('Updated'), target.name) }
+            if (target) {
+              addBot(target); preview = joinLabel(t('Updated'), target.name)
+              recordBatch(tool, target, entryKey, changedBotFields(argValue))
+            } else homogeneous = false
+            itemCalls += 1
             break
           }
           case 'create_group':
           case 'update_group':
           case 'delete_group':
           case 'post_to_group': {
+            homogeneous = false
             const m = GROUP_ACTION_RE.exec(res)
             const verb = { create_group: 'Created group', update_group: 'Updated group', delete_group: 'Deleted group', post_to_group: 'Posted in' }[tool]
             if (m) preview = joinLabel(t(verb), m[2])
             break
           }
           case 'read_group_chat': {
+            homogeneous = false
             const room = (roster?.rooms ?? []).find(r => r?.name === arg('group'))
             if (room) preview = joinLabel(t('Read'), room.name)
             break
@@ -133,6 +210,7 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
           case 'remember':
           case 'bot_forget':
           case 'forget': {
+            homogeneous = false
             if (MEMORY_ALREADY.test(res)) { preview = t('Already saved'); break }
             const named = String(arg('scope') ?? '').trim()
             const team = MEMORY_TEAM.test(named)
@@ -150,6 +228,7 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
       continue
     }
     if (item.reply) {
+      homogeneous = false
       const r = item.reply
       const bot = roster?.byId?.[r.botId] ?? (r.name ? { id: r.botId, name: r.name, color: r.color ?? 'gray' } : null)
       if (r.kind === 'goal' || r.kind === 'folder') preview = r.text ? String(r.text) : t('Goal updated')
@@ -157,23 +236,130 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
       addBot(bot)
     }
   }
-  return { bots: bots.slice(0, 3), preview }
+  const hasBatch = homogeneous && batchTool !== null && batchEntries.length >= 2
+  const headline = hasBatch ? t(BATCH_ACTIONS[batchTool].headline, { count: batchEntries.length }) : null
+  const batchPreview = hasBatch
+    ? (batchEntries.length <= 3 ? batchEntries.map(e => e.bot.name).join(', ') : '')
+    : null
+  return {
+    bots: bots.slice(0, 3),
+    preview,
+    headline,
+    batchPreview,
+    batchChips: hasBatch ? batchEntries : null,
+  }
 }
 
 const MAX_EXPANDED_GROUPS = 200
 const expandedEventGroups = new Set()
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', count, bots, preview, className = '', children }) {
+export function readComposerInset(cs) {
+  const inset = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-inset'))
+  if (Number.isFinite(inset) && inset >= 0) return inset
+  const legacy = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-h'))
+  if (Number.isFinite(legacy) && legacy >= 0) return legacy
+  return 88
+}
+
+function revealExpandedGroup(root) {
+  if (!root || typeof root.closest !== 'function' || typeof root.getBoundingClientRect !== 'function') return () => {}
+  const scroller = root.closest('[data-bt-scroll]')
+  if (!scroller || typeof scroller.getBoundingClientRect !== 'function') return () => {}
+  const readPx = (value, fallback) => {
+    const n = Number.parseFloat(value)
+    return Number.isFinite(n) && n > 0 ? n : fallback
+  }
+  const adjust = () => {
+    const sRect = scroller.getBoundingClientRect()
+    const cRect = root.getBoundingClientRect()
+    if (!sRect || !cRect || sRect.height <= 0) return
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null
+    const topSafe = sRect.top + readPx(cs?.scrollPaddingTop, 68)
+    const composerInset = readComposerInset(cs)
+    const bottomSafe = sRect.bottom - composerInset - 14
+    const overflow = cRect.bottom - bottomSafe
+    if (overflow <= 1) return
+    const maxShift = Math.max(0, cRect.top - topSafe)
+    const shift = Math.min(overflow, maxShift)
+    if (shift <= 0.5) return
+    if (typeof CustomEvent === 'function' && typeof scroller.dispatchEvent === 'function') {
+      const ev = new CustomEvent('bt:reveal-group', { cancelable: true, detail: { shift, overflow, el: root } })
+      if (!scroller.dispatchEvent(ev)) return
+    }
+    scroller.scrollTop += shift
+  }
+  let stopped = false
+  let ro = null
+  let raf = 0
+  let timer = 0
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    ro?.disconnect()
+    if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+    clearTimeout(timer)
+    scroller.removeEventListener?.('wheel', stop)
+    scroller.removeEventListener?.('pointerdown', stop)
+    scroller.removeEventListener?.('touchstart', stop)
+    scroller.removeEventListener?.('keydown', stop)
+  }
+  scroller.addEventListener?.('wheel', stop, { passive: true })
+  scroller.addEventListener?.('pointerdown', stop, { passive: true })
+  scroller.addEventListener?.('touchstart', stop, { passive: true })
+  scroller.addEventListener?.('keydown', stop, { passive: true })
+  if (typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(() => { if (!stopped) adjust() })
+    ro.observe(root)
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    raf = requestAnimationFrame(() => { if (!stopped) adjust() })
+  }
+  const settleMs = reducedMotion() ? 60 : SPRING_SHAPE.duration + 120
+  timer = setTimeout(() => {
+    if (!stopped) adjust()
+    stop()
+  }, settleMs)
+  return stop
+}
+
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', children }) {
   const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
+  const [shownBody] = useLinger(open, SPRING_SHAPE.duration)
+  const [expanded, setExpanded] = useState(open)
+  const rootRef = useRef(null)
+  const collapseRef = useRef(null)
+  const scrollRef = useRef(null)
+  const justOpenedRef = useRef(false)
   const list = Array.isArray(items) ? items : null
   const derived = list !== null && bots === undefined && preview === undefined
     ? summarizeEventGroup(list, { roster, sessionId })
     : null
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : []
-  const labelPreview = derived ? derived.preview : (preview ?? '')
   const total = count ?? list?.length ?? 0
+  const headline = derived?.headline ?? t('{count} activity updates', { count: total })
+  const labelPreview = derived
+    ? (derived.headline ? derived.batchPreview : derived.preview)
+    : (preview ?? '')
+  const batchChips = derived?.batchChips ?? null
+  const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === 'function' || typeof actions?.openExchange === 'function'))
+  const selfId = roster?.byId?.[sessionId]?.id ?? sessionId
+
+  useLayoutEffect(() => {
+    if (open) void collapseRef.current?.offsetHeight
+    setExpanded(open)
+  }, [open])
+
+  useEffect(() => {
+    if (!open || !justOpenedRef.current) return undefined
+    justOpenedRef.current = false
+    return revealExpandedGroup(rootRef.current)
+  }, [open])
+
+  useScrollFade(scrollRef, { axis: 'y', active: open, syncKey: `${total}:${isChips}` })
+
   const toggle = () => setOpen((prev) => {
     const next = !prev
+    if (next) justOpenedRef.current = true
     if (groupKey) {
       if (next) {
         expandedEventGroups.delete(groupKey)
@@ -187,14 +373,52 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', cou
     }
     return next
   })
-  return h('div', { className: className ? `bt-event-group ${className}` : 'bt-event-group', 'data-open': open ? '' : undefined, 'data-event-count': String(total) },
-    h('button', { type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
-      shown.length > 0 ? h('span', { className: 'bt-event-group-marks', 'aria-hidden': true }, shown.map((bot, i) => h('span', { key: bot.id ?? bot.name ?? i, className: 'bt-event-group-mark' }, h(BotMark, { bot, size: 15 })))) : null,
-      h('span', { className: 'bt-event-group-label' }, t('{count} activity updates', { count: total })),
-      labelPreview ? h('span', { className: 'bt-event-group-sep', 'aria-hidden': true }, '·') : null,
-      labelPreview ? h('span', { className: 'bt-event-group-preview' }, labelPreview) : null,
-      h('span', { className: 'bt-event-group-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
-    open ? h('div', { className: 'bt-event-group-list' }, children) : null)
+
+  const openChip = (chip) => {
+    const bot = chip?.bot
+    if (!bot?.id || !actions) return
+    if (chip.openKind === 'exchange' && typeof actions.openExchange === 'function') {
+      actions.openExchange(selfId, bot.id)
+    } else if (typeof actions.openSession === 'function') {
+      actions.openSession(bot.id)
+    }
+  }
+
+  return h('div', {
+    ref: rootRef,
+    className: className ? `bt-event-group ${className}` : 'bt-event-group',
+    'data-align': align === 'start' ? 'start' : undefined,
+    'data-open': open ? '' : undefined,
+    'data-mode': isChips ? 'chips' : 'list',
+    'data-event-count': String(total),
+  },
+  h('button', { type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
+    shown.length > 0 ? h('span', { className: 'bt-event-group-marks', 'aria-hidden': true }, shown.map((bot, i) => h('span', { key: bot.id ?? bot.name ?? i, className: 'bt-event-group-mark' }, h(BotMark, { bot, size: 15 })))) : null,
+    h('span', { className: 'bt-event-group-label' }, headline),
+    labelPreview ? h('span', { className: 'bt-event-group-sep', 'aria-hidden': true }, '·') : null,
+    labelPreview ? h('span', { className: 'bt-event-group-preview' }, labelPreview) : null,
+    h('span', { className: 'bt-event-group-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
+  shownBody
+    ? h('div', { ref: collapseRef, className: 'bt-event-group-collapse', 'data-open': expanded ? '' : undefined },
+      h('div', { className: 'bt-event-group-collapse-in' },
+        h('div', {
+          ref: scrollRef,
+          className: isChips ? 'bt-event-group-list bt-event-group-chips' : 'bt-event-group-list',
+          role: 'region',
+          'aria-label': headline,
+        },
+        isChips
+          ? batchChips.map(chip => h('button', {
+            key: chip.key,
+            type: 'button',
+            className: 'bt-event-chip',
+            title: chip.title,
+            onClick: () => openChip(chip),
+          },
+          h(BotMark, { bot: chip.bot, size: 15 }),
+          h('span', { className: 'bt-event-chip-name' }, chip.bot.name)))
+          : children)))
+    : null)
 }
 
 function memoryFailure(code) {
@@ -445,7 +669,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     compacted.map((entry, at) => {
       if (entry.kind === 'event-group') {
         const gKey = `${sessionId}:${callId ?? ''}:event-group:${entry.index}`
-        return h(EventGroup, { key: `event-group-${entry.index}`, groupKey: gKey, items: entry.items, roster, sessionId },
+        return h(EventGroup, { key: `event-group-${entry.index}`, groupKey: gKey, items: entry.items, roster, sessionId, actions, align: 'center' },
           entry.items.map(sub => renderRelayEntry(sub, -1)))
       }
       const { reply, index, texts, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } = entry
