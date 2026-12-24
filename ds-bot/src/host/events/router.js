@@ -36,14 +36,23 @@ export function sameHostPath(a, b, platform = process.platform) {
 
 export function resolveRealOrAncestor(p, realpathFn = nativeRealpathSync) {
   const abs = resolve(String(p))
-  try { return realpathFn(abs) } catch {}
+  // Only genuine absence (ENOENT) or a non-directory ancestor segment (ENOTDIR)
+  // justifies climbing toward an existing ancestor. Permission errors (EACCES/EPERM),
+  // symlink loops (ELOOP), and every other failure must stop the climb immediately so
+  // they surface as the unresolved input instead of being silently masked as "missing".
+  const missing = err => err?.code === 'ENOENT' || err?.code === 'ENOTDIR'
+  try { return realpathFn(abs) } catch (err) {
+    if (!missing(err)) return abs
+  }
   const tail = []
   for (let at = abs; ;) {
     const parent = dirname(at)
     if (parent === at) return abs
     tail.unshift(basename(at))
     at = parent
-    try { return join(realpathFn(at), ...tail) } catch {}
+    try { return join(realpathFn(at), ...tail) } catch (err) {
+      if (!missing(err)) return abs
+    }
   }
 }
 

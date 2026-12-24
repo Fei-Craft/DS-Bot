@@ -66,10 +66,18 @@ function registerHostDisposer(t, fn) {
 async function disposeTrackedHosts(t) {
   const set = testDisposers.get(t)
   if (!set) return
+  // Run every disposer to completion even when one throws: a failed dispose must never
+  // strand the remaining hosts (open handles keep later temp-dir cleanup red on Windows).
+  let firstError = null
   for (const fn of Array.from(set)) {
     set.delete(fn)
-    await fn()
+    try {
+      await fn()
+    } catch (error) {
+      firstError ??= error
+    }
   }
+  if (firstError !== null) throw firstError
 }
 
 function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = false } = {}) {

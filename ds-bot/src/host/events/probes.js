@@ -1597,16 +1597,38 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       && fsConstants.O_DIRECTORY !== undefined
     const yieldToEventLoop = () => new Promise(resolveYield => setImmediate(resolveYield))
 
+    const reject = () => ({
+      snapshot,
+      truncated,
+      truncatedReason,
+      visitedEntries,
+      elapsedMs: Date.now() - startedAt,
+      canonicalRoot: null,
+    })
+
     const rootAbs = resolve(String(rootReal))
     let rootLst
     try { rootLst = await lstatAsync(rootAbs) } catch { rootLst = null }
     if (!rootLst || rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
-      return {
-        snapshot,
-        truncated,
-        truncatedReason,
-        visitedEntries,
-        elapsedMs: Date.now() - startedAt,
+      return reject()
+    }
+    // Open the root itself with O_NOFOLLOW and confirm the opened directory is the same
+    // filesystem object lstat just saw. lstat, realpathSync and realpathAsync are separate
+    // lookups; without this an attacker racing a rename/symlink swap between them could
+    // redirect the canonical resolution into another Bot's private tree while every string
+    // check still passes for the pre-swap path. Same discipline verifyRealDir applies below.
+    if (canNoFollowDir) {
+      let rootHandle = null
+      try {
+        rootHandle = await openAsync(rootAbs, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+        const fst = await rootHandle.stat()
+        if (!fst.isDirectory() || fst.dev !== rootLst.dev || fst.ino !== rootLst.ino) return reject()
+      } catch {
+        return reject()
+      } finally {
+        if (rootHandle !== null) {
+          try { await rootHandle.close() } catch { /* ignore */ }
+        }
       }
     }
     // Reject any symlink or NTFS junction in ancestor segments (JS realpathSync resolves
@@ -1614,24 +1636,33 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     let jsRealRoot
     try { jsRealRoot = realpathSync(rootAbs) } catch { jsRealRoot = null }
     if (!jsRealRoot || !sameHostPath(jsRealRoot, rootAbs)) {
-      return {
-        snapshot,
-        truncated,
-        truncatedReason,
-        visitedEntries,
-        elapsedMs: Date.now() - startedAt,
-      }
+      return reject()
     }
     let canonicalRoot
     try { canonicalRoot = await realpathAsync(rootAbs) } catch { canonicalRoot = null }
     if (!canonicalRoot || isGuardedDataPath(canonicalRoot)) {
-      return {
-        snapshot,
-        truncated,
-        truncatedReason,
-        visitedEntries,
-        elapsedMs: Date.now() - startedAt,
-      }
+      return reject()
+    }
+    // Re-verify the RESOLVED root's own identity: lstat the canonical path, require a real
+    // directory (never a symlink), and when either side reports an inode demand both paths
+    // resolve to the same filesystem object. Re-resolving the canonical path must be a
+    // fixpoint and it must stay outside guarded data roots — otherwise the two independent
+    // resolutions disagreed mid-flight (a swap) and nothing about this root is trustworthy.
+    let canonLst
+    try { canonLst = await lstatAsync(canonicalRoot) } catch { canonLst = null }
+    if (!canonLst || canonLst.isSymbolicLink() || !canonLst.isDirectory()) {
+      return reject()
+    }
+    if ((rootLst.ino !== 0 || canonLst.ino !== 0) && (canonLst.dev !== rootLst.dev || canonLst.ino !== rootLst.ino)) {
+      return reject()
+    }
+    let canonFixpoint
+    try { canonFixpoint = await realpathAsync(canonicalRoot) } catch { canonFixpoint = null }
+    if (!canonFixpoint || !sameHostPath(canonFixpoint, canonicalRoot) || isGuardedDataPath(canonicalRoot)) {
+      return reject()
+    }
+    if (cfg.strictRootReal === true && !sameHostPath(canonicalRoot, rootAbs)) {
+      return reject()
     }
 
     async function verifyRealDir(dirPath, expectedParentReal, entryName) {
@@ -1757,6 +1788,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       truncatedReason,
       visitedEntries,
       elapsedMs: Date.now() - startedAt,
+      canonicalRoot,
     }
   }
 
@@ -1772,7 +1804,16 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
     const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
-    const walk = await walkFolderSafe(realRoot, cfg)
+    const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true })
+    // Fail closed — never commit a snapshot — unless the walk re-verified the root it actually
+    // traversed is the very same directory assertSafeFolderPath approved. A mid-poll rename or
+    // symlink swap could otherwise redirect the traversal into a private tree whose file names
+    // would then be written into the shared event ledger (TOCTOU, flagged in review).
+    if (!walk.canonicalRoot
+      || !sameHostPath(walk.canonicalRoot, realRoot)
+      || findPrivateOwnerBotIdForFolder(walk.canonicalRoot) !== privateOwnerBotId) {
+      return { events: [], changed: false }
+    }
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
 

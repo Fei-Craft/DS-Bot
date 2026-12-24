@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -7926,4 +7926,153 @@ test('Windows path canonicalization: realOrResolve expands short-path ancestors,
   assert.deepEqual(directLinkWalk.snapshot, {}, 'walkFolderSafe must refuse a symlink root')
   const ancestorLinkWalk = await h.rt.events.probes.walkFolderSafe(join(escapeDir, 'nested'), { maxDepth: 4, maxFiles: 50 })
   assert.deepEqual(ancestorLinkWalk.snapshot, {}, 'walkFolderSafe must refuse a directory under a symlinked ancestor')
+})
+
+
+// =============================================================================
+// R20-P1/P2: PR #4589 review follow-ups — resolveRealOrAncestor error-code narrowing,
+// walkFolderSafe root-identity consistency (strictRootReal + fail-closed snapshot),
+// and probeFolder canonical-root cross-check.
+// =============================================================================
+test('R20-P2: resolveRealOrAncestor stops climbing on ELOOP/EACCES/EPERM but still climbs past ENOENT/ENOTDIR', () => {
+  // ELOOP at the exact path must NOT resolve through any ancestor.
+  const eloopNative = (p) => {
+    if (p.endsWith('loopy')) throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  const loopPath = join(tmpdir(), 'RUNNER~1', 'ws-b1', 'loopy')
+  assert.equal(
+    routerMod.resolveRealOrAncestor(loopPath, eloopNative),
+    loopPath,
+    'ELOOP must fail closed to the unresolved input instead of silently masking a symlink loop',
+  )
+
+  // EACCES mid-climb must stop immediately, never continuing toward higher ancestors.
+  const seen = []
+  const eaccesNative = (p) => {
+    seen.push(p)
+    if (p.endsWith('blocked')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const blockedPath = join(tmpdir(), 'RUNNER~1', 'blocked', 'child')
+  assert.equal(routerMod.resolveRealOrAncestor(blockedPath, eaccesNative), blockedPath, 'EACCES must return the unresolved input')
+  assert.equal(seen.some(p => p === join(tmpdir(), 'RUNNER~1', 'blocked')), true, 'the direct parent is still probed')
+  assert.equal(seen.some(p => p === tmpdir() || p.length <= tmpdir().length), false, 'must never climb above the permission error')
+
+  // ENOENT/ENOTDIR still climb to the nearest resolvable ancestor (prior contract preserved).
+  const enoentNative = (p) => {
+    if (p.endsWith('missing') || p.endsWith('deep')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  const missing = join(tmpdir(), 'RUNNER~1', 'ws-b1', 'missing', 'deep')
+  assert.equal(routerMod.resolveRealOrAncestor(missing, enoentNative), missing.replace('RUNNER~1', 'runneradmin'))
+  const enotdirNative = (p) => {
+    if (p.endsWith('deep')) throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  assert.equal(routerMod.resolveRealOrAncestor(missing, enotdirNative), missing.replace('RUNNER~1', 'runneradmin'))
+})
+
+test('R20-P1a: walkFolderSafe returns the verified canonicalRoot for healthy roots and null when rejecting', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+  writeFileSync(join(b1Dir, 'note.txt'), 'hello')
+
+  const walk = await h.rt.events.probes.walkFolderSafe(realB1, { maxDepth: 4, maxFiles: 50, strictRootReal: true })
+  assert.equal(typeof walk.canonicalRoot, 'string', 'accepted walks must expose the canonical root they traversed')
+  assert.equal(routerMod.sameHostPath(walk.canonicalRoot, realB1), true, 'canonicalRoot must be the approved root itself')
+  assert.equal(walk.snapshot['note.txt'] !== undefined, true, 'healthy root files must still be walked')
+  assert.equal(walk.snapshot['note.txt'].size, 5)
+
+  // Rejections (symlink root / symlinked ancestor) must carry canonicalRoot: null so callers can fail closed.
+  mkdirSync(join(privDir, 'nested'), { recursive: true })
+  const escapeDir = join(realB1, 'escape-root-link-r20')
+  symlinkSync(privDir, escapeDir)
+  const refused = await h.rt.events.probes.walkFolderSafe(escapeDir, { maxDepth: 4, maxFiles: 50 })
+  assert.equal(refused.canonicalRoot, null, 'rejected walks must report canonicalRoot null')
+  assert.deepEqual(refused.snapshot, {})
+})
+
+test('R20-P1b: mid-poll root swap can never leak private file names — walk either rejects or walks only the approved tree', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const hotRoot = join(realB1, 'hot-root')
+  const realContent = join(realB1, 'hot-root-real')
+  mkdirSync(realContent, { recursive: true })
+  writeFileSync(join(realContent, 'public.txt'), 'public')
+  mkdirSync(privDir, { recursive: true })
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  try { rmSync(hotRoot, { recursive: true, force: true }) } catch { /* absent */ }
+  renameSync(realContent, hotRoot)
+
+  // Race the swap across several rounds; every outcome must satisfy the invariant —
+  // no snapshot may ever contain the private file name, whatever the interleaving.
+  for (let round = 0; round < 20; round += 1) {
+    const walkPromise = h.rt.events.probes.walkFolderSafe(hotRoot, { maxDepth: 4, maxFiles: 100 })
+    if (round % 2 === 0) {
+      renameSync(hotRoot, join(realB1, `hot-root-away-${round}`))
+      symlinkSync(privDir, hotRoot)
+    }
+    const walk = await walkPromise
+    const names = Object.keys(walk.snapshot)
+    assert.equal(
+      names.some(n => n.includes('vault-secret')),
+      false,
+      `round ${round}: private file names must never appear in any snapshot`,
+    )
+    if (round % 2 === 0) {
+      rmSync(hotRoot, { force: true })
+      renameSync(join(realB1, `hot-root-away-${round}`), hotRoot)
+    }
+  }
+})
+
+test('R20-P1c: probeFolder fails closed (no events, no snapshot commit) when the walked root fails verification', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+
+  const watchDir = join(realB1, 'watched-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'TOCTOU guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  // Baseline poll on the healthy root.
+  await h.rt.events.probes.pollWatch(watchId)
+  const baselineFollowups = h.followups.length
+
+  // Replace the watched root with a symlink into the private tree before the next poll:
+  // assertSafeFolderPath throws for the now-symlinked path OR probeFolder fails closed —
+  // either way no private file name may be emitted or committed as a diff.
+  renameSync(watchDir, join(realB1, 'watched-root-away'))
+  symlinkSync(privDir, watchDir)
+  t.after(() => {
+    // Host teardown may already have removed the whole tree; restore only if still present.
+    try {
+      rmSync(watchDir, { force: true })
+      if (existsSync(join(realB1, 'watched-root-away'))) renameSync(join(realB1, 'watched-root-away'), watchDir)
+    } catch { /* tree already gone */ }
+  })
+
+  try {
+    await h.rt.events.probes.pollWatch(watchId)
+  } catch { /* a thrown policy rejection is an equally valid fail-closed outcome */ }
+
+  const emitted = h.followups.slice(baselineFollowups)
+  const leaked = emitted.some(f => JSON.stringify(f).includes('vault-secret'))
+  assert.equal(leaked, false, 'no private file name may ever reach delivery after a root swap')
 })
