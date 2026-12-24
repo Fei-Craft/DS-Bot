@@ -604,8 +604,10 @@ export function openCoordinationDb({
   idGenerator = randomUUID,
   onWarn,
   onWorkSettled,
+  onBusyRetry,
   writeFence,
   lstat = lstatSync,
+  openDatabase = (p, opts) => (opts ? new DatabaseSync(p, opts) : new DatabaseSync(p)),
 } = {}) {
   const dbPath = explicitPath ?? (home ? join(home, 'coordination.sqlite') : undefined)
   if (!dbPath) {
@@ -655,9 +657,13 @@ export function openCoordinationDb({
   }
 
   // Budget-aware bounded retry for transient SQLITE_BUSY / SQLITE_LOCKED (errcode 5/6)
-  // around side-effect-free lock acquisitions (`BEGIN IMMEDIATE`, `COMMIT`, journal PRAGMA).
+  // around side-effect-free lock acquisitions (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`, journal PRAGMA).
   // Non-lock errors (corrupt, disk full, constraint, lease loss) are never retried.
-  const execWithBusyRetry = (conn, execFn, { label = 'sqlite operation', beforeRetry, checkOpen, isClosed = () => false } = {}) => {
+  const execWithBusyRetry = (
+    conn,
+    execFn,
+    { label = 'sqlite operation', beforeRetry, checkOpen, checkWriteFence = true, isClosed = () => false } = {},
+  ) => {
     const startedAt = performance.now()
     let attempt = 0
     let timeoutOverridden = false
@@ -679,9 +685,10 @@ export function openCoordinationDb({
             throw error
           }
           const waitMs = Math.min(rawWaitMs, remainingBeforeSleep)
+          onBusyRetry?.({ label, attempt, waitMs, error })
           sleepSyncMs(waitMs)
           checkOpen?.()
-          if (!readonly) assertWriteFence()
+          if (!readonly && checkWriteFence) assertWriteFence()
           if (typeof beforeRetry === 'function' && beforeRetry() === false) {
             warnBusyLock(label, attempt, error)
             throw error
@@ -700,6 +707,35 @@ export function openCoordinationDb({
         try { conn.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeoutMs}`) } catch { /* ignore restore error on closed handle */ }
       }
     }
+  }
+
+  // Rollback releases locks and discards uncommitted writes, so it must retry transient
+  // SQLITE_BUSY without gating on `assertWriteFence()` (e.g. when a transaction aborted
+  // due to ELOCKLOST). Returns `true` only when SQLite confirms no transaction remains active.
+  const rollbackTransaction = (conn, { label = 'ROLLBACK', isClosed = () => false, onUnresolved } = {}) => {
+    if (isClosed()) return false
+    if (conn.isTransaction === false) return true
+    try {
+      execWithBusyRetry(conn, () => {
+        if (conn.isTransaction === false) return
+        conn.exec('ROLLBACK')
+      }, {
+        label,
+        checkOpen: () => {
+          if (isClosed()) throw new CoordinationError('coordination/closed', 'Coordination database is closed')
+        },
+        checkWriteFence: false,
+        isClosed,
+      })
+    } catch (rollbackError) {
+      if (!isClosed() && conn.isTransaction === false) return true
+      if (!isClosed()) onUnresolved?.(rollbackError)
+      return false
+    }
+    if (isClosed()) return false
+    if (conn.isTransaction === false) return true
+    onUnresolved?.(new Error(`SQLite transaction remained active after ${label}`))
+    return false
   }
 
   const recoverLockPath = !readonly && !inMemory ? `${dbPath}.recover.lock` : undefined
@@ -950,8 +986,8 @@ export function openCoordinationDb({
     let conn
     try {
       conn = readonly
-        ? new DatabaseSync(dbPath, { readOnly: true })
-        : new DatabaseSync(dbPath)
+        ? openDatabase(dbPath, { readOnly: true })
+        : openDatabase(dbPath)
     } catch (error) {
       if (allowCorruptReset && !readonly && !inMemory && isCorruptSqliteError(error)) {
         backupAndClearCorruptFiles(error)
@@ -971,7 +1007,17 @@ export function openCoordinationDb({
           beforeRetry: () => conn.isTransaction !== false,
         })
       } catch (error) {
-        try { if (conn.isTransaction !== false) conn.exec('ROLLBACK') } catch { /* ignore rollback error */ }
+        rollbackTransaction(conn, {
+          label: 'schema ROLLBACK',
+          isClosed: () => false,
+          onUnresolved: (rollbackError) => {
+            onWarn?.(
+              'ds-bot: coordination database schema ROLLBACK failed (%s); closing handle',
+              rollbackError?.message ?? rollbackError,
+            )
+            try { conn.close() } catch { /* ignore close error on wedged schema handle */ }
+          },
+        })
         throw error
       }
     }
@@ -1511,6 +1557,18 @@ export function openCoordinationDb({
     }
   }
 
+  const invalidateWedgedHandle = (rollbackError) => {
+    if (closed) return
+    closed = true
+    preparedCache.clear()
+    workSettledListeners.clear()
+    onWarn?.(
+      'ds-bot: coordination database ROLLBACK failed (%s); closed handle to prevent wedged transaction state',
+      rollbackError?.message ?? rollbackError,
+    )
+    try { db.close() } catch { /* ignore close error on wedged handle */ }
+  }
+
   function transaction(fn) {
     ensureWritable()
     if (txDepth === 0) {
@@ -1542,10 +1600,13 @@ export function openCoordinationDb({
         return result
       } catch (error) {
         txSettledEvents = []
-        try {
-          if (!closed && db.isTransaction !== false) db.exec('ROLLBACK')
-        } catch { /* ignore rollback error */ } finally {
-          txDepth = 0
+        if (!closed) {
+          const rolledBack = rollbackTransaction(db, {
+            label: 'ROLLBACK',
+            isClosed: () => closed,
+            onUnresolved: invalidateWedgedHandle,
+          })
+          if (rolledBack) txDepth = 0
         }
         throw error
       }

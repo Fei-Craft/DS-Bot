@@ -666,13 +666,41 @@ export function install(rt) {
     if (byWork === undefined || byWork.size === 0) return
     queueMicrotask(() => {
       if (disposed) return
+      const firstWorkId = byWork.keys().next().value
       let coordDb
       try {
         coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-      } catch {
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, error, { disposed })
+          scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId))
+          return
+        }
+        warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, error, { disposed })
         return
       }
-      if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb) || pruneStaleActiveClaim(sessionId) !== undefined) return
+      const busyOpenError = coordDbBusyOpenError(coordDb)
+      if (busyOpenError !== undefined) {
+        warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, busyOpenError, { disposed })
+        scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId))
+        return
+      }
+      if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb)) return
+      let occupied
+      try {
+        occupied = pruneStaleActiveClaim(sessionId)
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, `checking held adoption claim on ${sessionId}`, error, { disposed })
+          scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId))
+          return
+        }
+        warnPersistenceError(rt, `checking held adoption claim on ${sessionId}`, error, { disposed })
+        return
+      }
+      if (occupied !== undefined) return
       for (const [workId, held] of [...byWork.entries()]) {
         let current
         try {
@@ -3046,6 +3074,21 @@ export function install(rt) {
       throw error
     }
   }
+  // `coordination-db.js`'s `openHandle()` catches non-corrupt open errors (including SQLITE_BUSY)
+  // and exposes them via `rt.coordDbError()` while returning `null`. Surface that busy error so
+  // scheduler / reconciler / timer loops schedule backoff instead of silently treating null as stopped.
+  const hasCoordWriteLease = () => {
+    if (rt.readOnly?.() !== undefined) return false
+    if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+      return rt.teamWriteLease() !== undefined
+    }
+    return true
+  }
+  const coordDbBusyOpenError = (coordDb) => {
+    if (coordDb != null || disposed || !hasCoordWriteLease()) return undefined
+    const error = rt.coordDbError?.()
+    return isSqliteBusyError(error) ? error : undefined
+  }
   const isStopped = (db) => {
     if (db) hookCoordDbTimerCleanup(db)
     if (disposed || !db || db.readonly || db.isClosed?.() || rt.readOnly?.() !== undefined) return true
@@ -3172,6 +3215,7 @@ export function install(rt) {
   const armTransientRetryTimer = (workId, retryId, delayMs) => {
     clearTransientRetryTimer(workId)
     const boundedDelay = Math.min(Math.max(0, Number.isFinite(delayMs) ? delayMs : 0), TRANSIENT_RETRY_MAX_DELAY_MS)
+    const retryFloorMs = Math.max(10, Number(rt.schedulerRetryInitialMs) || SCHEDULER_RETRY_INITIAL_MS)
     const timer = setTimeout(() => {
       transientRetryTimers.delete(workId)
       if (disposed) return
@@ -3186,10 +3230,17 @@ export function install(rt) {
         if (isSqliteBusyError(error)) {
           transientRetryRestoreNeeded = true
           warnPersistenceError(rt, `opening coordination database for transient retry ${workId}`, error, { disposed })
-          armTransientRetryTimer(workId, retryId, Math.max(SCHEDULER_RETRY_INITIAL_MS, boundedDelay))
+          armTransientRetryTimer(workId, retryId, Math.max(retryFloorMs, boundedDelay))
           return
         }
         warnPersistenceError(rt, `opening coordination database for transient retry ${workId}`, error, { disposed })
+        return
+      }
+      const busyOpenError = coordDbBusyOpenError(coordDb)
+      if (busyOpenError !== undefined) {
+        transientRetryRestoreNeeded = true
+        warnPersistenceError(rt, `opening coordination database for transient retry ${workId}`, busyOpenError, { disposed })
+        armTransientRetryTimer(workId, retryId, Math.max(retryFloorMs, boundedDelay))
         return
       }
       if (isStopped(coordDb)) {
@@ -3211,7 +3262,7 @@ export function install(rt) {
         } else if (isSqliteBusyError(error)) {
           transientRetryRestoreNeeded = true
           warnPersistenceError(rt, `transient retry for work ${workId}`, error, { disposed })
-          armTransientRetryTimer(workId, retryId, Math.max(SCHEDULER_RETRY_INITIAL_MS, boundedDelay))
+          armTransientRetryTimer(workId, retryId, Math.max(retryFloorMs, boundedDelay))
         } else {
           rt.warn?.('ds-bot: transient retry for work %s failed: %s', workId, error?.message ?? error)
         }
@@ -3283,6 +3334,11 @@ export function install(rt) {
         return
       }
       warnPersistenceError(rt, 'restoring transient retries', error, { disposed })
+      return
+    }
+    const busyOpenError = coordDbBusyOpenError(coordDb)
+    if (busyOpenError !== undefined) {
+      warnPersistenceError(rt, 'restoring transient retries', busyOpenError, { disposed })
       return
     }
     if (isStopped(coordDb)) return
@@ -3380,7 +3436,17 @@ export function install(rt) {
   const collectBusySessions = () => {
     const busy = new Set()
     for (const sid of [...activeClaims.keys()]) {
-      if (pruneStaleActiveClaim(sid) !== undefined) busy.add(sid)
+      try {
+        if (pruneStaleActiveClaim(sid) !== undefined) busy.add(sid)
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) throw error
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, `checking active claim on ${sid}`, error, { disposed })
+          busy.add(sid)
+          continue
+        }
+        throw error
+      }
     }
     for (const sid of Object.keys(rt.state?.switching ?? {})) {
       if (isSessionDispatchBlockedBySwitch(sid)) busy.add(sid)
@@ -4094,6 +4160,12 @@ export function install(rt) {
         }
         throw error
       }
+      const busyOpenError = coordDbBusyOpenError(coordDb)
+      if (busyOpenError !== undefined) {
+        warnPersistenceError(rt, 'scanning pending direct continuations', busyOpenError, { disposed })
+        schedulePendingContinuationRetry()
+        return
+      }
       if (isStopped(coordDb)) return
       let works = []
       try {
@@ -4346,18 +4418,27 @@ export function install(rt) {
     }
     let coordDb
     let busy = forceRetry === true
-    try {
-      coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-    } catch (error) {
-      if (isWriteLeaseLossError(error)) {
-        clearRetryTimer()
-        return
+    if (!busy) {
+      try {
+        coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) {
+          clearRetryTimer()
+          return
+        }
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, 'scheduling coordination retry', error, { disposed })
+          busy = true
+        } else {
+          throw error
+        }
       }
-      if (isSqliteBusyError(error)) {
-        warnPersistenceError(rt, 'scheduling coordination retry', error, { disposed })
-        busy = true
-      } else {
-        throw error
+      if (!busy) {
+        const busyOpenError = coordDbBusyOpenError(coordDb)
+        if (busyOpenError !== undefined) {
+          warnPersistenceError(rt, 'scheduling coordination retry', busyOpenError, { disposed })
+          busy = true
+        }
       }
     }
     if (!busy && isStopped(coordDb)) {
@@ -5251,6 +5332,12 @@ export function install(rt) {
       }
       throw error
     }
+    const busyOpenError = coordDbBusyOpenError(coordDb)
+    if (busyOpenError !== undefined) {
+      warnPersistenceError(rt, 'runtime coordination reconcile', busyOpenError, { disposed })
+      if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+      return { swept: 0, kicked: false, busy: true }
+    }
     if (isStopped(coordDb)) return { swept: 0, kicked: false }
     restoreTransientRetries()
     for (const sessionId of heldAdoptions.keys()) retryHeldAdoptions(sessionId)
@@ -5869,6 +5956,13 @@ export function install(rt) {
       }
       throw error
     }
+    const busyOpenError = coordDbBusyOpenError(coordDb)
+    if (busyOpenError !== undefined) {
+      warnPersistenceError(rt, 'accessing coordination database in scheduler', busyOpenError, { disposed })
+      scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+      if (throwOnError) return Promise.reject(markLoggedSchedulerError(busyOpenError))
+      return Promise.resolve()
+    }
     if (isStopped(coordDb)) return Promise.resolve()
     restoreTransientRetries()
     resetReconcileBackoff()
@@ -5915,8 +6009,16 @@ export function install(rt) {
 
             const claimAndDispatch = async (filter) => {
               try {
-                if (rt.readOnly?.() !== undefined || isStopped(rt.coordDb)) return false
-                const claim = rt.coordDb.claimReady({
+                if (rt.readOnly?.() !== undefined) return false
+                const liveCoordDb = rt.coordDb
+                const busyOpenError = coordDbBusyOpenError(liveCoordDb)
+                if (busyOpenError !== undefined) {
+                  sawSqliteBusy = true
+                  warnPersistenceError(rt, 'claiming or dispatching coordination work', busyOpenError, { disposed })
+                  return false
+                }
+                if (isStopped(liveCoordDb)) return false
+                const claim = liveCoordDb.claimReady({
                   ...filter,
                   excludeWorkIds: deferredWorkIds,
                   excludeSessionIds: collectBusySessions(),
