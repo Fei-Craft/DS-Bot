@@ -1507,6 +1507,28 @@ for (const status of ['running', 'done']) {
   })
 }
 
+test('resuming a group job reminder returns it to the member chat and keeps the old handle valid', async (t) => {
+  const team = structuredClone(TEAM)
+  team.rooms.g1.sessions = { w1: 'member-current' }
+  const schedule = hostSchedule()
+  const { ctx, home, call, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call('schedules', {})
+  const sessionId = 'member-job'
+  rt.state.bots.w1.tasks = [{ id: 'job', sessionId, roomId: 'g1', status: 'running', title: 'Group job', from: 'member-current', createdAt: 6 }]
+  await rt.save()
+  for (const id of ['live', 'archived']) {
+    if (id === 'archived') schedule.archived.add(sessionId)
+    schedule.tasks.set(id, { record: { id, kind: 'daily', title: 'Group reminder', prompt: 'x', scheduledAt: '2030-01-01T09:00:00.000Z' }, target: { kind: 'session', sessionId }, status: 'paused' })
+    const resumed = await call('schedule-pause', { sessionId, id, active: true })
+    assert.equal(resumed.ok, true, JSON.stringify(resumed))
+    assert.deepEqual(schedule.tasks.get(id).target, { kind: 'session', sessionId: 'member-current' })
+    assert.equal((await call('schedule-pause', { sessionId, id, active: false })).ok, true)
+    assert.equal((await call('schedule-delete', { sessionId, id })).ok, true)
+    assert.equal(schedule.tasks.has(id), false)
+  }
+})
+
 test('on DSH 0.2.2 a task migrated from a group-scoped retired background task can still be paused or deleted via its old sessionId', async (t) => {
   const team = JSON.parse(JSON.stringify(TEAM))
   team.rooms.r1 = { id: 'r1', name: 'Ops', sessionId: 'r1-room', members: ['w1'], sessions: { w1: 'r1-w1' } }

@@ -465,6 +465,14 @@ export function install(rt) {
   const currentTaskSessionOf = (owner, sessionId) => currentSessionOf(owner, sessionId)
     ?? (owner.botId !== undefined && owner.roomId !== undefined ? rt.roomOf(owner.roomId)?.sessions?.[owner.botId] : undefined)
 
+  function retargetIfMoved(patch, owner, sessionId) {
+    if (owner === undefined) return
+    const current = currentTaskSessionOf(owner, sessionId)
+    if (current !== undefined && current !== sessionId && sameOwner(owner, scheduleOwnerOf(current))) {
+      patch.target = { kind: 'session', sessionId: current }
+    }
+  }
+
   function editRefusal(entry, owner, projected) {
     if ((roomOfSchedule(entry) !== undefined && rt.groupVaultUnavailable())
       || EDITED_SCHEDULE_FIELDS.some(field => projected[field] !== entry[field])) {
@@ -826,10 +834,7 @@ export function install(rt) {
         patch.timing = timingOf(selectorOf(when))
         // DSH validates the target when rearming. Repair a missed move in the same
         // versioned edit so a task on an archived part still belongs to its chat.
-        const current = currentTaskSessionOf(owner, actual)
-        if (current !== undefined && current !== actual && sameOwner(owner, scheduleOwnerOf(current))) {
-          patch.target = { kind: 'session', sessionId: current }
-        }
+        retargetIfMoved(patch, owner, actual)
       }
       if (Object.keys(patch).length === 0) return schedulesView()
 
@@ -884,8 +889,7 @@ export function install(rt) {
         const patch = { active }
         // A task left on an earlier part (a move that failed) resumes on the chat's
         // current part: DSH refuses to resume onto an archived Session.
-        const current = active ? currentSessionOf(scheduleOwnerOf(body.sessionId), body.sessionId) : undefined
-        if (current !== undefined && current !== body.sessionId) patch.target = { kind: 'session', sessionId: current }
+        if (active) retargetIfMoved(patch, scheduleOwnerOf(body.sessionId), body.sessionId)
         let result
         try {
           result = await service.edit({ id: body.id, action: 'update', patch, expectedUpdatedAt: entry.updatedAt ?? null })
