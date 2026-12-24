@@ -867,6 +867,8 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   assert.equal(toTraditional('牙签'), '牙籤')
   assert.equal(toTraditional('抽签'), '抽籤')
   assert.equal(toTraditional('允许抽签助手求签并查看签筒，签收并签署协议'), '允許抽籤助手求籤並檢視籤筒，簽收並簽署協議')
+  assert.equal(toTraditional('请求签名并要求签收，请求签一下'), '請求簽名並要求簽收，請求簽一下')
+  assert.equal(toTraditional('互相干活却毫无干劲，与我无干，若干活动继续'), '互相幹活卻毫無幹勁，與我無干，若干活動繼續')
   assert.equal(toTraditional('为群内空闲 Bot 开启干净新段，干脆利落继续干活'), '為群內空閒 Bot 開啟乾淨新段，乾脆利落繼續幹活')
   assert.equal(
     toTraditional('优化记忆去重与资料整理，减少团队记录中的无效干扰信息'),

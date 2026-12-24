@@ -56,15 +56,23 @@ const PRE_PHRASES = [
   ['标签页', '分頁'],
   ['标签', '標籤'],
   ['书签', '書籤'],
+  ['签名', '簽名'],
+  ['签收', '簽收'],
+  ['签署', '簽署'],
+  ['签字', '簽字'],
+  ['签约', '簽約'],
+  ['签发', '簽發'],
+  ['签到', '簽到'],
+  ['签章', '簽章'],
+  ['签证', '簽證'],
   ['牙签', '牙籤'],
   ['抽签', '抽籤'],
-  ['求签', '求籤'],
+  ['求签', '求籤', '请要征需谋追寻', '名收署字约发到章证核'],
   ['签筒', '籤筒'],
   ['竹签', '竹籤'],
   ['签诗', '籤詩'],
   ['签文', '籤文'],
   ['签条', '籤條'],
-  ['签名', '簽名'],
   ['服务器', '伺服器'],
   ['二进制', '二進位'],
   ['全屏', '全螢幕'],
@@ -126,6 +134,7 @@ const PRE_PHRASES = [
   ['干净', '乾淨'],
   ['干脆', '乾脆'],
   ['干燥', '乾燥'],
+  ['干活', '幹活', '若', '动'],
   ['关系', '關係'],
   ['折叠', '摺疊'],
   ['已通过', '已通過'],
@@ -203,9 +212,9 @@ const POST_PHRASES = [
   ['幹擾', '干擾'],
   ['幹預', '干預'],
   ['幹涉', '干涉'],
-  ['相幹', '相干'],
+  ['相幹', '相干', '互變变真長长面首丞宰', '活勁劲部將将事線线道流練练才員员嘛麼么啥掉完好成起出過过來了著着'],
   ['若幹', '若干'],
-  ['無幹', '無干'],
+  ['無幹', '無干', '', '活勁劲部將将事線线道流練练才員员嘛麼么啥掉完好成起出過过來了著着'],
   ['幹係', '干係'],
   ['“', '「'],
   ['”', '」'],
@@ -278,16 +287,42 @@ const RUNTIME_CHAR_OVERRIDES = {
   签: '簽',
 }
 
+function applyPhraseRules(text, rules) {
+  let out = text
+  for (const [src, dst, denyPrev, denyNext] of rules) {
+    if (!out.includes(src)) continue
+    if (!denyPrev && !denyNext) {
+      out = out.replaceAll(src, dst)
+      continue
+    }
+    let next = ''
+    let from = 0
+    while (true) {
+      const idx = out.indexOf(src, from)
+      if (idx === -1) {
+        next += out.slice(from)
+        break
+      }
+      const prevCh = idx > 0 ? out[idx - 1] : ''
+      const nextCh = out[idx + src.length] ?? ''
+      const blocked =
+        (denyPrev && prevCh && denyPrev.includes(prevCh)) ||
+        (denyNext && nextCh && denyNext.includes(nextCh))
+      next += out.slice(from, idx) + (blocked ? src : dst)
+      from = idx + src.length
+    }
+    out = next
+  }
+  return out
+}
+
 /**
  * Converts a Simplified Chinese string to Taiwan Traditional Chinese via OpenCC `s2twp`
  * plus curated DS Bot phrase and punctuation rules.
  */
 export function convertZhToTw(text) {
   if (typeof text !== 'string' || !text) return text
-  let out = text
-  for (const [src, dst] of PRE_PHRASES) {
-    if (out.includes(src)) out = out.replaceAll(src, dst)
-  }
+  let out = applyPhraseRules(text, PRE_PHRASES)
   const placeholders = []
   for (let i = 0; i < PROTECTED_TERMS.length; i++) {
     const term = PROTECTED_TERMS[i]
@@ -301,10 +336,7 @@ export function convertZhToTw(text) {
   for (const [token, term] of placeholders) {
     out = out.replaceAll(token, term)
   }
-  for (const [src, dst] of POST_PHRASES) {
-    if (out.includes(src)) out = out.replaceAll(src, dst)
-  }
-  return out
+  return applyPhraseRules(out, POST_PHRASES)
 }
 
 /**
@@ -341,7 +373,7 @@ export function buildZhTwHostErrors(pairs) {
 function buildRuntimeCharMap() {
   const chars = new Set(
     LEGACY_RUNTIME_HANS +
-      '打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线',
+      '打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线却劲',
   )
   const addHan = (str) => {
     if (typeof str !== 'string') return
@@ -373,16 +405,10 @@ function makeRuntimeConverter(hans, hant) {
   for (let i = 0; i < hans.length; i++) charMap.set(hans[i], hant[i])
   return (text) => {
     if (typeof text !== 'string' || !text) return text
-    let out = text
-    for (const [src, dst] of PRE_PHRASES) {
-      if (out.includes(src)) out = out.replaceAll(src, dst)
-    }
+    const out = applyPhraseRules(text, PRE_PHRASES)
     let res = ''
     for (const ch of out) res += charMap.get(ch) ?? ch
-    for (const [src, dst] of POST_PHRASES) {
-      if (res.includes(src)) res = res.replaceAll(src, dst)
-    }
-    return res
+    return applyPhraseRules(res, POST_PHRASES)
   }
 }
 
@@ -445,18 +471,41 @@ export function generateZhTwModule() {
     'const RUNTIME_CHAR_MAP = new Map()',
     'for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i])',
     '',
+    'function applyPhraseRules(text, rules) {',
+    '  let out = text',
+    '  for (const [src, dst, denyPrev, denyNext] of rules) {',
+    '    if (!out.includes(src)) continue',
+    '    if (!denyPrev && !denyNext) {',
+    '      out = out.replaceAll(src, dst)',
+    '      continue',
+    '    }',
+    "    let next = ''",
+    '    let from = 0',
+    '    while (true) {',
+    '      const idx = out.indexOf(src, from)',
+    '      if (idx === -1) {',
+    '        next += out.slice(from)',
+    '        break',
+    '      }',
+    "      const prevCh = idx > 0 ? out[idx - 1] : ''",
+    "      const nextCh = out[idx + src.length] ?? ''",
+    '      const blocked =',
+    '        (denyPrev && prevCh && denyPrev.includes(prevCh)) ||',
+    '        (denyNext && nextCh && denyNext.includes(nextCh))',
+    '      next += out.slice(from, idx) + (blocked ? src : dst)',
+    '      from = idx + src.length',
+    '    }',
+    '    out = next',
+    '  }',
+    '  return out',
+    '}',
+    '',
     'export function toTraditional(text) {',
     "  if (typeof text !== 'string' || !text) return text",
-    '  let out = text',
-    '  for (const [src, dst] of RUNTIME_PHRASES) {',
-    '    if (out.includes(src)) out = out.replaceAll(src, dst)',
-    '  }',
+    '  const out = applyPhraseRules(text, RUNTIME_PHRASES)',
     "  let res = ''",
     '  for (const ch of out) res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
-    '  for (const [src, dst] of RUNTIME_POST_PHRASES) {',
-    '    if (res.includes(src)) res = res.replaceAll(src, dst)',
-    '  }',
-    '  return res',
+    '  return applyPhraseRules(res, RUNTIME_POST_PHRASES)',
     '}',
     '',
     'export function convertDict(dict) {',

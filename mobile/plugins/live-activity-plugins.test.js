@@ -434,15 +434,21 @@ test('Android native notification channels and live activity support all 8 local
     /fun persistLocalePreference\([\s\S]*?\.putString\(KEY_LOCALE,\s*normalized\)[\s\S]*?\.putBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)[\s\S]*?\.putInt\(KEY_LOCALE_SCHEMA_VERSION,\s*LOCALE_SCHEMA_VERSION\)[\s\S]*?\.remove\(KEY_LOCALE\)[\s\S]*?\.putBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*true\)[\s\S]*?\.putInt\(KEY_LOCALE_SCHEMA_VERSION,\s*LOCALE_SCHEMA_VERSION\)/,
     'DsBotNotifyHelper.kt must atomically commit KEY_LOCALE_FOLLOW_SYSTEM and KEY_LOCALE_SCHEMA_VERSION on JS sync',
   )
-  assert.match(
-    notifyKt,
-    /fun resolveEffectiveLocale\([\s\S]*?p\.getInt\(KEY_LOCALE_SCHEMA_VERSION,\s*0\) >= LOCALE_SCHEMA_VERSION[\s\S]*?p\.getBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)[\s\S]*?if \(\(stored == "zh" \|\| stored == "en"\) && stored == systemLocale\)/,
-    'DsBotNotifyHelper.kt must honor KEY_LOCALE_FOLLOW_SYSTEM once synced and avoid prematurely bumping schema version on legacy reads',
-  )
   const resolveBodyMatch = notifyKt.match(/fun resolveEffectiveLocale\([\s\S]*?\n  \}/)
   assert.ok(resolveBodyMatch, 'DsBotNotifyHelper.kt must define resolveEffectiveLocale')
+  const resolveBody = resolveBodyMatch[0]
+  assert.match(
+    resolveBody,
+    /if\s*\(p\.getInt\(KEY_LOCALE_SCHEMA_VERSION,\s*0\)\s*>=\s*LOCALE_SCHEMA_VERSION\)\s*\{\s*if\s*\(p\.getBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)\)\s*\{\s*return systemLocale\s*\}\s*return normalizeLocale\(p\.getString\(KEY_LOCALE,\s*null\)\)\s*\?:\s*systemLocale\s*\}/,
+    'resolveEffectiveLocale must return systemLocale when v2 KEY_LOCALE_FOLLOW_SYSTEM is true, otherwise normalized KEY_LOCALE ?: systemLocale',
+  )
+  assert.match(
+    resolveBody,
+    /val stored = normalizeLocale\(p\.getString\(KEY_LOCALE,\s*null\)\)\s*if\s*\(\(stored == "zh" \|\| stored == "en"\)\s*&&\s*stored == systemLocale\)\s*\{\s*p\.edit\(\)\.remove\(KEY_LOCALE\)\.apply\(\)\s*return systemLocale\s*\}\s*return stored \?: systemLocale/,
+    'resolveEffectiveLocale must only clear legacy KEY_LOCALE when it matches systemLocale (zh/en) and otherwise return stored ?: systemLocale',
+  )
   assert.doesNotMatch(
-    resolveBodyMatch[0],
+    resolveBody,
     /putInt\(KEY_LOCALE_SCHEMA_VERSION/,
     'resolveEffectiveLocale must not prematurely commit KEY_LOCALE_SCHEMA_VERSION before JS syncs',
   )
