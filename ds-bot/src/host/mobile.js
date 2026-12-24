@@ -1862,13 +1862,24 @@ export function install(rt) {
     })
   }
 
-  async function scanSessionsForFileAttachment(sessions, attachmentId) {
+  const FILE_TEXT_FALLBACK_MAX_PAGES = 24
+  const FILE_TEXT_FALLBACK_DEADLINE_MS = 3_000
+  const FILE_TEXT_MISS_CACHE_TTL_MS = 10_000
+  const FILE_TEXT_MISS_CACHE_MAX = 256
+  const fileTextMissCache = new Map()
+
+  async function scanSessionsForFileAttachment(sessions, attachmentId, budget) {
     const seen = new Set()
     const liveAgents = serviceOf(ctx, 'agents')
     const projections = serviceOf(ctx, 'sessionProjections')
     const liveSessions = serviceOf(ctx, 'sessions')
+    let pagesScanned = 0
+    const deadlineAt = budget?.deadlineMs !== undefined ? Date.now() + budget.deadlineMs : undefined
+    const maxPages = budget?.maxPages
     for (const targetId of sessions) {
       if (typeof targetId !== 'string' || targetId === '' || seen.has(targetId)) continue
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) break
+      if (maxPages !== undefined && pagesScanned >= maxPages) break
       seen.add(targetId)
       // Check live/retained inbox first so newly queued text files resolve before commit.
       const liveAgent = liveAgents?.get?.(targetId)
@@ -1897,7 +1908,11 @@ export function install(rt) {
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
       for (;;) {
-        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt) break
+        if (maxPages !== undefined && pagesScanned >= maxPages) break
+        pagesScanned += 1
+        const remainingMs = deadlineAt !== undefined ? Math.max(50, deadlineAt - Date.now()) : HISTORY_TIMEOUT_MS
+        const signal = AbortSignal.timeout(Math.min(HISTORY_TIMEOUT_MS, remainingMs))
         let page
         try {
           page = await ctx.sessionController.page({
@@ -2048,7 +2063,24 @@ export function install(rt) {
         }
       }
     }
-    return await scanSessionsForFileAttachment(allowedSessions.reverse(), attachmentId)
+    const missKey = `${allowAgents ? '1' : '0'}\0${attachmentId}`
+    const cachedMissUntil = fileTextMissCache.get(missKey)
+    if (cachedMissUntil !== undefined) {
+      if (cachedMissUntil > Date.now()) return undefined
+      fileTextMissCache.delete(missKey)
+    }
+
+    const found = await scanSessionsForFileAttachment(allowedSessions.reverse(), attachmentId, {
+      maxPages: FILE_TEXT_FALLBACK_MAX_PAGES,
+      deadlineMs: FILE_TEXT_FALLBACK_DEADLINE_MS,
+    })
+    if (found === undefined) {
+      fileTextMissCache.set(missKey, Date.now() + FILE_TEXT_MISS_CACHE_TTL_MS)
+      if (fileTextMissCache.size > FILE_TEXT_MISS_CACHE_MAX) {
+        fileTextMissCache.delete(fileTextMissCache.keys().next().value)
+      }
+    }
+    return found
   }
 
   async function mobileEndpoint(endpoint, body, options) {

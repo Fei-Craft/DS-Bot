@@ -2058,10 +2058,73 @@ test('every channel.js endpoint that returns view() is listed in STATE_VIEW_ENDP
 })
 
 test('standalone desktop app host allows paired browsers to use DS Bot DSH Agents while isolating unadopted standalone sessions, and plugin host hides agents', async t => {
+  const ctxWithProfile = (name) => ({ get: key => (key === 'profileContext' ? (name === undefined ? undefined : { name }) : undefined) })
   assert.equal(isDesktopAppHost({}, {}), false)
   assert.equal(isDesktopAppHost({ config: { ownWindow: true } }, {}), true)
-  assert.equal(isDesktopAppHost({}, { DS_BOT_APP: '1' }), true)
-  assert.equal(isDesktopAppHost({}, { DS_BOT_APP: '0' }), false)
+  assert.equal(isDesktopAppHost({ config: { ownWindow: false }, ctx: ctxWithProfile('ds-bot') }, { DS_BOT_APP: '1' }), false, 'ownWindow:false must veto DS_BOT_APP=1')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('ds-bot') }, { DS_BOT_APP: '1' }), true, 'DS_BOT_APP=1 with ds-bot profile proves standalone desktop app')
+  assert.equal(isDesktopAppHost({}, { DS_BOT_APP: '1' }), false, 'bare DS_BOT_APP=1 without profileContext must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile(undefined) }, { DS_BOT_APP: '1' }), false, 'DS_BOT_APP=1 with missing profileContext must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('desktop') }, { DS_BOT_APP: '1' }), false, 'inherited DS_BOT_APP=1 under desktop profile must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('default') }, { DS_BOT_APP: '1' }), false, 'inherited DS_BOT_APP=1 under default profile must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('ds-bot') }, { DS_BOT_APP: '0' }), false)
+
+  // --- Part A0: Inherited DS_BOT_APP=1 in a child DSH running a non-`ds-bot` profile
+  //              MUST stay isolated in plugin mode (cannot escalate via inherited env). ---
+  {
+    const prevAppEnv = process.env.DS_BOT_APP
+    process.env.DS_BOT_APP = '1'
+    t.after(() => {
+      if (prevAppEnv === undefined) delete process.env.DS_BOT_APP
+      else process.env.DS_BOT_APP = prevAppEnv
+    })
+    const home = mkdtempSync(join(tmpdir(), 'dsb-inherited-app-env-'))
+    const ctx = fakeContext()
+    const origGet = ctx.get?.bind(ctx)
+    ctx.get = (key) => (key === 'profileContext' ? { name: 'desktop' } : origGet?.(key))
+    const rt = {
+      home,
+      ctx,
+      config: {},
+      state: { revision: 1, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['agent-s1'] } } },
+      load: async () => {},
+      readOnly: () => undefined,
+      feedTap: () => () => {},
+      botOf: id => (id === 'm1' ? { id: 'm1', sessionId: 'm1' } : undefined),
+      roomOf: () => undefined,
+      agentOf: id => (id === 'agent-s1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
+      agentById: id => (id === 'a1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint) => {
+      if (endpoint === 'hello') return { ok: true, value: { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] } }
+      if (endpoint === 'state') return { ok: true, value: { bots: [{ id: 'm1', sessionId: 'm1' }], rooms: [], agents: [{ id: 'a1', sessions: ['agent-s1'] }] } }
+      return { ok: true, value: { endpoint } }
+    })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const browserPair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.browserUri)
+    const browserLink = phone(browserPair, { pairingCode: browserPair.code, name: 'Web' })
+    await browserLink.client.connect()
+
+    const hello = await browserLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
+    assert.equal(hello.ok, true)
+    assert.deepEqual(hello.value.capabilities, ['state', 'chat', 'send'], 'inherited DS_BOT_APP=1 under desktop profile must hide agents in hello')
+    const st = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+    assert.equal(st.ok, true)
+    assert.deepEqual(st.value.agents, [], 'inherited DS_BOT_APP=1 under desktop profile must strip agents in state')
+    for (const ep of ['add-agent', 'agent-chat', 'agent-session', 'stop-agent']) {
+      const res = await browserLink.client.rpc('bot', { endpoint: ep, payload: { agentId: 'a1', sessionId: 'agent-s1' } })
+      assert.equal(res.ok, false, `inherited DS_BOT_APP=1 under desktop profile must refuse ${ep}`)
+      assert.equal(res.error.code, 'bot/refused')
+    }
+
+    await browserLink.client.close()
+    if (prevAppEnv === undefined) delete process.env.DS_BOT_APP
+    else process.env.DS_BOT_APP = prevAppEnv
+  }
 
   // --- Part A: Plugin mode hides agent capabilities in hello and blocks BROWSER_AGENT_ENDPOINTS ---
   {
@@ -2492,6 +2555,28 @@ test('remote file-text proves server-side attachment ownership and blocks spoofe
     })
     assert.equal(phoneAgentRes.ok, true, 'paired phone keeps Classic Agent file-text access in both modes')
     assert.equal(phoneAgentRes.value.text, 'classic-agent-secret-text')
+
+    // 4. SessionId-less missing attachment lookup uses short-TTL negative cache so repeated
+    //    stale/malicious calls do not re-scan session history.
+    let pageCalls = 0
+    const prevPage = ctx.sessionController.page
+    ctx.sessionController.page = async (req) => {
+      pageCalls += 1
+      return await prevPage(req)
+    }
+    const miss1 = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: 'att-nonexistent-cache-check', name: 'missing.txt' } },
+    })
+    assert.equal(miss1.ok, false)
+    const callsAfterFirstMiss = pageCalls
+    assert.ok(callsAfterFirstMiss > 0, 'first miss scans authorized sessions')
+    const miss2 = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: 'att-nonexistent-cache-check', name: 'missing.txt' } },
+    })
+    assert.equal(miss2.ok, false)
+    assert.equal(pageCalls, callsAfterFirstMiss, 'repeat sessionId-less miss must hit negative cache without re-scanning')
 
     await browserLink.client.close()
     await phoneLink.client.close()

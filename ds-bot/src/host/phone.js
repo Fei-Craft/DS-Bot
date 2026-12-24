@@ -224,12 +224,23 @@ async function postUnifiedPush(endpoint, bodyText, urgency, signal, allowLoopbac
   })
 }
 
-// Standalone DS Bot Desktop App runs its own isolated DSH_HOME (`DS_BOT_APP=1` /
-// `config.ownWindow`), so its Classic DSH Agent mode belongs to DS Bot itself rather
-// than an external host DSH installation. In plugin mode (embedded inside standalone
-// DSH), paired browsers stay isolated from Classic DSH Agents.
+// Standalone DS Bot Desktop App runs its own isolated `ds-bot` profile (`config.ownWindow`
+// or `DS_BOT_APP=1` positively bound to `profileContext.name === 'ds-bot'`), so its Classic
+// DSH Agent mode belongs to DS Bot itself rather than an external host DSH installation.
+// A child DSH process launched from a DS Bot Desktop terminal can inherit `DS_BOT_APP=1`
+// under a shared/non-`ds-bot` profile (e.g. `desktop` or `default`), so bare `DS_BOT_APP=1`
+// without positive `ds-bot` profile proof fails closed to plugin mode.
 export function isDesktopAppHost(rt, env = process.env) {
-  return rt?.config?.ownWindow === true || env?.DS_BOT_APP === '1'
+  if (rt?.config?.ownWindow === true) return true
+  if (rt?.config?.ownWindow === false) return false
+  if (env?.DS_BOT_APP !== '1') return false
+  let profileName
+  try {
+    profileName = typeof rt?.ctx?.get === 'function' ? rt.ctx.get('profileContext')?.name : undefined
+  } catch {
+    profileName = undefined
+  }
+  return profileName === 'ds-bot'
 }
 
 export function remoteAccessError(device, endpoint, { allowBrowserAgents = false } = {}) {
