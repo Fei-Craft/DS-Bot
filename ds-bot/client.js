@@ -32773,7 +32773,7 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
     { className: "bt-q-inline" },
     (0, import_react12.createElement)(DeepView, {
       title: worker.title,
-      detail: worker.report.summary,
+      detail: [worker.report.summary, worker.report.gap].filter(Boolean).join("\n"),
       dotTone: "warn",
       busy,
       error,
@@ -123031,7 +123031,7 @@ var PLUGIN_REQUEST_KINDS = defineRequestKinds([
   {
     kind: "worker-question",
     order: TAIL_ORDER.WORKER_QUESTION,
-    scope: "dm",
+    scope: "any",
     render: (ctx) => (0, import_react133.createElement)(WorkerQuestionTail, { ctx })
   },
   {

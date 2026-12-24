@@ -181,7 +181,8 @@ function decide(body) {
     ] })]
   }
   if (tools.has('worker_start') && userText.includes('worker-demo group')) {
-    return [tool('worker_start', { title: 'Group check', goal: 'worker-fixture fast', answer_only: true })]
+    const question = userText.includes('worker-demo group question')
+    return [tool('worker_start', { title: 'Group check', goal: question ? 'worker-fixture question' : 'worker-fixture fast', answer_only: true })]
   }
   if (tools.has('worker_start') && /^worker-demo receipts$/m.test(userText)) {
     const transcript = messages.map(m => textOf(m.content)).join('\n')

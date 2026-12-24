@@ -26,7 +26,7 @@ export const DESKTOP_REQUEST_KINDS = defineRequestKinds([
   entry('model-choice', TAIL_ORDER.MODEL_CHOICE, 'any', ModelChoiceTail),
   entry('ask_user', TAIL_ORDER.ASK_USER, 'any', QuestionTail),
   entry('show_view', TAIL_ORDER.SHOW_VIEW, 'dm', ViewTail),
-  entry('worker-question', TAIL_ORDER.WORKER_QUESTION, 'dm', WorkerQuestionTail),
+  entry('worker-question', TAIL_ORDER.WORKER_QUESTION, 'any', WorkerQuestionTail),
   entry('request_secret', TAIL_ORDER.REQUEST_SECRET, 'dm', SecretTail),
   entry('request_connector', TAIL_ORDER.REQUEST_CONNECTOR, 'dm', ConnectorTail),
   entry('mail_send', TAIL_ORDER.MAIL_SEND, 'dm', MailTail),

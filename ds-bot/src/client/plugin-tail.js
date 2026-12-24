@@ -75,7 +75,7 @@ export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
   {
     kind: 'worker-question',
     order: TAIL_ORDER.WORKER_QUESTION,
-    scope: 'dm',
+    scope: 'any',
     render: ctx => h(WorkerQuestionTail, { ctx }),
   },
   {

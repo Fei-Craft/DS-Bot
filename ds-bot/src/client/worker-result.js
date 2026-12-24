@@ -14,7 +14,7 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
   const submit = () => { if (text.trim()) void run() }
   return h('div', { className: 'bt-q-inline' },
     h(DeepView, {
-      title: worker.title, detail: worker.report.summary, dotTone: 'warn', busy, error,
+      title: worker.title, detail: [worker.report.summary, worker.report.gap].filter(Boolean).join('\n'), dotTone: 'warn', busy, error,
       dataAttrs: { 'data-worker-question': worker.id },
       footer: h(DeepViewActions, { actions: [
         { variant: 'primary', label: t('Send'), disabled: readOnly || busy || !text.trim(), onClick: submit },
