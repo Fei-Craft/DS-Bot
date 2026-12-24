@@ -795,7 +795,7 @@ test('layered multi-tool root is treated as non-enumerable in tools.js, tool_sea
 })
 
 test('a script finishes the calls it did not await, and its closing line names what failed or was cancelled', async (t) => {
-  const { register, runCall } = await bootLayered(t)
+  const { root, register, runCall } = await bootLayered(t)
   const written = []
   register({
     name: 'write',
@@ -819,6 +819,19 @@ test('a script finishes the calls it did not await, and its closing line names w
   assert.match(await run("tools.write({ path: 'full' })\nreturn 'ok'"), /^ok\n\[Script completed · .*1 call · failed after the script returned: tools\.write: disk full/)
   assert.match(await run("tools.write({ path: 'c' })\nexit()"), /\[Script completed · .*1 call · 1 unfinished call cancelled/)
   assert.ok(!written.includes('c'))
+  // One that is over before the log of an earlier call is written counts too.
+  register({
+    name: 'grep',
+    description: 'Search.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: (_args, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))),
+  })
+  root.on('tools/ptc-dispatch-log', async (_payload, next) => {
+    await new Promise(resolve => setTimeout(resolve, 80))
+    return next()
+  })
+  assert.match(await run("await tools.write({ path: 'd' })\ntools.grep({})\nexit()"), /2 calls · 1 unfinished call cancelled/)
 
   // An error points at what the Bot sent, directives included, or at nothing when the line is unknown.
   const lead = '// @options: {"timeout_ms": 5000}\n// @input: note <<\'EOF\'\nhi\nEOF\nconst n = null\n'

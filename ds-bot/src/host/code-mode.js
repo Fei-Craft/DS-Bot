@@ -1032,6 +1032,8 @@ export class CodeModeExecutor {
                   if (unsaved) ledger.recordStoreUnsaved(unsaved)
                 }
                 const stats = dispatcher.stats()
+                // exit() cancels the open calls, and they may have ended by now.
+                if (outcome.status === 'exited') stats.inFlightCalls = Math.max(stats.inFlightCalls, outcome.inFlightCount ?? 0)
                 return { status: 'completed', ...stats }
               }
               if (wallTimedOut && outcome.status === 'cancelled') {

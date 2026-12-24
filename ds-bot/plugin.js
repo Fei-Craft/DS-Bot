@@ -11,8 +11,11 @@ export async function apply(ctx, config = {}) {
   const host = await import('./index.js')
   // On unless switched off. A profile's own `bot` row replaces the whole config of the shipped
   // one, so a row that only sets `workspace` (the Docker image has one) says nothing about it.
-  const enabled = config.codeMode?.enabled !== false
+  // `mode: off` is what the setting of a Bot calls it.
+  const { enabled: enabledSetting, mode, ...options } = config.codeMode ?? {}
+  const enabled = enabledSetting !== false && mode !== 'off'
   let codeMode
+  let codeConfig
   let installBotCodeMode
   let failure
   // Code Mode needs packages that an older host lacks. It is on by default, so whoever runs
@@ -22,13 +25,11 @@ export async function apply(ctx, config = {}) {
       import('./code-mode.js'),
       import('./src/host/bot-code-mode.js'),
     ])
+    codeConfig = codeMode.Config(mode === undefined || mode === 'off' ? options : { ...options, mode })
   } catch (error) {
-    codeMode = undefined
     failure = error
   }
-  if (codeMode !== undefined && typeof ctx.plugin === 'function') {
-    const { enabled: _enabled, ...options } = config.codeMode ?? {}
-    const codeConfig = codeMode.Config(options)
+  if (codeConfig !== undefined && typeof ctx.plugin === 'function') {
     const rt = host.apply(ctx, config)
     const pending = ctx.plugin({
       name: 'ds-bot-code-mode-scopes',
@@ -53,5 +54,6 @@ export async function apply(ctx, config = {}) {
     return
   }
   const rt = host.apply(ctx, config)
-  if (enabled && failure !== undefined) rt.warn('ds-bot: Code Mode is off, it could not load: %s', failure)
+  // A setting that cannot be read also stops the Bots that have a mode of their own.
+  if (failure !== undefined && (enabled || codeMode !== undefined)) rt.warn('ds-bot: Code Mode is off, it could not load: %s', failure)
 }

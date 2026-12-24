@@ -297,7 +297,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const deliverBackgroundNotice = (sessionId, text) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
-    return deliverCodeModeNotice(agent, text, (_fmt, error) => {
+    // A tool result is masked on its way to the model. A notice does not go that way.
+    return deliverCodeModeNotice(agent, rt.redactSecrets?.(text) ?? text, (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
     })
   }

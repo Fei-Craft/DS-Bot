@@ -13,7 +13,7 @@ export const MAX_SESSION_LOG_BYTES = 64 * 1024 * 1024
 
 function sanitizeSegment(value, fallback = 'default') {
   const clean = String(value ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-  return clean || fallback
+  return /^\.*$/.test(clean) ? fallback : clean
 }
 
 function sha1Hex(text) {

@@ -91,6 +91,24 @@ test('the Bot team starts without Code Mode when the tool registry is of a newer
   assert.equal(stdout, 'ds-bot: Code Mode is off, the tool registry of this DSH has no setExecutor(), definitions(), executable()\n')
 })
 
+test('a wrong Code Mode setting does not stop the Bot team', () => {
+  const script = `
+    import { registerHooks } from 'node:module'
+    registerHooks({
+      load(url, context, next) {
+        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
+        return { format: 'module', shortCircuit: true, source: 'export const apply = () => { console.log("team started"); return { warn: text => console.log(text) } }' }
+      },
+    })
+    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
+    for (const codeMode of [{ mode: 'off' }, { mode: 'nope' }, { enabled: false, mode: 'nope' }]) await apply({ plugin() { console.log('installed') } }, { codeMode })
+  `
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
+  assert.equal(status, 0, stderr)
+  const off = ['team started', 'ds-bot: Code Mode is off, it could not load: %s']
+  assert.deepEqual(stdout.trim().split('\n'), ['team started', 'installed', ...off, ...off])
+})
+
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))
 const definitions = fixture.map(tool => ({ ...tool, output: { schema: tool.output, render: () => [] } }))
 
