@@ -69,7 +69,6 @@ function isExplicitAdditionalDirsError(error) {
 
 function isAdditionalDirsRejectedError(error) {
   const text = errorSearchText(error)
-  if (MCP_ERROR.test(text)) return false
   if (ADDITIONAL_DIRS_ERROR.test(text)) return true
   return error?.code === -32602 || INVALID_PARAMS_ERROR.test(text)
 }

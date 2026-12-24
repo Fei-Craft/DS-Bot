@@ -265,9 +265,10 @@ test('AcpEngine safely falls back when CLI rejects additionalDirectories while p
   assert.equal(httpRejectEngine.caps.mcpMode, 'stdio')
   assert.equal(httpRejectEngine.caps.additionalDirectories, true)
   const httpRejectNew = readRecords(httpRejectRecord).filter(c => c.method === 'session/new')
-  assert.equal(httpRejectNew.length, 2)
+  assert.equal(httpRejectNew.length, 3, 'http(extra) -> http(no-extra) -> stdio(extra)')
   assert.deepEqual(httpRejectNew[0].params.additionalDirectories, [resolve(projA)])
-  assert.deepEqual(httpRejectNew[1].params.additionalDirectories, [resolve(projA)])
+  assert.equal('additionalDirectories' in httpRejectNew[1].params, false)
+  assert.deepEqual(httpRejectNew[2].params.additionalDirectories, [resolve(projA)])
 })
 
 test('AcpEngine worker paths (sessionPerProcess, cwdPerProcess, secretIsolated) forward extraDirs', async (t) => {
@@ -621,7 +622,8 @@ test('AcpEngine session/load fallback preserves -32015 busy retries and stricter
   }
 
   // 2. MCP error echoing param names (including additionalDirectories in error.data)
-  // must NOT be misclassified as an additionalDirectories rejection.
+  // probes HTTP without additionalDirectories once, then restores additionalDirectories
+  // for stdio without poisoning capabilities.
   const echoRecord = join(base, 'mcp-echo.jsonl')
   const echoEngine = new AcpEngine('local-acp-fake', {
     name: 'Fake ACP',
@@ -637,9 +639,10 @@ test('AcpEngine session/load fallback preserves -32015 busy retries and stricter
   assert.equal(echoEngine.caps.mcpMode, 'stdio')
   assert.equal(echoEngine.caps.additionalDirectories, true)
   const echoNews = readRecords(echoRecord).filter(c => c.method === 'session/new')
-  assert.equal(echoNews.length, 2, 'fell back directly from http to stdio without dropping additionalDirectories')
+  assert.equal(echoNews.length, 3, 'http(extra) -> http(no-extra) -> stdio(extra)')
   assert.deepEqual(echoNews[0].params.additionalDirectories, [resolve(projA)])
-  assert.deepEqual(echoNews[1].params.additionalDirectories, [resolve(projA)])
+  assert.equal('additionalDirectories' in echoNews[1].params, false)
+  assert.deepEqual(echoNews[2].params.additionalDirectories, [resolve(projA)])
 
   // 3. Generic -32602 caused by HTTP MCP (where retry without additionalDirectories
   // also fails) must NOT poison additionalDirectories = false; stdio retry sends it.
@@ -720,4 +723,226 @@ test('shared peer still recycles an active session on extraDir removal even afte
   assert.equal(loads.length, 1, 'shared-peer session A reloaded after revocation')
   assert.equal('additionalDirectories' in loads[0].params, false, 'degraded peer omits additionalDirectories on load')
   assert.deepEqual(liveA.engineSession.grantedAdditionalDirectories, [])
+})
+
+test('AcpEngine degrades additionalDirectories on same HTTP MCP transport when -32602 validator error echoes mcpServers in error.data', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'dsb-acp-extra-echo-mcp-'))
+  const engines = []
+  const mcps = []
+  t.after(async () => {
+    await Promise.allSettled(engines.map(e => e.close()))
+    for (const mcp of mcps) mcp.close()
+    rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const mainDir = join(base, 'main')
+  const projA = join(base, 'proj-a')
+  mkdirSync(mainDir)
+  mkdirSync(projA)
+
+  const makeMcp = async () => {
+    const mcp = new LoopbackMcp(
+      () => [{ name: 'message_bot', description: 'Message', parameters: { type: 'object', properties: {} } }],
+      async () => 'ok',
+    )
+    await mcp.listen()
+    mcps.push(mcp)
+    return mcp
+  }
+
+  // 1. session/new rejects additionalDirectories with -32602 and echoes
+  // { received: ['cwd', 'mcpServers', 'additionalDirectories'] } in error.data.
+  const newEchoRecord = join(base, 'new-echo-reject.jsonl')
+  const newEchoEngine = new AcpEngine('local-acp-fake', {
+    name: 'Fake ACP',
+    kind: 'acp',
+    command: process.execPath,
+    args: [FAKE_ACP, '--additional-dirs', '--reject-additional-dirs-echo-params', '--record', newEchoRecord],
+  }, { findExecutable: path => path })
+  engines.push(newEchoEngine)
+
+  const mcp1 = await makeMcp()
+  const s1 = await newEchoEngine.open('s1', { cwd: mainDir, mcp: mcp1, extraDirs: [projA] })
+  assert.equal(s1.mcpAttached, true, 'HTTP MCP stays attached after no-extra retry')
+  assert.equal(newEchoEngine.caps.mcpMode, 'http', 'HTTP MCP transport preserved')
+  assert.equal(newEchoEngine.caps.additionalDirectories, false, 'additionalDirectories degraded after no-extra retry succeeded')
+
+  await newEchoEngine.open('s2', { cwd: mainDir, mcp: mcp1, extraDirs: [projA] })
+  const newEchoCalls = readRecords(newEchoRecord).filter(c => c.method === 'session/new')
+  assert.equal(newEchoCalls.length, 3, 'initial with extra -> retry without extra on HTTP -> cached without extra')
+  assert.deepEqual(newEchoCalls[0].params.additionalDirectories, [resolve(projA)])
+  assert.equal('additionalDirectories' in newEchoCalls[1].params, false)
+  assert.equal('additionalDirectories' in newEchoCalls[2].params, false)
+  for (const call of newEchoCalls) {
+    assert.equal(call.params.mcpServers?.[0]?.type, 'http', 'every attempt stays on HTTP MCP')
+  }
+
+  // 2. session/load rejects additionalDirectories with -32602 and echoes
+  // { received: ['cwd', 'mcpServers', 'sessionId', 'additionalDirectories'] } in error.data.
+  const loadEchoRecord = join(base, 'load-echo-reject.jsonl')
+  const loadEchoEngine = new AcpEngine('local-acp-fake', {
+    name: 'Fake ACP',
+    kind: 'acp',
+    command: process.execPath,
+    args: [FAKE_ACP, '--additional-dirs', '--reject-load-additional-dirs-echo-params', '--record', loadEchoRecord],
+  }, { findExecutable: path => path })
+  engines.push(loadEchoEngine)
+
+  const mcp2 = await makeMcp()
+  const s3 = await loadEchoEngine.open('s3', { cwd: mainDir, mcp: mcp2, extraDirs: [projA] })
+  assert.equal(loadEchoEngine.caps.additionalDirectories, true)
+  assert.equal(loadEchoEngine.caps.mcpMode, 'http')
+
+  const s3Reload = await loadEchoEngine.open('s3-reload', {
+    cwd: mainDir,
+    mcp: mcp2,
+    resumeId: s3.acpSessionId,
+    extraDirs: [projA],
+  })
+  assert.equal(s3Reload.resumed, true)
+  assert.equal(s3Reload.mcpAttached, true)
+  assert.equal(loadEchoEngine.caps.mcpMode, 'http', 'HTTP MCP transport preserved on session/load fallback')
+  assert.equal(loadEchoEngine.caps.additionalDirectories, true, 'session/new capability remains intact')
+  assert.equal(loadEchoEngine.caps.loadAdditionalDirectories, false, 'session/load capability degraded')
+
+  await loadEchoEngine.open('s3-reload-2', {
+    cwd: mainDir,
+    mcp: mcp2,
+    resumeId: s3.acpSessionId,
+    extraDirs: [projA],
+  })
+  const loadEchoCalls = readRecords(loadEchoRecord).filter(c => c.method === 'session/load')
+  assert.equal(loadEchoCalls.length, 3, 'initial load with extra -> retry without extra on HTTP -> cached without extra')
+  assert.deepEqual(loadEchoCalls[0].params.additionalDirectories, [resolve(projA)])
+  assert.equal('additionalDirectories' in loadEchoCalls[1].params, false)
+  assert.equal('additionalDirectories' in loadEchoCalls[2].params, false)
+  for (const call of loadEchoCalls) {
+    assert.equal(call.params.mcpServers?.[0]?.type, 'http', 'every session/load attempt stays on HTTP MCP')
+  }
+})
+
+test('LocalAgentAdapter serializes extraDirs recycle so overlapping opens never issue session/load before session/close settles', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'dsb-acp-extra-recycle-race-'))
+  const adapters = []
+  t.after(async () => {
+    await Promise.allSettled(adapters.map(a => a.dispose()))
+    rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const mainDir = join(base, 'main')
+  const projA = join(base, 'proj-a')
+  const projB = join(base, 'proj-b')
+  const projC = join(base, 'proj-c')
+  mkdirSync(mainDir)
+  mkdirSync(projA)
+  mkdirSync(projB)
+  mkdirSync(projC)
+
+  const recordPath = join(base, 'race-record.jsonl')
+  let currentExtras = [projA]
+  const adapter = makeAdapter({
+    acpArgs: ['--additional-dirs', '--record', recordPath],
+    cwdFor: async () => mainDir,
+    extraDirsFor: () => currentExtras,
+  })
+  adapters.push(adapter)
+
+  const u1 = user('u1', 'turn one')
+  const u2 = user('u2', 'turn two')
+  const u3 = user('u3', 'turn three')
+
+  // Warm up the shared-peer ACP session with [projA].
+  const first = await collect(adapter.stream(streamOptions('s-race', [u1])))
+  assert.equal(first.finish?.kind, 'stop')
+  const live = adapter.live.get('s-race')
+  assert.ok(live?.engineSession)
+  assert.equal(live.state, 'idle')
+
+  // Gate closeSession and instrument exact RPC ordering on the shared peer.
+  const timeline = []
+  let closeEntered
+  const closeEnteredPromise = new Promise(resolve => { closeEntered = resolve })
+  let releaseClose
+  const closeGate = new Promise(resolve => { releaseClose = resolve })
+
+  const origCloseSession = live.engine.closeSession.bind(live.engine)
+  live.engine.closeSession = async (...args) => {
+    timeline.push('closeSession:start')
+    closeEntered()
+    await closeGate
+    const result = await origCloseSession(...args)
+    timeline.push('closeSession:settled')
+    return result
+  }
+
+  const origRequest = live.engine.peer.request.bind(live.engine.peer)
+  live.engine.peer.request = (method, params, opts) => {
+    timeline.push(`rpc:${method}:start`)
+    return origRequest(method, params, opts).then((res) => {
+      timeline.push(`rpc:${method}:settled`)
+      return res
+    })
+  }
+
+  // Change extraDirs and trigger two overlapping openLiveSession calls.
+  currentExtras = [projA, projB]
+  const open1 = adapter.openLiveSession(live, 's-race', streamOptions('s-race', [u1, u2]))
+  await closeEnteredPromise
+
+  // Caller 2 enters while Caller 1's session/close is still in flight.
+  const open2 = adapter.openLiveSession(live, 's-race', streamOptions('s-race', [u1, u2, u3]))
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // While session/close has not resolved, session/load MUST NOT have started.
+  assert.equal(timeline.includes('rpc:session/load:start'), false, 'session/load must wait for in-flight session/close')
+  assert.ok(live.extraDirsRecycle !== undefined, 'extraDirsRecycle barrier stays installed while closeSession is pending')
+
+  releaseClose()
+  await Promise.all([open1, open2])
+
+  assert.equal(live.extraDirsRecycle, undefined, 'extraDirsRecycle barrier cleared after recycle')
+  const closeSettledIdx = timeline.indexOf('rpc:session/close:settled')
+  const closeFnSettledIdx = timeline.indexOf('closeSession:settled')
+  const loadStartIdx = timeline.indexOf('rpc:session/load:start')
+  assert.notEqual(closeSettledIdx, -1, 'session/close completed')
+  assert.notEqual(loadStartIdx, -1, 'session/load ran')
+  assert.ok(closeSettledIdx < loadStartIdx, `expected session/close to settle before session/load starts: ${JSON.stringify(timeline)}`)
+  assert.ok(closeFnSettledIdx < loadStartIdx, `expected closeSession to finish before session/load starts: ${JSON.stringify(timeline)}`)
+  assert.deepEqual(live.engineSession.grantedAdditionalDirectories, [resolve(projA), resolve(projB)])
+
+  const calls = readRecords(recordPath)
+  assert.equal(calls.filter(c => c.method === 'session/close').length, 1, 'single session/close across overlapping opens')
+  assert.equal(calls.filter(c => c.method === 'session/load').length, 1, 'single session/load across overlapping opens')
+  assert.deepEqual(calls.find(c => c.method === 'session/load').params.additionalDirectories, [resolve(projA), resolve(projB)])
+
+  // Also verify an in-flight openingSession is not clobbered if extraDirs changes mid-open.
+  let loadEntered
+  const loadEnteredPromise = new Promise(resolve => { loadEntered = resolve })
+  let releaseLoad
+  const loadGate = new Promise(resolve => { releaseLoad = resolve })
+  let gateNextLoad = true
+
+  live.engine.closeSession = origCloseSession
+  live.engine.peer.request = (method, params, opts) => {
+    if (method === 'session/load' && gateNextLoad) {
+      gateNextLoad = false
+      loadEntered()
+      return loadGate.then(() => origRequest(method, params, opts))
+    }
+    return origRequest(method, params, opts)
+  }
+
+  currentExtras = [projA, projC]
+  const open3 = adapter.openLiveSession(live, 's-race', streamOptions('s-race', [u1, u2]))
+  await loadEnteredPromise
+  assert.ok(live.openingSession !== undefined, 'openingSession is in flight')
+
+  // Change extraDirs again while openingSession is active and enter concurrently.
+  currentExtras = [projB]
+  const open4 = adapter.openLiveSession(live, 's-race', streamOptions('s-race', [u1, u2, u3]))
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(live.extraDirsRecycle, undefined, 'concurrent caller must not recycle while openingSession is active')
+
+  releaseLoad()
+  await Promise.all([open3, open4])
+  assert.ok(live.engineSession !== undefined, 'active open completed without being clobbered')
+  assert.deepEqual(live.engineSession.grantedAdditionalDirectories, [resolve(projA), resolve(projC)])
 })

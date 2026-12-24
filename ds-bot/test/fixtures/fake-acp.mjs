@@ -83,7 +83,9 @@ const noSessionClose = process.argv.includes('--no-session-close')
 const advertiseAdditionalDirs = process.argv.includes('--additional-dirs')
 const rejectAdditionalDirs = process.argv.includes('--reject-additional-dirs')
 const rejectAdditionalDirsGeneric = process.argv.includes('--reject-additional-dirs-generic')
+const rejectAdditionalDirsEchoParams = process.argv.includes('--reject-additional-dirs-echo-params')
 const rejectLoadAdditionalDirs = process.argv.includes('--reject-load-additional-dirs')
+const rejectLoadAdditionalDirsEchoParams = process.argv.includes('--reject-load-additional-dirs-echo-params')
 const rejectLoadAdditionalDirsCwd = process.argv.find(arg => arg.startsWith('--reject-load-additional-dirs-cwd='))?.slice('--reject-load-additional-dirs-cwd='.length)
 const rejectHttpMcpGeneric = process.argv.includes('--reject-http-mcp-generic')
 const rejectHttpMcpEchoParams = process.argv.includes('--reject-http-mcp-echo-params')
@@ -762,6 +764,10 @@ process.stdin.on('data', (chunk) => {
         record('session/new', params)
         if (hangNew) break
         if (authRequired) { send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Authentication required' } }); break }
+        if (params.additionalDirectories !== undefined && rejectAdditionalDirsEchoParams) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params', data: { received: Object.keys(params) } } })
+          break
+        }
         if (params.additionalDirectories !== undefined && (rejectAdditionalDirs || rejectAdditionalDirsGeneric)) {
           send({ jsonrpc: '2.0', id, error: { code: -32602, message: rejectAdditionalDirsGeneric ? 'Invalid params' : 'Invalid params: additionalDirectories unsupported' } })
           break
@@ -838,6 +844,10 @@ process.stdin.on('data', (chunk) => {
           process.exit(1)
         }
         if (failLoad) { fail(id, 'session not found'); break }
+        if (params.additionalDirectories !== undefined && (rejectAdditionalDirsEchoParams || rejectLoadAdditionalDirsEchoParams)) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params', data: { received: Object.keys(params) } } })
+          break
+        }
         if (params.additionalDirectories !== undefined && (rejectAdditionalDirs || rejectAdditionalDirsGeneric || rejectLoadAdditionalDirs || (rejectLoadAdditionalDirsCwd !== undefined && params.cwd === rejectLoadAdditionalDirsCwd))) {
           send({ jsonrpc: '2.0', id, error: { code: -32602, message: rejectAdditionalDirs ? 'Invalid params: additionalDirectories unsupported' : 'Invalid params' } })
           break
