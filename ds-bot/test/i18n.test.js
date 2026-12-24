@@ -452,6 +452,9 @@ test('user-facing host errors translate across all non-English locales', () => {
     'System permissions are not available here',
     'This host keeps no Bot data folder, so it has no avatar library.',
     'DS Bot is shutting down',
+    'Context check limit must be a whole number of at least 1024',
+    'Context check ratio must be a number of at least 0.01 and below 1',
+    'Only the user can change context rotation for Dev',
   ]
   const mock = fakeLocale('zh')
   const off = installLocale(mock)

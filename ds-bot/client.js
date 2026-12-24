@@ -3532,6 +3532,9 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Context check limit must be a whole number of at least 1024$/, "检查 token 上限必须是至少 1024 的整数"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "检查比例必须是大于等于 0.01 且小于 1 的数"],
+      [/^Only the user can change context rotation for (.+)$/, "只有你能修改 $1 的上下文轮转"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -8329,6 +8332,9 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Context check limit must be a whole number of at least 1024$/, "チェックトークン上限は 1024 以上の整数である必要があります"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "チェック比率は 0.01 以上 1 未満の数である必要があります"],
+      [/^Only the user can change context rotation for (.+)$/, "$1 のコンテキストローテーションを変更できるのはユーザーだけです"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -13092,6 +13098,9 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Context check limit must be a whole number of at least 1024$/, "확인 토큰 한도는 1024 이상의 정수여야 합니다"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "확인 비율은 0.01 이상 1 미만의 숫자여야 합니다"],
+      [/^Only the user can change context rotation for (.+)$/, "$1의 컨텍스트 순환은 사용자만 변경할 수 있습니다"],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -17856,6 +17865,9 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Context check limit must be a whole number of at least 1024$/, "El límite de tokens de comprobación debe ser un número entero de al menos 1024"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "La relación de comprobación debe ser un número de al menos 0.01 y menor que 1"],
+      [/^Only the user can change context rotation for (.+)$/, "Solo el usuario puede cambiar la rotación de contexto de $1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -22576,6 +22588,9 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Context check limit must be a whole number of at least 1024$/, "La limite de tokens de vérification doit être un nombre entier d'au moins 1024"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Le ratio de vérification doit être un nombre d'au moins 0.01 et inférieur à 1"],
+      [/^Only the user can change context rotation for (.+)$/, "Seul l'utilisateur peut modifier la rotation de contexte de $1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -27339,6 +27354,9 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Context check limit must be a whole number of at least 1024$/, "Die Token-Prüfgrenze muss eine ganze Zahl von mindestens 1024 sein"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Das Prüfverhältnis muss eine Zahl von mindestens 0.01 und unter 1 sein"],
+      [/^Only the user can change context rotation for (.+)$/, "Nur der Benutzer kann die Kontextrotation von $1 ändern"],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],
@@ -77448,8 +77466,8 @@ function deleteConsequences(bot, roster) {
 }
 function ContextRotationCard({ bot, roster, readOnly, save }) {
   const defaults = roster?.contextDefaults ?? { checkRatio: 0.8, checkTokens: null };
-  const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens > 0;
-  const ownRatio = typeof bot.checkRatio === "number" && bot.checkRatio > 0 && bot.checkRatio < 1;
+  const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens >= 1024;
+  const ownRatio = typeof bot.checkRatio === "number" && Number.isFinite(bot.checkRatio) && bot.checkRatio >= 0.01 && bot.checkRatio < 1;
   const tokenHint = ownTokens ? t("This Bot uses its own token limit.") : defaults.checkTokens === null ? t("Inherit global (no limit)") : t("Inherit global: {value}", { value: String(defaults.checkTokens) });
   const ratioHint = ownRatio ? t("This Bot uses its own ratio.") : t("Inherit global: {value}", { value: String(defaults.checkRatio) });
   return (0, import_react57.createElement)(

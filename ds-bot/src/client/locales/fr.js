@@ -3964,6 +3964,9 @@ export const FR = {
 }
 
 export const HOST_ERRORS_FR = [
+  [/^Context check limit must be a whole number of at least 1024$/, "La limite de tokens de vérification doit être un nombre entier d'au moins 1024"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Le ratio de vérification doit être un nombre d'au moins 0.01 et inférieur à 1"],
+  [/^Only the user can change context rotation for (.+)$/, "Seul l'utilisateur peut modifier la rotation de contexte de $1"],
   [/^No model is available yet\. Add one in Settings\.$/, 'Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages.'],
   [/^The request contains a secret$/, 'La demande contient un secret et n’a pas été envoyée.'],
   [/^The request contains a saved secret$/, 'La demande contient un secret enregistré et n’a pas été envoyée.'],

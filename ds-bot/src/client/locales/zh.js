@@ -3479,6 +3479,9 @@ export const ZH = {
 // Host errors stay English, since Bots read them too; they are translated where the
 // interface shows them. Static ones go through ZH, these carry names or numbers.
 export const HOST_ERRORS = [
+  [/^Context check limit must be a whole number of at least 1024$/, "检查 token 上限必须是至少 1024 的整数"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "检查比例必须是大于等于 0.01 且小于 1 的数"],
+  [/^Only the user can change context rotation for (.+)$/, "只有你能修改 $1 的上下文轮转"],
   [/^No model is available yet\. Add one in Settings\.$/, '还没有可用的模型，请在设置里添加。'],
   [/^The request contains a secret$/, '这句话里有密钥，没有发给模型。'],
   [/^The request contains a saved secret$/, '这句话里有已保存的密钥，没有发给模型。'],

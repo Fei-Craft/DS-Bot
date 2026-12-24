@@ -211,8 +211,8 @@ export function deleteConsequences(bot, roster) {
 
 function ContextRotationCard({ bot, roster, readOnly, save }) {
   const defaults = roster?.contextDefaults ?? { checkRatio: 0.8, checkTokens: null }
-  const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens > 0
-  const ownRatio = typeof bot.checkRatio === 'number' && bot.checkRatio > 0 && bot.checkRatio < 1
+  const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens >= 1024
+  const ownRatio = typeof bot.checkRatio === 'number' && Number.isFinite(bot.checkRatio) && bot.checkRatio >= 0.01 && bot.checkRatio < 1
   const tokenHint = ownTokens
     ? t('This Bot uses its own token limit.')
     : defaults.checkTokens === null

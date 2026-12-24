@@ -46,8 +46,9 @@ test('checkSettingsFor resolves Bot overrides field by field above global config
     b4: bot('b4', { checkTokens: 600_000 }),
     b5: bot('b5'),
     b6: bot('b6', { checkTokens: -1, checkRatio: 2 }),
+    b7: bot('b7', { checkTokens: 1, checkRatio: 0.000001 }),
   }
-  const owners = { s1: 'b1', s2: 'b2', s3: 'b3', s4: 'b4', s5: 'b5', s6: 'b6' }
+  const owners = { s1: 'b1', s2: 'b2', s3: 'b3', s4: 'b4', s5: 'b5', s6: 'b6', s7: 'b7' }
   const { contextRuntime } = makeRuntime({
     bots,
     owners,
@@ -84,6 +85,9 @@ test('checkSettingsFor resolves Bot overrides field by field above global config
 
   // Malformed legacy values are ignored rather than applied.
   assert.deepEqual(contextRuntime.checkSettingsFor(session('s6')), { checkRatio: 0.5, checkTokens: 400_000 })
+  // Degenerate tiny values are also ignored and inherit the global settings.
+  assert.deepEqual(contextRuntime.checkSettingsFor(session('s7')), { checkRatio: 0.5, checkTokens: 400_000 })
+  assert.equal((await contextRuntime.linesForSession(session('s7'))).check, 400_000)
 
   // A session with no Bot owner (e.g. the group orchestrator session) uses the global config.
   const group = { id: 'room-session', requestHeader: () => ({ config: { provider: 'test', model: 'm' } }) }

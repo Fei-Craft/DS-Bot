@@ -3997,6 +3997,9 @@ export const KO = {
 }
 
 export const HOST_ERRORS_KO = [
+  [/^Context check limit must be a whole number of at least 1024$/, "확인 토큰 한도는 1024 이상의 정수여야 합니다"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "확인 비율은 0.01 이상 1 미만의 숫자여야 합니다"],
+  [/^Only the user can change context rotation for (.+)$/, "$1의 컨텍스트 순환은 사용자만 변경할 수 있습니다"],
   [/^No model is available yet\. Add one in Settings\.$/, '아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요.'],
   [/^The request contains a secret$/, '비밀 값이 있어 모델에 보내지 않았습니다.'],
   [/^The request contains a saved secret$/, '저장된 비밀 값이 있어 모델에 보내지 않았습니다.'],

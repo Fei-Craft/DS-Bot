@@ -9,6 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { MIN_CHECK_RATIO, MIN_CHECK_TOKENS } from './steward.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -25,11 +26,11 @@ function cleanCheckTokens(input) {
   if (typeof value === 'string') {
     const text = value.trim()
     if (text === '') return null
-    if (!/^\d+$/.test(text)) throw new Error('Context check limit must be a whole number above zero')
+    if (!/^\d+$/.test(text)) throw new Error(`Context check limit must be a whole number of at least ${MIN_CHECK_TOKENS}`)
     value = Number(text)
   }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    throw new Error('Context check limit must be a whole number above zero')
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_CHECK_TOKENS) {
+    throw new Error(`Context check limit must be a whole number of at least ${MIN_CHECK_TOKENS}`)
   }
   return value
 }
@@ -40,11 +41,11 @@ function cleanCheckRatio(input) {
   if (typeof value === 'string') {
     const text = value.trim()
     if (text === '') return null
-    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) throw new Error('Context check ratio must be a number between 0 and 1')
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) throw new Error(`Context check ratio must be a number of at least ${MIN_CHECK_RATIO} and below 1`)
     value = Number(text)
   }
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value >= 1) {
-    throw new Error('Context check ratio must be a number between 0 and 1')
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < MIN_CHECK_RATIO || value >= 1) {
+    throw new Error(`Context check ratio must be a number of at least ${MIN_CHECK_RATIO} and below 1`)
   }
   return value
 }

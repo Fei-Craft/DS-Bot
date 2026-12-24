@@ -6,7 +6,7 @@
 // are read and managed through this module so parts.js, memory.js, groups.js,
 // channel.js, tools.js, and local-agents/ share one source of truth.
 import { isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
-import { DEFAULT_CHECK_RATIO, DEFAULT_WINDOW, linesFor } from './steward.js'
+import { DEFAULT_CHECK_RATIO, DEFAULT_WINDOW, isValidCheckRatio, isValidCheckTokens, linesFor } from './steward.js'
 import { splitRef } from './text.js'
 import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
@@ -779,8 +779,8 @@ export function install(rt) {
     return applyLearned({ window: DEFAULT_WINDOW, reserve: validReserve, source: 'default', reported: false }, validDeclared)
   }
 
-  const validCheckRatio = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1 ? value : undefined)
-  const validCheckTokens = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
+  const validCheckRatio = value => (isValidCheckRatio(value) ? value : undefined)
+  const validCheckTokens = value => (isValidCheckTokens(value) ? value : undefined)
   // Per-Bot rotation thresholds override the global config field by field. A Bot's
   // own sessions (own chat, its group-member sessions and earlier parts) resolve to
   // that Bot; sessions with no Bot owner (group orchestrator, subagents) use global.

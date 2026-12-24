@@ -11,6 +11,13 @@ import { estimateTokens } from './text.js'
 // For a model that declares no window.
 export const DEFAULT_WINDOW = 128_000
 export const DEFAULT_CHECK_RATIO = 0.8
+// A check line below these bounds would be degenerate (0 or a handful of tokens),
+// forcing condensation on every step for any real prompt. Config and persisted
+// values outside the bounds are ignored.
+export const MIN_CHECK_TOKENS = 1_024
+export const MIN_CHECK_RATIO = 0.01
+export const isValidCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value >= MIN_CHECK_RATIO && value < 1
+export const isValidCheckTokens = value => Number.isSafeInteger(value) && value >= MIN_CHECK_TOKENS
 // Context sizes between requests are estimates, so the hard line stays a little
 // below what the model can actually take.
 const HARD_SHARE = 0.95
@@ -22,22 +29,25 @@ export function linesFor({ window, reserve, checkRatio, checkTokens }) {
   const room = Number.isInteger(reserve) && reserve > 0 ? reserve : 0
   const usable = Math.max(declared - room, Math.floor(declared / 2))
   const hard = Math.floor(usable * HARD_SHARE)
-  const ratio = typeof checkRatio === 'number' && checkRatio > 0 && checkRatio < 1 ? checkRatio : DEFAULT_CHECK_RATIO
-  const check = Math.min(Math.floor(usable * ratio), hard)
-  const cap = Number.isInteger(checkTokens) && checkTokens > 0 ? checkTokens : undefined
-  return { window: declared, usable, hard, check: cap === undefined ? check : Math.min(check, cap) }
+  const ratio = isValidCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
+  const floor = Math.min(hard, MIN_CHECK_TOKENS)
+  const check = Math.min(hard, Math.max(floor, Math.floor(usable * ratio)))
+  const cap = isValidCheckTokens(checkTokens) ? checkTokens : undefined
+  return { window: declared, usable, hard, check: cap === undefined ? check : Math.max(floor, Math.min(check, cap)) }
 }
 
 // A binding token cap lowers the mid-turn soft line to 1.5x the check line so a
 // long turn condenses in place before it reaches the hard line. Without a binding
 // cap the hard line is the only mid-turn trigger.
 export function midTurnSoftFor({ lines, checkRatio, checkTokens }) {
-  const ratio = typeof checkRatio === 'number' && checkRatio > 0 && checkRatio < 1 ? checkRatio : DEFAULT_CHECK_RATIO
-  const cap = Number.isInteger(checkTokens) && checkTokens > 0 ? checkTokens : undefined
+  const ratio = isValidCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
+  const cap = isValidCheckTokens(checkTokens) ? checkTokens : undefined
   const binding = cap !== undefined && lines !== undefined
     && lines.check === cap
     && cap < Math.min(Math.floor(lines.usable * ratio), lines.hard)
-  return binding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
+  if (!binding) return lines?.hard
+  const floor = Math.min(lines.hard, MIN_CHECK_TOKENS)
+  return Math.min(lines.hard, Math.max(floor, Math.floor(lines.check * 1.5)))
 }
 
 export const STEWARD_SYSTEM = [

@@ -3964,6 +3964,9 @@ export const JA = {
 }
 
 export const HOST_ERRORS_JA = [
+  [/^Context check limit must be a whole number of at least 1024$/, "チェックトークン上限は 1024 以上の整数である必要があります"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "チェック比率は 0.01 以上 1 未満の数である必要があります"],
+  [/^Only the user can change context rotation for (.+)$/, "$1 のコンテキストローテーションを変更できるのはユーザーだけです"],
   [/^No model is available yet\. Add one in Settings\.$/, '使えるモデルがまだありません。設定で追加してください。'],
   [/^The request contains a secret$/, 'シークレットが含まれているため、モデルには送っていません。'],
   [/^The request contains a saved secret$/, '保存済みのシークレットが含まれているため、モデルには送っていません。'],

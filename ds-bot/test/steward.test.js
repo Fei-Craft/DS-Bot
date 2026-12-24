@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CHECKPOINT_PROMPT, DEFAULT_WINDOW, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, linesFor, parseDecision, stewardRequest } from '../src/host/steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_WINDOW, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, linesFor, midTurnSoftFor, parseDecision, stewardRequest } from '../src/host/steward.js'
 
 test('the lines follow the model: its window less the room for its reply', () => {
   assert.deepEqual(linesFor({ window: 500_000, reserve: 0, checkRatio: 0.8 }), { window: 500_000, usable: 500_000, hard: 475_000, check: 400_000 })
@@ -15,7 +15,7 @@ test('a model without a window counts as the default, and odd settings fall back
   assert.equal(linesFor({ window: 0 }).window, DEFAULT_WINDOW)
   // A reply that would take the whole window still leaves half of it.
   assert.equal(linesFor({ window: 100_000, reserve: 200_000 }).usable, 50_000)
-  for (const checkRatio of [0, 1, 1.5, -1, 'x', undefined]) {
+  for (const checkRatio of [0, 1, 1.5, -1, 0.000001, 0.009, 'x', undefined]) {
     assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 80_000, String(checkRatio))
   }
   // The check line never passes the hard line.
@@ -29,9 +29,21 @@ test('large windows have no default ceiling, and an explicit checkTokens caps th
   // A smaller window is not raised to an explicit ceiling.
   assert.equal(linesFor({ window: 200_000, reserve: 8_000, checkRatio: 0.8, checkTokens: 380_000 }).check, 153_600)
   // Invalid checkTokens values leave the check line uncapped.
-  for (const checkTokens of [0, -1, 1.5, 'x', undefined]) {
+  for (const checkTokens of [0, -1, 1, 1023, 1.5, 'x', undefined]) {
     assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 793_600, String(checkTokens))
   }
+})
+
+test('tiny rotation thresholds keep a usable check floor and soft line', () => {
+  // A valid 1% share on a 100k window would be 1,000; the absolute floor raises
+  // it to 1,024. A tiny window still cannot exceed its hard line.
+  assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.01 }).check, 1_024)
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01 }).check, 9_960)
+  assert.equal(linesFor({ window: 1_000, reserve: 400, checkRatio: 0.8 }).check, 570)
+  // The smallest valid token cap binds and its mid-turn soft line follows the floor.
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 1_024 }).check, 1_024)
+  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 1_024 })
+  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.01, checkTokens: 1_024 }), 1_536)
 })
 
 test('the steward\'s answer is read from its JSON, and nothing else counts', () => {

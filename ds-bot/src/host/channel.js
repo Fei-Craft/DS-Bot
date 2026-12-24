@@ -5,7 +5,7 @@ import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
-import { DEFAULT_CHECK_RATIO } from './steward.js'
+import { DEFAULT_CHECK_RATIO, isValidCheckRatio, isValidCheckTokens } from './steward.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
@@ -639,8 +639,8 @@ export function install(rt) {
     modelsKey: modelsKey(),
     // The global defaults a Bot inherits when its own context rotation fields are unset.
     contextDefaults: {
-      checkRatio: typeof rt.config?.checkRatio === 'number' && rt.config.checkRatio > 0 && rt.config.checkRatio < 1 ? rt.config.checkRatio : DEFAULT_CHECK_RATIO,
-      checkTokens: Number.isSafeInteger(rt.config?.checkTokens) && rt.config.checkTokens > 0 ? rt.config.checkTokens : null,
+      checkRatio: isValidCheckRatio(rt.config?.checkRatio) ? rt.config.checkRatio : DEFAULT_CHECK_RATIO,
+      checkTokens: isValidCheckTokens(rt.config?.checkTokens) ? rt.config.checkTokens : null,
     },
     prefs: state.prefs,
     imageLimits: (() => {

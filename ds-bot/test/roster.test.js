@@ -3049,8 +3049,8 @@ test('per-Bot context rotation fields validate, clear to inherit, copy on duplic
   assert.deepEqual(team.contextDefaults, { checkRatio: 0.8, checkTokens: null })
 
   for (const [field, value] of [
-    ['checkTokens', '0'], ['checkTokens', '-5'], ['checkTokens', '1.5'], ['checkTokens', 'abc'],
-    ['checkRatio', '0'], ['checkRatio', '1'], ['checkRatio', '-0.1'], ['checkRatio', '1.2'], ['checkRatio', 'abc'],
+    ['checkTokens', '0'], ['checkTokens', '1'], ['checkTokens', '-5'], ['checkTokens', '1023'], ['checkTokens', '1.5'], ['checkTokens', 'abc'],
+    ['checkRatio', '0'], ['checkRatio', '0.001'], ['checkRatio', '1'], ['checkRatio', '-0.1'], ['checkRatio', '1.2'], ['checkRatio', 'abc'],
   ]) {
     assert.equal((await call('update-bot', { id: main.id, [field]: value })).ok, false, `${field}=${value} is rejected`)
   }
@@ -3072,5 +3072,6 @@ test('per-Bot context rotation fields validate, clear to inherit, copy on duplic
 
   // Another Bot (or the Bot itself) may not change these settings; only the user can.
   await assert.rejects(rt.updateBot(main.id, { checkTokens: 50_000 }, main.id), /Only the user can change context rotation/)
-  await assert.rejects(rt.createBot({ name: 'Bad Limit', checkTokens: 0 }, null), /Context check limit must be a whole number above zero/)
+  await assert.rejects(rt.createBot({ name: 'Bad Limit', checkTokens: 0 }, null), /Context check limit must be a whole number of at least 1024/)
+  await assert.rejects(rt.createBot({ name: 'Bad Ratio', checkRatio: 0.001 }, null), /Context check ratio must be a number of at least 0.01 and below 1/)
 })
