@@ -2484,7 +2484,7 @@ export function install(rt) {
       await sendCardReply(conn, chat, text('stale'))
       return 'stale'
     }
-    const valid = labels.filter(label => (found.question.options ?? []).some(option => option.label === label))
+    const valid = [...new Set(labels.filter(label => (found.question.options ?? []).some(option => option.label === label)))]
     if (valid.length === 0) return false
     if (!canAnswerCard(found.sessionId, found.question, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
@@ -3109,11 +3109,20 @@ export function install(rt) {
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
       // choice is one option index, or comma-separated indices for a
-      // multi-select vote pick (the WeCom checkbox card composes them). Parts
-      // are validated strictly: an empty or non-numeric part would coerce
-      // Number('') === 0 and silently pick the first option.
-      const labels = [...new Set(choice.split(',').filter(part => /^\d+$/.test(part)))]
-        .map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
+      // multi-select vote pick (the WeCom checkbox card composes them). Every
+      // part must be a safe in-range index; any malformed part rejects the
+      // whole pick instead of answering a silent subset. Numeric duplicates
+      // collapse so the settled labels match what the Bot receives.
+      const options = found?.question.options ?? []
+      const parts = choice.split(',')
+      const numeric = parts.every(part => /^\d+$/.test(part))
+      const indices = numeric ? parts.map(Number) : []
+      const uniqueIndices = [...new Set(indices)]
+      const validPick = numeric
+        && indices.length > 0
+        && indices.every(index => Number.isSafeInteger(index) && index >= 0 && index < options.length)
+        && (found?.question.multiSelect === true || uniqueIndices.length === 1)
+      const labels = validPick ? uniqueIndices.map(index => options[index]?.label).filter(l => l !== undefined) : []
       if (labels.length === 0) {
         // The question (or this button index) is gone. Never dismiss a
         // deterministic action as stale before its own receipt was checked:
@@ -3174,20 +3183,44 @@ export function install(rt) {
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
   const cardButtons = {
-    question: (question) => {
-      const buttons = (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))
+    question: (question, botName = '') => {
+      const options = (question.options ?? []).map((option, index) => ({
+        id: `q:${question.id}:${index}`,
+        label: String(option.label ?? ''),
+        description: typeof option.description === 'string' ? option.description : '',
+      }))
+      const buttons = options.map(option => ({ data: option.id, label: option.label }))
       // Multi-select questions vote too: the WeCom adapter reads the flag off
       // the array and renders a mode-1 checkbox card (multi-pick + submit);
       // the number-reply path keeps working everywhere.
       if (question.multiSelect === true) buttons.multiSelect = true
+      // Structured card facts let the WeCom adapter build its title/desc
+      // without parsing localized markdown; other platforms ignore this field.
+      buttons.card = {
+        kind: 'question',
+        title: String(botName ?? ''),
+        text: String(question.question ?? ''),
+        detail: typeof question.detail === 'string' ? question.detail : '',
+        multiSelect: question.multiSelect === true,
+        options,
+      }
       return buttons
     },
-    approval: (id, detailPath) => {
+    approval: (id, detailPath, entry, botName = '') => {
       const buttons = [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }]
       // A shortened primary argument for card budgets (pure paths only — see
       // approval-path.js); the WeCom adapter reads it off the array, every
       // other platform ignores it.
       if (typeof detailPath === 'string' && detailPath !== '') buttons.approvalPath = detailPath
+      buttons.card = {
+        kind: 'approval',
+        title: String(botName ?? ''),
+        shortPath: typeof detailPath === 'string' ? detailPath : '',
+        tool: String(entry?.tool ?? ''),
+        reason: String(entry?.reason ?? ''),
+        detailText: String(entry?.detail?.text ?? ''),
+        detailCode: String(entry?.detail?.code ?? ''),
+      }
       return buttons
     },
   }
@@ -3293,6 +3326,7 @@ export function install(rt) {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
         text: message,
         buttons,
+        ...(buttons?.card !== undefined ? { card: buttons.card } : {}),
         inFlightCard: flightKey,
         beforeSend: cardAliveBeforeSend,
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
@@ -3323,7 +3357,7 @@ export function install(rt) {
         // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
         // the number-reply path, whose in-range check already accepts several picks.
         const questionPlatform = imPlatform(conn.platform)
-        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question) : undefined
+        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question, bot.name) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -3341,7 +3375,7 @@ export function install(rt) {
           continue
         }
         const cardKey = `a:${entry.id}`
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry)) : undefined
+        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry), entry, bot?.name ?? '?') : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
@@ -5773,7 +5807,7 @@ export function install(rt) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data)) : undefined
+        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data), data, bot?.name ?? '?') : undefined
         await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return

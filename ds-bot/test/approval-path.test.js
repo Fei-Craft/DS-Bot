@@ -32,3 +32,17 @@ test('absent input returns an empty string', () => {
   assert.equal(approvalDetailPath({}), '')
   assert.equal(approvalDetailPath({ detail: { code: '' } }), '')
 })
+
+test('JSON file_path is decoded as JSON (unicode escapes and escaped quotes)', () => {
+  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/\\u4ea7/cfg.yaml"}' } }), '产/cfg.yaml')
+  assert.equal(approvalDetailPath({ detail: { code: JSON.stringify({ file_path: '/data/x"y/z.sh' }) } }), 'x"y/z.sh')
+  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/prod/cfg.yaml"' } }), '')
+})
+
+test('forward-slash drive and relative paths shorten while URLs and commands stay whole', () => {
+  assert.equal(approvalDetailPath({ detail: { code: 'C:/Users/alice/worktrees/release-2026/config.yaml' } }), 'release-2026/config.yaml')
+  assert.equal(approvalDetailPath({ detail: { code: 'ds-bot/src/host/im/platforms/wecom.js' } }), 'platforms/wecom.js')
+  assert.equal(approvalDetailPath({ detail: { code: './scripts/run.sh' } }), 'scripts/run.sh')
+  assert.equal(approvalDetailPath({ detail: { code: 'https://example.com/a/b' } }), 'https://example.com/a/b')
+  assert.equal(approvalDetailPath({ detail: { code: 'npm install --no-fund' } }), 'npm install --no-fund')
+})

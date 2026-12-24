@@ -11,13 +11,20 @@ export const approvalDetailPath = (entry) => {
   try {
     const code = entry?.detail?.code
     if (typeof code !== 'string' || code.length === 0) return ''
-    const value = code.trim().startsWith('{')
-      ? ((code.match(/"file_path"\s*:\s*"([^"]+)"/) ?? [])[1] ?? '')
-      : code.trim()
+    const trimmed = code.trim()
+    let value = trimmed
+    if (trimmed.startsWith('{')) {
+      let parsed
+      try { parsed = JSON.parse(trimmed) } catch { return '' }
+      value = typeof parsed?.file_path === 'string' ? parsed.file_path : ''
+    }
     if (value === '') return ''
     if (/\s/.test(value)) return value
-    return /^(\/|~|[A-Za-z]:\\)/.test(value)
-      ? value.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
-      : value
+    // URLs are not filesystem paths; keep them whole. Everything else with a
+    // path separator (POSIX, Windows drive with either slash, or a relative
+    // path) shortens to its last two segments.
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) return value
+    if (/[\\/]/.test(value)) return value.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
+    return value
   } catch { return '' }
 }

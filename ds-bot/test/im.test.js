@@ -928,6 +928,39 @@ test('question card: a comma-separated multi-pick answers with every picked opti
   assert.deepEqual(payload.answers[0].selected, ['Qwen', 'GLM'], 'exactly the picked options answer')
 })
 
+test('question card: malformed comma picks reject atomically and numeric duplicate indices collapse', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  for (const bad of ['q:q1:0,999', 'q:q1:,0', 'q:q1:0,', 'q:q1:1.5']) {
+    await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: bad, messageId: 1 })
+    assert.ok(s.rt.state.questions.a !== undefined, `${bad} must not answer the question`)
+  }
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,00', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'duplicate numeric indices collapse to one answer')
+  let payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen'], 'the collapsed duplicate answers once')
+
+  s.rt.state.questions.a = { id: 'q2', question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q2:0,1', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a single-select question rejects a multi-index pick as a whole')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q2:1', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'a valid single pick still answers')
+  payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['B'])
+})
+
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
   const s = await start()
   t.after(s.stop)

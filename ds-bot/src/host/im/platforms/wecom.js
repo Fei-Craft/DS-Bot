@@ -63,6 +63,10 @@ const LAST_EVENT_ID_MAX = 1000
 // would still expire in transit, so the local copy ends one margin early.
 const PASSIVE_REPLY_TTL_MS = 5 * 60_000
 const PASSIVE_REPLY_MARGIN_MS = 30_000
+// Passive card-update frames (aibot_respond_update_msg) must land inside
+// WeCom's ~5 second callback window; keep a safety margin before giving up and
+// falling back to an active receipt message.
+const CARD_UPDATE_WINDOW_MS = 4_500
 const SUBSCRIBE_TIMEOUT_MS = 15_000
 const SEND_TIMEOUT_MS = 15_000
 // The liveness check the gateway expects, as @wecom/aibot-node-sdk runs it: once
@@ -490,8 +494,25 @@ export default {
     // action twice, so each event msgid is answered once. Bounded like the
     // other ledgers.
     const seenEventIds = new Map()
-    const onEvent = async (headers, body) => {
+    const pickedLabels = (reg, ids) => {
+      const options = reg?.optionList ?? []
+      const labels = options.filter(option => ids.includes(option.id)).map(option => option.text)
+      return labels.length > 0 ? labels : ids.map(id => String(id).slice(id.lastIndexOf(':') + 1))
+    }
+    const sendAcceptedReceipt = async (chatKey, reg, ids) => {
+      if (chatKey === '') return
+      const content = pickedLabels(reg, ids).join(', ')
+      if (content === '') return
+      try {
+        await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content }, chatid: chatKey })
+      } catch (error) {
+        if (!stopped) env.log?.warn?.('ds-bot im: wecom accepted-card receipt failed: %s', error?.message ?? error)
+      }
+    }
+    const onEvent = async (headers, body, session = {}) => {
       if (stopped) return
+      const receivedAt = Number.isFinite(session?.receivedAt) ? session.receivedAt : Date.now()
+      const isCurrentSession = () => (typeof session?.isCurrentSession === 'function' ? session.isCurrentSession() : true)
       // The wire puts the card event fields FLAT on body.event and names the
       // discriminator "eventtype" (SDK EventMessage.event: EventContent), not
       // "event_type", and there is no nested template_card_event object. The
@@ -549,9 +570,17 @@ export default {
         data: actionData,
         messageId: eventMsgId,
       }) === true
-      if (!accepted || headers?.req_id === undefined || ids.length === 0) return
+      if (!accepted || ids.length === 0) return
       const greyTaskId = card.task_id ?? evt.task_id
       const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
+      const selSet = new Set(ids)
+      if (headers?.req_id === undefined || !isCurrentSession() || Date.now() - receivedAt > CARD_UPDATE_WINDOW_MS) {
+        // The event's req_id belongs to an old socket session or its 5s update
+        // window is gone; never send it over a new connection. The answer is
+        // already accepted, so tell the chat with an active receipt message.
+        await sendAcceptedReceipt(key, reg, ids)
+        return
+      }
       if (reg === undefined) {
         // The registry entry is gone (restart, the 30-minute budget, an unknown
         // task_id): the core accepted the action, so grey the card out with
@@ -586,7 +615,6 @@ export default {
       // Accepted: grey the card out — update_template_card rides the event
       // frame's req_id and must land inside WeCom's 5-second window, with the
       // pick kept visible on the answered card.
-      const selSet = new Set(ids)
       const greyed = sendFrame({
         cmd: 'aibot_respond_update_msg',
         headers: { req_id: headers.req_id },
@@ -612,7 +640,10 @@ export default {
       // the grey-out never reached the wire, a later replay of this event can
       // still grey the card out through the surviving registry entry.
       if (greyed) cardRegistry.delete(greyTaskId)
-      else env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
+      else {
+        env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
+        await sendAcceptedReceipt(key, reg, ids)
+      }
     }
 
     const open = async () => {
@@ -768,9 +799,14 @@ export default {
             return
           }
           const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? {})
-          const task = () => onEvent(packet.headers, body)
-          void (key === '' ? task() : inboundOrder(key, task))
-            .catch(error => env.log?.warn?.('ds-bot im: wecom event failed: %s', error?.message ?? error))
+          // Card actions are time-sensitive (5s update window) and must not
+          // wait behind media downloads/uploads in the per-chat inbound queue.
+          const session = {
+            isCurrentSession: () => !stopped && generation === gen && socket === next,
+            receivedAt: Date.now(),
+          }
+          const task = () => onEvent(packet.headers, body, session)
+          void task().catch(error => env.log?.warn?.('ds-bot im: wecom event failed: %s', error?.message ?? error))
         }
       })
       next.on('close', () => {
@@ -878,78 +914,105 @@ export default {
             // and button_interaction + button_selection alone answers 40016
             // "invalid button size". Approvals are told from questions by the
             // button data prefix ("a:" vs "q:").
-            const plain = chunk.replace(/[#*>|`]/g, '').replace(/\s+/g, ' ').trim()
-            // Split the markdown chunk at a natural break (。/，/—/space) so the
-            // main title stays within WeCom's ~26-char ellipsis budget.
-            let cardTitle = Array.from(plain).slice(0, 26).join('')
-            const cutAt = Math.max(
-              cardTitle.lastIndexOf('。'),
-              cardTitle.lastIndexOf('，'),
-              cardTitle.lastIndexOf('—'),
-              cardTitle.lastIndexOf(' '),
-            )
-            if (cutAt > 10) cardTitle = cardTitle.slice(0, cutAt + 1).trim()
-            const isApproval = buttons.some(b => String(b.data ?? '').startsWith('a:'))
+            const cardMeta = message?.card && typeof message.card === 'object' ? message.card : undefined
+            const isApproval = cardMeta?.kind === 'approval' || buttons.some(b => String(b.data ?? '').startsWith('a:'))
+            let cardTitle = ''
             let cardDesc = ''
             let descTruncated = false
-            const headAt = plain.search(/[:：]/)
-            if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
-            if (isApproval) {
-              // WeCom narrow screens ellipse main_title.title at ~13 display
-              // chars, and vote_interaction officially supports NO
-              // sub_title_text (it is silently dropped). Keep the greeting
-              // header in a short title and pack the decision facts
-              // (tool ｜ primary argument ｜ reason) into main_title.desc,
-              // which vote_interaction renders. The "escalate sandbox to …"
-              // phrasing is harness mechanism copy, not a human reason. A bot
-              // name long enough to push the first colon past the title budget
-              // leaves no header to strip: keep the full text instead of
-              // slicing at a fixed offset that would cut mid-word.
-              const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
-                .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
-              // No dedup regex here: `(.{4,}) \1` also collapsed legitimate
-              // repeated arguments like `cp data1 data1`, and the escalation
-              // strip above already removes the phrase it was guarding.
-              const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
-              cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
-              if (cardDesc.length > CARD_DESC_MAX) {
-                cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+            let needDetail = false
+            let cardMode = buttons.multiSelect === true ? 1 : 0
+            let optionList
+            if (cardMeta?.kind === 'question') {
+              const questionText = String(cardMeta.text ?? '')
+              const sourceOptions = Array.isArray(cardMeta.options) ? cardMeta.options : []
+              cardTitle = Array.from(String(cardMeta.title ?? '')).slice(0, 26).join('')
+              const compactQuestion = questionText.replace(/\s+/g, ' ').trim()
+              if (Array.from(compactQuestion).length > CARD_DESC_MAX) {
+                cardDesc = Array.from(compactQuestion).slice(0, CARD_DESC_MAX - 1).join('') + '…'
                 descTruncated = true
-              }
+              } else cardDesc = compactQuestion
+              optionList = sourceOptions.slice(0, 20).map(option => ({
+                id: byteTruncate(String(option.id ?? ''), CARD_OPTION_BYTES),
+                text: byteTruncate(String(option.label ?? ''), CARD_OPTION_BYTES),
+              }))
+              cardMode = cardMeta.multiSelect === true ? 1 : 0
+              needDetail = (typeof cardMeta.detail === 'string' && cardMeta.detail !== '')
+                || questionText.includes('\n')
+                || sourceOptions.some(option => typeof option.description === 'string' && option.description !== '')
+                || sourceOptions.length > 20
+                || sourceOptions.some(option => Array.from(String(option.label ?? '')).length > CARD_DETAIL_OPTION_CHARS)
+                || Array.from(compactQuestion).length > CARD_DETAIL_DESC_CHARS
+                || descTruncated
+            } else if (cardMeta?.kind === 'approval') {
+              cardTitle = Array.from(String(cardMeta.title ?? '')).slice(0, 26).join('')
+              const shortPath = typeof cardMeta.shortPath === 'string' ? cardMeta.shortPath : ''
+              const reason = String(cardMeta.reason ?? '').replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '').trim()
+              const facts = [shortPath, String(cardMeta.tool ?? '').trim(), reason].filter(part => part !== '').join(' ｜ ')
+              if (Array.from(facts).length > CARD_DESC_MAX) {
+                cardDesc = Array.from(facts).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+                descTruncated = true
+              } else cardDesc = facts
+              optionList = buttons.slice(0, 20).map(b => ({
+                id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES),
+                text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES),
+              }))
+              cardMode = buttons.multiSelect === true ? 1 : 0
+              needDetail = descTruncated || Array.from(chunk).length > 120
             } else {
-              // Question cards: header in the title, the question line in desc.
-              const qLine = (chunk.split('\n').find(l => l.trim() !== '') ?? '').replace(/[#*>|`]/g, '').trim()
-              const qAt = qLine.search(/[:：]/)
-              if (qAt > 0) {
-                cardDesc = qLine.slice(qAt + 1).trim()
-                if (cardDesc.length > CARD_DESC_MAX) {
+              // Manual/legacy messages without structured metadata: keep the
+              // previous parsing fallback, without deleting literal * # > | `
+              // characters from business text.
+              const plain = chunk.replace(/\s+/g, ' ').trim()
+              cardTitle = Array.from(plain).slice(0, 26).join('')
+              const cutAt = Math.max(
+                cardTitle.lastIndexOf('。'),
+                cardTitle.lastIndexOf('，'),
+                cardTitle.lastIndexOf('—'),
+                cardTitle.lastIndexOf(' '),
+              )
+              if (cutAt > 10) cardTitle = cardTitle.slice(0, cutAt + 1).trim()
+              const headAt = plain.search(/[:：]/)
+              if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
+              if (isApproval) {
+                // Keep the previous compact approval summary for unannotated
+                // messages; structured approval cards use the branch above.
+                const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
+                  .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
+                const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
+                cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
+                if (Array.from(cardDesc).length > CARD_DESC_MAX) {
                   cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
                   descTruncated = true
                 }
+              } else {
+                const qLine = (chunk.split('\n').find(line => line.trim() !== '') ?? '').trim()
+                const qAt = qLine.search(/[:：]/)
+                if (qAt > 0) {
+                  cardDesc = qLine.slice(qAt + 1).trim()
+                  if (Array.from(cardDesc).length > CARD_DESC_MAX) {
+                    cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+                    descTruncated = true
+                  }
+                }
               }
+              optionList = buttons.slice(0, 20).map(b => ({
+                id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES),
+                text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES),
+              }))
+              needDetail = !isApproval
+                ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
+                  || Array.from(cardDesc).length > CARD_DETAIL_DESC_CHARS
+                  || buttons.length > 20
+                  || descTruncated
+                  || chunk.split('\n').some(line => line.trim().length > CARD_DETAIL_LINE_CHARS))
+                : (descTruncated || plain.length > 120)
             }
-            // WeCom renders each checkbox option on a single line (~14 chars)
-            // with its own ellipsis and never wraps, so long question/option
-            // text cannot live on the card alone. When the content outgrows
-            // the card — a long option label, a long question line, option
-            // descriptions riding the text, more options than the schema
-            // carries, or a truncated desc — precede it with a plain markdown
-            // message holding the full text (markdown wraps freely); the card
-            // stays interactive. Approvals get the same treatment when their
-            // facts were truncated: a destructive command must be readable
-            // before it is approved. Best effort: a retried card chunk can
-            // duplicate the detail message.
-            const needDetail = !isApproval
-              ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
-                || cardDesc.length > CARD_DETAIL_DESC_CHARS
-                || buttons.length > 20
-                || descTruncated
-                || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
-              : (descTruncated || plain.length > 120)
             if (needDetail) {
-              try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chat.key }) } catch { /* best effort */ }
+              // The full text is required before an interactive card can be
+              // approved; a failed detail send must fail the send, not silently
+              // deliver a truncated card alone.
+              await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chat.key })
             }
-            const optionList = buttons.slice(0, 20).map(b => ({ id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES), text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES) }))
             body.template_card = {
               card_type: 'vote_interaction',
               task_id: `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
@@ -957,7 +1020,7 @@ export default {
               card_action: { type: 1, url: 'https://work.weixin.qq.com' },
               checkbox: {
                 question_key: 'choice',
-                mode: buttons.multiSelect === true ? 1 : 0,
+                mode: cardMode,
                 option_list: optionList,
               },
               submit_button: { text: '提交', key: 'submit' },
@@ -968,7 +1031,7 @@ export default {
             cardRegistry.set(body.template_card.task_id, {
               title: cardTitle,
               desc: cardDesc,
-              mode: buttons.multiSelect === true ? 1 : 0,
+              mode: cardMode,
               optionList,
             })
             const regTimer = setTimeout(() => cardRegistry.delete(body.template_card.task_id), 30 * 60_000)
