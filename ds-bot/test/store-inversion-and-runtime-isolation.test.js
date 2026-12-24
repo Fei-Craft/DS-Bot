@@ -9,7 +9,8 @@ import { createRuntime } from '../index.js'
 import { fakeContext as bootFakeContext } from './fake-ctx.js'
 import * as store from '../src/host/store.js'
 import * as approvals from '../src/host/approvals.js'
-import { createPrefixTracker } from '../src/host/cache-prefix.js'
+import * as mcpLazy from '../src/host/mcp-lazy.js'
+import { createPrefixTracker, isSessionPrefixWarm } from '../src/host/cache-prefix.js'
 import { createApiRoutes, createBodyBudget, inFlightBodyBytesNow, readBodyBuffer } from '../src/host/api/routes.js'
 import weixin from '../src/host/im/platforms/weixin.js'
 import {
@@ -466,4 +467,152 @@ test('concurrent createRuntime() instances have isolated prefixTracker and clean
 
   await ctxA.dispose()
   assert.equal(rtA.prefixTracker.stats().sessions, 0)
+})
+
+test('mcp-lazy.js uses rt.prefixTracker.isSessionPrefixWarm instead of module-level defaultPrefixTracker', () => {
+  const trackerCold = createPrefixTracker()
+  const trackerWarm = createPrefixTracker()
+  const routeProvider = 'openai'
+  const routeModel = 'mcp-lazy-prefix-isolation-model'
+  const now = Date.now()
+  const tenMin = 10 * 60 * 1000
+
+  // Record 2 route expiries (RETENTION_MIN_EXPIRIES = 2) strictly on trackerCold.
+  const probeSessionId = 'sess-mcp-lazy-probe'
+  const routeMessage = { source: { provider: routeProvider, model: routeModel } }
+  const probeEvents = [
+    { type: 'system/message', time: now - 40 * 60 * 1000 },
+    { type: 'step/start', time: now - 38 * 60 * 1000 },
+    {
+      type: 'assistant/message',
+      time: now - 37 * 60 * 1000,
+      data: {
+        message: routeMessage,
+        usage: { inputTokens: 12_000, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/start', time: now - 25 * 60 * 1000 },
+    {
+      type: 'assistant/message',
+      time: now - 24 * 60 * 1000,
+      data: {
+        message: routeMessage,
+        usage: { inputTokens: 12_000, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/start', time: now - 12 * 60 * 1000 },
+    {
+      type: 'assistant/message',
+      time: now - 11 * 60 * 1000,
+      data: {
+        message: routeMessage,
+        usage: { inputTokens: 12_000, cacheReadTokens: 0 },
+      },
+    },
+  ]
+  const msgs1 = [{ role: 'user', content: 'turn-1' }]
+  const msgs2 = [...msgs1, { role: 'assistant', content: 'reply-1' }, { role: 'user', content: 'turn-2' }]
+  const msgs3 = [...msgs2, { role: 'assistant', content: 'reply-2' }, { role: 'user', content: 'turn-3' }]
+  trackerCold.noteSentRequest(probeSessionId, { provider: routeProvider, model: routeModel, messages: msgs1 }, { now: now - 38 * 60 * 1000, atSeq: 1 })
+  trackerCold.noteSentRequest(probeSessionId, { provider: routeProvider, model: routeModel, messages: msgs2 }, { now: now - 25 * 60 * 1000, atSeq: 3 })
+  trackerCold.noteSentRequest(probeSessionId, { provider: routeProvider, model: routeModel, messages: msgs3 }, { now: now - 12 * 60 * 1000, atSeq: 5 })
+  trackerCold.observeCacheRetention({
+    id: probeSessionId,
+    seq: probeEvents.length,
+    eventAt: seq => probeEvents[seq],
+  })
+
+  // Target session whose last turn was 15 minutes ago on the same route:
+  // cold in trackerCold, but still warm in trackerWarm and module-level defaultPrefixTracker.
+  const targetSession = {
+    id: 'bot-a',
+    seq: 2,
+    surface: { nodes: [0, 1] },
+    eventAt: (seq) => {
+      if (seq === 0) return { type: 'system/message' }
+      if (seq === 1) {
+        return {
+          type: 'assistant/message',
+          time: now - tenMin - 5 * 60 * 1000,
+          data: {
+            message: routeMessage,
+            usage: { inputTokens: 12_000, cacheReadTokens: 0 },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.equal(trackerCold.isSessionPrefixWarm(targetSession), false, 'trackerCold must mark route cold after observed expiries')
+  assert.equal(trackerWarm.isSessionPrefixWarm(targetSession), true, 'trackerWarm must remain warm without route expiries')
+  assert.equal(isSessionPrefixWarm(targetSession), true, 'defaultPrefixTracker must remain warm (untouched by trackerCold)')
+
+  const makeLazyRt = (prefixTracker) => {
+    const ctx = fakeContext()
+    const rt = {
+      ctx,
+      teamTools: [],
+      prefixTracker,
+      isBotSession: id => id === 'bot-a',
+      selfOf: () => 'bot-a',
+      botOf: () => ({ id: 'bot-a' }),
+    }
+    mcpLazy.install(rt)
+    return { rt, ctx }
+  }
+
+  const coreTool = { name: 'read', description: 'Read file', parameters: { type: 'object', properties: {} } }
+  const mcpTool = { name: 'mcp__github__ping', description: 'Ping', parameters: { type: 'object', properties: {} } }
+  const metaPair = [
+    { name: 'mcp_search', description: 'Search MCP', parameters: { type: 'object', properties: {} } },
+    { name: 'mcp_call', description: 'Call MCP', parameters: { type: 'object', properties: {} } },
+  ]
+  const agent = { id: 'bot-a', session: targetSession }
+
+  // Runtime with cold prefixTracker: must immediately retire 0-MCP grace on step 2 (Path 1 & Path 2).
+  const { rt: rtCold, ctx: ctxCold } = makeLazyRt(trackerCold)
+  const assembleCtx1Cold = { agent, scope: agent }
+  const slot1Cold = rtCold.beginLazyMcpAssembly(assembleCtx1Cold)
+  rtCold.filterLazyMcpDefinitions('bot-a', [coreTool, ...metaPair, mcpTool], slot1Cold)
+  const folded1Cold = rtCold.foldLazyMcpAssembly(agent, 'bot-a', { tools: [coreTool, ...metaPair], sections: [] }, assembleCtx1Cold)
+  assert.ok(folded1Cold.sections?.some(s => s.name === mcpLazy.LAZY_MCP_CATALOG_SECTION), 'step 1 must latch rtCold')
+
+  const slot2Cold = rtCold.beginLazyMcpAssembly({ agent, scope: agent })
+  const keptCold = rtCold.filterLazyMcpDefinitions('bot-a', [coreTool, ...metaPair], slot2Cold)
+  assert.deepEqual(
+    keptCold.map(tool => tool.name),
+    ['read'],
+    'cold rt.prefixTracker must retire 0-MCP grace immediately instead of reading warm defaultPrefixTracker',
+  )
+
+  // Path 2 (direct foldLazyMcpAssembly without claimed snapshot) also retires immediately on cold rt.prefixTracker.
+  const latchedColdPath2 = rtCold.foldLazyMcpAssembly(agent, 'bot-a', { tools: [coreTool, mcpTool], sections: [] })
+  assert.ok(latchedColdPath2.sections?.some(s => s.name === mcpLazy.LAZY_MCP_CATALOG_SECTION), 'Path 2 step 1 must latch rtCold')
+  const foldedColdPath2 = rtCold.foldLazyMcpAssembly(agent, 'bot-a', { tools: [coreTool, ...metaPair], sections: [] })
+  assert.deepEqual(
+    foldedColdPath2.tools.map(tool => tool.name),
+    ['read'],
+    'Path 2 foldLazyMcpAssembly must also consult rt.prefixTracker and retire 0-MCP grace on cold wakeup',
+  )
+
+  // Runtime with warm prefixTracker: keeps 0-MCP grace active on step 2.
+  const { rt: rtWarm, ctx: ctxWarm } = makeLazyRt(trackerWarm)
+  const assembleCtx1Warm = { agent, scope: agent }
+  const slot1Warm = rtWarm.beginLazyMcpAssembly(assembleCtx1Warm)
+  rtWarm.filterLazyMcpDefinitions('bot-a', [coreTool, ...metaPair, mcpTool], slot1Warm)
+  const folded1Warm = rtWarm.foldLazyMcpAssembly(agent, 'bot-a', { tools: [coreTool, ...metaPair], sections: [] }, assembleCtx1Warm)
+  assert.ok(folded1Warm.sections?.some(s => s.name === mcpLazy.LAZY_MCP_CATALOG_SECTION), 'step 1 must latch rtWarm')
+
+  const slot2Warm = rtWarm.beginLazyMcpAssembly({ agent, scope: agent })
+  const keptWarm = rtWarm.filterLazyMcpDefinitions('bot-a', [coreTool, ...metaPair], slot2Warm)
+  assert.deepEqual(
+    keptWarm.map(tool => tool.name),
+    ['read', 'mcp_search', 'mcp_call'],
+    'warm rt.prefixTracker keeps 0-MCP grace active during transient disconnect',
+  )
+
+  ctxCold.dispose()
+  ctxWarm.dispose()
+  trackerCold.dispose()
+  trackerWarm.dispose()
 })
