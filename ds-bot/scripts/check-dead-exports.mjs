@@ -424,9 +424,11 @@ function collectNamespaceAccesses(ast, nsTargets, add) {
   const nsArrays = new Map()
   const nsArrayInits = new Set()
   for (const stmt of ast.body) {
-    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
-    if (decl?.type !== 'VariableDeclaration' || decl.kind !== 'const') continue
-    for (const item of decl.declarations) {
+    // Exported namespace arrays (`export const MODULES = [modA]`) escape the
+    // module and must not be added to `nsArrayInits`, so the walker marks their
+    // elements as escaped (`'*'`).
+    if (stmt.type !== 'VariableDeclaration' || stmt.kind !== 'const') continue
+    for (const item of stmt.declarations) {
       if (
         item.id?.type === 'Identifier'
         && item.init?.type === 'ArrayExpression'

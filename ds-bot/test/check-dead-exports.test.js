@@ -335,10 +335,12 @@ test('collectImportsFromAst conservatively falls back to wildcard when a namespa
     import * as semver from '../src/shared/semver.js'
     import * as failure from '../src/shared/failure-reason.js'
     import * as mentions from '../src/shared/mentions.js'
+    import * as characters from '../src/shared/characters.js'
 
     const keys = Object.keys(semver)
     const { formatFailureReason, ...rest } = failure
     const ARR = [mentions]
+    export const EXPORTED_ARR = [characters]
     console.log(keys, formatFailureReason, rest, ARR)
   `, 'fixture.js')
 
@@ -346,6 +348,7 @@ test('collectImportsFromAst conservatively falls back to wildcard when a namespa
   assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js'))?.has('*'), true)
   assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'failure-reason.js'))?.has('*'), true)
   assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'mentions.js'))?.has('*'), true)
+  assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'characters.js'))?.has('*'), true)
 })
 
 test('propagateExportAll forwards only specifically imported names through internal src barrels', () => {
