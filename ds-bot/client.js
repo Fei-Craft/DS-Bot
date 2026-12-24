@@ -45072,7 +45072,7 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name{font-size:12px;line-height:16px;font-weight:500;margin-left:42px}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
-.bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-claim-file{color:var(--bt-danger)}
@@ -46813,6 +46813,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (hover:none){
   .bt-msg{position:relative}
   .bt-msg-line{position:static}
+  /* The empty assistant hover strip is only a hover corridor; touch has none. */
+  .bt-astack>.bt-utime:empty{display:none}
   .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
   .bt-tools::after{display:none}
   /* 36px touch pill plus the 4px gap. The next message moves down instead of sitting under the open toolbar. */
@@ -46913,7 +46915,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble .bt-md,.bt-ububble a{color:inherit!important}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
-.bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-utime{margin-top:-4px;min-width:32px;min-height:14px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
@@ -80726,7 +80728,6 @@ function compactSessionRows(rows2, { classic = false, roster = null, sessionId =
     if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
       changed = true;
       const groupTime = Number.isFinite(row.time) ? row.time : next.time;
-      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true };
       out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
     }
   }
@@ -82179,8 +82180,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
           row: { ...reply, time },
           sessionId,
           roster,
-          actions,
-          showTime: true
+          actions
         });
       }
       if (reply.kind === "goal" || reply.kind !== void 0) {
@@ -83026,7 +83026,6 @@ function CopyButton({ text }) {
     (0, import_react66.createElement)("button", { type: "button", className: "bt-tool", "aria-label": label, onClick: copy2 }, copied ? (0, import_react66.createElement)(CheckIcon) : (0, import_react66.createElement)(CopyIcon))
   );
 }
-var clock4 = (time) => typeof time === "number" ? clockTime(time) : void 0;
 var viaOf2 = (source, roster) => {
   const rpcId = source?.rpcId;
   if (typeof rpcId !== "string") return void 0;
@@ -83069,7 +83068,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     attachments.length > 0 ? (0, import_react66.createElement)(Attachments, { attachments, renderMessageImages }) : null,
     text !== "" || rest.length > 0 ? (0, import_react66.createElement)(
       "div",
-      { className: "bt-ubody", title: clock4(data.time), "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
+      { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
       control ? (0, import_react66.createElement)("div", { className: "bt-fold-body" }, body) : body,
       control,
       rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react66.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
@@ -83090,7 +83089,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage: loadIm
     null,
     (0, import_react66.createElement)(
       "div",
-      { className: "bt-uhost", title: clock4(data.time), "data-folded": folded || void 0, onClick },
+      { className: "bt-uhost", "data-folded": folded || void 0, onClick },
       control ? (0, import_react66.createElement)("div", { className: "bt-fold-body" }, content) : content,
       control
     ),
@@ -83117,7 +83116,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const text = prepared?.text ?? contentParts(data.content).text;
   const mentionRefs = useSessionMentions(sessionId, text.includes("@") ? data.seq : void 0);
   const steering = node.kind === "steering";
-  const sentAt = Number.isFinite(data.time) ? messageClock(data.time) : void 0;
+  const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
   const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
   const fullSecrets = (0, import_react66.useMemo)(() => detectSecrets(text), [text]);
@@ -83161,9 +83160,9 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     { ref: row, className: "bt-umsg", "data-steering": steering || void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
     (0, import_react66.createElement)(
       "div",
-      { className: "bt-ustack" },
+      { className: "bt-ustack", title: timeTitle },
       prepared === void 0 ? (0, import_react66.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react66.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
-      sentAt || via ? (0, import_react66.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react66.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
+      via ? (0, import_react66.createElement)("div", { className: "bt-utime" }, (0, import_react66.createElement)(ViaTag, { via })) : null
     ),
     text === "" ? null : (0, import_react66.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react66.createElement)(CopyButton, { text: copyText }))
   );
@@ -83254,8 +83253,8 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.tooltipTime === b2.tooltipTime && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
@@ -83281,6 +83280,9 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0;
       const last = index === cleaned.length - 1;
+      const textTime = mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex];
+      const perTextTime = mentionTimesByText?.[sourceIndex];
+      const bubbleTime = perTextTime !== void 0 && Number.isFinite(perTextTime) ? perTextTime : tooltipTime;
       return (0, import_react67.createElement)(Bubble, {
         key: index,
         text,
@@ -83298,7 +83300,8 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         fold,
         textInteractionSource,
         lang,
-        mentionTime: mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex],
+        time: Number.isFinite(bubbleTime) ? bubbleTime : void 0,
+        mentionTime: textTime,
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
@@ -83306,7 +83309,7 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         whole: last ? whole2 : void 0
       });
     }),
-    Number.isFinite(time) ? (0, import_react67.createElement)("div", { className: "bt-utime", title: clockLabel(time) }, messageClock(time)) : null
+    Number.isFinite(time) ? (0, import_react67.createElement)("div", { className: "bt-utime", title: clockLabel(time) }) : null
   );
 }, sameBubbles, "Bubbles");
 function FoldCodeCopy({ code, actions }) {
@@ -83335,8 +83338,8 @@ var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, i
   (0, import_react67.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react67.createElement)("code", null, codeHead)),
   (0, import_react67.createElement)(FoldCodeCopy, { code, actions })
 );
-var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, mentionTime, mentionRefs, textInteractionSource }) {
+var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
@@ -83386,7 +83389,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       lead,
       (0, import_react67.createElement)(
         "div",
-        { ref: bubble, className: "bt-bubble", "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
+        { ref: bubble, className: "bt-bubble", title: Number.isFinite(time) ? clockLabel(time) : void 0, "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
         control ? (0, import_react67.createElement)("div", { className: "bt-fold-body" }, area) : area,
         control
       ),
@@ -83774,6 +83777,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
         mentions,
         fold: FOLD_HUGE,
         time: speaker === void 0 ? data.time : void 0,
+        tooltipTime: data.time,
         mentionTime: data.time,
         mentionRefsByText: mentionRefs,
         textInteractionSource
@@ -83813,10 +83817,9 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
 function SpeakerHead({ bot, time }) {
   return (0, import_react67.createElement)(
     "div",
-    { className: "bt-group-name" },
+    { className: "bt-group-name", title: Number.isFinite(time) ? clockLabel(time) : void 0 },
     (0, import_react67.createElement)("span", { className: "bt-lead" }, (0, import_react67.createElement)(BotMark, { bot, size: 22 })),
-    bot.name,
-    Number.isFinite(time) ? (0, import_react67.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null
+    bot.name
   );
 }
 var CHAIN_BREAK_SEL = ".bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card";
@@ -83902,17 +83905,16 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
     (0, import_react67.createElement)(
       "span",
-      { className: "bt-group-name", style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
+      { className: "bt-group-name", title: Number.isFinite(time) ? clockLabel(time) : void 0, style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
       flat ? lead : null,
       safeBot.name,
       room2?.admin === safeBot.id ? (0, import_react67.createElement)("span", { className: "bt-group-role" }, t("Admin")) : null,
-      Number.isFinite(time) ? (0, import_react67.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null,
       took ? (0, import_react67.createElement)("span", { className: "bt-group-took", title: t("Ran for {duration}", { duration: took }) }, took) : null
     ),
     filesOnly ? flat ? fileCards : (0, import_react67.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react67.createElement)(
       import_react67.Fragment,
       null,
-      (0, import_react67.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
+      (0, import_react67.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, tooltipTime: Number.isFinite(time) ? time : void 0, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
       fileCards
     ),
     changes === void 0 ? null : (0, import_react67.createElement)(ChangesCard, { changes, actions }),
@@ -83986,7 +83988,7 @@ function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, on
   if (cursor < text.length) nodes.push((0, import_react67.createElement)(import_react67.Fragment, { key: "t:end" }, text.slice(cursor)));
   return (0, import_react67.createElement)("div", { className: "bt-umasked", style: { whiteSpace: "pre-wrap" } }, nodes);
 }
-function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText, showTime = false }) {
+function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText }) {
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react67.useMemo)(() => detectSecrets(fullText), [fullText]);
@@ -84035,10 +84037,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
   const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
-  const hasMeta = row.via !== void 0 || showTime && Number.isFinite(row.time);
   return (0, import_react67.createElement)(
     "div",
-    { className: "bt-urow", ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
+    { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
     attachments,
     showBubble ? (0, import_react67.createElement)(
       "div",
@@ -84048,12 +84049,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       !hasRich && row.images ? (0, import_react67.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react67.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
-    hasMeta ? (0, import_react67.createElement)(
-      "div",
-      { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
-      row.via !== void 0 ? (0, import_react67.createElement)(ViaTag, { via: row.via }) : null,
-      Number.isFinite(row.time) ? messageClock(row.time) : null
-    ) : null
+    row.via !== void 0 ? (0, import_react67.createElement)("div", { className: "bt-utime" }, (0, import_react67.createElement)(ViaTag, { via: row.via })) : null
   );
 }
 function earlierClosedKey(botParts, sessionId, closedCards) {
@@ -84512,6 +84508,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         time: row.time,
         legacyRun: row.legacyRun
       }) : null;
+      const flatLayout = layoutOf(roster?.prefs) === "flat";
       const bubbles = (0, import_react67.createElement)(MemoBubbles, {
         key,
         texts: Array.isArray(row.texts) ? row.texts : [],
@@ -84526,12 +84523,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : void 0,
         fold: FOLD_HUGE,
+        time: flatLayout ? void 0 : row.time,
+        tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
         locale
       });
-      const speaker = showSpeaker && layoutOf(roster?.prefs) === "flat" ? roster?.byId?.[selfId] : void 0;
+      const speaker = showSpeaker && flatLayout ? roster?.byId?.[selfId] : void 0;
       const reply = speaker ? (0, import_react67.createElement)(import_react67.Fragment, { key }, (0, import_react67.createElement)(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles;
       return wrapBotReply ? wrapBotReply(reply, partSessionId, key) : reply;
     }
@@ -84582,7 +84581,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return null;
   }
 }
-function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock6 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
   const selfId = roster?.byId?.[sessionId]?.id;
   const hasUi = typeof useUi === "function" && useUi !== NOOP_UI;
   const visit = useUi((state) => state?.visits?.[sessionId]);
@@ -84664,8 +84663,8 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       }
     }
     botRunCacheRef.current = nextCache;
-    return compactChatRows(out, { clock: clock6, visit, separatorGapMs: SEPARATOR_GAP_MS });
-  }, [items, clock6, visit?.seen, visit?.entered]);
+    return compactChatRows(out, { clock: clock5, visit, separatorGapMs: SEPARATOR_GAP_MS });
+  }, [items, clock5, visit?.seen, visit?.entered]);
   const claimedPostKeys = (0, import_react67.useMemo)(() => {
     const claimed = /* @__PURE__ */ new Set();
     for (const row of rows2) {
@@ -84678,13 +84677,13 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     return claimed;
   }, [rows2, sessionId]);
   (0, import_react67.useEffect)(() => {
-    if (!clock6 || typeof actions?.noteTurnTime !== "function") return;
+    if (!clock5 || typeof actions?.noteTurnTime !== "function") return;
     rows2.forEach((row, index) => {
       if (row.kind !== "divider" && Number.isFinite(row.time)) {
         actions.noteTurnTime(sessionId, row.seq ?? `row:${index}`, "first", row.time);
       }
     });
-  }, [clock6, sessionId, rows2, actions]);
+  }, [clock5, sessionId, rows2, actions]);
   let before;
   let newShown = false;
   let prevBotRun = null;
@@ -84699,13 +84698,13 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       prevBotRun = null;
       return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })];
     }
-    const pause = clock6 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
+    const pause = clock5 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time;
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const rowClaimedKeys = row.sessionId !== void 0 && row.sessionId !== sessionId ? claimedPostKeys : void 0;
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale });
-    const showNew = clock6 && !newShown && unseenSince(visit, row.time);
+    const showNew = clock5 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];
     if (showNew) out.push((0, import_react67.createElement)(NewDivider, { key: `${key}:new` }));
@@ -88258,8 +88257,8 @@ var copy = (text) => navigator.clipboard === void 0 ? Promise.resolve(false) : n
 function whenText(time) {
   const date = new Date(time);
   const today = (/* @__PURE__ */ new Date()).toDateString() === date.toDateString();
-  const clock6 = date.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
-  return today ? clock6 : `${date.toLocaleDateString(dateLocale(), { month: "short", day: "numeric" })} ${clock6}`;
+  const clock5 = date.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
+  return today ? clock5 : `${date.toLocaleDateString(dateLocale(), { month: "short", day: "numeric" })} ${clock5}`;
 }
 function entrySummary(entry) {
   if (entry.source === "turn") {
@@ -96346,7 +96345,7 @@ var expiryOf = (challenge) => {
   }
   return null;
 };
-var clock5 = (ms) => {
+var clock4 = (ms) => {
   const total = Math.max(0, Math.ceil(ms / 1e3));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 };
@@ -96544,7 +96543,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       (0, import_react89.createElement)(
         "div",
         { key: "wait", className: "bt-note", role: "status" },
-        expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock5(expiresAt - now3) })}`
+        expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock4(expiresAt - now3) })}`
       )
     ];
   }

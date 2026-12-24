@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -435,13 +436,14 @@ test('CodeModeExecutor delivers image() blocks, single-logs notify() without und
   let releaseBg
   const bgGate = new Promise(resolve => { releaseBg = resolve })
 
-  const { register, run } = await bootV2(t, {
+  const { ctx, dir, register, run } = await bootV2(t, {
     mode: 'script',
     foregroundWaitMs: 5000,
     cpuMs: 5000,
   }, {
     onNotify: evt => bgNotices.push(evt),
   })
+  await ctx.plugin(LocalAttachmentStore, { dshHome: dir })
 
   register('mcp__test__wait_gate', {
     execute: async () => {
@@ -462,9 +464,11 @@ test('CodeModeExecutor delivers image() blocks, single-logs notify() without und
   const fgContent = fg.results[0].result.content
   const images = fgContent.filter(b => b.type === 'image')
   assert.equal(images.length, 2, 'both image() calls must be delivered in tool result content')
-  assert.equal(images[0].source.mediaType, 'image/png')
-  assert.equal(images[0].source.data, sampleBase64)
-  assert.equal(images[1].source.data, sampleBase64)
+  // DSH sends images by reference, so the bytes are in its store and not in the message.
+  assert.deepEqual(Object.keys(images[0]).sort(), ['attachment', 'type'])
+  assert.deepEqual(images[1], images[0])
+  const stored = await ctx.get('attachments').readImage(images[0].attachment)
+  assert.deepEqual([stored.ref.width, stored.ref.height], [1, 1])
   const fgText = textOf(fg)
   const notifyOccurrences = fgText.match(/step 1 ready/g) ?? []
   assert.equal(notifyOccurrences.length, 1, 'foreground notify() must be logged exactly once without duplication')
