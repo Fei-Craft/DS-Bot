@@ -573,16 +573,17 @@ export function install(rt) {
     // `sessionId` is the Bot's current own-chat part; `parts` its earlier ones.
     // `waiting`: the Bot holds its greeting until the user picks its model or fixes
     // what failed it. `blocked`: the facts of a failure only the user can fix (turns.js).
-    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace, ...bot }) => {
+    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
+      const comeBack = rt.returnOf?.(state.bots[bot.id])
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(kickoff ? { waiting: true } : {}),
-        // The return the Bot set for itself (initiative.js).
-        ...(pace?.next ? { comeBack: { at: pace.next.at, for: pace.next.for } } : {}),
+        // The return the Bot set for itself, for as long as it can be called off (initiative.js).
+        ...(comeBack ? { comeBack: { at: comeBack.at, for: comeBack.for } } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
         ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
         ...botTailOf(bot.id),

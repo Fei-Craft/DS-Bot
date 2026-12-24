@@ -268,7 +268,8 @@ test('replacement Agents before disposal and delayed old agent/disposed events p
   ctx.emit('agent/disposed', { agent: newAgent })
 })
 
-test('a script in the background keeps whether nobody asked for the work it was started in', async t => {
+// Scripts that go on in the background of a Bot's chat. They wait in `slow` until `gate` opens.
+async function bootBackground(t) {
   const { ctx, agent, register } = await boot(t)
   const scope = createScope(ctx, agent)
   const told = []
@@ -279,12 +280,16 @@ test('a script in the background keeps whether nobody asked for the work it was 
   register('after')
   const calls = []
   ctx.tools.guard(exec => { calls.push([exec.name, exec.rootCallId, rt.isOwnScript(agent.id, exec.rootCallId)]) })
-  let alone = true
+  const work = { alone: true }
   let rt
+  let release
   const fiber = ctx.plugin({
     inject: codeMode.inject,
     apply(child) {
-      rt = { ctx: child, isBotSession: id => id === agent.id, ownWork: id => id === agent.id && alone, onSaved: () => () => {} }
+      rt = {
+        ctx: child, isBotSession: id => id === agent.id, ownWork: id => id === agent.id && work.alone, onSaved: () => () => {},
+        onSessionReleased: (listener) => { release = listener; return () => {} },
+      }
       installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({}) })
     },
   })
@@ -296,9 +301,27 @@ test('a script in the background keeps whether nobody asked for the work it was 
     const calls = [call('run_code', { code, description: 'Measure' }, id)]
     await ctx.tools.selectExecutor(agent).execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal })
   }
+  return { rt, agent, told, calls, gate, work, start, release: () => release(agent.id, { agent, reason: 'part-switched' }) }
+}
+
+test('a script in the background ends with the part of the chat it runs in', async t => {
+  const { rt, agent, told, calls, gate, start, release } = await bootBackground(t)
+  await start('mine')
+  assert.equal(rt.runningScripts(agent.id).length, 1)
+  told.length = 0
+  await release()
+  assert.deepEqual([rt.runningScripts(agent.id), rt.isOwnScript(agent.id, 'mine')], [[], false])
+  gate.resolve()
+  await new Promise(resolve => { setTimeout(resolve, 100) })
+  assert.deepEqual(calls.filter(([name]) => name === 'after'), [], 'it calls nothing more')
+  assert.deepEqual(told, [])
+})
+
+test('a script in the background keeps whether nobody asked for the work it was started in', async t => {
+  const { rt, agent, told, calls, gate, work, start } = await bootBackground(t)
   await start('mine')
   // The user is back: what is started from here on is theirs.
-  alone = false
+  work.alone = false
   await start('theirs')
   assert.deepEqual(rt.runningScripts(agent.id).map(run => [run.toolCallId, run.own]), [['mine', true], ['theirs', false]])
   assert.deepEqual(rt.runningScripts('other'), [])

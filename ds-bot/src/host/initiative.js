@@ -193,14 +193,14 @@ export function install(rt) {
     if (bot === undefined || source === undefined) return
     let opening = openings.get(id)
     if (opening === undefined || opening.turn !== turn) {
-      openings.set(id, opening = { turn, open: true, own: false, user: false })
+      openings.set(id, opening = { turn, open: true, told: false, asked: false, own: false, user: false })
       // They come in one go, and DSH's own notices can be first. So it is only settled that
       // somebody asked once all of them are in.
       queueMicrotask(() => {
         opening.open = false
         // Over before it got going.
         if (openings.get(id) !== opening) return
-        setAlone(bot, id, opening.own && !opening.user)
+        setAlone(bot, id, (opening.own || (opening.told && !opening.asked && bot.pace?.alone === true)) && !opening.user)
       })
     }
     const ours = source.kind === SOURCE_KIND
@@ -214,7 +214,13 @@ export function install(rt) {
     if (!opening.open || (ours && (source.silent === true || NOTICES.has(source.role)))) return
     // A turn that a restart cut off, or that moved to a new part of the chat, goes on as what
     // it was by then. Its first message no longer tells: the user may have joined since.
-    const goesOn = ours && (source.handoff === true || source.resume === true || source.resumed === true)
+    const goesOn = ours && (source.resume === true || source.resumed === true)
+    // What only tells a new part what was said before leaves it to what comes in with it.
+    if (ours && source.handoff === true && !goesOn) {
+      opening.told = true
+      return
+    }
+    opening.asked = true
     opening.user ||= source.kind === 'user' || source.kind === REPLY_KIND
     opening.own ||= goesOn ? bot.pace?.alone === true : source.own === true || bot.pace?.begun?.includes(commandOf(message)) === true
     if (opening.own && !opening.user) setAlone(bot, id, true)

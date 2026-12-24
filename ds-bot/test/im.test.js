@@ -94,7 +94,7 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'telegram', adapter, seed, home, services = {} } = {}) {
+async function start({ platform = 'telegram', adapter, seed, home, services = {}, config = {} } = {}) {
   if (home === undefined) {
     home = mkdtempSync(join(tmpdir(), 'dsb-im-'))
     seed ??= TEAM()
@@ -156,7 +156,7 @@ async function start({ platform = 'telegram', adapter, seed, home, services = {}
   const fake = adapter ?? fakeAdapter()
   const real = adapters[platform]
   adapters[platform] = fake
-  const rt = createRuntime(ctx, { home })
+  const rt = createRuntime(ctx, { home, ...config })
   const emitEvent = (sessionId, type, data) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
       if (listener.length >= 2) listener({ id: sessionId }, { type, data, time: Date.now() })
@@ -5336,6 +5336,32 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
     assert.deepEqual(s.fake.sent.map(entry => entry.text), joined ? [] : ['接着做完了。'])
     s.fake.sent.length = 0
   }
+})
+
+test('what a Bot was to come back to a messaging chat with still goes there after a restart', async (t) => {
+  let s = await start()
+  t.after(() => s.stop())
+  await pairedConn(s)
+  await dm(s, 'u1', '盯一下构建')
+  s.imTurn('a')
+  await s.rt.teamTools.find(tool => tool.name === 'come_back').execute({ in_minutes: 60, for: '看构建结果' }, { agent: s.agentOf('a') })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const { next, imOrigin } = s.rt.botOf('a').pace
+  assert.equal(imOrigin.chatKey, 'dm-u1')
+  assert.deepEqual(next.imOrigin, imOrigin)
+  next.at = Date.now() - 1
+  await s.rt.save()
+  await s.close()
+  s = await start({ home: s.home, config: { initiativeTimes: { tickMs: 5 } } })
+  assert.equal(s.rt.captureImOrigin('a'), undefined, 'nothing of it is in memory')
+  await waitFor(() => s.agentOf('a').lastFollowup?.source.role === 'come-back')
+  const { source, content } = s.agentOf('a').lastFollowup
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source, content })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: '构建过了。' }] } })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.length === 1)
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '构建过了。']])
 })
 
 test('IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)', async (t) => {

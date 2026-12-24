@@ -84,7 +84,15 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
   const approval = { request: async () => 'denied', setPolicy: (agent, policy) => { policies.set(agent.id, policy); presets.push(`${agent.id}:${policy}`) }, overrideOf: session => policies.get(session.id) ?? 'never' }
   const sandboxPolicy = { resolve: ({ session }) => ({ mode: modes.get(session.id) ?? 'danger-full-access' }) }
   ctx.get = key => ({ agents, permissionPresets: service, approval, sandboxPolicy })[key]
+  let route
+  const { register } = ctx.connection.fetch
+  ctx.connection.fetch.register = (options) => { route = options; return register(options) }
   const rt = createRuntime(ctx, { home, initiativeTimes: { quietMs: 40, tickMs: 5, lostMs: 400, ...times } })
+  // What the windows are told of a Bot.
+  const shown = async (id = 'b') => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }) }))
+    return (await response.json()).value.bots.find(bot => bot.id === id)
+  }
   let closed = false
   const close = async () => { if (!closed) { closed = true; await ctx.dispose() } }
   t.after(async () => {
@@ -107,6 +115,8 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     emit(id, 'user/message', { turn, id: `m${seq}`, content: message.content, source: message.source })
     return turn
   }
+  // Taken in with what opened the turn.
+  const claim = (id, message) => { for (const listener of ctx.listeners.get('agent/inbox/claimed') ?? []) listener({ agent: agentOf(id), turn, message }) }
   const say = (id, text, tool) => {
     if (tool) {
       emit(id, 'tool/call', { turn, callId: `c${seq}`, name: tool, input: {} })
@@ -170,7 +180,7 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     await step(id)
     return message
   }
-  return { ctx, modes, policies, job, running, script, guard, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, say, end: finish, movesOn, userWrites, worked, comeBack, emit, agentOf, close, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
+  return { ctx, modes, policies, job, running, script, guard, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, claim, say, end: finish, movesOn, userWrites, worked, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
 }
 
 test('a Bot gets one turn of its own after the user worked with it and left', async (t) => {
@@ -1235,6 +1245,25 @@ test('a script keeps whose it is after the turn that started it', async (t) => {
     assert.equal(host.bot().pace.next.own, undefined)
     await assert.rejects(host.comeBack({ in_minutes: 0 }, 'b', 's1'), /what the user asked for/)
   })
+  await t.test('when the chat moves to a new part at rest, what comes in there with the handover says who asked', async (t) => {
+    const handover = { content: textBlock('What was said so far'), source: { kind: SOURCE_KIND, role: 'handoff', handoff: true, exchangeId: 'over' } }
+    for (const [what, message, own] of [
+      ['a schedule', { content: textBlock('Check the file'), source: { kind: 'schedule' } }, false],
+      ['the user', host => host.userWrites('b'), false],
+      ['own work', { content: textBlock('Check the links'), source: { kind: SOURCE_KIND, role: 'request', own: true, senderSessionId: 'a', exchangeId: 'x1' } }, true],
+      ['nothing else', undefined, true],
+    ]) {
+      const host = await start(t, { bot: FULL, times: { quietMs: 60_000 } })
+      // The script ended with the old part, so nothing came back from it.
+      host.bot().pace = { alone: true }
+      host.open('b', handover)
+      if (message !== undefined) host.claim('b', typeof message === 'function' ? message(host) : message)
+      await host.step('b')
+      assert.equal(host.rt.ownWork('b'), own, what)
+      host.end('b')
+      assert.equal(host.rt.ownWork('b'), false, `${what}, once it is over`)
+    }
+  })
   await t.test('while one runs for the user, the Bot starts nothing of its own', async (t) => {
     const host = await start(t, { bot: FULL })
     host.open('b', host.userWrites('b'))
@@ -1271,9 +1300,13 @@ test('a return can be called off or replaced until the Bot is awake for it, not 
   }
   await t.test('by the user', async (t) => {
     const { host, at, cancel, goOn } = await waking(t)
+    const shown = await host.shown()
+    assert.deepEqual(shown.comeBack, { at, for: 'See the build' }, 'it stays in sight for as long as they can')
+    assert.equal(shown.pace, undefined)
     await cancel(at - 1)
     assert.notEqual(host.bot().pace.turn, undefined, 'they saw another one')
     await cancel(at)
+    assert.equal((await host.shown()).comeBack, undefined)
     await goOn()
     assert.equal(host.started('come-back').length, 0)
     assert.deepEqual([host.bot().pace.turn, host.bot().pace.next], [undefined, undefined])
@@ -1300,6 +1333,7 @@ test('a return can be called off or replaced until the Bot is awake for it, not 
     const { message } = host.started('come-back')[0]
     await cancel(at)
     assert.equal(host.bot().pace.turn?.exchangeId, message.source.exchangeId)
+    assert.equal((await host.shown()).comeBack, undefined)
     written()
   })
 })
