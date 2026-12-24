@@ -46,6 +46,7 @@ const entryCode = `
   export { extractTurnFacts, buildSessionRows } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export { Chat, clearFailedSends } from './ui/src/chat.js'
+  export { Composer } from './ui/src/composer-area.js'
   export { createTeam } from './ui/src/team.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
   export { forgetKeptFiles } from '../ds-bot/src/client/draft-keep.js'
@@ -211,6 +212,7 @@ const {
   buildSessionRows,
   SessionTranscript,
   Chat,
+  Composer,
   clearFailedSends,
   createTeam,
   applyFrame,
@@ -1388,4 +1390,186 @@ test('ErrorToast renders semantic tones as status without Feedback Details butto
     successToast.unmount()
     errorToast.unmount()
   }
+})
+
+function mountDirectNewPartComposer({ sessionId = 'S1', enterToSend, queuedBySession = {}, running = false } = {}) {
+  storageMap.clear()
+  forgetKeptFiles()
+  clearFailedSends()
+  const sent = []
+  const steered = []
+  const newPartCalls = []
+  const notices = []
+  const bot = { id: 'b1', name: 'Chief', sessionId: 'S1', parts: ['S1', 'S2'] }
+  const roster = {
+    ready: true,
+    prefs: { enterToSend },
+    bots: [bot],
+    byId: { b1: bot, S1: bot, S2: bot },
+    rooms: [],
+    roomsById: {},
+  }
+  const feed = { on: () => () => {} }
+  const actions = {
+    canReferenceChat: () => false,
+    speech: () => null,
+    noteSent: () => {},
+    steerSessionQueue: async (...args) => { steered.push(args) },
+    notice: (text, options) => notices.push([text, options]),
+    newPart: async (botId, sid, options) => {
+      const deferred = Promise.withResolvers()
+      newPartCalls.push({ botId, sid, options, deferred })
+      return deferred.promise
+    },
+    sessionSkills: async () => ({ skills: [] }),
+    sessionFiles: async () => ({ files: [] }),
+  }
+  const makeProps = sid => ({
+    sessionId: sid,
+    placeholder: 'Message Chief',
+    disabled: false,
+    running,
+    onSend: async (text) => { sent.push(text); return true },
+    actions,
+    feed,
+    useUi: s => s({}),
+    useRoster: s => s(roster),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+    useSessionQueues: s => s(queuedBySession),
+  })
+  const inst = mount(Composer, makeProps(sessionId))
+  return {
+    inst, bot, roster, sent, steered, newPartCalls, notices, makeProps, actions,
+    mountAnother: sid => mount(Composer, makeProps(sid)),
+    type: (value, selectionStart = value.length) => composerInput(inst.render()).props.onChange({ target: { value, selectionStart } }),
+    press: (key = 'Enter', mods = {}) => composerInput(inst.render()).props.onKeyDown({ key, preventDefault() {}, stopPropagation() {}, ...mods }),
+    close: () => { inst.unmount(); storageMap.clear(); forgetKeptFiles() },
+  }
+}
+
+test('P1: /new-part rejection after same-chat part switch S1->S2 restores cleared draft into live composer and shows error', async (t) => {
+  const env = mountDirectNewPartComposer({ sessionId: 'S1' })
+  t.after(env.close)
+  env.type('/new-part')
+  composerSend(env.inst.render()).props.onClick()
+  await tick()
+  assert.equal(env.newPartCalls.length, 1)
+  assert.equal(composerInput(env.inst.render()).props.value, '')
+
+  env.bot.sessionId = 'S2'
+  env.inst.render(env.makeProps('S2'))
+  await tick()
+  assert.equal(composerInput(env.inst.render()).props.value, '')
+
+  env.newPartCalls[0].deferred.reject(new Error('codex quota exploded'))
+  await tick()
+  await tick()
+  const tree = env.inst.render()
+  assert.equal(composerInput(tree).props.value, '/new-part', 'cleared command draft must be restored on the live S2 composer of the same chat')
+  assert.match(textOf(tree), /codex quota exploded/, 'RPC failure message must not be swallowed after session switch')
+  assert.equal(env.sent.length, 0)
+})
+
+test('P1: /new-part rejection after switch-away and remount restores cleared draft into remounted live instance', async (t) => {
+  const env = mountDirectNewPartComposer({ sessionId: 'S1' })
+  env.type('/new-part')
+  composerSend(env.inst.render()).props.onClick()
+  await tick()
+  assert.equal(env.newPartCalls.length, 1)
+
+  env.inst.unmount()
+  const returned = env.mountAnother('S1')
+  t.after(() => { returned.unmount(); storageMap.clear(); forgetKeptFiles() })
+  assert.equal(composerInput(returned.render()).props.value, '')
+
+  env.newPartCalls[0].deferred.reject(new Error('host connection reset'))
+  await tick()
+  await tick()
+  const tree = returned.render()
+  assert.equal(composerInput(tree).props.value, '/new-part', 'remounted live composer must receive the restored command text immediately')
+  assert.match(textOf(tree), /host connection reset/)
+})
+
+test('P2: /new-part in-flight lock is scoped to source chatKey+sessionId across rollover and remount', async (t) => {
+  const env = mountDirectNewPartComposer({ sessionId: 'S1', running: true, queuedBySession: { S1: [{ id: 'q-s1', source: { kind: 'user' }, content: [] }], S2: [{ id: 'q-s2', source: { kind: 'user' }, content: [] }] } })
+  t.after(env.close)
+  env.type('/new-part')
+  composerSend(env.inst.render()).props.onClick()
+  await tick()
+  assert.equal(env.newPartCalls.length, 1)
+  assert.equal(composerInput(env.inst.render()).props.value, '')
+
+  // Roll over to S2 on the same Composer instance: S2 must not inherit S1's lock.
+  env.bot.sessionId = 'S2'
+  env.inst.render(env.makeProps('S2'))
+  await tick()
+  env.type('normal message in S2')
+  composerSend(env.inst.render()).props.onClick()
+  await tick()
+  await tick()
+  assert.deepEqual(env.sent, ['normal message in S2'], 'send button on S2 must not be blocked by S1 /new-part RPC')
+
+  env.type('second message in S2')
+  env.press('Enter')
+  await tick()
+  await tick()
+  assert.deepEqual(env.sent, ['normal message in S2', 'second message in S2'], 'Enter on S2 must not be blocked by S1 /new-part RPC')
+
+  // Remount back onto the still-in-flight S1: duplicate submit and empty Enter steer must stay blocked.
+  env.inst.unmount()
+  env.bot.sessionId = 'S1'
+  const s1Again = env.mountAnother('S1')
+  t.after(() => s1Again.unmount())
+  assert.equal(composerInput(s1Again.render()).props.value, '')
+  composerInput(s1Again.render()).props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+  await tick()
+  assert.deepEqual(env.steered, [], 'empty Enter on remounted in-flight S1 must not steer the queue')
+
+  composerInput(s1Again.render()).props.onChange({ target: { value: 'duplicate on S1', selectionStart: 15 } })
+  composerSend(s1Again.render()).props.onClick()
+  await tick()
+  await tick()
+  assert.deepEqual(env.sent, ['normal message in S2', 'second message in S2'], 'remounted in-flight S1 must still block duplicate submit')
+
+  // Once S1 RPC settles, its lock must be released cleanly.
+  s1Again.unmount()
+  env.newPartCalls[0].deferred.resolve({ ok: true })
+  await tick()
+  await tick()
+  const settled = env.mountAnother('S1')
+  t.after(() => settled.unmount())
+  composerInput(settled.render()).props.onChange({ target: { value: 'after S1 settles', selectionStart: 16 } })
+  composerSend(settled.render()).props.onClick()
+  await tick()
+  await tick()
+  assert.equal(env.sent.includes('after S1 settles'), true, 'S1 lock must be released after RPC settles')
+})
+
+test('Margo 77e11084c553: clicking Send with /new menu highlighting cmd:new-part executes /new-part instead of sending literal /new', async (t) => {
+  const env = mountDirectNewPartComposer({ sessionId: 'S1' })
+  t.after(env.close)
+  env.type('/new')
+  let tree = env.inst.render()
+  const options = all(tree, n => n.props?.role === 'option')
+  const targetIdx = options.findIndex(n => /\/new-part/.test(textOf(n)))
+  assert.ok(targetIdx >= 0, '/new query must offer cmd:new-part in the slash menu')
+  for (let i = 0; i < targetIdx; i += 1) {
+    env.press('ArrowDown')
+    tree = env.inst.render()
+  }
+  assert.match(textOf(options[targetIdx]), /\/new-part/)
+
+  // Browser sequence: mousedown on send button first (preventDefault keeps textarea focus so blur cannot close the menu), then click.
+  const sendBtn = composerSend(tree)
+  let defaultPrevented = false
+  assert.equal(typeof sendBtn.props.onMouseDown, 'function', 'send button must handle mousedown to keep menu open')
+  sendBtn.props.onMouseDown({ button: 0, preventDefault() { defaultPrevented = true } })
+  assert.equal(defaultPrevented, true, 'mousedown on send must prevent default focus/blur')
+  sendBtn.props.onClick()
+  await tick()
+  await tick()
+  tree = env.inst.render()
+  assert.equal(env.newPartCalls.length, 1, 'clicking Send must execute highlighted /new-part')
+  assert.deepEqual(env.sent, [], 'literal /new must never be sent as a normal chat message')
 })

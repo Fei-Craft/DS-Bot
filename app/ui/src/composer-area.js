@@ -146,6 +146,9 @@ let failedSendSeq = 0
 const SUBMIT_STEER_GUARD_MS = 250
 const liveWithdrawByChat = new Map()
 const liveDraftsByChat = new Map()
+const submittingNewPartByScope = new Map()
+const newPartScopeKey = (chatKey, sessionId) => `${chatKey}\0${sessionId}`
+const isSubmittingNewPart = (chatKey, sessionId) => (submittingNewPartByScope.get(newPartScopeKey(chatKey, sessionId)) ?? 0) > 0
 // Per-chat revision tracking ownership of the saved draft slot so a late unmounted send
 // failure never overwrites a newer draft written after switching chats. Values come from
 // one module-level sequence: evicting a chat's slot can never make a later revision reuse 1.
@@ -670,7 +673,6 @@ export const Composer = memo(function Composer({
   const hydratedTextEditSeqRef = useRef(0)
   const steeringRef = useRef(false)
   const submittingSideRef = useRef(false)
-  const submittingNewPartRef = useRef(false)
   const uploadPromisesRef = useRef(undefined)
   if (uploadPromisesRef.current === undefined) uploadPromisesRef.current = new Map()
   const uploadControllersRef = useRef(undefined)
@@ -1985,8 +1987,9 @@ export const Composer = memo(function Composer({
     const stagedQuotes = (quotesRef.current ?? []).slice()
     const items = attachmentsRef.current.slice()
     if (disabled) return true
-    if (submittingNewPartRef.current) return true
-    submittingNewPartRef.current = true
+    const newPartScope = newPartScopeKey(chatKey, sessionId)
+    if ((submittingNewPartByScope.get(newPartScope) ?? 0) > 0) return true
+    submittingNewPartByScope.set(newPartScope, (submittingNewPartByScope.get(newPartScope) ?? 0) + 1)
     setError(null)
     if (fromMenu) closeMenu()
     noteTextEdit()
@@ -2005,11 +2008,17 @@ export const Composer = memo(function Composer({
       return saveCommandDraft(value)
     }
     const clearedDraftRev = setCommandDraft('')
-    const restoreCommandDraft = () => {
+    const restoreCommandDraft = (errMsg = null) => {
       if (isOrigin()) {
         if (textRef.current === '' && draftEditSeqRef.current === submitEditSeq) setCommandDraft(effectiveLine)
-      } else if (originDraftId && (!mountedRef.current || draftScopeIdRef.current !== originDraftId)
-        && draftRevision(originDraftId) === clearedDraftRev) {
+        if (errMsg) setError(errMsg)
+        return
+      }
+      if (!originDraftId || draftRevision(originDraftId) !== clearedDraftRev) return
+      const live = liveDraftsByChat.get(originChatKey)
+      if (live?.isEmpty?.()) {
+        live.restoreCommand({ text: effectiveLine, quotes: stagedQuotes, items, errMsg })
+      } else {
         saveCommandDraft(effectiveLine)
       }
     }
@@ -2033,13 +2042,12 @@ export const Composer = memo(function Composer({
       })
       return true
     } catch (failure) {
-      restoreCommandDraft()
-      if (isOrigin()) {
-        setError(hostText(failure?.message ?? String(failure)))
-      }
+      restoreCommandDraft(hostText(failure?.message ?? String(failure)))
       return true
     } finally {
-      submittingNewPartRef.current = false
+      const remaining = (submittingNewPartByScope.get(newPartScope) ?? 1) - 1
+      if (remaining > 0) submittingNewPartByScope.set(newPartScope, remaining)
+      else submittingNewPartByScope.delete(newPartScope)
     }
   }
 
@@ -2105,10 +2113,14 @@ export const Composer = memo(function Composer({
     const rawText = textRef.current ?? ''
     const rawValue = rawText.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
-    if (submittingNewPartRef.current) return
+    if (isSubmittingNewPart(chatKey, sessionId)) return
     const value = composeQuotedMessage(stagedQuotes, rawValue)
     const items = (attachmentsRef.current ?? []).slice()
     if ((value === '' && items.length === 0) || disabled) return
+    if (menuItems.length > 0 && menuItems[clampedMenuIndex]?.key === 'cmd:new-part') {
+      selectMenuItem(menuItems[clampedMenuIndex], { via: 'click' })
+      return
+    }
     const uploadingItems = items.filter(item => item.status === 'uploading')
     if (uploadingItems.length > 0) {
       for (const item of uploadingItems) {
@@ -2629,6 +2641,27 @@ export const Composer = memo(function Composer({
       isEmpty: () => (textRef.current ?? '') === ''
         && (quotesRef.current ?? []).length === 0
         && (attachmentsRef.current ?? []).length === 0,
+      restoreCommand({ text: nextText, quotes: nextQuotes = [], items: nextItems = [], errMsg = null }) {
+        const scopeId = draftScopeIdRef.current
+        textRef.current = nextText
+        quotesRef.current = nextQuotes
+        attachmentsRef.current = nextItems
+        setText(nextText)
+        setCaret(nextText.length)
+        setQuotes(nextQuotes)
+        setAttachments(nextItems)
+        if (scopeId) {
+          if (hydratedChatRef.current === scopeId) skipNextSaveRef.current = true
+          writeDraft({
+            chatId: scopeId,
+            part: sessionIdRef.current,
+            text: nextText,
+            quotes: nextQuotes,
+            files: draftFilesOf(nextItems),
+          })
+        }
+        if (errMsg) setError(errMsg)
+      },
       restoreFailed({ text: restoreText, quotes: restoreQuotes, items: restoreItems, draft: failedDraft, errMsg, pendingSend }) {
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
         // started before a remount (A -> B -> A) never collides with newly added files.
@@ -2952,7 +2985,7 @@ export const Composer = memo(function Composer({
         const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
-        if (submitMode !== null && submittingNewPartRef.current && !isComposing(event)) {
+        if (submitMode !== null && isSubmittingNewPart(chatKey, sessionId) && !isComposing(event)) {
           event.preventDefault()
           return
         }
@@ -3091,6 +3124,7 @@ export const Composer = memo(function Composer({
       'data-blocked': sendBlocked ? '' : undefined,
       'aria-label': sendLabel,
       title: sendLabel,
+      onMouseDown: (event) => { if (event.button === 0) event.preventDefault() },
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
