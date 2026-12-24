@@ -736,6 +736,23 @@ test('what a script printed and showed is still there after Code Mode is switche
   assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
 })
 
+test('a script that is cancelled while its image is being saved stores nothing', async (t) => {
+  const { root, runCall } = await bootLayered(t)
+  const saving = Promise.withResolvers()
+  const saved = Promise.withResolvers()
+  root.provide('attachments')
+  root.set('attachments', { saveImage: () => (saving.resolve(), saved.promise) })
+  const textOf = result => result.content.map(block => block.text).join('\n')
+  await runCall('run_code', { code: `// @script: {"startInBackground": true}\nstore('key', 'of the cancelled script', 'test')\nimage('data:image/png;base64,AAAA')` }, 'cancelled')
+  await saving.promise
+  await new Promise(resolve => setTimeout(resolve, 200)) // The sandbox has ended; only the image is still open.
+  const killing = runCall('wait_for_script', { toolCallId: 'cancelled', action: 'kill' })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  saved.resolve({ attachmentId: 'sha256:a' })
+  assert.match(textOf(await killing), /Script cancelled/)
+  assert.match(textOf(await runCall('run_code', { code: `text(String(load('key')))` })), /^undefined\n/)
+})
+
 test('a script shows the images its tools return, and never leaves one that DSH cannot send', async (t) => {
   const { root, session, register, runCall } = await bootLayered(t)
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='

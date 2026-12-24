@@ -1017,6 +1017,8 @@ export class CodeModeExecutor {
               await ledger.imagesStored()
 
               if (outcome.status === 'completed' || outcome.status === 'exited') {
+                // Cancelled during the waits above: a cancelled run leaves nothing in the store.
+                if (runSignal?.aborted) return { status: 'cancelled', ...dispatcher.stats() }
                 if (outcome.returnValue !== undefined) {
                   ledger.admitText({ value: outcome.returnValue })
                 }
