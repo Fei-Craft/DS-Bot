@@ -1636,11 +1636,26 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       elapsedMs: Date.now() - startedAt,
       canonicalRoot: null,
       rootIdentity: null,
+      rootErrorCode: rootError?.code ?? null,
+      rootErrorMessage: rootError?.message ?? null,
     })
+
+    // Permission/IO failures on the ROOT directory (EACCES/EPERM/EIO) are NOT the same as a
+    // transient root swap: the watch path is broken and the operator must find out through
+    // consecutive-error circuit breaking instead of a silent healthy-looking no-op. Only the
+    // first root-level failure is recorded; swap rejections (symlink, identity mismatch,
+    // ENOENT/ENOTDIR disappearance) never set it.
+    const ROOT_IO_CODES = new Set(['EACCES', 'EPERM', 'EIO'])
+    let rootError = null
+    const recordRootIoError = (error) => {
+      if (rootError === null && error && ROOT_IO_CODES.has(error.code)) {
+        rootError = { code: error.code, message: String(error.message ?? error.code) }
+      }
+    }
 
     const rootAbs = resolve(String(rootReal))
     let rootLst
-    try { rootLst = await lstatAsync(rootAbs) } catch { rootLst = null }
+    try { rootLst = await lstatAsync(rootAbs) } catch (error) { recordRootIoError(error); rootLst = null }
     if (!rootLst || rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
       return reject()
     }
@@ -1662,7 +1677,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         rootHandle = await openAsync(rootAbs, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
         const fst = await rootHandle.stat()
         if (!fst.isDirectory() || fst.dev !== rootLst.dev || fst.ino !== rootLst.ino) return reject()
-      } catch {
+      } catch (error) {
+        recordRootIoError(error)
         return reject()
       } finally {
         if (rootHandle !== null) {
@@ -1678,7 +1694,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       return reject()
     }
     let canonicalRoot
-    try { canonicalRoot = await realpathAsync(rootAbs) } catch { canonicalRoot = null }
+    try { canonicalRoot = await realpathAsync(rootAbs) } catch (error) { recordRootIoError(error); canonicalRoot = null }
     if (!canonicalRoot || isGuardedDataPath(canonicalRoot)) {
       return reject()
     }
@@ -1688,7 +1704,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // fixpoint and it must stay outside guarded data roots — otherwise the two independent
     // resolutions disagreed mid-flight (a swap) and nothing about this root is trustworthy.
     let canonLst
-    try { canonLst = await lstatAsync(canonicalRoot) } catch { canonLst = null }
+    try { canonLst = await lstatAsync(canonicalRoot) } catch (error) { recordRootIoError(error); canonLst = null }
     if (!canonLst || canonLst.isSymbolicLink() || !canonLst.isDirectory()) {
       return reject()
     }
@@ -1704,9 +1720,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       return reject()
     }
 
-    async function verifyRealDir(dirPath, expectedParentReal, entryName) {
+    async function verifyRealDir(dirPath, expectedParentReal, entryName, errSink = null) {
       let lst
-      try { lst = await lstatAsync(dirPath) } catch { return null }
+      try { lst = await lstatAsync(dirPath) } catch (error) { errSink?.(error); return null }
       if (lst.isSymbolicLink() || !lst.isDirectory()) return null
       if (canNoFollowDir) {
         let handle = null
@@ -1714,7 +1730,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           handle = await openAsync(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
           const fst = await handle.stat()
           if (!fst.isDirectory() || fst.dev !== lst.dev || fst.ino !== lst.ino) return null
-        } catch {
+        } catch (error) {
+          errSink?.(error)
           return null
         } finally {
           if (handle !== null) {
@@ -1723,12 +1740,49 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         }
       }
       let real
-      try { real = await realpathAsync(dirPath) } catch { return null }
+      try { real = await realpathAsync(dirPath) } catch (error) { errSink?.(error); return null }
       if (!within(real, canonicalRoot) || isGuardedDataPath(real)) return null
       if (expectedParentReal !== null && !sameHostPath(real, resolve(expectedParentReal, entryName))) return null
       const key = lst.ino !== 0 ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
       return { real, key, dev: lst.dev, ino: lst.ino }
     }
+
+    // Re-observe the ROOT directory object at any point during the walk: lstat the canonical
+    // path, require a real directory (never a symlink), and demand the device/inode identity
+    // observed at walk start. On non-Windows the O_NOFOLLOW fd cross-check closes the
+    // lstat-then-open window. A mid-walk real-directory rename swap never involves a symlink
+    // and leaves every path string unchanged, so only this object re-verification can catch
+    // it; a compromised or unreadable root yields ok:false and the entire snapshot must be
+    // discarded rather than committed partially.
+    async function verifyRootObject() {
+      let obs
+      try { obs = await lstatAsync(canonicalRoot) } catch (error) {
+        recordRootIoError(error)
+        return { ok: false, identity: null }
+      }
+      if (!obs || obs.isSymbolicLink() || !obs.isDirectory()) return { ok: false, identity: null }
+      if (canNoFollowDir) {
+        let handle = null
+        try {
+          handle = await openAsync(canonicalRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+          const fst = await handle.stat()
+          if (!fst.isDirectory() || fst.dev !== obs.dev || fst.ino !== obs.ino) return { ok: false, identity: null }
+        } catch (error) {
+          recordRootIoError(error)
+          return { ok: false, identity: null }
+        } finally {
+          if (handle !== null) {
+            try { await handle.close() } catch { /* ignore */ }
+          }
+        }
+      }
+      if (!identityMatches({ dev: obs.dev, ino: obs.ino }, rootIdentity)) return { ok: false, identity: null }
+      return { ok: true, identity: { dev: obs.dev, ino: obs.ino } }
+    }
+
+    // Control-flow signal for a compromised/unreadable root detected mid-walk: the outer
+    // driver catches it, discards the whole snapshot, and fails closed.
+    const rootCompromised = () => Object.assign(new Error('folder watch root object changed or became unreadable mid-walk'), { code: 'dsbot/root-compromised' })
 
     async function visit(dirReal, depth) {
       if (depth > maxDepth) return
@@ -1748,7 +1802,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         return
       }
 
-      const dirInfo = await verifyRealDir(dirReal, null, null)
+      const dirInfo = await verifyRealDir(dirReal, null, null, depth === 0 ? recordRootIoError : null)
       if (!dirInfo || !sameHostPath(dirInfo.real, dirReal)) return
       // The ROOT directory carries a stronger invariant than any child: the object being
       // traversed must remain the very same filesystem object approved at walk start. A
@@ -1765,12 +1819,29 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (depth === 0) {
         const rootHook = cfg._onBeforeRootReaddir ?? eventsCfg()._onBeforeRootReaddir
         if (typeof rootHook === 'function') await rootHook(dirReal)
+        // Deterministic root IO fault injection: containers running as root (Colab, most CI)
+        // bypass chmod-based permission enforcement entirely, so EACCES on the root listing
+        // cannot be reproduced with real permissions there. This seam reproduces the exact
+        // state transition a failed listing produces; every downstream behavior — error
+        // surfacing, circuit breaking, snapshot preservation — is real production code.
+        const ioFault = cfg._rootIoFault ?? eventsCfg()._rootIoFault
+        if (typeof ioFault === 'function') {
+          const injected = await ioFault(dirReal)
+          if (injected) {
+            const injectedError = injected instanceof Error
+              ? injected
+              : Object.assign(new Error(`simulated root IO failure: ${injected}`), { code: String(injected) })
+            recordRootIoError(injectedError)
+            return
+          }
+        }
       }
 
       let entries
       try {
         entries = await readdirAsync(dirReal, { withFileTypes: true })
-      } catch {
+      } catch (error) {
+        if (depth === 0) recordRootIoError(error)
         return
       }
       // Post-readdir checks close swap windows: the path must still resolve to the same
@@ -1778,12 +1849,13 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       try {
         const afterReal = await realpathAsync(dirReal)
         if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) return
-      } catch {
+      } catch (error) {
+        if (depth === 0) recordRootIoError(error)
         return
       }
       if (depth === 0) {
         let afterLst
-        try { afterLst = await lstatAsync(dirReal) } catch { afterLst = null }
+        try { afterLst = await lstatAsync(dirReal) } catch (error) { recordRootIoError(error); afterLst = null }
         if (!afterLst || afterLst.isSymbolicLink() || !afterLst.isDirectory()) return
         if (canNoFollowDir) {
           let afterHandle = null
@@ -1791,7 +1863,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             afterHandle = await openAsync(dirReal, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
             const fst = await afterHandle.stat()
             if (!fst.isDirectory() || fst.dev !== afterLst.dev || fst.ino !== afterLst.ino) return
-          } catch {
+          } catch (error) {
+            recordRootIoError(error)
             return
           } finally {
             if (afterHandle !== null) {
@@ -1839,6 +1912,16 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (lst.isDirectory()) {
           const child = await verifyRealDir(full, dirReal, entry.name)
           if (!child) continue
+          // Internal seam (same discipline as _onBeforeRootReaddir): regression tests inject a
+          // deterministic swap exactly before descending into a child directory.
+          const descendHook = cfg._onBeforeChildDescend ?? eventsCfg()._onBeforeChildDescend
+          if (typeof descendHook === 'function') await descendHook({ childReal: child.real, parentReal: dirReal, depth })
+          // Re-verify the ROOT object before every descent: the traversal spans arbitrarily
+          // many event-loop turns, and a rename swap landing after depth-0 readdir must abort
+          // the walk instead of letting matching subtrees of a foreign tree leak file names
+          // into the snapshot.
+          const rootCheck = await verifyRootObject()
+          if (!rootCheck.ok) throw rootCompromised()
           await visit(child.real, depth + 1)
           continue
         }
@@ -1856,7 +1939,24 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
     }
 
-    await visit(canonicalRoot, 0)
+    try {
+      await visit(canonicalRoot, 0)
+    } catch (error) {
+      if (error?.code !== 'dsbot/root-compromised') throw error
+      // The root object changed or became unreadable mid-walk: every byte already collected
+      // may belong to a foreign tree, so the entire snapshot is discarded and the walk fails
+      // closed. Permission/IO failures surface through rootErrorCode for circuit breaking.
+      for (const key of Object.keys(snapshot)) delete snapshot[key]
+      return reject()
+    }
+    // Final post-walk verification: the object identity is re-read NOW (never the stale
+    // walk-start copy), so a swap landing inside the iteration window but stable at walk end
+    // is still caught, and probeFolder's approval-time comparison binds to a fresh identity.
+    const finalRoot = await verifyRootObject()
+    if (!finalRoot.ok) {
+      for (const key of Object.keys(snapshot)) delete snapshot[key]
+      return reject()
+    }
     // canonicalRoot is exposed ONLY when the root itself was verified, read, and re-verified
     // as the approved filesystem object. When depth-0 verification or reading fails (swap,
     // deletion, permission loss) the walk may hold a partial or empty snapshot but callers
@@ -1868,7 +1968,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       visitedEntries,
       elapsedMs: Date.now() - startedAt,
       canonicalRoot: rootWalked ? canonicalRoot : null,
-      rootIdentity: rootWalked ? rootIdentity : null,
+      rootIdentity: rootWalked ? finalRoot.identity : null,
+      rootErrorCode: rootError?.code ?? null,
+      rootErrorMessage: rootError?.message ?? null,
     }
   }
 
@@ -1887,6 +1989,17 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const realRoot = approvedRoot.realPath
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
     const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true, expectedRootIdentity: approvedRoot.rootIdentity })
+    // A permission/IO failure on the root directory is NOT a transient swap: the watch path
+    // is broken and must surface through consecutive-error circuit breaking instead of a
+    // silent healthy-looking no-op. The previous folderSnapshot is preserved untouched by
+    // throwing before any commit — pollWatch increments errorCount and eventually pauses the
+    // watch with an operator-visible alert.
+    if (walk.rootErrorCode) {
+      throw Object.assign(
+        new Error(`Folder watch root unreadable (${walk.rootErrorCode}): ${walk.rootErrorMessage ?? realRoot}`),
+        { code: 'bot/folder-root-unreadable' },
+      )
+    }
     // Fail closed — never commit a snapshot — unless the walk re-verified the root it actually
     // traversed is the very same directory object resolveSafeFolderRoot approved. A mid-poll
     // real-directory rename swap never involves any symlink and leaves every path string

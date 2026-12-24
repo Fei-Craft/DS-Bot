@@ -8288,3 +8288,263 @@ test('R21-P0d: probeFolder never emits spurious mass-deletion events when the ro
   const emitted = h.followups.slice(baselineFollowups)
   assert.equal(emitted.length, 0, 'no event at all may be emitted — in particular no mass-deletion folder.changed')
 })
+
+// =============================================================================
+// R22: PR #4589 round-3 double-blind review follow-ups — continuous root-object
+// re-verification during and after traversal, plus permission/IO root failures
+// surfacing through consecutive-error circuit breaking instead of silent no-ops.
+// =============================================================================
+test('R22-P1a: real-directory swap before child descent is intercepted by continuous root verification (no symlinks anywhere)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-watch-root')
+  mkdirSync(join(watchDir, 'src'), { recursive: true })
+  writeFileSync(join(watchDir, 'src', 'public.txt'), 'public')
+  writeFileSync(join(watchDir, 'top.txt'), 'top')
+  mkdirSync(join(privDir, 'src'), { recursive: true })
+  writeFileSync(join(privDir, 'src', 'vault-secret.txt'), 'TOPSECRET')
+
+  const awayDir = join(realB1, 'r22-watch-away')
+  const foreignDir = join(realB1, 'r22-foreign-away')
+  let swapped = false
+  // Deterministic injection point: after depth-0 readdir succeeded and the child directory
+  // passed verification, immediately before descending. The swap uses ONLY real-directory
+  // renames — the private tree lands on the exact same approved path string with zero
+  // symlinks, and only continuous object re-verification can catch it.
+  const descendHook = () => {
+    if (swapped) return
+    renameSync(watchDir, awayDir)
+    renameSync(privDir, watchDir)
+    swapped = true
+  }
+
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, { maxDepth: 4, maxFiles: 50, _onBeforeChildDescend: descendHook })
+  assert.equal(swapped, true, 'the hook must have executed the real-directory swap')
+  assert.equal(walk.canonicalRoot, null, 'a mid-walk swapped root must never expose a trusted canonicalRoot')
+  assert.equal(walk.rootIdentity, null)
+  assert.deepEqual(walk.snapshot, {}, 'every byte collected before the swap detection must be discarded')
+  assert.equal(Object.keys(walk.snapshot).some(n => n.includes('vault-secret')), false)
+
+  t.after(() => {
+    try {
+      if (existsSync(watchDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+})
+
+test('R22-P1b: probeFolder fails closed on pre-descent real-directory swap — no events, no snapshot commit, no leak', async (t) => {
+  let armed = false
+  let watchDirRef = null
+  let awayDirRef = null
+  let privDirRef = null
+  let foreignDirRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeChildDescend: () => {
+        if (!armed || !watchDirRef || !privDirRef) return
+        armed = false // fire exactly once
+        renameSync(watchDirRef, awayDirRef)
+        renameSync(privDirRef, watchDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  watchDirRef = join(realB1, 'r22-poll-root')
+  awayDirRef = join(realB1, 'r22-poll-away')
+  foreignDirRef = join(realB1, 'r22-foreign-away')
+  privDirRef = privDir
+  mkdirSync(join(watchDirRef, 'src'), { recursive: true })
+  writeFileSync(join(watchDirRef, 'src', 'public.txt'), 'public')
+  mkdirSync(join(privDir, 'src'), { recursive: true })
+  writeFileSync(join(privDir, 'src', 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDirRef) && existsSync(awayDirRef)) renameSync(watchDirRef, foreignDirRef)
+      if (existsSync(awayDirRef)) renameSync(awayDirRef, watchDirRef)
+      if (existsSync(foreignDirRef)) renameSync(foreignDirRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R22 pre-descent swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDirRef, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  const baselineRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(baselineRuntime.folderSnapshot?.['src/public.txt']?.size, 6, 'baseline snapshot must contain the public file')
+  const baselineFollowups = h.followups.length
+
+  armed = true
+  try {
+    await h.rt.events.probes.pollWatch(watchId)
+  } catch { /* policy rejection is fail-closed */ }
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).some(n => n.includes('vault-secret')),
+    false,
+    'the private tree must never enter the committed runtime snapshot',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['src/public.txt']?.size,
+    6,
+    'the baseline snapshot must survive — fail-closed polls must never overwrite it',
+  )
+  const emitted = h.followups.slice(baselineFollowups)
+  assert.equal(
+    emitted.some(f => JSON.stringify(f).includes('vault-secret')),
+    false,
+    'no private file name may ever reach delivery after a pre-descent swap',
+  )
+  assert.equal(
+    emitted.some(f => JSON.stringify(f).includes('folder.changed')),
+    false,
+    'no spurious folder.changed event may be emitted from a swapped root',
+  )
+})
+
+test('R22-P1c: swap-and-restore between descent checkpoints is caught by pre-descent verification — the decisive window for continuous re-verification', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-flip-root')
+  mkdirSync(join(watchDir, 'aaa-src'), { recursive: true })
+  mkdirSync(join(watchDir, 'zzz-docs'), { recursive: true })
+  writeFileSync(join(watchDir, 'aaa-src', 'public.txt'), 'public')
+  writeFileSync(join(watchDir, 'zzz-docs', 'guide.txt'), 'guide')
+  mkdirSync(join(privDir, 'aaa-src'), { recursive: true })
+  mkdirSync(join(privDir, 'zzz-docs'), { recursive: true })
+  writeFileSync(join(privDir, 'aaa-src', 'vault-secret.txt'), 'TOPSECRET')
+  writeFileSync(join(privDir, 'zzz-docs', 'vault-notes.txt'), 'TOPSECRET')
+
+  // Flip-flop discrimination design: the FIRST descent swaps the approved root for the
+  // private tree, the SECOND descent swaps it back. Without continuous pre-descent
+  // verification the foreign tree is traversed in between while the final post-walk check
+  // passes on the restored root — the exact residual window the P1 fix closes. With the fix,
+  // the very first pre-descent verification catches the swap and the whole walk fails closed.
+  const awayDir = join(realB1, 'r22-flip-away')
+  const foreignDir = join(realB1, 'r22-flip-foreign')
+  let hookCalls = 0
+  const flipHook = () => {
+    hookCalls += 1
+    if (hookCalls === 1) {
+      // First descent: foreign private tree moves onto the approved path string.
+      renameSync(watchDir, awayDir)
+      renameSync(privDir, watchDir)
+    } else if (hookCalls === 2) {
+      // Second descent: the original approved root is restored — the final post-walk check
+      // passes on the healthy object again, so ONLY continuous pre-descent verification can
+      // have caught the traversal of the foreign tree in between.
+      renameSync(watchDir, foreignDir)
+      renameSync(awayDir, watchDir)
+    }
+  }
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, { maxDepth: 4, maxFiles: 50, _onBeforeChildDescend: flipHook })
+  assert.equal(hookCalls >= 1, true, 'the descent hook must have fired')
+  assert.equal(walk.canonicalRoot, null, 'a mid-walk swapped root must never expose a trusted canonicalRoot — even when later restored')
+  assert.equal(walk.rootIdentity, null)
+  assert.deepEqual(walk.snapshot, {}, 'every byte collected around the swap window must be discarded')
+  assert.equal(Object.keys(walk.snapshot).some(n => n.includes('vault')), false, 'no private file name may ever appear')
+
+  t.after(() => {
+    try {
+      if (existsSync(watchDir) && existsSync(awayDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+})
+
+test('R22-P2a: walkFolderSafe surfaces root permission failure as rootErrorCode instead of a silent rejection', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-eacces-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+
+  // Deterministic EACCES injection: Colab/CI containers run as root and chmod-based
+  // permission removal is silently bypassed by the kernel, so real chmod cannot reproduce
+  // this on Linux. The seam drives the exact post-failure state; everything downstream
+  // (error classification, rootErrorCode surfacing, fail-closed snapshot) is production code.
+  const walk = await h.rt.events.probes.walkFolderSafe(realpathSync(watchDir), {
+    maxDepth: 4,
+    maxFiles: 50,
+    _rootIoFault: () => 'EACCES',
+  })
+  assert.equal(walk.canonicalRoot, null, 'an unreadable root must never expose a trusted canonicalRoot')
+  assert.deepEqual(walk.snapshot, {})
+  assert.equal(walk.rootErrorCode, 'EACCES', 'permission failure must surface as rootErrorCode, not a silent rejection')
+})
+
+test('R22-P2b: probeFolder throws on unreadable root — snapshot preserved, errorCount incremented, never silently reset', async (t) => {
+  let armed = false
+  const h = createHost(t, {
+    eventsConfig: {
+      // Same determinism rationale as R22-P2a: injected once, only after baseline committed.
+      _rootIoFault: () => (armed ? 'EACCES' : null),
+    },
+  })
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-eacces-poll-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R22 unreadable-root circuit watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  const baselineRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(baselineRuntime.folderSnapshot?.['public.txt']?.size, 6)
+  assert.equal(baselineRuntime.errorCount, 0)
+  const baselineFollowups = h.followups.length
+
+  armed = true
+
+  const failedPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(failedPoll.ok, false, 'an unreadable root must surface as a poll error, never as a healthy no-op')
+  assert.match(String(failedPoll.error ?? ''), /unreadable|EACCES/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    afterRuntime.folderSnapshot?.['public.txt']?.size,
+    6,
+    'the baseline snapshot must be preserved untouched across unreadable-root errors',
+  )
+  assert.equal(afterRuntime.errorCount, 1, 'consecutive-error counting must increment — never silently reset to zero')
+  const emitted = h.followups.slice(baselineFollowups)
+  assert.equal(emitted.length, 0, 'no event may be emitted from an unreadable root')
+
+  // Second consecutive failure keeps incrementing toward the circuit-breaking pause.
+  const failedPoll2 = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(failedPoll2.ok, false)
+  const afterRuntime2 = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(afterRuntime2.errorCount, 2)
+})
+

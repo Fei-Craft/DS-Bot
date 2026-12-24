@@ -50,32 +50,48 @@ function makeBaseTeam(workRoot) {
 
 const testDisposers = new WeakMap()
 
-function registerHostDisposer(t, fn) {
-  let set = testDisposers.get(t)
+// Hosts are grouped by the home directory they share: manual mid-test disposal of one
+// independent host must never tear down unrelated hosts living in OTHER temp homes, while
+// sibling hosts re-opening the SAME home (read-only shadow, restart simulation) must always
+// be flushed together before that home's rmSync.
+function registerHostDisposer(t, home, fn) {
+  let byHome = testDisposers.get(t)
+  if (!byHome) {
+    byHome = new Map()
+    testDisposers.set(t, byHome)
+  }
+  let set = byHome.get(home)
   if (!set) {
     set = new Set()
-    testDisposers.set(t, set)
+    byHome.set(home, set)
   }
   set.add(fn)
   return async () => {
     set.delete(fn)
+    if (set.size === 0) byHome.delete(home)
     await fn()
   }
 }
 
-async function disposeTrackedHosts(t) {
-  const set = testDisposers.get(t)
-  if (!set) return
+async function disposeTrackedHosts(t, home = null) {
+  const byHome = testDisposers.get(t)
+  if (!byHome) return
+  const homes = home === null || home === undefined ? Array.from(byHome.keys()) : [home]
   // Run every disposer to completion even when one throws: a failed dispose must never
   // strand the remaining hosts (open handles keep later temp-dir cleanup red on Windows).
   let firstError = null
-  for (const fn of Array.from(set)) {
-    set.delete(fn)
-    try {
-      await fn()
-    } catch (error) {
-      firstError ??= error
+  for (const key of homes) {
+    const set = byHome.get(key)
+    if (!set) continue
+    for (const fn of Array.from(set)) {
+      set.delete(fn)
+      try {
+        await fn()
+      } catch (error) {
+        firstError ??= error
+      }
     }
+    if (set.size === 0) byHome.delete(key)
   }
   if (firstError !== null) throw firstError
 }
@@ -140,7 +156,7 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
   }
 
   let disposed = false
-  const disposeHost = registerHostDisposer(t, async () => {
+  const disposeHost = registerHostDisposer(t, dir, async () => {
     if (disposed) return
     disposed = true
     await rt.ledger?.flush?.()
@@ -150,7 +166,7 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
     await disposeHost()
     if (ownsHome) {
       // Dispose any secondary hosts sharing this home (e.g., read-only shadow host) before rmSync on Windows.
-      await disposeTrackedHosts(t)
+      await disposeTrackedHosts(t, dir)
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
       if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
@@ -212,7 +228,7 @@ test('frozen Watch channel contract CRUD, summary, events-read, and legacy subsc
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-ws-'))
   t.after(async () => {
-    await disposeTrackedHosts(t)
+    await disposeTrackedHosts(t, home)
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
@@ -526,7 +542,7 @@ test('mode: context persists across restart and silently injects into agent/pre-
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-ws-'))
   t.after(async () => {
-    await disposeTrackedHosts(t)
+    await disposeTrackedHosts(t, home)
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
@@ -810,7 +826,7 @@ test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persis
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-ws-'))
   t.after(async () => {
-    await disposeTrackedHosts(t)
+    await disposeTrackedHosts(t, home)
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
@@ -1011,4 +1027,32 @@ test('internal room Watch tracks Group Task Board (task_change) with zero-flood 
   )
   await delay(50)
   assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, b1BeforeOwnTask, 'self-trigger suppression must skip own task changes')
+})
+
+test('disposeTrackedHosts isolates hosts by home: manual disposal of one independent host never tears down another home', async (t) => {
+  const h1 = createHost(t)
+  await h1.rt.load()
+  const h2 = createHost(t)
+  await h2.rt.load()
+
+  // Mid-test manual disposal of h1 must flush only h1's own home bucket; h2 lives in an
+  // independent temp home and must stay fully operational.
+  await h1.dispose()
+
+  const h2Save = await h2.call('events-watch-save', {
+    watch: {
+      name: 'h2 still alive watch',
+      kind: 'session',
+      persistent: true,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['turn_done'] },
+    },
+  })
+  assert.equal(h2Save.ok, true, 'h2 must still accept watch writes after h1 was manually disposed')
+
+  const emitted = await h2.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'h2 alive' })
+  assert.equal(emitted, 1, 'h2 runtime must still process session signals after h1 disposal')
+  const h2Events = h2.rt.events.ledger.listEvents({ watchId: h2Save.value.watch.id })
+  assert.equal(h2Events.length, 1, 'h2 ledger must still record events after h1 disposal')
 })
