@@ -17,7 +17,7 @@ Tested with DSH `0.2.2-rc.5` (Desktop app, DSH Desktop, and DSH Web).
 | `ds-bot` (`plugin.js` → `index.js`) | Main Bot team host plugin + client UI (`./client` → `client.js`) |
 | `ds-bot/web-search` (`web-search.js`) | `auto` web-search provider (independent of Bot team code) |
 | `ds-bot/web-fetch` (`web-fetch.js`) | `auto` tiered HTTP + isolated-browser web-fetch provider |
-| `ds-bot/code-mode` (`code-mode.js`) | Script execution sandbox, on by default (`config.codeMode.enabled: false` turns it off) |
+| `ds-bot/code-mode` (`code-mode.js`) | Script execution sandbox for DSH 0.2.2, on by default (`config.codeMode.enabled: false` turns it off). On DSH 0.3.0 the log says it is off, and Bots call their tools directly |
 | `ds-bot/plugin-sdk` (`src/host/plugins/sdk.js`) | SDK for external Bot plugins and custom browser providers (`./browser-provider`) |
 | `ds-bot/deep-view/{core,react,fence-languages}` | Vendored Deep View blueprint engine used by `show_view` and desktop UI |
 | `ds-bot` CLI (`bin/ds-bot-cli.mjs`) | `mcp` (stdio bridge), `send`, `bots`, `groups`, `run`, `event`, `health`, `doctor`, `repair-session` (`ds-bot-mcp` alias preserved) |

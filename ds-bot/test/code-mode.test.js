@@ -72,6 +72,25 @@ nodeTest('the Bot team starts without Code Mode on a host that lacks its package
   assert.doesNotMatch(stdout, /code mode installed/)
 })
 
+test('the Bot team starts without Code Mode when the tool registry is of a newer DSH, and says why', () => {
+  const script = `
+    import { registerHooks } from 'node:module'
+    registerHooks({
+      load(url, context, next) {
+        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
+        return { format: 'module', shortCircuit: true, source: 'export const apply = () => ({ warn: (text, names) => console.log(text.replace("%s", names)) })' }
+      },
+    })
+    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
+    const tools = { setRoot() {}, selectRoot() {}, registered() {}, get() {}, getAll: () => new Map() }
+    await apply({ plugin: plugin => plugin.apply({ tools }) }, {})
+    await apply({ plugin: plugin => plugin.apply({ tools }) }, { codeMode: { enabled: false } })
+  `
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
+  assert.equal(status, 0, stderr)
+  assert.equal(stdout, 'ds-bot: Code Mode is off, the tool registry of this DSH has no setExecutor(), definitions(), executable()\n')
+})
+
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))
 const definitions = fixture.map(tool => ({ ...tool, output: { schema: tool.output, render: () => [] } }))
 
@@ -100,6 +119,7 @@ const content = result => result.results[0].result.content.map(block => block.te
 test('code mode starts cleanly without ctx.ptcRuntime and registers the Bot team API with zero errors', async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-startup-'))
   const ctx = fakeContext({ services: { tools: {}, systemPrompt: {} } })
+  Object.assign(ctx.tools, { setExecutor: () => () => {}, definitions: () => [], executable: () => undefined })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   let route
   ctx.connection.fetch.register = definition => {

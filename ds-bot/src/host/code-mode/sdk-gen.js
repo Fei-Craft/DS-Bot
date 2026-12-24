@@ -844,6 +844,21 @@ export function renderAddedTools(tools) {
   return indexText ? `More tools are now available inside \`run_code\`. Get their parameters with \`tool_search\`:\n${indexText}` : ''
 }
 
+/** What the locked index still lists and `present` no longer has. */
+export function renderRemovedTools(names, present) {
+  const groups = new Map()
+  for (const name of [...names].sort(cmpCodeUnit)) {
+    if (!isProgramTool(name, 'layered') || classifyToolTier(name) !== 'long-tail') continue
+    const ns = classifyToolNamespace(name)
+    groups.set(ns, [...(groups.get(ns) ?? []), name])
+  }
+  if (groups.size === 0) return ''
+  const left = new Set(present.map(tool => classifyToolNamespace(toolNameOf(tool))))
+  const lines = [...groups].sort(([a], [b]) => cmpCodeUnit(a, b))
+    .map(([ns, gone]) => `- ${ns}: ${left.has(ns) ? gone.join(', ') : 'all of them'}`)
+  return `These tools are not available at the moment, so do not call them:\n${lines.join('\n')}`
+}
+
 export function renderDeltaBindings(newTools, mode = 'script', explicitBindings) {
   if (mode === 'off') return ''
   const list = Array.isArray(newTools) ? newTools : []

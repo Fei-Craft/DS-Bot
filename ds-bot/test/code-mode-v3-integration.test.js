@@ -165,6 +165,12 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   assert.doesNotMatch(addedNote(defsAfter), /mcp\.github/, 'and of nothing it already knew')
   assert.equal(isCoreMutablePromptSection(executor.sections[1].name), false, 'the pinner sends it after the history instead of changing the cached prompt')
 
+  // An MCP server that is gone leaves the locked prompt alone too, and the Bot is told.
+  const without = name => defsBefore.filter(tool => tool.name !== name)
+  assert.equal(executor.sections[0].text(without('mcp__github__list_issues')), sdkBefore, 'nor when a server is lost')
+  assert.equal(addedNote(without('mcp__github__list_issues')), 'These tools are not available at the moment, so do not call them:\n- mcp.github: all of them')
+  assert.equal(addedNote(defsBefore), '', 'and nothing is left to say once it is back')
+
   // Mid-session control-plane tool addition (e.g. use_pack enabling browser_handoff) MUST appear immediately!
   register({
     name: 'browser_handoff',
@@ -656,6 +662,16 @@ test('store() batch commit handles delete-then-grow and shrink-then-grow under t
     assert.deepEqual(tightStore.keys().map(item => item.key), ['k2', 'k3'])
     assert.equal(tightStore.get('k3'), 'h'.repeat(10))
   }
+})
+
+test('a lost tool is named when others of its kind are left', async () => {
+  const { renderRemovedTools } = await import('../src/host/code-mode/sdk-gen.js')
+  const present = [{ name: 'mcp__github__get_issue' }, { name: 'read' }]
+  assert.equal(
+    renderRemovedTools(['mcp__github__list_issues', 'mcp__sentry__a', 'mcp__sentry__b', 'read_browser', 'ask_user', 'run_code'], present),
+    'These tools are not available at the moment, so do not call them:\n- browser: all of them\n- mcp.github: mcp__github__list_issues\n- mcp.sentry: all of them',
+  )
+  assert.equal(renderRemovedTools([], present), '')
 })
 
 test('layered never lists browser_exec, which it refuses', async () => {
