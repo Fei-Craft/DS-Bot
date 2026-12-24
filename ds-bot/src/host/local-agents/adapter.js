@@ -3604,9 +3604,15 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.flushContext(live)
           // The CLI's own permission prompt, bridged as an approval tool call.
           const call = { name: APPROVE_TOOL, args: { action: event.action, ...(event.detail ? { detail: event.detail } : {}), ...(event.evidence ? { evidence: event.evidence } : {}) }, dshCallId: event.id }
+          const runtime = live.spec?.kind
           live.pending.set(event.id, {
             name: APPROVE_TOOL,
-            approvalEvidence: { kind: 'external-agent', cwd: event.cwd, action: call.args },
+            approvalEvidence: {
+              kind: 'external-agent',
+              ...(typeof runtime === 'string' && runtime !== '' ? { runtime } : {}),
+              cwd: event.cwd,
+              action: call.args,
+            },
             // The Session may have turned read-only while this waited: a change it no longer allows is refused.
             // A refusal is null when the CLI lists no reject option; only undefined defers to the answer.
             resolve: (result) => {

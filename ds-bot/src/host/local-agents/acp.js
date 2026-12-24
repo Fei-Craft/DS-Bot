@@ -11,6 +11,7 @@ import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
 import { EFFORT_ORDER, acpMode, ensureSecureSocketDir, isMetaToolCall, sortEfforts } from './engines.js'
 import { stdioBridgePath } from './mcp-bridge.js'
+import { isSafeCwdPreservingAcpCall } from './acp-file-ops.js'
 
 const CLIENT = { name: 'ds-bot', version: '1' }
 // DS Bot's loopback MCP server, which carries the Bot's team tools.
@@ -946,11 +947,20 @@ export class AcpEngine {
             session.toolCalls.delete(id)
             session.toolCalls.set(id, call)
             if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
-              session.toolCalls.delete(session.toolCalls.keys().next().value)
+              const evictedKey = session.toolCalls.keys().next().value
+              const evicted = session.toolCalls.get(evictedKey)
+              session.toolCalls.delete(evictedKey)
+              if (evicted !== undefined && evicted.status !== 'pending') invalidateCwd(session, evicted)
             }
           }
         }
-        if (call.status !== 'pending' && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+        // Only invalidate cwd on terminal notices (`completed`/`failed`), not
+        // on `in_progress`, because CLIs like Antigravity emit `in_progress`
+        // before transitioning the same toolCallId to `pending` and requesting
+        // permission. Allowed permissions invalidate in the allow callback, and
+        // concurrent in-progress calls on other ids invalidate before any later
+        // permission prompt is emitted.
+        if (terminal) invalidateCwd(session, call)
         const team = ownToolCall(call)
         const asyncSubagent = !team && isAsyncSubagentCall(call)
         if (!team && session.promptTurn !== undefined) {
@@ -1116,20 +1126,38 @@ export class AcpEngine {
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
       const once = ownToolCall(call) ? options.find(option => option.kind === 'allow_once') : undefined
       if (once !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } })
+      // If a different tool call is already actively running (`in_progress`)
+      // without having gone through permission, invalidate cwd before handing
+      // this permission event to the approval reviewer.
+      if (session.cwd !== undefined) {
+        for (const [otherId, other] of session.toolCalls) {
+          if (otherId === call.toolCallId || other.status === 'pending') continue
+          invalidateCwd(session, other)
+          if (session.cwd === undefined) break
+        }
+      }
       const action = describeCall(call)
       const evidence = JSON.stringify(call)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
+        let settledCwd = false
+        let capturedCwd
         const reply = (optionId) => {
+          if (!settledCwd) {
+            capturedCwd = session.cwd
+            settledCwd = true
+          }
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
-            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
-              && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))) {
+              invalidateCwd(session, call)
+            }
             resolve({ outcome: { outcome: 'selected', optionId } })
           }
         }
         session.push({
-          type: 'permission', id, reply, cwd: session.cwd,
+          type: 'permission', id, reply,
+          get cwd() { return settledCwd ? capturedCwd : session.cwd },
           action,
           detail: detailText(call, action),
           evidence,
@@ -3625,6 +3653,10 @@ const mergeCall = (known, update) => ({
 const callOf = (session, toolCall) => mergeCall(toolCall?.toolCallId === undefined ? undefined : session.toolCalls.get(toolCall.toolCallId), toolCall ?? {})
 // ACP tool kinds that change files or run something.
 const CHANGE_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
+const toolNameOf = call => String(call?.name ?? call?.toolName ?? call?._meta?.['cognition.ai/toolName'] ?? '').trim()
+const invalidateCwd = (session, call) => {
+  if (!isSafeCwdPreservingAcpCall(call)) session.cwd = undefined
+}
 const VERBS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Run', think: 'Think', fetch: 'Fetch' }
 const inputOf = call => (call?.rawInput !== null && typeof call?.rawInput === 'object' ? call.rawInput : {})
 const callInputOf = (call) => {
@@ -3632,7 +3664,6 @@ const callInputOf = (call) => {
   if (Object.keys(raw).length > 0) return raw
   return call?.args !== null && typeof call?.args === 'object' ? call.args : {}
 }
-const toolNameOf = call => String(call?.name ?? call?.toolName ?? call?._meta?.['cognition.ai/toolName'] ?? '').trim()
 const firstText = (...values) => values.find(value => typeof value === 'string' && value.trim() !== '')?.trim()
 const clipText = (text, max = 120) => {
   const oneLine = String(text ?? '').replace(/\s+/g, ' ').trim()
