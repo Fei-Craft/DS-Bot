@@ -46667,7 +46667,6 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-think summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;max-width:100%;min-width:0}
 .bt-think summary::-webkit-details-marker{display:none}
 .bt-think-time{flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-think-preview{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
 /* Expanded reasoning scrolls inside a compact bordered panel rendered as Markdown. */
 .bt-think-text{overflow-wrap:anywhere;margin-top:6px;padding-left:10px;border-left:2px solid var(--bt-line-2);max-height:140px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;outline:none}
 .bt-think-text .md_markdown{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
@@ -83668,7 +83667,6 @@ function useDisclosureBox(viewKey, contentDep) {
 function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text);
   const title = live2 ? t("Thinking") : t("Thought it through");
-  const preview = (0, import_react67.useMemo)(() => open ? "" : thinkingPreviewLine(text), [open, text]);
   const safeText = typeof text === "string" ? text : "";
   return (0, import_react67.createElement)(
     "details",
@@ -83678,8 +83676,7 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
       null,
       title,
       live2 && at3 !== void 0 ? (0, import_react67.createElement)(Elapsed, { at: at3, className: "bt-think-time" }) : null,
-      !live2 && ms !== void 0 ? (0, import_react67.createElement)("span", { className: "bt-think-time" }, `· ${elapsedLabel(Math.max(1e3, ms))}`) : null,
-      !open && preview !== "" ? (0, import_react67.createElement)("span", { className: "bt-think-preview", title: preview }, preview) : null
+      !live2 && ms !== void 0 ? (0, import_react67.createElement)("span", { className: "bt-think-time" }, `· ${elapsedLabel(Math.max(1e3, ms))}`) : null
     ),
     (0, import_react67.createElement)(
       "div",
