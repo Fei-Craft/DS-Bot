@@ -51169,6 +51169,7 @@ function HoverTip({
       const y = e?.clientY;
       if (typeof x !== "number" || typeof y !== "number") return;
       const s = ptr.current;
+      s.xy = null;
       if (overTip(x, y, place.side)) {
         s.over = true;
         hover.cancelClose();
@@ -51233,10 +51234,11 @@ function HoverTip({
       if (typeof x === "number" && typeof y === "number") {
         if (place && overTip(x, y, place.side)) {
           ptr.current.over = true;
+          ptr.current.xy = null;
           hover.cancelClose();
           return;
         }
-        ptr.current.xy = [x, y];
+        if (!place || !tipRef.current) ptr.current.xy = [x, y];
       }
       if (!ptr.current.over) scheduleHoverClose();
     },

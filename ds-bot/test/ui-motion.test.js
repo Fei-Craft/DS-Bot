@@ -275,12 +275,21 @@ test('targeted reduced-motion rules override base animations in cascade order', 
     appCss.search(/body\[data-bt-effects=off\]\s+:is\([^)]*\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\)\{animation:\s*none\}/),
     'app.css .dsb-retry-dot effects=off',
   )
-  assertRuleAfter(
-    appCss,
-    retryBase,
-    appCss.search(/body\[data-bt-effects=reduced\]\s+\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\{animation:\s*none\}/),
-    'app.css .dsb-retry-dot effects=reduced',
-  )
+  const reducedAppRuleIdx = appCss.search(/body\[data-bt-effects=reduced\]\s+:is\([^)]*\)\{animation:\s*none\}/)
+  const reducedAppRule = reducedAppRuleIdx >= 0 ? appCss.slice(reducedAppRuleIdx, appCss.indexOf('}', reducedAppRuleIdx) + 1) : ''
+  for (const [sel, baseRe] of [
+    ['.dsb-pending-dot', /\.dsb-pending-dot\{[^}]*animation:/],
+    ['.dsb-turn-proc-dot', /\.dsb-turn-proc-dot\{[^}]*animation:/],
+    ['.dsb-send-spin', /\.dsb-send-spin\{[^}]*animation:/],
+    ['.dsb-retry-row[data-active] .dsb-retry-dot', retryBase],
+  ]) {
+    assertRuleAfter(
+      appCss,
+      baseRe,
+      reducedAppRule.includes(sel) ? reducedAppRuleIdx : -1,
+      `app.css ${sel} effects=reduced`,
+    )
+  }
 
   const islandSrc = readFileSync(join(PLUGIN, 'src/client/ui/island.js'), 'utf8')
   const waveBase = /:where\(\.bt-live-wave\[data-phase=speaking\]\s+i\)\{[^}]*animation:/

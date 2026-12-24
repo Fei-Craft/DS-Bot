@@ -361,8 +361,8 @@ test('HoverTip sibling sweeps across gaps show at most 1 tooltip, skip warm boun
 test('HoverTip stays open when pointer bridges onto tooltip via pointermove, persists under focus-visible, and closes on leave, pointerdown, or Escape', async () => {
   const { mod, h, render, dispatchKey, emitWindow } = loadBundle()
 
-  function Single() {
-    return h(mod.HoverTip, { label: 'Copy message', openDelay: 15 },
+  function Single({ label = 'Copy message' } = {}) {
+    return h(mod.HoverTip, { label, openDelay: 15 },
       h('button', { type: 'button' }, 'C'))
   }
 
@@ -473,6 +473,28 @@ test('HoverTip stays open when pointer bridges onto tooltip via pointermove, per
   tree = render(Single, {})
   tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
   assert.ok(tip && tip.props['data-leaving'] === undefined, 'resting pointer in 6px gap on mouseleave keeps tooltip open without pointermove')
+
+  // Leaving trigger to side coordinates, moving onto tooltip via pointermove, and then recalculating
+  // `place` (e.g., viewport shift or label/width change) must not replay stale leave coordinates.
+  let wrapLeft = 200
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: wrapLeft, right: wrapLeft + 24, top: 200, bottom: 224, width: 24, height: 24 }) }
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  wrap().props.onMouseLeave({ clientX: 190, clientY: 210 })
+  await wait(20)
+  emitWindow('pointermove', { clientX: 190, clientY: 190 })
+  wrapLeft = 204
+  tree = render(Single, { label: 'Copy message updated' })
+  tree = render(Single, { label: 'Copy message updated' })
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props.style?.left, 216, 'place must recalculate to shifted trigger center')
+  await wait(90)
+  tree = render(Single, { label: 'Copy message updated' })
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'recalculating place while hovering tooltip must not replay stale mouseleave coordinates')
 })
 
 test('HoverTip in warm group stays open if mouseleave lands on tooltip before pointermove effect attaches', async () => {
