@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,7 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { install as installChannel } from '../src/host/channel.js'
 import { install as installLiveVersions, LIVE_DOMAINS, LIVE_DOMAIN_DEPENDENTS, REMOTE_EXCLUDED_LIVE_DOMAINS } from '../src/host/live-versions.js'
+import { install as installPhone } from '../src/host/phone.js'
 import { createTeamPull, createTeamStore, indexRoster, LIVE_ROSTER_FIELDS, mergeLiveRosterDelta } from '../src/client/team-core/index.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -611,7 +612,7 @@ function startRealHost(initialState) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, rt, call, stop, emitSessionEvent }
+  return { ctx, rt, home, call, stop, emitSessionEvent }
 }
 
 test('real host end-to-end: secrets, api, coordDb/handoffs, turns, computer, plugins, connectors, side-app, and readOnly deltas propagate without manual bumpLive', async (t) => {
@@ -854,11 +855,148 @@ test('real host review regressions: recordTurn single-bump, group same-activity 
   emitSessionEvent(fakeSession, { type: 'turn/start', data: { turn: 1 } })
   assert.equal(rt.liveVersions.versionOf('botTails'), botTailsBefore + 1, 'lower turn must not bump botTails')
 
-  // 3. State save must bump both imVia and apiVia.
+  // 3. State save must bump both imVia and apiVia, and clean up stale imVia ownership in delta polls.
+  const chatSid = 'bot-1-im-chat'
+  rt.chatOwners.set(chatSid, 'bot-1')
+  emitSessionEvent({ id: chatSid }, { type: 'user/message', seq: 7, data: { source: { rpcId: 'im:telegram:req-1' } } })
+  const afterImMsg = await poll()
+  assert.equal(afterImMsg.liveDelta, true)
+  assert.ok('imVia' in afterImMsg, 'IM user/message must invalidate imVia')
+  assert.equal(afterImMsg.imVia[chatSid]?.[7], 'telegram')
+
   const imViaBefore = rt.liveVersions.versionOf('imVia')
   const apiViaBefore = rt.liveVersions.versionOf('apiVia')
+  rt.chatOwners.delete(chatSid)
   await rt.save()
   assert.ok(rt.liveVersions.versionOf('imVia') > imViaBefore, 'state save must bump imVia')
   assert.ok(rt.liveVersions.versionOf('apiVia') > apiViaBefore, 'state save must bump apiVia')
+  const afterImCleanup = await poll()
+  assert.equal(afterImCleanup.liveDelta, true)
+  assert.ok('imVia' in afterImCleanup, 'state save must deliver cleaned imVia delta')
+  assert.equal(afterImCleanup.imVia[chatSid], undefined, 'removed session ownership must be cleared from imVia')
+})
+
+test('real host review regressions: mail Google pending url backfill, phone write failure, and phone connecting transition', async (t) => {
+  const prevId = process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID
+  const prevSecret = process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET
+  process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID = 'delta-google-client-id'
+  process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET = 'delta-google-client-secret'
+  t.after(() => {
+    if (prevId === undefined) delete process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID
+    else process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID = prevId
+    if (prevSecret === undefined) delete process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET
+    else process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET = prevSecret
+  })
+
+  const { rt, home, call, stop } = startRealHost({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['bot-1'],
+    bots: {
+      'bot-1': { id: 'bot-1', name: 'Alice', color: 'blue', model: 'm1', createdAt: 1 },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+  })
+  t.after(stop)
+
+  const init = await call('state', { since: -1, models: '', liveVersions: {} })
+  assert.equal(init.ok, true)
+  const versions = { ...init.value.liveVersions }
+  let rev = init.value.revision
+  let modelsKey = init.value.modelsKey
+
+  const poll = async () => {
+    const res = await call('state', { since: rev, models: modelsKey, liveVersions: versions })
+    assert.equal(res.ok, true)
+    if (res.value.revision !== undefined) rev = res.value.revision
+    if (res.value.modelsKey !== undefined) modelsKey = res.value.modelsKey
+    if (res.value.liveVersions) Object.assign(versions, res.value.liveVersions)
+    return res.value
+  }
+
+  // 1. Mail Google sign-in: pending.url backfill must bump connectors after initial googlePendings.set.
+  const discoveryDoc = {
+    issuer: 'https://accounts.google.com',
+    authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+    token_endpoint: 'https://oauth2.googleapis.com/token',
+    jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs',
+    response_types_supported: ['code'],
+    subject_types_supported: ['public'],
+    id_token_signing_alg_values_supported: ['RS256'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'],
+  }
+  rt.config.mail = {
+    fetch: async (url) => {
+      if (String(url).includes('.well-known/openid-configuration')) {
+        return new Response(JSON.stringify(discoveryDoc), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('not found', { status: 404 })
+    },
+  }
+  const connectorsBefore = rt.liveVersions.versionOf('connectors')
+  const mailAdd = await call('mail-account-add', { google: true, address: 'alice@example.com' })
+  assert.equal(mailAdd.ok, true)
+  assert.ok(rt.liveVersions.versionOf('connectors') >= connectorsBefore + 2, 'beginGoogle must bump connectors again after populating pending.url')
+  const afterMailAdd = await poll()
+  assert.equal(afterMailAdd.liveDelta, true)
+  assert.ok('connectors' in afterMailAdd, 'mail-account-add must deliver connectors delta')
+  const mailPending = afterMailAdd.connectors?.mail?.pending?.find(entry => entry.address === 'alice@example.com')
+  assert.ok(mailPending?.url?.startsWith('https://accounts.google.com/o/oauth2/v2/auth'), 'connectors delta must include populated Google OAuth URL')
+
+  // 2. Phone write() failure: in-memory phone mutations must still invalidate phone domain via finally.
+  const phoneJsonPath = join(home, 'phone.json')
+  mkdirSync(phoneJsonPath, { recursive: true })
+  const failedWrite = await call('phone-set', { on: true, mode: 'custom-relay', server: 'wss://relay.example.test/link' })
+  assert.equal(failedWrite.ok, false, 'phone-set must fail when phone.json cannot be replaced')
+  const afterFailedWrite = await poll()
+  assert.equal(afterFailedWrite.liveDelta, true)
+  assert.ok('phone' in afterFailedWrite, 'failed phone write() must still bump phone domain')
+  assert.equal(afterFailedWrite.phone.on, true, 'delta poll must reflect mutated in-memory phone state after write() error')
+  rmSync(phoneJsonPath, { recursive: true, force: true })
+  await call('phone-set', { on: false })
+
+  // 3. Phone connecting transition: startTailscaleLink must bump phone before runProbe() settles.
+  let releaseProbe
+  const probeHome = mkdtempSync(join(tmpdir(), 'ds-bot-phone-delta-'))
+  const phoneCtx = fakeContext()
+  const phoneRt = {
+    home: probeHome,
+    ctx: phoneCtx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: (...domains) => phoneRt.bumpLive?.(...domains),
+  }
+  installLiveVersions(phoneRt)
+  installPhone(phoneRt, {
+    probeTailscaleFn: () => new Promise((resolve) => {
+      releaseProbe = () => resolve({ installed: true, running: false, error: 'Tailscale is not running on this computer' })
+    }),
+    probeSshFn: async () => ({ available: false }),
+  })
+  phoneRt.phoneServe(async (endpoint) => ({ ok: true, value: { endpoint, ok: true } }))
+  t.after(async () => {
+    releaseProbe?.()
+    await phoneCtx.dispose()
+    rmSync(probeHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const phoneVersionBeforeSet = phoneRt.liveVersions.versionOf('phone')
+  const connectingView = await phoneRt.phoneEndpoint('phone-set', { mode: 'tailscale', on: true })
+  assert.equal(connectingView.status, 'connecting')
+  assert.ok(phoneRt.liveVersions.versionOf('phone') >= phoneVersionBeforeSet + 2, 'startTailscaleLink must bump phone when entering connecting state')
+
+  const phoneVersionBeforeOffline = phoneRt.liveVersions.versionOf('phone')
+  releaseProbe()
+  for (let i = 0; i < 40 && phoneRt.phoneView().status === 'connecting'; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  const offlineView = phoneRt.phoneView()
+  assert.equal(offlineView.status, 'offline')
+  assert.ok(phoneRt.liveVersions.versionOf('phone') > phoneVersionBeforeOffline, 'probe failure must bump phone when transitioning to offline')
 })
 
