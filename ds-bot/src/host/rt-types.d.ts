@@ -1248,6 +1248,8 @@ export interface HostRuntime {
   onPluginsStoreSync: any
   /** @owner src/host/store.js */
   onRefresh: any
+  /** @owner src/host/initiative.js */
+  onReview: any
   /** @owner src/host/roster.js */
   onRoomDelete: any
   /** @owner src/host/groups.js */

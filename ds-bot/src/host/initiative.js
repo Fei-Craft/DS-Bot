@@ -134,6 +134,10 @@ export function install(rt) {
     const unread = rt.coordDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: null })
     return (unread.length > 0 ? unread : [{}]).every(message => tellsOfOwnWork(work, message))
   }
+  // Where DSH starts it all the same, for a command of the Bot's own that ended, the chat stays
+  // as it is for the script, and the full access it has is not for the Bot to use (the guard in
+  // tools.js).
+  const onReview = id => ownWork(id) && !runsForUser(id)
 
   const syncPermission = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
@@ -568,5 +572,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, ownCall, ownWorkWaits, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, ownCall, onReview, ownWorkWaits, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

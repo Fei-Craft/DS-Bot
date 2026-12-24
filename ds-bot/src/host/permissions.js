@@ -42,13 +42,13 @@ export function install(rt) {
   }
 
   // What a Session runs on: its group's preset, else its Bot's. Full access says "do not ask
-  // me about what I told you to do", so what nobody told the Bot to do (`ownWork`,
+  // me about what I told you to do", so what nobody told the Bot to do (`onReview`,
   // initiative.js) runs on "Review for me" instead. That is asked each time and never kept,
   // so there is nothing to give back once the turn is over. The same goes for a Session the user
   // gave full access by hand in DSH, whatever the Bot is set to (`held`, see `syncOwnWork`).
-  const presetFor = (bot, room, sessionId) => {
+  const presetFor = (bot, room, sessionId, review = rt.onReview?.(sessionId) === true) => {
     const preset = room?.permission ?? bot?.permission
-    return rt.ownWork?.(sessionId) === true
+    return review
       && ((preset ?? defaultPreset()) === FULL_ACCESS || bot?.pace?.held?.[sessionId] !== undefined) ? 'review' : preset
   }
 
@@ -420,7 +420,7 @@ export function install(rt) {
     const bot = rt.botOf?.(rt.chatOwners?.get(sessionId))
     if (bot === undefined) return
     const before = bot.pace?.held?.[sessionId]
-    const own = rt.ownWork?.(sessionId) === true
+    const own = rt.onReview?.(sessionId) === true
     if (!own && before === undefined) return
     const mode = sandboxModeOf(agent.session)
     if (own) {

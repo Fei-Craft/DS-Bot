@@ -3569,8 +3569,11 @@ export function install(rt) {
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     const own = rt.ownCall?.(exec) === true
-    // The hold is off again (`syncOwnWork` runs first), so nothing would review what it does.
-    if (own && !rt.ownWork(exec.agent.id) && rt.hasFullAccess(exec.agent)) {
+    // The chat is not held (`syncOwnWork` runs first), so nothing would review what it does.
+    if (own && rt.hasFullAccess(exec.agent)) {
+      if (rt.ownWork(exec.agent.id)) {
+        return exec.name === 'come_back' ? undefined : 'A script still runs here for what the user asked for, with full access. The user has not asked for this, so it waits until the script is done. If it is worth going on with, set come_back, then stop here.'
+      }
       return 'The user has not asked for what this script does, and this chat has gone on with full access for what they did ask for. So the script ends here. Say how far it got; if they want it, start it again.'
     }
     // A schedule or a watch wakes the Bot as something the user set up, and is theirs to change
