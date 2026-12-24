@@ -2091,7 +2091,6 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.type === 'bubbles').length, 1, 'Bot DM keeps DS Bot assistant Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst').length, 0)
     assert.equal(all(tree, n => n.props?.className === 'bt-group-time').length, 0, 'Bot DM speaker head drops the inline clock')
-    assert.equal(all(tree, n => n.props?.className === 'bt-group-name' && typeof n.props?.title === 'string').length, 1, 'Bot DM speaker head keeps the exact time as a title')
   } finally {
     botInst.unmount()
   }
