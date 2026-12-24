@@ -1136,7 +1136,15 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '') throw invalid('Bundle name is required')
-        return await pm.removeBundle(bundleName)
+        const beforeSurface = rt.plugins?.snapshotBundleToolSurface?.(bundleName) ?? null
+        const res = await pm.removeBundle(bundleName)
+        await rt.plugins?.syncExternalBundleRemove?.(bundleName, res, { beforeSurface }).catch((error) => {
+          rt.warn?.('ds-bot: sync after bundle remove failed: %s', error)
+        })
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after bundle remove failed: %s', error)
+        })
+        return res
       }
       case 'presets-list':
         return await readPresetsRoster()
