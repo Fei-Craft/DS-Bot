@@ -1860,6 +1860,7 @@ test('R2b [MF1] deferRecycle persists pendingRecycles tombstone and cold boot cl
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.equal(b2.rt.state.localAgents.sessions.sA, undefined, 'cold boot with tombstone must clear A session record even when currentAccounts already equals B')
+  assert.equal(b2.rt.state.localAgents.quotaCooldowns?.currentAccounts?.[primary], fpB, 'cleanup preserves currentAccounts fingerprint B')
   for (let i = 0; i < 50; i += 1) {
     const pend = b2.rt.state.localAgents.quotaCooldowns?.pendingRecycles ?? []
     if (!pend.includes(primary)) break
