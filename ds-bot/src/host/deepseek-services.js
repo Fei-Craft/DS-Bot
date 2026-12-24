@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { receivedAttachmentAtPath } from './received-attachments.js'
+import { findReceivedAttachment, receivedAttachmentAtPath } from './received-attachments.js'
+import { HISTORY_TIMEOUT_MS } from './constants.js'
 import { serviceOf } from './services.js'
 import { own } from './store.js'
 import { toolCallerBotId } from './threads.js'
@@ -506,21 +507,34 @@ export function install(rt) {
   const nameOfPath = value => basename(value) || 'document'
   const mimeOfName = value => OCR_MIMES[(nameOfPath(value).split('.').pop() ?? '').toLowerCase()] ?? 'application/octet-stream'
 
-  // The ref named by attachment_id must be in the calling Session's own
-  // messages — a file upload or an image upload; a guessed id reads nothing.
-  async function attachmentOf(exec, attachmentId) {
+  // The ref named by attachment_id must be in the caller's received scope (its own
+  // messages plus, for native subagents and compacted parts, its root Bot's received
+  // user/tool messages); a guessed or cross-Bot id reads nothing.
+  async function attachmentOf(exec, attachmentId, callerBotId) {
     const session = exec.agent?.session
     if (session === undefined || typeof session.eventAt !== 'function') throw refused('This file is not an upload in this conversation')
-    for (const seq of session.surface?.nodes ?? []) {
-      const event = session.eventAt(seq)
-      if (event?.type !== 'user/message' && event?.type !== 'tool/result') continue
-      const message = session.deriveEventMessage(event)
+    const signal = exec.signal === undefined
+      ? AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      : AbortSignal.any([exec.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
+    const matchEvent = (event, deriveSession) => {
+      if (event?.type !== 'user/message' && event?.type !== 'tool/result') return undefined
+      let message
+      try {
+        message = typeof deriveSession?.deriveEventMessage === 'function'
+          ? deriveSession.deriveEventMessage(event)
+          : (event.type === 'user/message' ? event.data : event.data?.message)
+      } catch {
+        message = event.type === 'user/message' ? event.data : event.data?.message
+      }
       for (const block of message?.content ?? []) {
         if ((block?.type === 'file' || block?.type === 'image') && String(block.attachment?.attachmentId) === attachmentId) {
           return { kind: block.type, ref: block.attachment }
         }
       }
+      return undefined
     }
+    const found = await findReceivedAttachment(rt, session, callerBotId, signal, matchEvent).catch(() => undefined)
+    if (found !== undefined) return found
     throw invalid('That attachment is not in this conversation; upload the file or image to the chat, or give a path in your working folder')
   }
 
@@ -552,7 +566,7 @@ export function install(rt) {
     }
     if (attachmentId !== undefined) {
       if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
-      return attachmentBytes(attachments, await attachmentOf(exec, attachmentId), exec.signal)
+      return attachmentBytes(attachments, await attachmentOf(exec, attachmentId, callerBotId), exec.signal)
     }
     const fs = serviceOf(ctx, 'fs')
     if (fs === undefined) throw unavailable('This DSH cannot read workspace files here')

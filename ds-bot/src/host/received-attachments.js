@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { HISTORY_PAGES_MAX, HISTORY_TIMEOUT_MS } from './constants.js'
 import { within } from './folders.js'
 import { serviceOf } from './services.js'
+import { MAX_PARENT_SESSION_DEPTH } from './threads.js'
 
 function receivedBlocks(event) {
   if (event?.type !== 'user/message') return []
@@ -13,13 +14,117 @@ function receivedBlocks(event) {
 function earlierParts(rt, sessionId, botId) {
   const group = rt.groupOwners?.get(sessionId)
   const parts = group?.botId === botId
-    ? rt.partsOf(botId, group.roomId)
-    : rt.selfOf(sessionId) === botId ? rt.partsOfThread(botId, sessionId) : []
+    ? (rt.partsOf?.(botId, group.roomId) ?? [])
+    : rt.selfOf(sessionId) === botId ? (rt.partsOfThread?.(botId, sessionId) ?? []) : []
   const index = parts.findIndex(part => part.sessionId === sessionId)
   return index > 0 ? parts.slice(0, index).reverse() : []
 }
 
 const samePath = (a, b) => within(a, b) && within(b, a)
+
+const isOwnedByBot = (rt, sessionId, botId) => (
+  botId !== undefined
+  && typeof sessionId === 'string'
+  && sessionId !== ''
+  && (rt.groupOwners?.get?.(sessionId)?.botId === botId || rt.selfOf?.(sessionId) === botId)
+)
+
+const ownerOfSessionId = (rt, sessionId) => rt.groupOwners?.get?.(sessionId)?.botId ?? rt.selfOf?.(sessionId)
+
+async function headerOfSession(rt, sessionId) {
+  const liveHeader = serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)?.header
+    ?? serviceOf(rt.ctx, 'agents')?.get?.(sessionId)?.session?.header
+  if (liveHeader !== undefined) return liveHeader
+  if (typeof rt.readSessionHeader === 'function') return rt.readSessionHeader(sessionId).catch(() => undefined)
+  return (await rt.resolveAgent?.(sessionId).catch(() => undefined))?.session?.header
+}
+
+// Root session owned by botId for a tool caller: the session itself when registered to
+// botId, otherwise a cycle-safe, depth-capped parentSession chain that never crosses
+// into another Bot's session and must end at a root owned by botId.
+async function rootSessionForBot(rt, session, botId, signal) {
+  if (isOwnedByBot(rt, session.id, botId)) return { sessionId: session.id, isSelf: true }
+  if (botId === undefined) return undefined
+  let parent = session.header?.parentSession
+  const seen = new Set([session.id])
+  let depth = 0
+  while (typeof parent === 'string' && parent !== '' && !seen.has(parent) && depth < MAX_PARENT_SESSION_DEPTH) {
+    if (signal?.aborted) return undefined
+    seen.add(parent)
+    depth += 1
+    const ownerHere = ownerOfSessionId(rt, parent)
+    if (ownerHere !== undefined && ownerHere !== botId) return undefined
+    if (isOwnedByBot(rt, parent, botId)) return { sessionId: parent, isSelf: false }
+    const header = await headerOfSession(rt, parent)
+    parent = header?.parentSession
+  }
+  return undefined
+}
+
+async function liveSessionOf(rt, sessionId) {
+  const direct = rt.liveAgent?.(sessionId)?.session
+    ?? serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
+    ?? serviceOf(rt.ctx, 'agents')?.get?.(sessionId)?.session
+  if (direct !== undefined) return direct
+  if (typeof rt.resolveLiveAgent === 'function') {
+    return (await rt.resolveLiveAgent(sessionId).catch(() => undefined))?.session
+  }
+  return undefined
+}
+
+// Scans visible attachment scope for botId: current session surface (newest first),
+// then root Bot/group session surface, then root current part and earlierParts history
+// within one shared HISTORY_PAGES_MAX page budget and the caller's timeout signal.
+export async function findReceivedAttachment(rt, session, botId, signal, matchEvent) {
+  if (typeof session?.id !== 'string' || typeof session.eventAt !== 'function') return undefined
+  if (signal?.aborted) return undefined
+  const scanSurface = async (target) => {
+    const nodes = target.surface?.nodes ?? []
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      if (signal?.aborted) return undefined
+      const found = await matchEvent(target.eventAt(nodes[index]), target)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+
+  const ownHit = await scanSurface(session)
+  if (ownHit !== undefined) return ownHit
+  const root = await rootSessionForBot(rt, session, botId, signal)
+  if (root === undefined || signal?.aborted) return undefined
+
+  const rootLive = root.isSelf ? session : await liveSessionOf(rt, root.sessionId)
+  if (!root.isSelf && rootLive !== undefined && typeof rootLive.eventAt === 'function') {
+    const rootHit = await scanSurface(rootLive)
+    if (rootHit !== undefined) return rootHit
+  }
+
+  if (typeof rt.eventsBackwards !== 'function') return undefined
+  let remainingPages = HISTORY_PAGES_MAX
+  for (const part of [{ sessionId: root.sessionId }, ...earlierParts(rt, root.sessionId, botId)]) {
+    if (remainingPages <= 0) {
+      rt.warn?.('ds-bot: received attachment lookup hit %d-page history budget on %s', HISTORY_PAGES_MAX, root.sessionId)
+      break
+    }
+    const read = {}
+    for await (const event of rt.eventsBackwards(part.sessionId, signal, remainingPages, read, part.throughSeq)) {
+      if (signal?.aborted) return undefined
+      if (Number.isInteger(part.throughSeq) && (!Number.isInteger(event?.seq) || event.seq > part.throughSeq)) continue
+      const found = await matchEvent(event, rootLive ?? session)
+      if (found !== undefined) return found
+    }
+    const used = Number.isInteger(read.pages) && read.pages >= 0
+      ? read.pages
+      : (read.capped === true ? remainingPages : 1)
+    remainingPages -= used
+    if (read.capped === true && remainingPages <= 0) {
+      rt.warn?.('ds-bot: received attachment lookup hit %d-page history budget on %s', HISTORY_PAGES_MAX, root.sessionId)
+      break
+    }
+  }
+  return undefined
+}
+
 
 // A path or digest supplied by a tool carries no authority. The ref must come from
 // a user/message event visible to this session, including a relay. The attachment
@@ -77,38 +182,8 @@ export async function receivedAttachmentAtPath(rt, exec, path, botId) {
       return signal.aborted || rt.botOf(botId) === undefined ? undefined : found
     }
 
-    const nodes = session.surface?.nodes ?? []
-    for (let index = nodes.length - 1; index >= 0; index -= 1) {
-      if (signal.aborted) return undefined
-      const found = await match(receivedBlocks(session.eventAt(nodes[index])))
-      if (found !== undefined) return await verify(found)
-    }
-    // Registered threads can look up uploads hidden by current-part compaction
-    // and then previous parts, within any inherited cut-off and one shared page budget.
-    const group = rt.groupOwners?.get(session.id)
-    if (group?.botId !== botId && rt.selfOf(session.id) !== botId) return undefined
-    let remainingPages = HISTORY_PAGES_MAX
-    for (const part of [{ sessionId: session.id }, ...earlierParts(rt, session.id, botId)]) {
-      if (remainingPages <= 0) {
-        rt.warn?.('ds-bot: received attachment lookup hit %d-page history budget on %s', HISTORY_PAGES_MAX, session.id)
-        break
-      }
-      const read = {}
-      for await (const event of rt.eventsBackwards(part.sessionId, signal, remainingPages, read, part.throughSeq)) {
-        if (signal.aborted) return undefined
-        if (Number.isInteger(part.throughSeq) && (!Number.isInteger(event?.seq) || event.seq > part.throughSeq)) continue
-        const found = await match(receivedBlocks(event))
-        if (found !== undefined) return await verify(found)
-      }
-      const used = Number.isInteger(read.pages) && read.pages >= 0
-        ? read.pages
-        : (read.capped === true ? remainingPages : 1)
-      remainingPages -= used
-      if (read.capped === true && remainingPages <= 0) {
-        rt.warn?.('ds-bot: received attachment lookup hit %d-page history budget on %s', HISTORY_PAGES_MAX, session.id)
-        break
-      }
-    }
+    const found = await findReceivedAttachment(rt, session, botId, signal, async event => match(receivedBlocks(event)))
+    if (found !== undefined) return await verify(found)
   } catch {
     if (exec.signal?.aborted !== true && signal.aborted) {
       rt.warn?.('ds-bot: received attachment lookup timed out on %s', session.id)

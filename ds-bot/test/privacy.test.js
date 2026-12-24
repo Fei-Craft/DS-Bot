@@ -1284,24 +1284,28 @@ test('#3542 R3: read_document does not trim whitespace to reach a private Bot wo
 })
 
 test('#3542 R2: a compacted current part retains its received image lookup', async (t) => {
-  const { run, ctx, path, upload, visible } = await receivedImage(t)
+  const { run, ctx, path, upload, visible, agentOf } = await receivedImage(t)
   const summary = { seq: 2, type: 'compaction/summary', data: { text: 'Earlier messages condensed' } }
   visible('b', summary)
   const lookups = []
   ctx.sessionController.page = async ({ address }) => {
     lookups.push(address.sessionId)
-    return { records: [{ event: summary }, { event: upload }], hasMore: false }
+    return { records: address.sessionId === 'b' ? [{ event: summary }, { event: upload }] : [], hasMore: false }
   }
   const file = { file_path: path }
   assert.deepEqual(await run('read_image', file, 'b'), { ran: true }, 'the current part can still resolve its received image')
   assert.deepEqual(lookups, ['b'])
 
   visible('writer-child', summary).header.parentSession = 'b'
-  assert.match((await run('read_image', file, 'writer-child')).error, CLOSED)
-  assert.deepEqual(lookups, ['b'], 'the child only checks its visible messages')
+  // A native subagent inherits its root Bot's visibility: compacted-away upload on root 'b' resolves through history.
+  assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
+  assert.deepEqual(lookups, ['b', 'b'], 'child scans root b history and never pages child session history')
+  assert.equal(lookups.includes('writer-child'), false)
+  // A child rooted at another bot (or an unknown root) still cannot read bot b's upload.
+  visible('other-owner-child', summary).header.parentSession = 'a'
+  assert.match((await run('read_image', file, 'other-owner-child')).error, CLOSED)
   visible('writer-child')
   assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
-  assert.deepEqual(lookups, ['b'])
 })
 
 test('a shared attachment is read-only in each session that received it', async (t) => {
@@ -1349,12 +1353,21 @@ test('a prior part authorizes its own upload through history', async (t) => {
   assert.deepEqual(lookups, ['b', 'writer-earlier-part'])
   assert.match((await run('read_image', file, 'gb')).error, CLOSED)
   assert.match((await run('read_image', file, 'a')).error, CLOSED)
-  const lookupsBeforeChild = lookups.length
   const child = agentOf('writer-child').session
-  child.header.parentSession = 'b'
+  child.header = { parentSession: 'b' }
   child.eventAt = () => undefined
-  assert.match((await run('read_image', file, 'writer-child')).error, CLOSED)
-  assert.equal(lookups.length, lookupsBeforeChild)
+  // Subagent and multi-level grandchild both inherit root 'b' access to the earlier part upload.
+  assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
+  const grandchild = agentOf('writer-grandchild').session
+  grandchild.header = { parentSession: 'writer-child' }
+  grandchild.eventAt = () => undefined
+  assert.deepEqual(await run('read_image', file, 'writer-grandchild'), { ran: true })
+  assert.equal(lookups.includes('writer-child'), false, 'child session history itself is never paged')
+  assert.equal(lookups.includes('writer-grandchild'), false, 'grandchild session history itself is never paged')
+  const cross = agentOf('cross-bot-child').session
+  cross.header = { parentSession: 'a' }
+  cross.eventAt = () => undefined
+  assert.match((await run('read_image', file, 'cross-bot-child')).error, CLOSED)
   visible('writer-child')
   assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
   assert.match((await run('read_image', file, 'writer-task-session')).error, CLOSED)

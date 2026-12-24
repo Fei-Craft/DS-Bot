@@ -489,7 +489,7 @@ test('read_document reads an uploaded image through attachments.readImage, still
   await assert.rejects(() => readTool(rt).execute({ attachment_id: 'sha256:stranger' }, exec(sessionWithImage('sha256:img1'))), /not in this conversation/)
 })
 
-for (const scenario of ['absolute path', 'normalized path', 'child session']) {
+for (const scenario of ['absolute path', 'normalized path', 'child session', 'grandchild session']) {
   test(`#3542 OCR reads a document received by the calling session with ${scenario}`, async (t) => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-ocr-upload-')))
     t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -518,20 +518,37 @@ for (const scenario of ['absolute path', 'normalized path', 'child session']) {
       lstat: async () => ({ type: 'file' }),
       readBytes: async () => assert.fail('an uploaded file is read through the attachment service'),
     }
+    const isSubagent = scenario === 'child session' || scenario === 'grandchild session'
     const { rt } = setup({
-      keys: { DEEPSEEK_API_KEY: 'sk-1' }, fs, attachments, sessions: { bot1: 'bot1' },
-      bots: { bot1: { id: 'bot1' } }, prefs: { deepseekServices: { ocr: true } },
+      keys: { DEEPSEEK_API_KEY: 'sk-1' }, fs, attachments,
+      sessions: { bot1: 'bot1' }, bots: { bot1: { id: 'bot1' } },
+      prefs: { deepseekServices: { ocr: true } },
     })
     rt.dshHome = root
     rt.inData = async target => target === path
-    const session = {
-      id: scenario === 'child session' ? 'bot-child' : 'bot1',
+    const rootEvent = { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }
+    const rootSession = {
+      id: 'bot1',
       surface: { nodes: [0] },
-      eventAt: () => ({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }),
+      eventAt: () => rootEvent,
+      deriveEventMessage: () => ({ content: [{ type: 'file', attachment: ref }] }),
     }
-    if (scenario === 'child session') {
-      session.header = { origin: 'subagent', parentSession: 'bot-intermediate' }
+    const session = isSubagent
+      ? {
+          id: scenario === 'grandchild session' ? 'bot-grandchild' : 'bot-child',
+          surface: { nodes: [] },
+          eventAt: () => undefined,
+          deriveEventMessage: () => ({ content: [] }),
+        }
+      : rootSession
+    if (isSubagent) {
+      // Attachment lives ONLY on the root bot session, never in the child surface.
+      session.header = {
+        origin: 'subagent',
+        parentSession: scenario === 'grandchild session' ? 'bot-intermediate' : 'bot1',
+      }
       rt.readSessionHeader = async id => id === 'bot-intermediate' ? { origin: 'subagent', parentSession: 'bot1' } : undefined
+      rt.resolveLiveAgent = async id => id === 'bot1' ? { id: 'bot1', session: rootSession } : undefined
     }
     const calls = stubFetch(t, () => json({
       id: 'ocr-file', object: 'ocr.result', created: 1, purpose: 'text_recognition', page_count: 1,
@@ -540,19 +557,114 @@ for (const scenario of ['absolute path', 'normalized path', 'child session']) {
     }))
     await assert.rejects(() => readTool(rt).execute({ path }, exec(sessionWithFile('elsewhere'))), /cannot read/)
     assert.equal(calls.length, 0)
-    const caller = exec(session, { agent: { id: session.id, session } })
+    const caller = isSubagent ? exec(session, { agent: { id: session.id, session } }) : exec(session)
     const out = await readTool(rt).execute({ path: inputPath }, caller)
     assert.match(out, /text in the document/)
-    assert.equal(pathsRead.at(-1), inputPath)
-    assert.equal(calls[0].init.body.get('file').type, 'application/pdf')
-    assert.equal(calls[0].init.body.get('file').name, 'scan.pdf')
-    if (scenario === 'child session') {
-      session.surface.nodes = []
-      await assert.rejects(() => readTool(rt).execute({ path: inputPath }, caller), /cannot read/)
-      assert.equal(calls.length, 1)
+    if (isSubagent) {
+      // Both path and attachment_id channels resolve the root bot's received attachment for child and grandchild.
+      const byId = await readTool(rt).execute({ attachment_id: ref.attachmentId }, caller)
+      assert.match(byId, /text in the document/)
+      // Cross-bot child (chain belongs to another bot) never resolves bot1's attachment.
+      const strangerChild = {
+        id: 'stranger-child',
+        header: { origin: 'subagent', parentSession: 'other-bot' },
+        surface: { nodes: [] },
+        eventAt: () => undefined,
+      }
+      rt.selfOf = id => id === 'bot1' ? 'bot1' : id === 'other-bot' ? 'other-bot' : undefined
+      rt.botOf = id => id === 'bot1' || id === 'other-bot' ? { id } : undefined
+      await assert.rejects(
+        () => readTool(rt).execute({ attachment_id: ref.attachmentId }, exec(strangerChild, { agent: { id: strangerChild.id, session: strangerChild } })),
+        /Only Bots on the team|not in this conversation/,
+      )
     }
+    assert.ok(pathsRead.length >= 1)
+    assert.equal(calls[calls.length - 1].init.body.get('file').type, 'application/pdf')
+    assert.equal(calls[calls.length - 1].init.body.get('file').name, 'scan.pdf')
   })
 }
+
+test('#3542 R2: read_document attachment_id matches path scope across compaction, earlierParts and subagents', async (t) => {
+  const ref = { attachmentId: 'sha256:hist-doc', name: 'history.pdf' }
+  const histEvent = { seq: 1, type: 'user/message', data: { content: [{ type: 'file', attachment: ref }] } }
+  const attachments = {
+    async* readFileStream(item) {
+      assert.equal(item, ref)
+      yield new Uint8Array(Buffer.from('%PDF-1.7'))
+    },
+  }
+  const mkBotSession = (id, nodes = [], events = {}) => ({
+    id,
+    surface: { nodes },
+    eventAt: seq => events[seq],
+    deriveEventMessage: event => event?.data?.content ? { content: event.data.content } : { content: [] },
+  })
+  const stubOcr = () => stubFetch(t, () => json({
+    id: 'ocr-hist', object: 'ocr.result', created: 1, purpose: 'text_recognition', page_count: 1,
+    pages: [{ index: 0, text: 'historical attachment text', finish_reason: 'stop' }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  }))
+
+  // Case 1: in-place compaction removes upload from surface.nodes; current part history still has it.
+  {
+    const session = mkBotSession('bot1', [2], { 2: { seq: 2, type: 'compaction/summary', data: { text: 'condensed' } } })
+    const { rt } = setup({ keys: { DEEPSEEK_API_KEY: 'sk-1' }, attachments, sessions: { bot1: 'bot1' }, prefs: { deepseekServices: { ocr: true } } })
+    rt.eventsBackwards = async function* (sid) {
+      assert.equal(sid, 'bot1')
+      yield histEvent
+    }
+    const calls = stubOcr()
+    const out = await readTool(rt).execute({ attachment_id: ref.attachmentId }, exec(session))
+    assert.match(out, /historical attachment text/)
+    assert.equal(calls.length, 1)
+  }
+
+  // Case 2: earlierParts history (upload in part 1, current part is bot1-part2).
+  {
+    const session = mkBotSession('bot1-part2', [])
+    const { rt } = setup({ keys: { DEEPSEEK_API_KEY: 'sk-1' }, attachments, sessions: { 'bot1-part2': 'bot1', bot1: 'bot1' }, prefs: { deepseekServices: { ocr: true } } })
+    rt.partsOfThread = () => [{ sessionId: 'bot1-part1', throughSeq: 40 }, { sessionId: 'bot1-part2' }]
+    const seenParts = []
+    rt.eventsBackwards = async function* (sid) {
+      seenParts.push(sid)
+      if (sid === 'bot1-part1') yield histEvent
+    }
+    const calls = stubOcr()
+    const out = await readTool(rt).execute({ attachment_id: ref.attachmentId }, exec(session))
+    assert.match(out, /historical attachment text/)
+    assert.deepEqual(seenParts, ['bot1-part2', 'bot1-part1'])
+    assert.equal(calls.length, 1)
+  }
+
+  // Case 3: native subagent reads root bot's attachment_id; cross-bot attachment_id stays refused.
+  {
+    const rootSession = mkBotSession('bot1', [1], { 1: histEvent })
+    const childSession = { ...mkBotSession('child1', []), header: { origin: 'subagent', parentSession: 'bot1' } }
+    const grandSession = { ...mkBotSession('grand1', []), header: { origin: 'subagent', parentSession: 'child1' } }
+    const { rt } = setup({
+      keys: { DEEPSEEK_API_KEY: 'sk-1' }, attachments,
+      sessions: { bot1: 'bot1' }, bots: { bot1: { id: 'bot1' } },
+      prefs: { deepseekServices: { ocr: true } },
+    })
+    rt.resolveLiveAgent = async id => id === 'bot1' ? { id, session: rootSession } : undefined
+    rt.readSessionHeader = async id => id === 'child1' ? { parentSession: 'bot1' } : id === 'bot1' ? {} : undefined
+    const calls = stubOcr()
+    for (const child of [childSession, grandSession]) {
+      const out = await readTool(rt).execute({ attachment_id: ref.attachmentId }, exec(child, { agent: { id: child.id, session: child } }))
+      assert.match(out, /historical attachment text/)
+    }
+    assert.equal(calls.length, 2)
+    // Another bot's session / an unowned child that cannot claim bot1 never gets bot1's attachment.
+    const otherBotSession = mkBotSession('bot2', [], {})
+    rt.selfOf = id => id === 'bot1' ? 'bot1' : id === 'bot2' ? 'bot2' : undefined
+    await assert.rejects(
+      () => readTool(rt).execute({ attachment_id: ref.attachmentId }, exec(otherBotSession, { agent: { id: 'bot2', session: otherBotSession } })),
+      /not in this conversation/,
+    )
+    await assert.rejects(() => readTool(rt).execute({ attachment_id: 'sha256:never-received' }, exec(childSession, { agent: { id: 'child1', session: childSession } })), /not in this conversation/)
+    assert.equal(calls.length, 2)
+  }
+})
 
 test('read_document refuses an attachment_id that is not in the calling session', async (t) => {
   const attachments = { async* readFileStream() { yield new Uint8Array([1]) } }
