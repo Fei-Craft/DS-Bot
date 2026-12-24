@@ -2597,8 +2597,8 @@ test('R10-P1-2: multi-row plugins-toggle-plugin preserves enabled sibling entrie
   const bundle = {
     ...makeBundle(pkg, dir, true),
     rows: [
-      { entryId: entryA, moduleName: `${pkg}/a` },
-      { entryId: entryB, moduleName: `${pkg}/b` },
+      { entryId: entryA, moduleName: `${pkg}/a`, tools: ['multi_tool_a'] },
+      { entryId: entryB, moduleName: `${pkg}/b`, tools: ['multi_tool_b'] },
     ],
   }
   const sysBundle = {
@@ -2612,8 +2612,8 @@ test('R10-P1-2: multi-row plugins-toggle-plugin preserves enabled sibling entrie
     enableApplication: 'applied',
   })
   pm.listPlugins = async () => [
-    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA] },
-    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB] },
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA], tools: ['multi_tool_a'] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB], tools: ['multi_tool_b'] },
     { entryId: 'entry:sys-bot', id: 'entry:sys-bot', moduleName: '@deepseek-ai/ds-bot', bundleName: '@deepseek-ai/ds-bot', enabled: true },
   ]
   pm.setPluginEnabled = async (id, enabled) => {
@@ -2638,11 +2638,12 @@ test('R10-P1-2: multi-row plugins-toggle-plugin preserves enabled sibling entrie
   await h.rt.reconcilePlugins()
 
   // 1. Disabling ONLY entryA while sibling entryB stays enabled reports pendingRestart
-  // without over-masking healthy sibling entryB's tools.
+  // and exact-masks entryA without over-masking healthy sibling entryB's tools.
   const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
   assert.equal(disA.ok, true)
   assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'disabling non-HMR entryA must surface pendingRestart')
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'sibling entry tools must not be masked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_a'), true, 'disabled entryA tool must be masked immediately')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_b'), false)
 
   // 2. Disabling the remaining sibling entryB disables the whole bundle -> masks immediately.
@@ -4397,4 +4398,186 @@ test('R25-P1: host-trusted @deepseek-ai/dsh-cua-bundle still undergoes full-tree
   assert.equal(pluginEnable.ok, false, 'host-trusted CUA entry with symlink escape must fail closed before setPluginEnabled')
   assert.equal(pluginEnable.error?.code, 'bot/refused')
   assert.deepEqual(calls.slice(callsBefore), [], 'setPluginEnabled must never run for unverifiable CUA bundle')
+})
+
+test('R26-P1-1: per-entry restart-required prefix masks are not cancelled by the bundle own bundle-level toolPrefixes', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r26-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r26-prefix-multi-pkg'
+  const entryAlpha = 'entry:r26-alpha'
+  const entryBeta = 'entry:r26-beta'
+  const rowStates = { [entryAlpha]: true, [entryBeta]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryAlpha, moduleName: `${pkg}/alpha`, toolPrefixes: ['r26alpha_'] },
+      { entryId: entryBeta, moduleName: `${pkg}/beta`, toolPrefixes: ['r26beta_'] },
+    ],
+  }
+  const pm = makePluginManager([bundle], [], {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryAlpha, id: entryAlpha, moduleName: `${pkg}/alpha`, bundleName: pkg, enabled: rowStates[entryAlpha], toolPrefixes: ['r26alpha_'] },
+    { entryId: entryBeta, id: entryBeta, moduleName: `${pkg}/beta`, bundleName: pkg, enabled: rowStates[entryBeta], toolPrefixes: ['r26beta_'] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryAlpha] || rowStates[entryBeta]
+    }
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      custom: {
+        [`dsh:${pkg}`]: {
+          id: `dsh:${pkg}`,
+          name: 'R26 Multi Prefix Plugin',
+          kind: 'dsh',
+          toolPrefixes: ['r26alpha_', 'r26beta_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryAlpha, enabled: false })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26alpha_run'), true, 'per-entry prefix mask must not be cancelled by bundle-level toolPrefixes')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26beta_run'), false, 'healthy sibling prefix must remain unmasked')
+
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryAlpha, enabled: true })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26alpha_run'), false)
+})
+
+test('R26-P1-2: disabling a non-HMR entry with unknown per-entry tool surface fails closed to bundle-level mask', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r26-p1-2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r26-opaque-multi-pkg'
+  const entryA = 'entry:r26-opaque-a'
+  const entryB = 'entry:r26-opaque-b'
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const pm = makePluginManager([bundle], [], {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r26_opaque_tool_a', 'r26_opaque_tool_b'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Without per-entry tool metadata, disabling non-HMR entryA must fail closed rather than leaving entryA callable.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26_opaque_tool_a'), true, 'unknown per-entry surface must fail closed to bundle-level mask')
+
+  // Live re-enable of entryA clears cleanly.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26_opaque_tool_a'), false)
+})
+
+test('R26-P1-3: active slot-bound multi-entry bundle enforces per-entry restart-required masks', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r26-p1-3-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r26-active-slot-multi-pkg'
+  const id = `dsh:${pkg}`
+  const entryA = 'entry:r26-slot-a'
+  const entryB = 'entry:r26-slot-b'
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a`, tools: ['r26slot_a_run'], toolPrefixes: ['r26slot_a_'] },
+      { entryId: entryB, moduleName: `${pkg}/b`, tools: ['r26slot_b_run'], toolPrefixes: ['r26slot_b_'] },
+    ],
+  }
+  const pm = makePluginManager([bundle], [], {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA], tools: ['r26slot_a_run'], toolPrefixes: ['r26slot_a_'] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB], tools: ['r26slot_b_run'], toolPrefixes: ['r26slot_b_'] },
+  ]
+  pm.setPluginEnabled = async (entryId, enabled) => {
+    if (entryId in rowStates) {
+      rowStates[entryId] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    return enabled
+      ? { changed: true, application: 'applied', target: entryId, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: entryId, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: id },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'R26 Active Slot Multi-Entry Browser',
+          kind: 'dsh',
+          slot: 'browser',
+          toolPrefixes: ['r26slot_a_', 'r26slot_b_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['r26slot_a_run', 'r26slot_b_run'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), id, 'bundle must be active slot target')
+
+  // Disabling non-HMR entryA on an active slot bundle must mask entryA's exact tools and prefixes
+  // without being skipped by activeSlotPackages, while keeping healthy sibling entryB unmasked.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26slot_a_run'), true, 'active slot bundle must enforce per-entry exact tool mask')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26slot_a_extra'), true, 'active slot bundle must enforce per-entry prefix mask')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26slot_b_run'), false, 'healthy sibling entryB on active slot bundle must remain unmasked')
+
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26slot_a_run'), false)
 })

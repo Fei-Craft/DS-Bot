@@ -4886,13 +4886,34 @@ function oversizedConsentMessage(hashError) {
     ].filter(e => e?.slot && e.kind === 'dsh')
     // Prefixes belonging to an active plain DSH slot bundle or any healthy enabled DSH
     // bundle (not pending restart or blocked) must never be masked by an inactive, disabled,
-    // or removed sibling alias sharing the same prefixes.
+    // or removed sibling alias sharing the same prefixes. Track owning bundle names per
+    // prefix so a bundle's own bundle-level `toolPrefixes` do not cancel explicit per-entry
+    // restart-required masks computed for a disabled entry within that same bundle.
     const activeDshPrefixes = new Set()
+    /** @type {Map<string, Set<string>>} */
+    const activeDshPrefixOwners = new Map()
+    const recordActiveDshPrefix = (prefix, ownerPkg) => {
+      activeDshPrefixes.add(prefix)
+      let owners = activeDshPrefixOwners.get(prefix)
+      if (!owners) {
+        owners = new Set()
+        activeDshPrefixOwners.set(prefix, owners)
+      }
+      if (ownerPkg) owners.add(ownerPkg)
+    }
+    const isPrefixOwnedByOtherActiveBundle = (prefix, pkg) => {
+      const owners = activeDshPrefixOwners.get(prefix)
+      if (!owners || owners.size === 0) return false
+      for (const owner of owners) {
+        if (owner !== pkg) return true
+      }
+      return false
+    }
     for (const entry of slotEntries) {
       const matched = installedBundlesForEntry(entry)
-      const hasActivePkg = matched.some(b => activeSlotPackages.has(b.name) && !pendingRestartPackages.has(b.name))
-      if (hasActivePkg) {
-        for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
+      const activeMatched = matched.filter(b => activeSlotPackages.has(b.name) && !pendingRestartPackages.has(b.name))
+      for (const b of activeMatched) {
+        for (const p of cleanPrefixes(entry.toolPrefixes)) recordActiveDshPrefix(p, b.name)
       }
     }
     const nonSlotDshEntries = [
@@ -4902,7 +4923,7 @@ function oversizedConsentMessage(hashError) {
     ].filter(e => e?.kind === 'dsh' && !e.slot)
     for (const entry of nonSlotDshEntries) {
       const matched = installedBundlesForEntry(entry)
-      const hasHealthyEnabledSibling = matched.some(b =>
+      const healthyMatched = matched.filter(b =>
         b.enabled === true
         && isBundleResolvable(b)
         && !pendingRestartPackages.has(b.name)
@@ -4910,8 +4931,8 @@ function oversizedConsentMessage(hashError) {
         && own(store.knownPrefixes, b.name) === undefined
         && own(store.knownTools, b.name) === undefined,
       )
-      if (hasHealthyEnabledSibling) {
-        for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
+      for (const b of healthyMatched) {
+        for (const p of cleanPrefixes(entry.toolPrefixes)) recordActiveDshPrefix(p, b.name)
       }
     }
     const inactiveSlotPackages = new Set()
@@ -5014,10 +5035,9 @@ function oversizedConsentMessage(hashError) {
       }
     }
     for (const [pkg, entryMasks] of pendingRestartEntryMasksMapFor().entries()) {
-      if (activeSlotPackages.has(pkg)) continue
       for (const surface of entryMasks.values()) {
         for (const p of cleanPrefixes(surface?.prefixes)) {
-          if (!activeDshPrefixes.has(p)) prefixes.add(p)
+          if (!isPrefixOwnedByOtherActiveBundle(p, pkg)) prefixes.add(p)
         }
         if (Array.isArray(surface?.tools)) {
           for (const toolName of surface.tools) {
@@ -9142,8 +9162,8 @@ function oversizedConsentMessage(hashError) {
               }
               maskMap.set(cleanEntryId, entrySurface)
               rt.reapplyToolMasks?.()
+              return { maskCleared: false, discoveredChanged: false }
             }
-            return { maskCleared: false, discoveredChanged: false }
           }
           return await syncExternalBundleToggle(resolvedPkg, false, res, { bundleWide: false })
         }
