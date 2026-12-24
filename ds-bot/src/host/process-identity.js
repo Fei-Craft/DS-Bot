@@ -169,9 +169,9 @@ function powershellFileTime(pid, execFile = execFileSync) {
 }
 
 // The kernel identity of `pid` on this machine: a non-empty string for a live process,
-// null when the kernel confirms the process has exited (an unreaped zombie) or belongs to
-// a higher-privilege service on Windows, or undefined where it cannot be known (an
-// unsupported platform, a timed-out probe, no /proc). Linux reads one pure-memory file;
+// null when the process has exited or is not visible to the probe, or undefined where
+// identity cannot be checked (an unsupported platform, a timed-out probe, no /proc).
+// Linux normally reads one pure-memory file;
 // macOS forks ps once per claim and per rare stale-lock probe — never on a fresh
 // heartbeat path; Windows reads kernel32 GetProcessTimes directly via koffi when
 // available and falls back to PowerShell otherwise. The pid must be a positive integer:
@@ -181,7 +181,16 @@ export function processStartDefault(platform, pid, { execFile, winNative } = {})
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined
   try {
     if (platform === 'linux' || platform === 'android') {
-      return procStatStart(readFileSync(`/proc/${pid}/stat`, 'utf8'), pid)
+      let stat
+      try {
+        stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      } catch (error) {
+        if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error?.code)) return undefined
+        // A failed PID read is only evidence about that PID if procfs itself is readable.
+        readFileSync('/proc/self/stat', 'utf8')
+        return null
+      }
+      return procStatStart(stat, pid)
     }
     if (platform === 'darwin') {
       const output = (execFile ?? execFileSync)('ps', ['-o', 'state=,lstart=', '-p', String(pid)], {
