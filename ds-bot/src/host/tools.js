@@ -6,7 +6,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
-import { sameToolDefinition } from './dsh-tools-compat.js'
+import { isPtcToolRoot, sameToolDefinition } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -38,6 +38,8 @@ import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParam
 import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
+
+const { NativeToolRegistry } = await import('@deepseek-ai/dsh-tool-registry-native').catch(() => ({}))
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -99,9 +101,7 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
   }
   if (!Array.isArray(entries)) return false
   // A DSH native PTC root serves `run_code` as its sole model-facing entry.
-  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') {
-    return true
-  }
+  if (isPtcToolRoot(entries)) return true
   // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
   // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
   // registered tools behind the programmatic sandbox surface.
@@ -3476,6 +3476,14 @@ export function install(rt) {
     }
     withToolMutation(id, () => {
       try {
+        // DSH >= 0.2.3 can run without the legacy Code Mode plugin. Select a
+        // native root on this Agent before the first tool step is declared.
+        if (NativeToolRegistry && rt.isRouterPrimarySession?.(id, { includePeerTurns: true })) {
+          const tools = agent.ctx?.tools
+          if (typeof tools?.setRoot === 'function' && isPtcToolRoot(tools.getAll(agent))) {
+            tools.setRoot(new NativeToolRegistry(agent.ctx))
+          }
+        }
         rt.scopeCodeMode?.(agent)
       } catch (error) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)

@@ -17,6 +17,10 @@ export function isModernToolRegistry(tools) {
     && typeof tools?.executable !== 'function'
 }
 
+export function isPtcToolRoot(entries) {
+  return Array.isArray(entries) && entries.length === 1 && entries[0]?.name === 'run_code'
+}
+
 // DSH 0.2.2 synthesizes run_code in the PTC executor rather than registering
 // it as a tool. The executor's public prompt sections identify that surface.
 export function hasPtcExecutorSection(sections, activeOnly = false) {

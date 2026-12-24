@@ -2,6 +2,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
 const CuaSystemPointerRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
@@ -597,6 +598,52 @@ test('Main Router guidance matches scoped management tools without Direct execut
     assert.equal(rt.workerToolAllowed('research', name), true)
     assert.ok(scopedNames(host, 'research').includes(name), name)
   }
+})
+
+test('a modern DSH PTC root serves a Router native Worker calls while other sessions retain PTC', async t => {
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  class TestRuntime extends PtcRuntime {
+    language = 'typescript'
+    isolation = 'test'
+    get programFormat() { return 'function-body' }
+    resolve(request) { return { ...request, cwd: process.cwd() } }
+    async run() { assert.fail('Router should never enter the PTC sandbox') }
+  }
+  await root.plugin(TestRuntime)
+  await mountAgentLoopTestDependencies(root, { tools: { mode: 'ptc' } })
+  if (typeof root.tools.setRoot !== 'function') return t.skip('legacy PTC executor is covered in code-mode.test.js')
+  const team = structuredClone(TEAM)
+  Object.assign(team.bots.a, { workMode: 'router', agentPreset: 'ptc' })
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  host.ctx.tools.schemas = scope => root.tools.getAll(scope)
+  const seen = []
+  class Adapter extends LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      seen.push(options.tools.map(tool => tool.name))
+      if (seen.length === 1) {
+        yield { type: 'tool-call-delta', index: 0, id: 'list', name: 'worker_list', argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'list', name: 'worker_list', arguments: '{}' } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      } else yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['ptc-router'], new Adapter())
+  await mountAgentLoopTestHarness(root)
+  attachHostBuiltinFilters(root, host)
+  const agent = await root.agentLoop.create(SessionId('a'), { provider: 'ptc-router', model: 'test' })
+  assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['run_code'])
+  rt.hideBotUnusedTools(agent)
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'List work' }] }))
+  await agent.whenIdle()
+  assert.ok(seen[0]?.includes('worker_start'))
+  assert.ok(seen.every(names => names.includes('worker_list') && !names.includes('run_code')))
+  const result = agent.session.snapshotEvents().find(e => e.type === 'tool/result')
+  assert.ok(result && !result.data.message.isError)
+  assert.deepEqual(root.tools.getAll(undefined).map(tool => tool.name), ['run_code'])
 })
 
 for (const surface of [['run_code'], ['run_code', 'wait_for_script', 'tool_search']]) {

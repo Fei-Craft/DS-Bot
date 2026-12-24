@@ -8,7 +8,7 @@ import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { ScriptSessionStore } from './code-mode/session-store.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
-import { hasPtcExecutorSection } from './dsh-tools-compat.js'
+import { hasPtcExecutorSection, isPtcToolRoot } from './dsh-tools-compat.js'
 import { serviceOf } from './services.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 
@@ -173,8 +173,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         // cannot be restricted. Override only the Router's own Agent scope.
         if (!routerSession(id) || !hasPtcExecutorSection(selected?.sections)) return
       } else {
-        scopeCtx.tools.getAll(key)
-        return
+        const entries = scopeCtx.tools.getAll(key)
+        if (!routerSession(id) || !isPtcToolRoot(entries)) return
       }
     } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
     try {
