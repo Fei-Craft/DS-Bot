@@ -896,8 +896,11 @@ export class QuotaProbes {
     const groups = mergedWindows.length > 0 ? [{ label: null, description: null, windows: mergedWindows }] : []
     const resolvedPlan = planType ?? prev?.planType ?? null
     const resolvedCredits = hasCreditsSignal ? creditsAvailable : prev?.creditsAvailable
+    // Credits-only updates refresh credits freshness (TTL via checkedAt) without restamping
+    // the window timestamp, so stale cached windows cannot prove post-exhaustion recovery.
+    const windowFetchedAt = incomingWindows.length === 0 && prev?.fetchedAt != null ? prev.fetchedAt : checkedAt
     const good = {
-      fetchedAt: checkedAt,
+      fetchedAt: windowFetchedAt,
       groups,
       planType: resolvedPlan,
       source: 'live',
@@ -905,7 +908,7 @@ export class QuotaProbes {
     }
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
-    const view = quotaView(goodQuotaResult(good), checkedAt)
+    const view = quotaView(goodQuotaResult(good), good.fetchedAt)
     this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
     return view
   }

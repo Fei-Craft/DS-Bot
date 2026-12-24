@@ -531,3 +531,185 @@ test('windowless live Codex rateLimits updates propagate creditsAvailable/spendC
   })
   assert.equal(registeredAdapter.deps.resolveQuotaRoute(ROUTE).route, `${ROUTE}@backup`)
 })
+
+test('credits-only windowless live update preserves window fetchedAt and never clears runtime cooldown before fresh positive windows', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  // 1. Seed cached positive remaining window (0.8 remaining) at BASE_NOW_MS.
+  const goodParsed = parseCodexRateLimits(
+    codexPayload({ usedPercent: 20, credits: { hasCredits: true, unlimited: false, balance: '5.00' }, spendControlReached: false }),
+    { source: 'live', ignoreNonMain: true },
+  )
+  const seedView = probes.ingestLive(ROUTE, goodParsed.groups[0].windows, {
+    planType: goodParsed.planType ?? null,
+    creditsAvailable: goodParsed.creditsAvailable,
+  })
+  const initialFetchedAt = seedView.fetchedAt
+  assert.equal(initialFetchedAt, BASE_NOW_MS)
+
+  // 2. Real runtime 429 at a later clock -> markExhausted + invalidate(dropLastGood: false) (index.js onQuotaExhausted sequence).
+  clock += 10_000
+  const exhausted = pool.markExhausted(ROUTE, { error: { message: 'Usage limit reached. Resets in 30 minutes.', status: 429 } })
+  probes.invalidate(ROUTE, { dropLastGood: false })
+  assert.equal(exhausted.exhaustedAt, clock)
+
+  // 3. Credits-only windowless live notice arrives AFTER exhaustion: credits fresh, windows NOT fresh.
+  clock += 5_000
+  const windowless = parseCodexRateLimits({
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '12.50' },
+      spendControlReached: false,
+    },
+  }, { source: 'live', ignoreNonMain: true })
+  assert.equal(windowless.status, 'ok')
+  assert.deepEqual(windowless.groups, [])
+  assert.equal(windowless.creditsAvailable, true)
+
+  const view = probes.ingestLive(ROUTE, [], {
+    planType: windowless.planType ?? null,
+    creditsAvailable: windowless.creditsAvailable,
+  })
+  assert.equal(view.creditsAvailable, true)
+  assert.equal(view.fetchedAt, initialFetchedAt, 'credits-only update must keep window fetchedAt at prev.fetchedAt')
+  assert.equal(quotaViewProvesHealthy(view, exhausted.exhaustedAt), false, 'stale window fetchedAt must not prove post-exhaustion health')
+  assert.equal(pool.observeQuota(ROUTE, view), false, 'observeQuota must not clear active runtime cooldown on credits-only notice')
+  const cd = pool.cooldownOf(ROUTE, { quotaView: view })
+  assert.equal(cd?.source, 'runtime')
+  assert.equal(cd?.cooldownUntil, exhausted.cooldownUntil)
+  assert.equal(cd?.consecutiveExhaustions, 1, 'exhaustion backoff history must stay intact')
+
+  // Cache TTL still refreshed from checkedAt so read(refresh:false) returns cached view without probing.
+  const cachedView = await probes.read(ROUTE, { refresh: false, probe: async () => { throw new Error('must use cached TTL view') } })
+  assert.equal(cachedView.fetchedAt, initialFetchedAt)
+
+  // 4. A subsequent update carrying actual fresh positive windows DOES clear runtime cooldown.
+  clock += 1_000
+  const freshWindows = parseCodexRateLimits(
+    codexPayload({ usedPercent: 30, credits: { hasCredits: true, unlimited: false, balance: '12.50' }, spendControlReached: false }),
+    { source: 'live', ignoreNonMain: true },
+  )
+  const freshView = probes.ingestLive(ROUTE, freshWindows.groups[0].windows, {
+    planType: freshWindows.planType ?? null,
+    creditsAvailable: freshWindows.creditsAvailable,
+  })
+  assert.equal(freshView.fetchedAt, clock)
+  assert.equal(pool.observeQuota(ROUTE, freshView), true, 'genuinely fresh positive windows must clear runtime cooldown')
+  assert.equal(pool.cooldownOf(ROUTE), null)
+})
+
+test('creditsAvailable: true lifts stale LOCAL_AGENT_QUOTA bot.blocked via live and readRouteQuota only when no runtime cooldown is active', async (t) => {
+  async function makeCodexHost(label) {
+    let clock = BASE_NOW_MS
+    const home = mkdtempSync(join(tmpdir(), `dsbot-codex-unblock-${label}-`))
+    const effects = []
+    let registeredAdapter
+    const rt = {
+      home,
+      ctx: {
+        get: name => (name === 'llm'
+          ? {
+              listProviders: () => [],
+              registerAdapter: (_routes, adapter) => {
+                registeredAdapter = adapter
+                return Object.assign(() => {}, { replace: () => {} })
+              },
+            }
+          : undefined),
+        effect: fn => effects.push(fn()),
+      },
+      state: {
+        bots: {
+          b1: { id: 'b1', name: 'Writer', model: ROUTE, blocked: { code: 'LOCAL_AGENT_QUOTA', provider: ROUTE } },
+        },
+        localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {}, windows: {} },
+      },
+      teamTools: [],
+      save: async () => {},
+      load: async () => {},
+      warn() {},
+      releaseKickoff: async () => {},
+    }
+    installLocalAgents(rt, {
+      findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+      probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+      probeSignIn: async () => true,
+      refreshSearchDirs: async () => {},
+      now: () => clock,
+    })
+    t.after(async () => {
+      for (const dispose of effects) await dispose?.()
+      rmSync(home, { recursive: true, force: true })
+    })
+    await rt.localAgentsEndpoint('local-agents', {})
+    const engine = registeredAdapter.deps.spawnEngine('codex', ROUTE, ENGINES[ROUTE])
+    return { rt, engine, adapter: registeredAdapter, advance: ms => { clock += ms } }
+  }
+
+  // A. Live onQuotaUpdate windowless creditsAvailable:true with 100% window and no runtime cooldown lifts bot.blocked.
+  const liveCase = await makeCodexHost('live')
+  liveCase.engine.onNotice('account/rateLimits/updated', codexPayload({
+    usedPercent: 100,
+    credits: { hasCredits: false, unlimited: false, balance: '0' },
+    spendControlReached: true,
+  }))
+  assert.equal(liveCase.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'depleted window without credits keeps bot blocked')
+  liveCase.advance(1_000)
+  liveCase.engine.onNotice('account/rateLimits/updated', {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '12.50' },
+      spendControlReached: false,
+    },
+  })
+  assert.equal(liveCase.rt.state.bots.b1.blocked, undefined, 'live creditsAvailable:true with no cooldown must unblock LOCAL_AGENT_QUOTA bot')
+  assert.equal(liveCase.rt.state.bots.b1.blocked?.code, undefined)
+
+  // B. readRouteQuota path (local-agent-quota endpoint, refresh:false using cached probe view) also lifts stale bot.blocked.
+  const probeCase = await makeCodexHost('probe')
+  probeCase.engine.onNotice('account/rateLimits/updated', codexPayload({
+    usedPercent: 100,
+    credits: { hasCredits: true, unlimited: false, balance: '25.00' },
+    spendControlReached: false,
+  }))
+  probeCase.rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: ROUTE }
+  await probeCase.rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE, refresh: false })
+  assert.equal(probeCase.rt.state.bots.b1.blocked, undefined, 'readRouteQuota with creditsAvailable:true and no cooldown must unblock bot')
+
+  // C. Active runtime cooldown (real 429) must NEVER be cleared by creditsAvailable:true windowless live update, and bot stays blocked.
+  const runtimeCase = await makeCodexHost('runtime-cd')
+  runtimeCase.engine.onNotice('account/rateLimits/updated', codexPayload({
+    usedPercent: 20,
+    credits: { hasCredits: false, unlimited: false, balance: '0' },
+    spendControlReached: false,
+  }))
+  runtimeCase.advance(10_000)
+  runtimeCase.adapter.deps.onQuotaExhausted(ROUTE, { error: { message: 'Usage limit reached. Resets in 30 minutes.', status: 429 } })
+  const beforeCd = await runtimeCase.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(beforeCd.detected.find(e => e.route === ROUTE)?.cooldown?.source, 'runtime')
+  runtimeCase.rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: ROUTE }
+
+  runtimeCase.advance(5_000)
+  runtimeCase.engine.onNotice('account/rateLimits/updated', {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '12.50' },
+      spendControlReached: false,
+    },
+  })
+  const afterLive = await runtimeCase.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(afterLive.detected.find(e => e.route === ROUTE)?.cooldown?.coolingDown, true, 'runtime cooldown must survive credits-only notice')
+  assert.equal(afterLive.detected.find(e => e.route === ROUTE)?.cooldown?.source, 'runtime')
+  assert.equal(runtimeCase.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'bot.blocked must not be lifted while runtime cooldown active')
+})

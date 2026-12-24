@@ -427,7 +427,7 @@ export function install(rt, {
         view = quotaProbes.ingestLive(route, windows)
       }
     }
-    if (view !== null && quotaFailover.observeQuota(route, view)) {
+    if (view !== null && (quotaFailover.observeQuota(route, view) || (view.creditsAvailable === true && quotaFailover.cooldownOf(route) === null))) {
       unblockSameEngineBots(route)
     }
   }
@@ -966,7 +966,7 @@ export function install(rt, {
         })
       },
     })
-    if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
+    if (quotaFailover.observeQuota(route, view) || (view?.creditsAvailable === true && quotaFailover.cooldownOf(route) === null)) unblockSameEngineBots(route)
     return view
   }
 
