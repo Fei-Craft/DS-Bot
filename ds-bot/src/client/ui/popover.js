@@ -26,15 +26,15 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
   useLayoutEffect(() => registerPopupOwner(button, menu), [button, menu])
   const tick = useViewport(anchor !== null || Boolean(shownPlace))
   const close = () => { setAnchor(null); setPlace(null) }
-  const dismiss = (reason, target) => {
+  const dismiss = (reason) => {
     close()
-    dismissRef.current?.(reason, target)
+    dismissRef.current?.(reason)
   }
   useEffect(() => {
     if (place === null) return undefined
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return
-      dismiss('outside', event.target)
+      dismiss('outside')
     }
     const onKey = (event) => {
       stepMenuFocus(menu.current, event, button.current)

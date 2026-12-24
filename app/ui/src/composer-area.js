@@ -672,9 +672,10 @@ export const Composer = memo(function Composer({
   const openPermissionRef = useRef(undefined)
   const openFolderRef = useRef(undefined)
   const pendingBotPickerRef = useRef(null)
+  const botId = bot?.id ?? null
   useEffect(() => {
     pendingBotPickerRef.current = null
-  }, [sessionId, showBotFooter])
+  }, [botId, showBotFooter])
   const seqRef = useRef(0)
   const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
@@ -1882,8 +1883,8 @@ export const Composer = memo(function Composer({
       triggerBtn.click?.()
       return
     }
-    if (showBotFooter) pendingBotPickerRef.current = { kind, sessionId }
-  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter, sessionId])
+    if (showBotFooter && botId) pendingBotPickerRef.current = { kind, botId }
+  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter, botId])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -3200,7 +3201,6 @@ export const Composer = memo(function Composer({
               },
               h(BotControls, {
                 bot,
-                sessionId,
                 roster,
                 actions,
                 disabled: botControlsDisabled,

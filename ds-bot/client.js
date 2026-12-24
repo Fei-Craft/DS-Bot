@@ -51214,15 +51214,15 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     setAnchor(null);
     setPlace(null);
   };
-  const dismiss = (reason, target) => {
+  const dismiss = (reason) => {
     close();
-    dismissRef.current?.(reason, target);
+    dismissRef.current?.(reason);
   };
   (0, import_react20.useEffect)(() => {
     if (place === null) return void 0;
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return;
-      dismiss("outside", event.target);
+      dismiss("outside");
     };
     const onKey = (event) => {
       stepMenuFocus(menu.current, event, button.current);
@@ -73275,14 +73275,6 @@ var mergeFolderEntries = (base, additions, skipPath = "") => {
   }
   return out;
 };
-var FOCUSABLE_TARGET_SELECTOR = 'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled), a[href], [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])';
-var isFocusableTarget = (target) => {
-  if (!target || typeof target !== "object") return false;
-  if (target.isContentEditable) return true;
-  if (typeof target.closest === "function") return Boolean(target.closest(FOCUSABLE_TARGET_SELECTOR));
-  const tag = typeof target.tagName === "string" ? target.tagName.toLowerCase() : "";
-  return tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a";
-};
 function FolderMenu({
   value,
   extraDirs = [],
@@ -73384,9 +73376,9 @@ function FolderMenu({
     draftRef.current = initialRef.current;
     setDraftSel(initialRef.current);
   };
-  const handleDismiss = (reason, target) => {
+  const handleDismiss = (reason) => {
     if (reason === "escape") cancelStaged();
-    else if (commitStaged() && !isFocusableTarget(target)) onAfterPick?.();
+    else if (commitStaged()) onAfterPick?.(reason);
   };
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;

@@ -3,6 +3,10 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import React from 'react'
+import ReactDOM from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { installMiniDom } from './mini-dom.mjs'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
@@ -52,9 +56,9 @@ const stubs = {
         menu: useRef(null),
         open: () => {
           setOpen(true)
-          globalThis.__lastAnchoredDismiss = (reason, target) => {
+          globalThis.__lastAnchoredDismiss = (reason) => {
             setOpen(false)
-            if (reason && typeof dismissRef.current === 'function') dismissRef.current(reason, target)
+            if (reason && typeof dismissRef.current === 'function') dismissRef.current(reason)
           }
         },
         close: (reason) => {
@@ -932,16 +936,89 @@ test('cold-start queued slash command opens on a rolled-over Bot DM where bot.se
   )
 })
 
-test('multi-select FolderMenu calls onAfterPick when outside-click commits staged changes, but not on escape or no-op dismiss', async () => {
+test('cold-start queued slash command survives same-Bot part rollover during lazy loading', async () => {
+  const roster = makeRoster({
+    bot: { id: 'bot-research', sessionId: 'part-1' },
+  })
+  roster.byId['part-1'] = roster.byId['bot-research']
+  const actions = makeActions()
+  let suspended = true
+  const dmMounted = mount(mod.Composer, {
+    sessionId: 'part-1',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }, {
+    suspend: fn => suspended && fn.name === 'BotControls',
+  })
+
+  // Queue `/folder` on `part-1` while BotControls is still lazy-loading
+  let tree = dmMounted.render()
+  const textarea = findOne(tree, n => n.type === 'textarea')
+  textarea.props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+  tree = dmMounted.render()
+  const option = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes('/folder'))
+  assert.ok(option)
+  option.props.onClick()
+  await Promise.resolve()
+  dmMounted.render()
+
+  // Same Bot rolls over from `part-1` to `part-2` before BotControls finishes loading
+  const rolledBot = { ...roster.byId['bot-research'], sessionId: 'part-2' }
+  const rolledRoster = {
+    ...roster,
+    byId: { ...roster.byId, 'bot-research': rolledBot, 'part-2': rolledBot },
+  }
+  dmMounted.render({
+    sessionId: 'part-2',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(rolledRoster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+
+  // BotControls finishes mounting on `part-2` of the same Bot -> queued `/folder` still opens
+  suspended = false
+  dmMounted.render({
+    sessionId: 'part-2',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(rolledRoster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  tree = dmMounted.render()
+  assert.ok(
+    findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')),
+    'queued /folder still opens when the same Bot rolls over to a new part during lazy loading',
+  )
+})
+
+test('multi-select FolderMenu calls onAfterPick("outside") when outside-click commits staged changes, but not on escape or no-op dismiss', async () => {
   const updates = []
   const roster = makeRoster()
   const actions = makeActions(updates)
-  let afterPickCount = 0
+  const afterPickReasons = []
   const mounted = mount(mod.BotControls, {
     bot: roster.byId['bot-research'],
     roster,
     actions,
-    onSelectDone: () => { afterPickCount += 1 },
+    onSelectDone: (reason) => { afterPickReasons.push(reason) },
   })
   let tree = mounted.render()
 
@@ -952,7 +1029,7 @@ test('multi-select FolderMenu calls onAfterPick when outside-click commits stage
   sandbox.__lastAnchoredDismiss('outside')
   tree = mounted.render()
   assert.equal(updates.length, 0)
-  assert.equal(afterPickCount, 0, 'no-op outside dismiss does not steal focus')
+  assert.equal(afterPickReasons.length, 0, 'no-op outside dismiss does not steal focus')
 
   // 2. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss via Escape -> discards without onAfterPick
   findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
@@ -969,9 +1046,9 @@ test('multi-select FolderMenu calls onAfterPick when outside-click commits stage
   sandbox.__lastAnchoredDismiss('escape')
   tree = mounted.render()
   assert.equal(updates.length, 0, 'escape discards staged selection')
-  assert.equal(afterPickCount, 0, 'escape dismiss does not call onAfterPick')
+  assert.equal(afterPickReasons.length, 0, 'escape dismiss does not call onAfterPick')
 
-  // 3. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss by clicking another input -> commits WITHOUT stealing focus
+  // 3. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss outside -> commits and reports 'outside' reason
   findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
   await Promise.resolve()
   tree = mounted.render()
@@ -979,33 +1056,189 @@ test('multi-select FolderMenu calls onAfterPick when outside-click commits stage
   tree = mounted.render()
   findOne(tree, n => n.props?.role === 'menuitemcheckbox' && textOf(n).includes('other-app')).props.onClick()
   tree = mounted.render()
-  sandbox.__lastAnchoredDismiss('outside', { tagName: 'INPUT', closest: () => ({ tagName: 'INPUT' }) })
+  sandbox.__lastAnchoredDismiss('outside')
   await new Promise(r => setTimeout(r, 0))
   tree = mounted.render()
   assert.deepEqual(updates.at(-1), {
     id: 'bot-research',
     patch: { workDir: '/repo/ds-bot', extraDirs: ['/repo/other-app'] },
   })
-  assert.equal(afterPickCount, 0, 'outside-click onto another focusable input commits without stealing focus to composer')
+  assert.deepEqual(afterPickReasons, ['outside'], 'outside-click commit passes "outside" reason to onAfterPick')
+})
 
-  // 4. Reflect persisted extraDirs on bot, re-open FolderMenu, uncheck other-app, and dismiss by clicking a non-focusable area -> commits AND calls onAfterPick
-  tree = mounted.render({
-    bot: { ...roster.byId['bot-research'], extraDirs: ['/repo/other-app'] },
-    roster,
-    actions,
-    onSelectDone: () => { afterPickCount += 1 },
+test('real popover mousedown + requestAnimationFrame focus restoration respects native focus and prevents losing focus on preventDefault buttons', async () => {
+  // Bundle BotControls with the REAL ds-bot/src/client/ui/popover.js (no popover stub)
+  const { outputFiles: realFiles } = await build({
+    stdin: {
+      contents: `export { BotControls } from './ui/src/bot-controls.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'real-popover-primitives-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives.js', namespace: 'rp-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'rp-stub' }, () => ({ contents: stubs['primitives.js'], loader: 'js' }))
+      },
+    }],
   })
-  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
-  await Promise.resolve()
-  tree = mounted.render()
-  findOne(tree, n => n.props?.role === 'menuitemcheckbox' && textOf(n).includes('other-app')).props.onClick()
-  tree = mounted.render()
-  sandbox.__lastAnchoredDismiss('outside', { tagName: 'DIV', closest: () => null })
-  await new Promise(r => setTimeout(r, 0))
-  tree = mounted.render()
-  assert.deepEqual(updates.at(-1), {
-    id: 'bot-research',
-    patch: { workDir: '/repo/ds-bot', extraDirs: [] },
+
+  const { window: win, document: doc } = installMiniDom()
+  win.innerWidth = 1280
+  win.innerHeight = 800
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const rafQueue = []
+  win.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length }
+  globalThis.requestAnimationFrame = win.requestAnimationFrame
+
+  const realMod = { exports: {} }
+  const realSandbox = {
+    module: realMod,
+    exports: realMod.exports,
+    window: win,
+    document: doc,
+    Element: doc.body.constructor.__proto__,
+    navigator: globalThis.navigator,
+    localStorage: globalThis.localStorage,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+  }
+  realSandbox.globalThis = realSandbox
+  runInNewContext(realFiles[0].text, realSandbox)
+  const { BotControls: RealBotControls } = realMod.exports
+
+  const host = doc.createElement('div')
+  const composerTextarea = doc.createElement('textarea')
+  const outsideInput = doc.createElement('input')
+  const transcriptScroll = doc.createElement('div')
+  transcriptScroll.setAttribute('tabindex', '-1')
+  transcriptScroll.className = 'dsb-scroll'
+  const plusBtn = doc.createElement('button')
+  plusBtn.addEventListener('mousedown', (e) => { e.preventDefault() })
+  const plainDiv = doc.createElement('div')
+  doc.body.appendChild(host)
+  doc.body.appendChild(composerTextarea)
+  doc.body.appendChild(outsideInput)
+  doc.body.appendChild(transcriptScroll)
+  doc.body.appendChild(plusBtn)
+  doc.body.appendChild(plainDiv)
+
+  const updates = []
+  const roster = makeRoster()
+  const actions = makeActions(updates)
+  const fieldRef = { current: composerTextarea }
+  const root = createRoot(host)
+
+  const renderBot = async (extraDirs = []) => {
+    await React.act(async () => {
+      root.render(React.createElement(RealBotControls, {
+        bot: { ...roster.byId['bot-research'], extraDirs },
+        roster,
+        actions,
+        fieldRef,
+      }))
+    })
+  }
+
+  const makeDomEvent = (type) => ({
+    type,
+    bubbles: true,
+    cancelable: true,
+    defaultPrevented: false,
+    cancelBubble: false,
+    preventDefault() { this.defaultPrevented = true },
+    stopPropagation() { this.cancelBubble = true },
   })
-  assert.equal(afterPickCount, 1, 'outside-click onto non-focusable area commits and calls onAfterPick to return focus')
+
+  const clickDom = async (el) => {
+    await React.act(async () => {
+      el.dispatchEvent(makeDomEvent('click'))
+    })
+  }
+
+  const flushRaf = async () => {
+    await React.act(async () => {
+      while (rafQueue.length) rafQueue.shift()()
+    })
+  }
+
+  const openAndStageToggle = async (extraDirs) => {
+    await renderBot(extraDirs)
+    const trigger = host.querySelector('.bt-folder-trigger')
+    assert.ok(trigger, 'renders real folder trigger')
+    await clickDom(trigger)
+    await React.act(async () => { await Promise.resolve() })
+    if (extraDirs.length === 0) {
+      const multiSwitch = doc.body.querySelector('[role="switch"]')
+      assert.ok(multiSwitch, 'renders Multiple switch inside portal menu')
+      await clickDom(multiSwitch)
+    }
+    const checkboxes = doc.body.querySelectorAll('[role="menuitemcheckbox"]')
+    const otherCb = checkboxes.find(el => el.textContent.includes('other-app'))
+    assert.ok(otherCb, 'renders other-app checkbox')
+    otherCb.focus()
+    await clickDom(otherCb)
+    return otherCb
+  }
+
+  // Simulates browser mousedown: element handlers run first (may preventDefault),
+  // window bubble listener runs (useAnchoredMenu dismiss), then native focus happens unless defaultPrevented.
+  const outsideMouseDown = async (target, nativeFocusTarget) => {
+    await React.act(async () => {
+      const ev = makeDomEvent('mousedown')
+      target.dispatchEvent(ev)
+      if (!ev.cancelBubble) {
+        for (const listener of Array.from(win._miniListeners?.get('mousedown:0') ?? [])) {
+          listener.call(win, ev)
+        }
+      }
+      if (!ev.defaultPrevented) {
+        if (nativeFocusTarget) nativeFocusTarget.focus()
+        else doc.activeElement = doc.body
+      }
+    })
+    await flushRaf()
+  }
+
+  const activeDesc = () => (doc.activeElement ? `${doc.activeElement.tagName}.${doc.activeElement.className}` : String(doc.activeElement))
+
+  // 1. Click outside onto another <input> -> commits, focus stays on <input>
+  await openAndStageToggle([])
+  await outsideMouseDown(outsideInput, outsideInput)
+  assert.deepEqual(updates.at(-1)?.patch.extraDirs, ['/repo/other-app'])
+  assert.ok(doc.activeElement === outsideInput, `focus remains on clicked external <input> (got ${activeDesc()})`)
+
+  // 2. Click outside onto [tabindex="-1"] .dsb-scroll -> commits, focus stays on .dsb-scroll
+  await openAndStageToggle(['/repo/other-app'])
+  await outsideMouseDown(transcriptScroll, transcriptScroll)
+  assert.deepEqual(updates.at(-1)?.patch.extraDirs, [])
+  assert.ok(doc.activeElement === transcriptScroll, `focus remains on clicked [tabindex="-1"] transcript container (got ${activeDesc()})`)
+
+  // 3. Click outside onto preventDefault() button (e.g. ComposerPlus +) -> focus stayed in leaving menu,
+  //    so rAF restores focus to composer textarea instead of letting it drop to document.body on unmount
+  await openAndStageToggle([])
+  await outsideMouseDown(plusBtn, plusBtn)
+  assert.deepEqual(updates.at(-1)?.patch.extraDirs, ['/repo/other-app'])
+  assert.ok(doc.activeElement === composerTextarea, `focus returns to composer textarea when preventDefault() button keeps focus in leaving menu (got ${activeDesc()})`)
+
+  // 4. Click outside onto non-focusable <div> -> focus drops to body, rAF restores focus to composer textarea
+  await openAndStageToggle(['/repo/other-app'])
+  await outsideMouseDown(plainDiv, null)
+  assert.deepEqual(updates.at(-1)?.patch.extraDirs, [])
+  assert.ok(doc.activeElement === composerTextarea, `focus returns to composer textarea when clicking non-focusable area (got ${activeDesc()})`)
+
+  await React.act(async () => { root.unmount() })
 })
