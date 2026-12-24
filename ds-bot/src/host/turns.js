@@ -1984,10 +1984,46 @@ export function install(rt) {
     }
   }
 
-  const claimTrigger = (sessionId, entry, info) => {
+  // Track room waiters that have already received their one-shot claim-time timer
+  // reset so queue delay never eats into the 240s reply budget while retries,
+  // carried turns, or duplicate events cannot keep extending the deadline.
+  const claimedRoomWaiters = new WeakSet()
+  const matchRoomWaiterForClaim = (sessionId, info) => {
+    if (info == null || info.kind !== SOURCE_KIND || info.role !== 'room') return undefined
+    if (typeof info.exchangeId !== 'string' || info.exchangeId === '') return undefined
+    if (typeof info.roomId !== 'string' || info.roomId === '') return undefined
+    const owner = rt.groupOwners.get(sessionId)
+    if (owner === undefined) return undefined
+    const waiter = roomWaiters.get(info.exchangeId)
+    if (waiter === undefined) return undefined
+    if (waiter.sessionId !== sessionId
+      || waiter.botId !== owner.botId
+      || waiter.roomId !== owner.roomId
+      || waiter.roomId !== info.roomId) {
+      return undefined
+    }
+    return waiter
+  }
+  const canTouchClaimedRoomWaiter = (info, { touchWaiter = true } = {}) => (
+    touchWaiter === true
+    && info.silent !== true
+    && info.handoff !== true
+    && info.resume !== true
+    && info.resumed !== true
+    && info.retried !== true
+  )
+  const claimTrigger = (sessionId, entry, info, { touchWaiter = true } = {}) => {
     entry.info = info
     if (rt.groupOwners.has(sessionId)) {
-      if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+      if (info.role === 'room') {
+        roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+        const matched = matchRoomWaiterForClaim(sessionId, info)
+        if (matched !== undefined && Number.isInteger(entry.turn) && canTouchClaimedRoomWaiter(info, { touchWaiter }) && !claimedRoomWaiters.has(matched)) {
+          claimedRoomWaiters.add(matched)
+          if (typeof matched.touchOnClaim === 'function') matched.touchOnClaim()
+          else matched.touch?.()
+        }
+      }
       return
     }
     if (entry.userInput === true) return
@@ -3149,7 +3185,7 @@ export function install(rt) {
         const claimedPendingImages = entry.pendingImages
         const claimedPendingFiles = entry.pendingFiles
         if (claimedPending !== undefined) {
-          claimTrigger(id, entry, claimedPending)
+          claimTrigger(id, entry, claimedPending, { touchWaiter: entry.carry?.info === undefined })
           entry.pending = undefined
           entry.pendingText = undefined
           entry.pendingImages = undefined
@@ -3174,7 +3210,7 @@ export function install(rt) {
           if (entry.userInput === true && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
             unmarkExchangeTurn(id, entry.turn)
           }
-          if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
+          if (carry.info !== undefined) claimTrigger(id, entry, carry.info, { touchWaiter: false })
           if (carry.info !== undefined && claimedPending !== undefined
             && claimedPending.exchangeId !== carry.info.exchangeId
             && (expectsReply(claimedPending) || claimedPending.role === 'room') && !answersUser(claimedPending)) {

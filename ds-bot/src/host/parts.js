@@ -812,11 +812,35 @@ export function install(rt) {
     controller.abort(new Error('user input arrived during idle compaction'))
     return true
   }
+  const isFreshUserGroupRelay = (sessionId, message) => {
+    const source = message?.source
+    if (source == null || source.kind !== SOURCE_KIND || source.form !== 'relay' || source.role !== 'room' || source.userOriginated !== true) {
+      return false
+    }
+    if (typeof source.roomId !== 'string' || source.roomId.trim() === '') return false
+    if (typeof source.exchangeId !== 'string' || source.exchangeId.trim() === '') return false
+    if (rt.groupOwners?.get?.(sessionId)?.roomId !== source.roomId) return false
+    if (source.silent === true
+      || source.handoff === true
+      || source.resume === true
+      || source.resumed === true
+      || source.resumedUpstream === true
+      || source.deferred === true
+      || source.retried === true
+      || source.abandoned === true
+      || source.replayed === true) {
+      return false
+    }
+    if (textOf(message?.content) === PAUSE_NOTE) return false
+    return true
+  }
   ctx.on?.('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !idleCompactions.has(id)) return
     const kind = message?.source?.kind
-    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule') cancelIdleCompaction(id)
+    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule' || isFreshUserGroupRelay(id, message)) {
+      cancelIdleCompaction(id)
+    }
   })
   ctx.effect?.(() => () => {
     for (const controller of idleCompactions.values()) {

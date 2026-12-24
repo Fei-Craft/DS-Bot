@@ -152,6 +152,7 @@ test('installBotCodeMode delivers background notices via followup/inject, ignore
         isBotSession: id => id === 'bot-notice-1',
         onSaved: () => () => {},
         warn: () => {},
+        redactSecrets: text => text.replaceAll('s3cret-value', '[masked]'),
       }
       installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'script' } })
     },
@@ -188,6 +189,8 @@ test('installBotCodeMode delivers background notices via followup/inject, ignore
   assert.equal(followups.length, 1)
   assert.deepEqual(injects[0].source, { kind: 'code-mode', internal: true })
   assert.equal(injects[0].content[0].text, '[Script notify (rc-bg-1)]: 50% done')
+  capturedOptions.onNotify({ sessionId: 'bot-notice-1', toolCallId: 'rc-bg-1', message: 'token s3cret-value' })
+  assert.equal(injects.pop().content[0].text, '[Script notify (rc-bg-1)]: token [masked]')
 
   // Disposed agent receives no further notices and does not throw.
   ctx.emit('agent/disposed', { agent })
