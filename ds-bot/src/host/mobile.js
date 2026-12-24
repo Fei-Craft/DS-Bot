@@ -632,10 +632,13 @@ export function install(rt) {
     else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', ...base, text: '' })
   }
 
+  const chatTurns = new Map()
+
   // Whatever waits on the user, wherever it was asked: a new inbox item (inbox.js) is
   // one notice. The kind names what waits; the text is the item's own summary, and the
   // phone decides how much of it a notification shows.
   const offInbox = rt.onInboxAdded?.((item) => {
+    if ((item.kind === 'question' || item.kind === 'view') && item.sessionId) chatTurns.delete(item.sessionId)
     const kind = INBOX_NOTICE_KIND[item.kind] ?? 'alert'
     const room = item.roomId === undefined ? undefined : rt.roomOf(item.roomId)
     const text = item.kind === 'approval' ? item.tool ?? '' : item.text ?? ''
@@ -644,7 +647,6 @@ export function install(rt) {
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
 
-  const chatTurns = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return

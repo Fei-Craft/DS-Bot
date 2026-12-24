@@ -435,7 +435,7 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
 })
 
 test('a 1:1 Bot turn emits a turn-end done notice carrying the final message text, skipping aborted, error, hidden, and empty turns', async (t) => {
-  const { call, emit, rt, stop } = start()
+  const { call, ctx, emit, rt, stop } = start()
   t.after(stop)
   const { writer } = await team(call)
   const { boot, seq } = (await call('hello', {})).value
@@ -471,15 +471,21 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
   await emit(chat, { type: 'assistant/message', data: { turn: 17, message: { content: [{ type: 'text', text: 'Need your choice' }] } } })
   await emit(chat, { type: 'turn/end', data: { turn: 17, reason: { kind: 'yielded' } } })
 
+  // A turn that opens a question card via ask_user and ends via fallback 'completed' does not emit a false done.
+  for (const def of rt.teamTools) ctx.tools.register(def)
+  await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Opening card now' }] } } })
+  await ctx.registeredTools.get('ask_user').execute({ question: 'Pick A or B', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: chat }, callId: 'q18' })
+  await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
+
   // A later completed turn (e.g. scheduled wake) still emits done even if an older card is open,
   // and a non-aborted/non-error/non-yielded stop (e.g. token limit) still alerts with its text.
   rt.state.questions[chat] = { id: 'q-1', question: 'Old question?' }
-  await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Scheduled summary' }] } } })
-  await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 19, message: { content: [{ type: 'text', text: 'Scheduled summary' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 19, reason: { kind: 'completed' } } })
   delete rt.state.questions[chat]
 
-  await emit(chat, { type: 'assistant/message', data: { turn: 19, message: { content: [{ type: 'text', text: 'Partial output at limit' }] } } })
-  await emit(chat, { type: 'turn/end', data: { turn: 19, reason: { kind: 'max_steps' } } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 20, message: { content: [{ type: 'text', text: 'Partial output at limit' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 20, reason: { kind: 'max_steps' } } })
 
   const { notices } = (await call('notices', { boot, since: seq })).value
   assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.sessionId, notice.text]), [
@@ -490,6 +496,8 @@ test('a 1:1 Bot turn emits a turn-end done notice carrying the final message tex
     ['message', writer.id, chat, 'Trying again'],
     ['message', writer.id, chat, 'Unclosed turn'],
     ['message', writer.id, chat, 'Need your choice'],
+    ['message', writer.id, chat, 'Opening card now'],
+    ['question', writer.id, chat, 'Pick A or B'],
     ['message', writer.id, chat, 'Scheduled summary'],
     ['done', writer.id, chat, 'Scheduled summary'],
     ['message', writer.id, chat, 'Partial output at limit'],
