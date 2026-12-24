@@ -1835,6 +1835,9 @@ function scanRowMeta(rows, end, classic, showThinking) {
   for (let i = 0; i < end; i += 1) {
     const row = rows[i]
     if (row.kind === 'part-start') { prevTime = undefined; prevWasUser = false; continue }
+    // Match classicRowMeta: SessionChangesRow hides async-empty changes rows, so they
+    // must not advance the classic timeline across a sliced/hydrated boundary.
+    if (classic && row.kind === 'changes') continue
     if ((row.kind === 'compaction' || row.kind === 'context') && !classic) continue
     let silent = false
     if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
