@@ -52,9 +52,9 @@ const stubs = {
         menu: useRef(null),
         open: () => {
           setOpen(true)
-          globalThis.__lastAnchoredDismiss = (reason) => {
+          globalThis.__lastAnchoredDismiss = (reason, target) => {
             setOpen(false)
-            if (reason && typeof dismissRef.current === 'function') dismissRef.current(reason)
+            if (reason && typeof dismissRef.current === 'function') dismissRef.current(reason, target)
           }
         },
         close: (reason) => {
@@ -491,6 +491,7 @@ test('waitingForModel highlights Model pill, allows picking a model while locked
   assert.equal(modelBtn.props.disabled, false, 'Model pill stays interactive when waitingForModel is true')
   assert.equal(modelBtn.props['data-attention'], '', 'Model pill carries accent attention attribute')
   assert.match(textOf(modelBtn), /Pick a model/)
+  assert.equal(modelBtn.props['aria-label'], 'Model: Pick a model', 'waitingForModel aria-label includes visible Pick a model label')
   assert.equal(permBtn.props.disabled, true, 'Permission pill remains disabled while composer is locked')
   assert.equal(folderBtn.props.disabled, true, 'Folder pill remains disabled while composer is locked')
 
@@ -888,6 +889,49 @@ test('cold-start queued slash command does not open on another Bot when switchin
   )
 })
 
+test('cold-start queued slash command opens on a rolled-over Bot DM where bot.sessionId !== bot.id', async () => {
+  const roster = makeRoster({
+    bot: { id: 'bot-research', sessionId: 'part-2' },
+  })
+  roster.byId['part-2'] = roster.byId['bot-research']
+  const actions = makeActions()
+  let suspended = true
+  const dmMounted = mount(mod.Composer, {
+    sessionId: 'part-2',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }, {
+    suspend: fn => suspended && fn.name === 'BotControls',
+  })
+
+  // Render rolled-over Bot DM while BotControls is suspended and queue `/folder`
+  let tree = dmMounted.render()
+  const textarea = findOne(tree, n => n.type === 'textarea')
+  textarea.props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+  tree = dmMounted.render()
+  const option = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes('/folder'))
+  assert.ok(option)
+  option.props.onClick()
+  await Promise.resolve()
+  dmMounted.render()
+
+  // BotControls finishes mounting on the same rolled-over part (`part-2`) -> folder menu opens
+  suspended = false
+  dmMounted.render()
+  tree = dmMounted.render()
+  assert.ok(
+    findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')),
+    'queued /folder opens after BotControls mounts when sessionId !== bot.id',
+  )
+})
+
 test('multi-select FolderMenu calls onAfterPick when outside-click commits staged changes, but not on escape or no-op dismiss', async () => {
   const updates = []
   const roster = makeRoster()
@@ -927,7 +971,7 @@ test('multi-select FolderMenu calls onAfterPick when outside-click commits stage
   assert.equal(updates.length, 0, 'escape discards staged selection')
   assert.equal(afterPickCount, 0, 'escape dismiss does not call onAfterPick')
 
-  // 3. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss via outside click -> commits AND calls onAfterPick
+  // 3. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss by clicking another input -> commits WITHOUT stealing focus
   findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
   await Promise.resolve()
   tree = mounted.render()
@@ -935,12 +979,33 @@ test('multi-select FolderMenu calls onAfterPick when outside-click commits stage
   tree = mounted.render()
   findOne(tree, n => n.props?.role === 'menuitemcheckbox' && textOf(n).includes('other-app')).props.onClick()
   tree = mounted.render()
-  sandbox.__lastAnchoredDismiss('outside')
-  await Promise.resolve()
+  sandbox.__lastAnchoredDismiss('outside', { tagName: 'INPUT', closest: () => ({ tagName: 'INPUT' }) })
+  await new Promise(r => setTimeout(r, 0))
   tree = mounted.render()
   assert.deepEqual(updates.at(-1), {
     id: 'bot-research',
     patch: { workDir: '/repo/ds-bot', extraDirs: ['/repo/other-app'] },
   })
-  assert.equal(afterPickCount, 1, 'outside-click commit in multi-select mode calls onAfterPick to return focus')
+  assert.equal(afterPickCount, 0, 'outside-click onto another focusable input commits without stealing focus to composer')
+
+  // 4. Reflect persisted extraDirs on bot, re-open FolderMenu, uncheck other-app, and dismiss by clicking a non-focusable area -> commits AND calls onAfterPick
+  tree = mounted.render({
+    bot: { ...roster.byId['bot-research'], extraDirs: ['/repo/other-app'] },
+    roster,
+    actions,
+    onSelectDone: () => { afterPickCount += 1 },
+  })
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
+  await Promise.resolve()
+  tree = mounted.render()
+  findOne(tree, n => n.props?.role === 'menuitemcheckbox' && textOf(n).includes('other-app')).props.onClick()
+  tree = mounted.render()
+  sandbox.__lastAnchoredDismiss('outside', { tagName: 'DIV', closest: () => null })
+  await new Promise(r => setTimeout(r, 0))
+  tree = mounted.render()
+  assert.deepEqual(updates.at(-1), {
+    id: 'bot-research',
+    patch: { workDir: '/repo/ds-bot', extraDirs: [] },
+  })
+  assert.equal(afterPickCount, 1, 'outside-click onto non-focusable area commits and calls onAfterPick to return focus')
 })

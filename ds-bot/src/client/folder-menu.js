@@ -106,6 +106,16 @@ const mergeFolderEntries = (base, additions, skipPath = '') => {
   return out
 }
 
+const FOCUSABLE_TARGET_SELECTOR = 'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled), a[href], [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])'
+
+const isFocusableTarget = (target) => {
+  if (!target || typeof target !== 'object') return false
+  if (target.isContentEditable) return true
+  if (typeof target.closest === 'function') return Boolean(target.closest(FOCUSABLE_TARGET_SELECTOR))
+  const tag = typeof target.tagName === 'string' ? target.tagName.toLowerCase() : ''
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button' || tag === 'a'
+}
+
 // Where a Bot, or every member of a group, works. Defaults to single-select (one click
 // picks and closes); when `multiple: true`, a compact `Multiple` switch in the menu
 // header toggles staged multi-select on demand without shifting menu geometry or firing
@@ -223,9 +233,9 @@ export function FolderMenu({
     setDraftSel(initialRef.current)
   }
 
-  const handleDismiss = (reason) => {
+  const handleDismiss = (reason, target) => {
     if (reason === 'escape') cancelStaged()
-    else if (commitStaged()) onAfterPick?.()
+    else if (commitStaged() && !isFocusableTarget(target)) onAfterPick?.()
   }
 
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss)

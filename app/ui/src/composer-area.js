@@ -3200,6 +3200,7 @@ export const Composer = memo(function Composer({
               },
               h(BotControls, {
                 bot,
+                sessionId,
                 roster,
                 actions,
                 disabled: botControlsDisabled,

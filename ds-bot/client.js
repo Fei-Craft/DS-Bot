@@ -51214,15 +51214,15 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     setAnchor(null);
     setPlace(null);
   };
-  const dismiss = (reason) => {
+  const dismiss = (reason, target) => {
     close();
-    dismissRef.current?.(reason);
+    dismissRef.current?.(reason, target);
   };
   (0, import_react20.useEffect)(() => {
     if (place === null) return void 0;
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return;
-      dismiss("outside");
+      dismiss("outside", event.target);
     };
     const onKey = (event) => {
       stepMenuFocus(menu.current, event, button.current);
@@ -72156,7 +72156,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
 var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, emptyLabel: customEmptyLabel, attention = false }) => {
   const { shown, models: models2, withEfforts, effortLabel, inherited, local, current: current2 } = picker;
   const emptyLabel = unsetLabel ?? customEmptyLabel ?? t("Choose a model");
-  const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? t("none") });
+  const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? customEmptyLabel ?? t("none") });
   if (compact2) {
     const sub2 = withEfforts && effortLabel !== void 0 ? effortLabel : null;
     return (0, import_react49.createElement)(
@@ -73275,6 +73275,14 @@ var mergeFolderEntries = (base, additions, skipPath = "") => {
   }
   return out;
 };
+var FOCUSABLE_TARGET_SELECTOR = 'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled), a[href], [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])';
+var isFocusableTarget = (target) => {
+  if (!target || typeof target !== "object") return false;
+  if (target.isContentEditable) return true;
+  if (typeof target.closest === "function") return Boolean(target.closest(FOCUSABLE_TARGET_SELECTOR));
+  const tag = typeof target.tagName === "string" ? target.tagName.toLowerCase() : "";
+  return tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a";
+};
 function FolderMenu({
   value,
   extraDirs = [],
@@ -73376,9 +73384,9 @@ function FolderMenu({
     draftRef.current = initialRef.current;
     setDraftSel(initialRef.current);
   };
-  const handleDismiss = (reason) => {
+  const handleDismiss = (reason, target) => {
     if (reason === "escape") cancelStaged();
-    else if (commitStaged()) onAfterPick?.();
+    else if (commitStaged() && !isFocusableTarget(target)) onAfterPick?.();
   };
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;

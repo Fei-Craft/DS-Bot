@@ -370,7 +370,9 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
 const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel, emptyLabel: customEmptyLabel, attention = false }) => {
   const { shown, models, withEfforts, effortLabel, inherited, local, current } = picker
   const emptyLabel = unsetLabel ?? customEmptyLabel ?? t('Choose a model')
-  const accessibleName = unsetLabel !== undefined ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t('Model: {model}', { model: shown?.name ?? t('none') })
+  const accessibleName = unsetLabel !== undefined
+    ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}`
+    : t('Model: {model}', { model: shown?.name ?? customEmptyLabel ?? t('none') })
   if (compact) {
     const sub = withEfforts && effortLabel !== undefined ? effortLabel : null
     return h('button', {

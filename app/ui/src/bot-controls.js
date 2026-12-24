@@ -12,6 +12,7 @@ import { PermissionPicker } from '../../../ds-bot/src/client/permission-picker.j
 
 export function BotControls({
   bot,
+  sessionId,
   roster,
   actions,
   disabled = false,
@@ -25,6 +26,7 @@ export function BotControls({
   fieldRef,
   onReady,
 }) {
+  const effectiveSessionId = sessionId ?? bot?.id
   const flushStateRef = useRef({ onReady, disabled, modelDisabled })
   flushStateRef.current = { onReady, disabled, modelDisabled }
   useEffect(() => {
@@ -34,14 +36,14 @@ export function BotControls({
     const pending = pendingPickerRef?.current
     if (!pending) return
     pendingPickerRef.current = null
-    if (pending.sessionId !== bot.id) return
+    if (pending.sessionId !== effectiveSessionId) return
     const { kind } = pending
     if (kind === 'model') {
       if (!mdlDisabled) openModelRef?.current?.()
     } else if (!ctrlDisabled) {
       (kind === 'permission' ? openPermissionRef : openFolderRef)?.current?.()
     }
-  }, [bot?.id, pendingPickerRef, openModelRef, openPermissionRef, openFolderRef])
+  }, [bot?.id, effectiveSessionId, pendingPickerRef, openModelRef, openPermissionRef, openFolderRef])
 
   const handleAfterPick = useCallback(() => {
     if (typeof onSelectDone === 'function') {
