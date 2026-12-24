@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -1104,11 +1104,10 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const pendingClaimed = row.pendingClaimed === true
   const steering = pendingSteering || (pendingClaimed && row.claimedFrom === 'next-step')
   const hasTime = Number.isFinite(row.time)
-  const sentAt = hasTime ? messageClock(row.time) : undefined
   const tooltipTime = hasTime ? row.time : (Number.isFinite(row.queuedAt) ? row.queuedAt : undefined)
   const timeTitle = tooltipTime !== undefined ? clockLabel(tooltipTime) : undefined
   const unreadLabel = pendingSteering ? t('Not read yet') : undefined
-  const metaText = unreadLabel ?? sentAt
+  const metaText = unreadLabel
   const pendingAttrs = {
     'data-steering': steering ? '' : undefined,
     'data-pending-steering': pendingSteering ? '' : undefined,
@@ -1117,7 +1116,6 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const attachNode = h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors })
   const bubbleNode = (row.text !== '' || hasRest) ? h('div', {
     className: classic ? 'dsb-dsh-user-bubble' : 'bt-ubody',
-    title: timeTitle,
     'data-folded': folded || undefined,
     'data-text-interaction-source': row.text !== '' ? '' : undefined,
     onClick: tapTools,
@@ -1135,7 +1133,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       ...pendingAttrs,
       ...anchor,
     },
-    h('div', { className: 'dsb-dsh-user-stack' },
+    h('div', { className: 'dsb-dsh-user-stack', title: timeTitle },
       attachNode,
       bubbleNode,
       refLine,
@@ -1144,9 +1142,8 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
         'data-pending-steering-label': '',
         title: timeTitle,
       }, unreadLabel) : null),
-    (row.text !== '' || sentAt) ? h('div', { className: 'dsb-dsh-user-actions' },
-      sentAt ? h('span', { className: 'dsb-dsh-msg-time', title: timeTitle }, sentAt) : null,
-      row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
+    row.text !== '' ? h('div', { className: 'dsb-dsh-user-actions' },
+      h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' })) : null)
   }
   return h('div', {
     ref: container,
@@ -1154,7 +1151,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     ...pendingAttrs,
     ...anchor,
   },
-  h('div', { className: 'bt-ustack' },
+  h('div', { className: 'bt-ustack', title: timeTitle },
     attachNode,
     bubbleNode,
     refLine,
@@ -1169,9 +1166,8 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
 })
 
 function SpeakerHead({ bot, time }) {
-  return h('div', { className: 'bt-group-name' },
-    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+  return h('div', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
 const MAX_TURN_THINKING_CACHE = 500
@@ -1295,6 +1291,7 @@ const AssistantRow = memo(function AssistantRow({
       h('div', {
         ref: classicBodyRef,
         className: 'dsb-dsh-asst-body',
+        title: hasTime ? clockLabel(row.time) : undefined,
         'data-text-interaction-source': !row.streaming && hasTexts ? '' : undefined,
       },
       h(MarkdownImageSession.Provider, { value: sessionId },
@@ -1310,7 +1307,7 @@ const AssistantRow = memo(function AssistantRow({
         }))),
       imageNodes),
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
-      !inProcess && !row.streaming ? h('div', { className: 'dsb-dsh-asst-actions' },
+      !inProcess && !row.streaming && (hasTexts || showFeedback) ? h('div', { className: 'dsb-dsh-asst-actions' },
         hasTexts ? h(CopyTextButton, { text: combinedText, className: 'dsb-dsh-act-btn' }) : null,
         hasTexts ? h(ReadAloudButton, { readKey: `classic:${sessionId}:${row.messageId ?? row.seq ?? row.attemptId ?? row.turn ?? 'row'}:${row.step ?? ''}`, text: combinedText, roster, actions, className: 'dsb-dsh-act-btn' }) : null,
         showFeedback ? h(ClassicFeedbackActions, {
@@ -1321,8 +1318,7 @@ const AssistantRow = memo(function AssistantRow({
           readOnly: Boolean(readOnly || roster?.readOnly),
           onSelect: onSelectFeedback,
           onRetract: onRetractFeedback,
-        }) : null,
-        hasTime ? h('span', { className: 'dsb-dsh-msg-time dsb-dsh-asst-time', title: clockLabel(row.time) }, messageClock(row.time)) : null) : null) : null)
+        }) : null) : null) : null)
   }
   return h(Fragment, null,
     showSpeaker && flat && bot ? h(SpeakerHead, { bot, time: row.time }) : null,
@@ -1349,16 +1345,16 @@ const AssistantRow = memo(function AssistantRow({
       useUi,
       lang,
       fold: FOLD_HUGE,
-      time: flat || row.streaming || hasImages || row.suppressTime ? undefined : row.time,
+      time: flat || row.streaming || hasImages ? undefined : row.time,
+      tooltipTime: !row.streaming && Number.isFinite(row.time) ? row.time : undefined,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,
     })) : null,
-    imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
-      imageNodes,
-      !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)
-        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
-        : null) : null)
+    imageNodes ? h('div', {
+      className: 'bt-astack dsb-asst-img-stack',
+      title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
+    }, imageNodes) : null)
 })
 
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
@@ -1626,7 +1622,7 @@ function FastSlotFallback({ render }) {
 
 function renderTranscriptRows(props) {
   const {
-    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true,
     sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1698,7 +1694,7 @@ function renderTranscriptRows(props) {
       }
     }
 
-    const pause = !classic && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
+    const pause = timeSeparators && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
     const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
     if (!silentTool && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silentTool) prevWasUser = row.kind === 'user'
@@ -1841,6 +1837,9 @@ function scanRowMeta(rows, end, classic, showThinking) {
   for (let i = 0; i < end; i += 1) {
     const row = rows[i]
     if (row.kind === 'part-start') { prevTime = undefined; prevWasUser = false; continue }
+    // Match classicRowMeta: SessionChangesRow hides async-empty changes rows, so they
+    // must not advance the classic timeline across a sliced/hydrated boundary.
+    if (classic && row.kind === 'changes') continue
     if ((row.kind === 'compaction' || row.kind === 'context') && !classic) continue
     let silent = false
     if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
