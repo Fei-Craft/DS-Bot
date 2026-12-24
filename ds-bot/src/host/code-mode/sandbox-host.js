@@ -560,7 +560,13 @@ export class ScriptWorkerPool {
             )
             return
           }
-          const payloadBytes = measureLiftedBytes(lifted)
+          let payloadBytes
+          try {
+            payloadBytes = measureLiftedBytes(lifted)
+          } catch (err) {
+            sendCompactToolError(callId, `Tool result is not serializable: ${err.message}`, heldElsewhere)
+            return
+          }
           const projected = heldElsewhere + worker.heldBytes + payloadBytes
           if (projected > this._maxGlobalHeldBytes) {
             sendCompactToolError(
@@ -592,7 +598,19 @@ export class ScriptWorkerPool {
             return
           }
           if (!worker.sendParts(parts)) {
-            sendCompactToolError(callId, 'Failed to deliver tool result to sandbox worker', heldElsewhere)
+            // A multi-part write may have already put bytes of this frame on the
+            // pipe. Appending another frame there would be read as its missing
+            // slot bytes, so fail closed and kill the worker instead.
+            finish(
+              cancelled
+                ? { status: 'cancelled', inFlightCount: inFlight.size }
+                : {
+                    status: 'failed',
+                    error: { origin: 'runtime', message: 'Failed to write tool_result frame to sandbox worker' },
+                    inFlightCount: inFlight.size,
+                  },
+              false,
+            )
             return
           }
           hold(payloadBytes)

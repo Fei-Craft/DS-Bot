@@ -391,4 +391,97 @@ describe('code-mode sandbox-host dispose and tool_result hardening', () => {
       pool.dispose()
     }
   })
+
+  it('multi-part sendParts() failure fails closed without appending a fallback frame', async () => {
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 500 })
+    try {
+      let partCount = 0
+      let fallbackWrites = 0
+      let activeWorker
+      const run = pool.run({
+        code: 'return await tools.multi({})',
+        bindings: [{ path: ['multi'], toolName: 'multi' }],
+        onToolCall: async () => {
+          activeWorker = [...pool._active][0]
+          assert.ok(activeWorker, 'worker should be active during the tool call')
+          const send = activeWorker.send.bind(activeWorker)
+          activeWorker.send = (...args) => {
+            fallbackWrites += 1
+            return send(...args)
+          }
+          activeWorker.sendParts = (parts) => {
+            partCount = parts.length
+            return false
+          }
+          return {
+            value: { payload: 'm'.repeat(SLOT_BYTES + 64) },
+            isError: false,
+            isExecuteResult: false,
+          }
+        },
+      })
+
+      const outcome = await Promise.race([
+        run.result,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('run hung after partial sendParts failure')), 2_000)),
+      ])
+      assert.ok(partCount > 2, 'regression must exercise a multi-part tool_result frame')
+      assert.equal(fallbackWrites, 0, 'must not write a compact tool error frame after sendParts failed')
+      assert.equal(activeWorker.alive, false, 'a broken multi-part write must kill the worker')
+      assert.equal(outcome.status, 'failed')
+      assert.equal(outcome.error?.origin, 'runtime')
+      assert.match(outcome.error?.message ?? '', /Failed to write tool_result frame/i)
+      assert.equal(pool.totalHeldBytes, 0)
+    } finally {
+      pool.dispose()
+    }
+  })
+
+  it('RangeError while measuring lifted tool_result returns a compact tool error without an unhandled rejection', async () => {
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 500 })
+    const originalStringify = JSON.stringify
+    const unhandled = []
+    const onUnhandled = reason => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const run = pool.run({
+        code: `
+          try {
+            await tools.unmeasurable({})
+            return { caught: false }
+          } catch (err) {
+            return { caught: true, message: err.message }
+          }
+        `,
+        bindings: [{ path: ['unmeasurable'], toolName: 'unmeasurable' }],
+        onToolCall: async () => {
+          // liftStringSlots walks values by hand; only JSON.stringify in
+          // measureLiftedBytes sees this skeleton marker.
+          JSON.stringify = function (value, ...args) {
+            if (value !== null && typeof value === 'object' && value.__measure_failure__ === true) {
+              throw new RangeError('Invalid string length')
+            }
+            return originalStringify.call(JSON, value, ...args)
+          }
+          return { value: { __measure_failure__: true }, isError: false, isExecuteResult: false }
+        },
+      })
+
+      const outcome = await Promise.race([
+        run.result,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('run hung after measureLiftedBytes failure')), 2_000)),
+      ])
+      assert.equal(outcome.status, 'completed')
+      assert.equal(outcome.returnValue?.caught, true)
+      assert.match(outcome.returnValue?.message ?? '', /not serializable.*Invalid string length/i)
+      assert.equal(pool.totalHeldBytes, 0)
+      assert.deepEqual(unhandled, [])
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(unhandled, [])
+    } finally {
+      JSON.stringify = originalStringify
+      process.off('unhandledRejection', onUnhandled)
+      pool.dispose()
+    }
+  })
 })
