@@ -1,7 +1,7 @@
 import { createElement as h, useMemo, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronRightIcon } from '../../../ds-bot/src/client/icons.js'
-import { Collapse } from '../../../ds-bot/src/client/ui/popover.js'
+import { Collapse } from '../../../ds-bot/src/client/motion.js'
 
 const JSON_BLOCK_MAX_CHARS = 20_000
 

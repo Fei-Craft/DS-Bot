@@ -779,7 +779,8 @@ button.bt-set-row{cursor:pointer}
 button.bt-set-row:hover{background:var(--bt-hover)}
 button.bt-set-row:hover .bt-chevron:not(.bt-collapse-chevron){transform:translateX(2px);color:var(--bt-ink-2)}
 button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
-.bt-set-card>*+*,.bt-set-card .bt-collapse-in>*+*{border-top:.5px solid var(--bt-line)}
+.bt-set-card>*+*{border-top:.5px solid var(--bt-line)}
+.bt-set-card .bt-collapse-in>*+*{border-top:.5px solid var(--bt-line)}
 .bt-set-card>.bt-set-row:first-child,.bt-set-card>:first-child>.bt-set-row:first-child{border-top-left-radius:12px;border-top-right-radius:12px}
 .bt-set-card>.bt-set-row:last-child,.bt-set-card>:last-child>.bt-set-row:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
 .bt-set-copy{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:break-word}
@@ -1837,12 +1838,13 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-whole>span:first-child{margin-right:2px}
 /* One button cannot wrap like separate parts, so a long name is cut to fit the chat. */
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-event-group{position:relative;display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
+.bt-event-group{position:relative;display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;--bt-morph-w:100%;--bt-eg-head:28px;--bt-eg-close-w:100%;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-event-group[data-align=start]{align-self:flex-start;margin:4px 0}
 .bt-event-group:not([data-open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-event-group[data-open]{background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 1px 3px color-mix(in srgb,var(--bt-ink) 4%,transparent)}
 .bt-event-group[data-open][data-mode=chips]{width:min(520px,100%)}
 .bt-event-group[data-open][data-mode=list]{min-width:min(280px,100%)}
+.bt-event-group[data-morph]{min-width:0}
 .bt-event-group-toggle{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:4px 10px 4px 9px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
 .bt-event-group[data-open]>.bt-event-group-toggle{border-radius:12px 12px 0 0;color:var(--bt-ink)}
 .bt-event-group-toggle:hover{color:var(--bt-ink)}

@@ -420,6 +420,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     h('span', { className: 'bt-event-group-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
   shownBody
     ? h('div', {
+      ref: (node) => { if (node && 'inert' in node) node.inert = leaving },
       className: 'bt-event-group-panel',
       'data-leaving': leaving ? '' : undefined,
       'aria-hidden': leaving || undefined,
