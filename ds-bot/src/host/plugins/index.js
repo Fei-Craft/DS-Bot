@@ -4424,6 +4424,46 @@ function oversizedConsentMessage(hashError) {
         }
       }
     }
+    // Also clear stale persisted masks for standalone loader plugins (present in
+    // `pm.listPlugins()` but absent from `pm.listBundles()`) once a fresh host restart
+    // loads them enabled and kill-list checks confirm them clean.
+    const standaloneMaskedPkgs = [...new Set([...Object.keys(store.knownPrefixes), ...Object.keys(store.knownTools)])]
+      .filter(pkg => !cachedBundles.has(pkg) && !pendingRestartPackages.has(pkg) && !SYSTEM_BUNDLES.has(pkg))
+    if (standaloneMaskedPkgs.length > 0 && typeof pm.listPlugins === 'function' && !stopped && !isReadOnly()) {
+      const livePlugins = await Promise.resolve(pm.listPlugins()).catch(() => [])
+      if (!stopped && !isReadOnly() && Array.isArray(livePlugins) && livePlugins.length > 0) {
+        let standaloneCleared = false
+        for (const pkg of standaloneMaskedPkgs) {
+          const rows = livePlugins.filter((r) => {
+            const rEntryId = typeof (r?.entryId ?? r?.id) === 'string' ? (r?.entryId ?? r?.id).trim() : ''
+            return Boolean(rEntryId) && resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName === pkg
+          })
+          if (rows.length === 0 || !rows.every(r => r?.enabled === true)) continue
+          if (hasBlockedRuntimeStatus(pkg, catalogEntries)) continue
+          const targetId = fallbackBundleKeyFor(pkg, catalogEntries)
+          const rawIds = [
+            targetId,
+            pkg,
+            `dsh:${pkg}`,
+            ...rows.flatMap(r => [r?.entryId, r?.id, r?.patchId, r?.moduleName].filter(v => typeof v === 'string' && v.trim())),
+          ]
+          if (hasHashKillRuleForTarget(rawIds, pkg)) continue
+          const candidateIds = expandKillIds(rawIds, { packageName: pkg })
+          const versions = [...new Set([null, ...rows.map(r => r?.version ?? null)])]
+          const killed = candidateIds.some(id => versions.some(ver => Boolean(killListStore.evaluate({ id, version: ver, contentHash: null }))))
+          if (killed) continue
+          verifiedCleanThisPass.add(pkg)
+          if (clearLiveEnableMaskState(pkg)) {
+            standaloneCleared = true
+          }
+        }
+        if (standaloneCleared) {
+          rt.reapplyToolMasks?.()
+          lastSyncSignature = fingerprint(store)
+          await rt.save()
+        }
+      }
+    }
     return verifiedCleanThisPass
   }
 
@@ -4785,6 +4825,7 @@ function oversizedConsentMessage(hashError) {
         mount.kind === 'dsh'
         && mount.packageName
         && !pendingRestartPackages.has(mount.packageName)
+        && !hasBlockedRuntimeStatus(mount.packageName, catalogEntries)
         && own(store.knownPrefixes, mount.packageName) === undefined
         && own(store.knownTools, mount.packageName) === undefined
       ) {

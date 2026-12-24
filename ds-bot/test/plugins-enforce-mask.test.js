@@ -4107,3 +4107,109 @@ test('R22-P1 & R22-P2: installPluginInner masks live v1 tools on restart-require
   assert.equal(engRes.value.application, 'failed')
   assert.equal(engRes.value.error?.diagnostic, 'Profile is locked by host policy', 'must forward enableRes.error when installApp is applied')
 })
+
+test('R23-P1-1: blocked still-enabled slot-bound DSH bundle is excluded from activeSlotPackages and masked when disable is overridden under Classic mode', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r23-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r23-blocked-slot-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  let killActive = false
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'applied',
+  })
+  pm.setBundleEnabled = async (name, enabled) => {
+    calls.push(['setBundleEnabled', name, enabled])
+    return { changed: false, application: 'overridden', target: name, enabled: true }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: id },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'R23 Slot Browser',
+          kind: 'dsh',
+          slot: 'browser',
+          toolPrefixes: ['r23sl_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['r23sl_open'] },
+    }),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id, reason: 'killed slot browser' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r23sl_open'), false)
+
+  // Switch to Classic mode (slotsSuspended keeps activeMounts mounted), then activate kill-list;
+  // disable returns overridden so bundle stays enabled, yet activeSlotPackages must exclude it and mask its tools.
+  assert.equal((await h.call('plugins-surface', { mode: 'agent' })).ok, true)
+  killActive = true
+  await h.call('plugins-list', { refresh: true })
+  assert.equal(pm._bundles.get(pkg).enabled, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r23sl_open'), true, 'blocked still-enabled slot bundle must not bypass masking via activeSlotPackages')
+})
+
+test('R23-P1-2: standalone loader plugin disabled and re-enabled with restart-required unmasks cleanly after a real host restart', async (t) => {
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-r23-p1-2-home-')
+  const pkg = 'r23-standalone-restart-pkg'
+  const entryId = 'entry:r23-standalone'
+  let rowEnabled = true
+  const liveTools = [{ name: 'r23_standalone_tool' }]
+  const makePm = () => {
+    const pm = makePluginManager([], [], {})
+    pm.listPlugins = async () => [{ entryId, moduleName: `${pkg}/index`, enabled: rowEnabled }]
+    pm.setPluginEnabled = async (id, enabled) => {
+      if (id === entryId) rowEnabled = Boolean(enabled)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: Boolean(enabled) }
+    }
+    return pm
+  }
+
+  // Host process #1: disable with restart-required -> masks tool; then re-enable with restart-required -> stays masked until restart.
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      bundleTools: { [pkg]: ['r23_standalone_tool'] },
+    }),
+    services: {
+      pluginManager: makePm(),
+      tools: { definitions: () => liveTools.map(item => ({ ...item })) },
+    },
+  })
+  await h1.rt.load()
+  await h1.rt.reconcilePlugins()
+  assert.equal((await h1.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })).ok, true)
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r23_standalone_tool'), true)
+  assert.equal((await h1.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })).ok, true)
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r23_standalone_tool'), true, 'still masked before host restart')
+  await h1.stop()
+
+  // Fresh host process #2 (new PluginManager instance): standalone entry is enabled and clean -> stale mask must clear!
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: {
+      pluginManager: makePm(),
+      tools: { definitions: () => liveTools.map(item => ({ ...item })) },
+    },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+  assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined, 'stale standalone knownTools must clear after host restart when enabled and clean')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r23_standalone_tool'), false, 'standalone loader tool must be unmasked after host restart')
+})
