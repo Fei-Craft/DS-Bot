@@ -146,9 +146,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--check')) {
     let currentNotes = null, currentZhTw = null, currentMobileZhTw = null, current = null, currentRich = null, currentOffice = null
     try { currentNotes = readFileSync(RELEASE_NOTES_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    try { currentZhTw = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+    try { currentZhTw = readFileSync(ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     if (hasMobileZh) {
-      try { currentMobileZhTw = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+      try { currentMobileZhTw = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     }
     const next = await bundleClient()
     const rich = await bundleDeepViewRich()

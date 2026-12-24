@@ -716,14 +716,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const nextMobile = hasMobile ? generateMobileZhTwModule() : null
   if (process.argv.includes('--check')) {
     let current = null
-    try { current = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+    try { current = readFileSync(ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     if (current !== next) {
       console.error('src/shared/locales/zh-tw.js is stale: run `npm run build` in ds-bot and commit the result')
       process.exit(1)
     }
     if (hasMobile) {
       let currentMobile = null
-      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
       if (currentMobile !== nextMobile) {
         console.error('mobile/src/ui/locales/zh-tw.ts is stale: run `npm run build` in ds-bot and commit the result')
         process.exit(1)
