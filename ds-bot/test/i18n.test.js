@@ -880,13 +880,28 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   )
   assert.equal(toTraditional('避免干预或干涉不相干的若干任务'), '避免干預或干涉不相干的若干任務')
   assert.equal(toTraditional('中文粗体更准确，搜索更精准，等待批准'), '中文粗體更準確，搜尋更精準，等待批准')
-  // Runtime `toTraditional()` must apply `POST_PHRASES` consistently with build-time `convertZhToTw()`.
+  // Runtime `toTraditional()` and build-time `convertZhToTw()` must handle Taiwan terminology
+  // in a single longest-match pass without post-pass cross-word rewrites or corrupting Traditional text.
   for (const [sample, expected] of [
     ['全局性设置', '全域設定'],
     ['粘贴板', '剪貼簿'],
     ['扩充套件', '擴充功能'],
     ['许可权与二进位制', '權限與二進位'],
     ['默认预设集', '預設的預設集'],
+    ['默认 Agent 预设集', '預設的 Agent 預設集'],
+    ['全局性能', '全域效能'],
+    ['全局性质', '全域性質'],
+    ['把纸粘贴板子上', '把紙貼上板子上'],
+    ['默认预设集合', '預設的預設集集合'],
+    ['默认 Agent 预设集合', '預設的 Agent 預設集集合'],
+    ['這是一隻能飛的鳥', '這是一隻能飛的鳥'],
+    ['在牆上貼上板子', '在牆上貼上板子'],
+    ['系統稽核日誌', '系統稽核日誌'],
+    ['全域性能監控', '全域效能監控'],
+    ['全域性質', '全域性質'],
+    ['預設集集合', '預設集集合'],
+    ['檢視帳號與權限，透過設定檔管理伺服器', '檢視帳號與權限，透過設定檔管理伺服器'],
+    ['“测试”与‘引用’', '「測試」與『引用』'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)

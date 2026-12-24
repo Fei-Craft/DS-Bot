@@ -41,7 +41,9 @@ const LEGACY_RUNTIME_HANS =
 // For `通过`, pass/approve compounds (`已通过`/`全部通过`/`未通过`/`通过的`/etc.) are
 // converted to `通過` before the remaining via/through `通过 → 透過` rule runs.
 const PRE_PHRASES = [
+  ['默认 Agent 预设集', '預設的 Agent 預設集'],
   ['默认 Agent 预设', '預設的 Agent 預設集'],
+  ['默认预设集', '預設的預設集'],
   ['默认预设', '預設的預設集'],
   ['配置文件', '設定檔'],
   ['允许的对象', '允許的對象'],
@@ -49,6 +51,11 @@ const PRE_PHRASES = [
   ['服务商', '供應商'],
   ['联系人', '聯絡人'],
   ['剪贴板', '剪貼簿'],
+  ['粘贴板', '剪貼簿'],
+  ['板子', '板子'],
+  ['板面', '板面'],
+  ['板块', '板塊'],
+  ['板材', '板材'],
   ['文件夹', '資料夾'],
   ['快捷键', '快捷鍵'],
   ['终端机', '終端機'],
@@ -98,7 +105,10 @@ const PRE_PHRASES = [
   ['渴求', '渴求'],
   ['奢求', '奢求'],
   ['服务器', '伺服器'],
+  ['二进位制', '二進位'],
   ['二进制', '二進位'],
+  ['扩充套件', '擴充功能'],
+  ['安装扩展', '安裝擴充功能'],
   ['全屏', '全螢幕'],
   ['屏幕', '螢幕'],
   ['窗口', '視窗'],
@@ -118,6 +128,7 @@ const PRE_PHRASES = [
   ['登录', '登入'],
   ['账号', '帳號'],
   ['账户', '帳戶'],
+  ['账单', '帳單'],
   ['刷新', '重新整理'],
   ['重载', '重新載入'],
   ['视频', '影片'],
@@ -231,11 +242,24 @@ const PRE_PHRASES = [
   ['通过测试', '通過測試'],
   ['通过', '透過'],
   ['镜像', '鏡像'],
+  ['全局性', '全域'],
   ['全局', '全域'],
+  ['性能', '效能'],
+  ['性质', '性質'],
+  ['性格', '性格'],
+  ['性别', '性別'],
+  ['集合', '集合'],
+  ['集群', '叢集'],
+  ['集中', '集中'],
+  ['集成', '整合'],
   ['访问', '存取'],
+  ['许可权', '權限'],
   ['权限', '權限'],
   ['这台', '這台'],
   ['平台', '平台'],
+  ['后台', '後台'],
+  ['只能', '只能'],
+  ['审核', '審核'],
   ['添加', '新增'],
   ['运行', '執行'],
   ['加载', '載入'],
@@ -270,27 +294,9 @@ const PRE_PHRASES = [
 // into UI `介面`).
 const PROTECTED_TERMS = ['接口']
 
-// Post-conversion terminology & punctuation normalization for Taiwan UI standards.
-const POST_PHRASES = [
-  ['賬號', '帳號'],
-  ['賬戶', '帳戶'],
-  ['賬單', '帳單'],
-  ['貼上板', '剪貼簿'],
-  ['服務器', '伺服器'],
-  ['預設集集', '預設集'],
-  ['許可權', '權限'],
-  ['這臺', '這台'],
-  ['平臺', '平台'],
-  ['後臺', '後台'],
-  ['隻能', '只能'],
-  ['二進位制', '二進位'],
-  ['映象', '鏡像'],
-  ['擴充套件', '擴充功能'],
-  ['全域性', '全域'],
-  ['網絡卡', '網路卡'],
-  ['稽核', '審核'],
-  ['對話物件', '對話對象'],
-  ['允許的物件', '允許的對象'],
+// Unambiguous Taiwan corner-bracket punctuation normalization applied after OpenCC `s2twp`
+// (runtime `toTraditional()` handles these directly in `RUNTIME_CHAR_OVERRIDES`).
+const POST_PUNCTUATION = [
   ['“', '「'],
   ['”', '」'],
   ['‘', '『'],
@@ -304,6 +310,8 @@ export const DICT_OVERRIDES = {
   Undone: '已復原',
   'Undo this change': '復原這條更改',
   'Click again to undo': '再點一次復原',
+  // "扩展" means browser/editor extension (noun) here, not the verb "擴充".
+  Extensions: '擴充功能',
   // "项目" means Project (專案) in general, but Item(s) (項目) for list/catalog entries.
   Items: '項目',
   'No items': '沒有項目',
@@ -367,10 +375,11 @@ const RUNTIME_CHAR_OVERRIDES = {
   '’': '』',
 }
 
-// 2-char phrases (`AB`) that yield to a following overlapping phrase (`BC`) starting at `i + 1`
-// (e.g. `无干部` -> `无` + `干部`, `求签名` -> `求` + `签名`), while non-overlapping occurrences
-// (`与我无干`, `需要求签`) still match `AB`.
-const RIGHT_YIELD_PHRASES = ['求签', '无干']
+// Phrases whose trailing character may begin a stronger following compound at `i + len - 1`
+// (e.g. `无干部` -> `无` + `干部`, `求签名` -> `求` + `签名`, `全局性能` -> `全局` + `性能`,
+// `粘贴板子` -> `粘贴` + `板子`, `默认预设集合` -> `默认预设` + `集合`), while standalone
+// occurrences (`与我无干`, `需要求签`, `全局性设置`, `粘贴板`, `默认预设集`) still match.
+const RIGHT_YIELD_PHRASES = ['求签', '无干', '全局性', '粘贴板', '默认预设集', '默认 Agent 预设集']
 
 const PRE_PHRASE_MAP = new Map(PRE_PHRASES)
 const MAX_PRE_PHRASE_LEN = PRE_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)
@@ -393,7 +402,8 @@ function tokenizePhrases(text, phraseMap, maxLen, rightYield, onMatch, onChar) {
       const sub = text.slice(i, i + len)
       const hit = phraseMap.get(sub)
       if (hit !== undefined) {
-        if (rightYield.has(sub) && i + 1 < text.length && hasPhraseAt(text, i + 1, phraseMap, maxLen)) {
+        const tailPos = i + len - 1
+        if (rightYield.has(sub) && tailPos < text.length && hasPhraseAt(text, tailPos, phraseMap, maxLen)) {
           continue
         }
         onMatch(hit)
@@ -424,6 +434,12 @@ export function convertZhToTw(text) {
   }
   const buildMap = new Map(PRE_PHRASE_MAP)
   let buildMaxLen = MAX_PRE_PHRASE_LEN
+  for (const [, dst] of PRE_PHRASES) {
+    if (dst.length >= 2 && !buildMap.has(dst)) {
+      buildMap.set(dst, dst)
+      if (dst.length > buildMaxLen) buildMaxLen = dst.length
+    }
+  }
   for (const term of PROTECTED_TERMS) {
     buildMap.set(term, term)
     if (term.length > buildMaxLen) buildMaxLen = term.length
@@ -440,7 +456,7 @@ export function convertZhToTw(text) {
   for (const [token, value] of placeholders) {
     out = out.replaceAll(token, value)
   }
-  for (const [src, dst] of POST_PHRASES) {
+  for (const [src, dst] of POST_PUNCTUATION) {
     if (out.includes(src)) out = out.replaceAll(src, dst)
   }
   return out
@@ -522,9 +538,6 @@ function makeRuntimeConverter(hans, hant) {
       (hit) => { res += hit },
       (ch) => { res += charMap.get(ch) ?? ch },
     )
-    for (const [src, dst] of POST_PHRASES) {
-      if (res.includes(src)) res = res.replaceAll(src, dst)
-    }
     return res
   }
 }
@@ -582,7 +595,6 @@ export function generateZhTwModule() {
     '',
     `const RUNTIME_OVERRIDES = ${JSON.stringify(DICT_OVERRIDES)}`,
     `const RUNTIME_PHRASES = ${JSON.stringify(PRE_PHRASES)}`,
-    `const RUNTIME_POST_PHRASES = ${JSON.stringify(POST_PHRASES)}`,
     `const RUNTIME_RIGHT_YIELD = new Set(${JSON.stringify(RIGHT_YIELD_PHRASES)})`,
     'const RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES)',
     'const RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)',
@@ -610,7 +622,8 @@ export function generateZhTwModule() {
     '      const sub = text.slice(i, i + len)',
     '      const hit = RUNTIME_PHRASE_MAP.get(sub)',
     '      if (hit !== undefined) {',
-    '        if (RUNTIME_RIGHT_YIELD.has(sub) && i + 1 < text.length && hasPhraseAt(text, i + 1)) continue',
+    '        const tailPos = i + len - 1',
+    '        if (RUNTIME_RIGHT_YIELD.has(sub) && tailPos < text.length && hasPhraseAt(text, tailPos)) continue',
     '        res += hit',
     '        i += len',
     '        matched = true',
@@ -622,9 +635,6 @@ export function generateZhTwModule() {
     '      res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
     '      i++',
     '    }',
-    '  }',
-    '  for (const [src, dst] of RUNTIME_POST_PHRASES) {',
-    '    if (res.includes(src)) res = res.replaceAll(src, dst)',
     '  }',
     '  return res',
     '}',
