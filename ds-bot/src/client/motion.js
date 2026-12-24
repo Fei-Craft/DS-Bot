@@ -628,10 +628,28 @@ export function useAutoHideScrollbar(delayMs = 900) {
   }, [delayMs])
 }
 
+export const MENU_ITEM_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'
+
+// Moves initial focus to the first enabled menu item unless focus is already inside the menu.
+export function focusFirstMenuItem(menu) {
+  if (!menu || typeof document === 'undefined') return false
+  const active = document.activeElement
+  if (active && menu.contains?.(active)) return false
+  const first = menu.querySelector?.(MENU_ITEM_SELECTOR)
+  if (!first) return false
+  first.focus?.({ preventScroll: true })
+  return true
+}
+
+// Restores focus to a trigger element only if it is still connected in the DOM.
+export function restoreFocus(el) {
+  if (el && el.isConnected !== false) el.focus?.({ preventScroll: true })
+}
+
 // Moves keyboard focus through enabled menu items on ArrowDown, ArrowUp, Home and End.
 export function stepMenuFocus(menu, event, trigger) {
-  if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
-  const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'))
+  if (!menu || event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
+  const items = Array.from(menu.querySelectorAll(MENU_ITEM_SELECTOR))
   if (items.length === 0) return false
   const target = document.activeElement
   const current = items.indexOf(target)

@@ -1,8 +1,11 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { createChunkLoader } from './retryable-lazy.js'
-import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo } from './memo.js'
+import { createElement as h, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { NO_CONTROLS_SUBSCRIBE, sessionControlsEqual } from './session-controls-store.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -35,7 +38,7 @@ import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
-import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
+import { ComposerMenu, activeComposerTrigger, applyTriggerText, composerOptionId, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
 import { AgentComposerPlus, ComposerAttachments, ComposerQuotes } from './composer-rails.js'
 import { ImageLightbox } from './image-lightbox.js'
 import {
@@ -137,8 +140,8 @@ const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
 
-const MemoDesktopQueueDock = memo(DesktopQueueDock)
-const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
+const MemoDesktopQueueDock = /* @__PURE__ */ memo(DesktopQueueDock)
+const MemoSubagentReadOnlyBar = /* @__PURE__ */ memo(SubagentReadOnlyBar)
 
 export { clearFailedSends, pruneFailedSends }
 
@@ -283,24 +286,26 @@ export function withdrawQueuedText({ chatId, chatKey, sessionId, text }) {
   keepDraftText({ chatId, part: sessionId, text: merged })
 }
 
-function makeUploadAbortError() {
-  const err = new Error('Upload aborted')
-  err.name = 'AbortError'
-  return err
+function applyIfChanged(ref, setState, next) {
+  const prev = ref.current
+  const resolved = typeof next === 'function' ? next(prev) : next
+  if (sessionControlsEqual(prev, resolved)) return false
+  ref.current = resolved
+  setState(resolved)
+  return true
 }
 
-function markPreSendFailure(error) {
-  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
-  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
+const makeUploadAbortError = () => Object.assign(new Error('Upload aborted'), { name: 'AbortError' })
+const hasStagedId = item => typeof item?.stagedId === 'string' && item.stagedId !== ''
+const isReadyStaged = item => item.status === 'ready' && hasStagedId(item)
+
+function markChunkLoadFailure(error) {
+  if (!error || typeof error !== 'object' || error.name === 'AbortError' || error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
   try {
     error.phase = DELIVERY_PHASE.NOT_DELIVERED
     return error
   } catch {
-    return Object.assign(new Error(error.message ?? String(error)), {
-      ...(error.code !== undefined ? { code: error.code } : {}),
-      ...(error.status !== undefined ? { status: error.status } : {}),
-      ...(error.transport !== undefined ? { transport: error.transport } : {}),
-      ...(error.details !== undefined ? { details: error.details } : {}),
+    return Object.assign(new Error(error.message ?? String(error)), error, {
       cause: error,
       phase: DELIVERY_PHASE.NOT_DELIVERED,
     })
@@ -319,18 +324,11 @@ function ensureComposerUpload() {
     composerUploadPromise = loadComposerUpload(attempt).catch((error) => {
       composerUploadPromise = null
       composerUploadAttempt += 1
-      throw markPreSendFailure(error)
+      throw markChunkLoadFailure(error)
     })
   }
   return composerUploadPromise
 }
-const uploadHelpers = () => ({
-  bytesToBase64,
-  makeUploadAbortError,
-  markPreSendFailure,
-  stagedByteCost,
-  fallbackMaxBatchBytes: FALLBACK_MAX_BATCH_BYTES,
-})
 
 export async function stageSingleAttachment(item, actions, opts = {}) {
   if (opts?.signal?.aborted) throw makeUploadAbortError()
@@ -339,32 +337,35 @@ export async function stageSingleAttachment(item, actions, opts = {}) {
     throw error
   })
   if (opts?.signal?.aborted) throw makeUploadAbortError()
-  return mod.stageSingleAttachment(item, actions, opts, uploadHelpers())
+  return mod.stageSingleAttachment(item, actions, opts)
 }
 
 export async function stageAttachmentItems(items, actions, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  if (!opts.forceReupload && items.every(item => typeof item?.stagedId === 'string' && item.stagedId !== '')) {
-    const maxBatch = opts.limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
-    const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
-    const imageItems = items.filter(item => item.isImage)
-    const tooManyImages = Number.isFinite(opts.limits?.maxImagesPerMessage) && imageItems.length > opts.limits.maxImagesPerMessage
-    const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
-    const imagesTooLarge = Number.isFinite(opts.limits?.maxMessageImageBytes) && totalImgBytes > opts.limits.maxMessageImageBytes
-    if (batchCost <= maxBatch && !tooManyImages && !imagesTooLarge) {
-      const images = []
-      const files = []
-      const stagedById = new Map()
-      for (const item of items) {
-        if (item?.id) stagedById.set(item.id, item.stagedId)
-        if (item.isImage) images.push(item.stagedId)
-        else files.push(item.stagedId)
-      }
+  if (!opts.forceReupload && items.every(hasStagedId)) {
+    const limits = opts.limits
+    const images = []
+    const files = []
+    const stagedById = new Map()
+    let batchCost = 0
+    let imageBytes = 0
+    let imageCount = 0
+    for (const item of items) {
+      batchCost += stagedByteCost(item.size, item.isImage)
+      if (item.id) stagedById.set(item.id, item.stagedId)
+      if (item.isImage) {
+        imageCount += 1
+        imageBytes += Number.isFinite(item.size) ? item.size : 0
+        images.push(item.stagedId)
+      } else files.push(item.stagedId)
+    }
+    if (batchCost <= (limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES)
+      && !(Number.isFinite(limits?.maxImagesPerMessage) && imageCount > limits.maxImagesPerMessage)
+      && !(Number.isFinite(limits?.maxMessageImageBytes) && imageBytes > limits.maxMessageImageBytes)) {
       return { images, files, hadPreStaged: true, stagedById }
     }
   }
-  const mod = await ensureComposerUpload()
-  return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
+  return (await ensureComposerUpload()).stageAttachmentItems(items, actions, opts)
 }
 
 export function bytesToBase64(bytes) {
@@ -421,25 +422,16 @@ function filesFromClipboard(clipboardData) {
 
 // What the Bot views' voice/quote/paste/deep-view helpers ask of a composer:
 // where the caret is, replacing or inserting text, persisting draft, and focusing the textarea.
-function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft) {
+function useInput(bridgeRef, textRef, onEdit, insertQuote, persistDraft) {
   return useMemo(() => ({
     insertQuote,
-    captureInsertion: () => (field.current ? { start: field.current.selectionStart, end: field.current.selectionEnd } : null),
+    captureInsertion: () => bridgeRef.current?.captureInsertion?.() ?? null,
     setDraft: (value) => {
       const nextText = String(value ?? '')
       const nextCaret = nextText.length
       onEdit?.()
       textRef.current = nextText
-      setText(nextText)
-      setCaret?.(nextCaret)
-      const restore = () => {
-        const node = field.current
-        if (!node) return
-        node.focus?.({ preventScroll: true })
-        node.setSelectionRange?.(nextCaret, nextCaret)
-      }
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
-      else restore()
+      bridgeRef.current?.setText?.(nextText, { caret: nextCaret, focus: true })
       return true
     },
     persistDraft: () => persistDraft?.(),
@@ -451,8 +443,140 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const nextCaret = start + value.length
       onEdit?.()
       textRef.current = nextText
-      setText(nextText)
-      setCaret?.(nextCaret)
+      bridgeRef.current?.setText?.(nextText, { caret: nextCaret, focus: true })
+      return true
+    },
+  }), [bridgeRef, textRef, onEdit, insertQuote, persistDraft])
+}
+
+export function supportsFieldSizing() {
+  return typeof globalThis.CSS?.supports === 'function' && globalThis.CSS.supports('field-sizing', 'content')
+}
+
+function countNewlines(str) {
+  let count = 0
+  for (let i = 0; i < str.length; i += 1) {
+    if (str.charCodeAt(i) === 10) count += 1
+  }
+  return count
+}
+
+export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
+  bridgeRef,
+  initialText,
+  textRef,
+  textOwnerChatKeyRef,
+  quotesRef,
+  attachmentsRef,
+  lastEscAtRef,
+  steeringRef,
+  lastSubmitAtRef,
+  sessionId,
+  chatKey,
+  placeholder,
+  disabled,
+  running,
+  isAgentChat,
+  isRoomChat,
+  isSubagent,
+  enterToSend,
+  runningEnter,
+  hasNonTextDraft,
+  userQueuedIds,
+  roster,
+  sessions,
+  actions,
+  planActive,
+  ensureClassicCommands,
+  runClassicCommand,
+  openModelPicker,
+  openFilePicker,
+  openPermissionPicker,
+  openSessionFeedback,
+  noteTextEdit,
+  saveDraftNow,
+  onDraftFlagsChange,
+  onPaste,
+  onRemoveQuote,
+  onSubmit,
+  onExecuteNewPart,
+  onClearError,
+  onReportError,
+  menuPortalRef,
+}) {
+  const initialOwnedText = textOwnerChatKeyRef.current === chatKey ? (textRef.current ?? initialText) : ''
+  const [text, setText] = useState(() => initialOwnedText)
+  const renderedTextRef = useRef(text)
+  renderedTextRef.current = text
+  const [textOwnerChatKey, setTextOwnerChatKey] = useState(() => textOwnerChatKeyRef.current)
+  const [caret, setCaret] = useState(() => initialOwnedText.length)
+  const [menuIndex, setMenuIndex] = useState(0)
+  const [dismissedKey, setDismissedKey] = useState(null)
+  const [referenceTrigger, setReferenceTrigger] = useState(null)
+  const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
+  const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
+  const [classicFilesState, setClassicFilesState] = useState({ sessionId: null, query: null, files: EMPTY_LIST })
+
+  const field = useRef(null)
+  const caretRef = useRef(initialOwnedText.length)
+  const mountedRef = useRef(true)
+  const sessionIdRef = useRef(sessionId)
+  const prevInputSessionIdRef = useRef(sessionId)
+  const chatKeyRef = useRef(chatKey)
+  chatKeyRef.current = chatKey
+  const fileQuerySeq = useRef(0)
+  const skillsLoadedForRef = useRef(null)
+  const skillsPromiseRef = useRef(null)
+  useLayoutEffect(() => {
+    if (prevInputSessionIdRef.current === sessionId) return
+    prevInputSessionIdRef.current = sessionId
+    skillsLoadedForRef.current = null
+    skillsPromiseRef.current = null
+    fileQuerySeq.current += 1
+  }, [sessionId])
+  sessionIdRef.current = sessionId
+  const isStaleChatText = textOwnerChatKey !== chatKey
+  const composingRef = useRef(false)
+  const compositionEndAtRef = useRef(0)
+  const lastFlagsRef = useRef({
+    hasText: initialOwnedText.trim() !== '',
+    isMultiline: initialOwnedText.includes('\n'),
+  })
+  const resizeStateRef = useRef({
+    height: null,
+    baseHeight: null,
+    newlineCount: countNewlines(initialOwnedText),
+    length: initialOwnedText.length,
+    wrapped: false,
+  })
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const notifyDraftFlags = useCallback((nextText) => {
+    const hasText = nextText.trim() !== ''
+    const isMultiline = nextText.includes('\n')
+    if (lastFlagsRef.current.hasText !== hasText || lastFlagsRef.current.isMultiline !== isMultiline) {
+      lastFlagsRef.current = { hasText, isMultiline }
+      onDraftFlagsChange(hasText, isMultiline)
+    }
+  }, [onDraftFlagsChange])
+
+  const applyText = useCallback((nextText, { caret: nextCaret = nextText.length, resetTrigger = false, focus = false } = {}) => {
+    textRef.current = nextText
+    textOwnerChatKeyRef.current = chatKeyRef.current
+    caretRef.current = nextCaret
+    setText(nextText)
+    setTextOwnerChatKey(chatKeyRef.current)
+    setCaret(nextCaret)
+    if (resetTrigger) {
+      setReferenceTrigger(null)
+      setDismissedKey(null)
+    }
+    notifyDraftFlags(nextText)
+    if (focus) {
       const restore = () => {
         const node = field.current
         if (!node) return
@@ -461,10 +585,541 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
       else restore()
-      return true
+    }
+  }, [textRef, notifyDraftFlags])
+
+  const isComposing = useCallback((event) => isImeComposing(event)
+    || composingRef.current
+    || (compositionEndAtRef.current > 0 && Date.now() - compositionEndAtRef.current < 50), [])
+
+  const ensureClassicSkills = useCallback(async () => {
+    if (!sessionId || typeof actions?.sessionSkills !== 'function') return EMPTY_LIST
+    if (skillsLoadedForRef.current === sessionId) return EMPTY_LIST
+    if (skillsPromiseRef.current?.sessionId === sessionId) return skillsPromiseRef.current.promise
+    const targetSession = sessionId
+    const promise = Promise.resolve(actions.sessionSkills(targetSession))
+      .then((value) => {
+        const list = Array.isArray(value?.skills) ? value.skills : EMPTY_LIST
+        if (mountedRef.current && sessionIdRef.current === targetSession) {
+          skillsLoadedForRef.current = targetSession
+          setClassicSkills(list)
+        }
+        return list
+      })
+      .catch(() => EMPTY_LIST)
+      .finally(() => {
+        if (skillsPromiseRef.current?.promise === promise) skillsPromiseRef.current = null
+      })
+    skillsPromiseRef.current = { sessionId: targetSession, promise }
+    return promise
+  }, [sessionId, actions])
+
+  const ensureClassicCommandsRef = useRef(ensureClassicCommands)
+  ensureClassicCommandsRef.current = ensureClassicCommands
+  const ensureClassicSkillsRef = useRef(ensureClassicSkills)
+  ensureClassicSkillsRef.current = ensureClassicSkills
+
+  useEffect(() => {
+    setClassicCommands(EMPTY_LIST)
+    setClassicSkills(EMPTY_LIST)
+    setClassicFilesState({ sessionId: null, query: null, files: EMPTY_LIST })
+  }, [sessionId])
+
+  useEffect(() => {
+    if (isStaleChatText) return
+    setDeepViewDraftSnapshot(text, 'plain')
+  }, [text, chatKey, isStaleChatText])
+  useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
+  useEffect(() => {
+    if (isStaleChatText) return
+    saveDraftNow()
+  }, [text, saveDraftNow, isStaleChatText])
+
+  const measureTextareaHeight = useCallback((node, value, forceShrink = false) => {
+    if (!node || supportsFieldSizing()) return
+    const prev = resizeStateRef.current
+    if (!value) {
+      if (node.style.height !== '') node.style.height = ''
+      prev.height = null
+      prev.newlineCount = 0
+      prev.length = 0
+      prev.wrapped = false
+      return
+    }
+    const newlines = countNewlines(value)
+    const length = value.length
+    const mightShrink = forceShrink
+      || newlines < prev.newlineCount
+      || (prev.wrapped && length <= prev.length)
+      || (prev.newlineCount > 0 && length < prev.length)
+      || (prev.baseHeight === null && prev.height !== null && length < prev.length)
+    if (mightShrink) {
+      node.style.height = 'auto'
+      const nextHeight = node.scrollHeight
+      if (nextHeight > 0) {
+        const nextStyle = `${nextHeight}px`
+        if (node.style.height !== nextStyle) node.style.height = nextStyle
+        prev.height = nextHeight
+        if (newlines === 0 && prev.baseHeight === null) prev.baseHeight = nextHeight
+        prev.wrapped = newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight
+      } else {
+        node.style.height = ''
+        prev.height = null
+        prev.wrapped = false
+      }
+    } else {
+      const nextHeight = node.scrollHeight
+      if (nextHeight > 0) {
+        if (prev.height === null) {
+          const clientH = node.clientHeight
+          if (newlines === 0) {
+            if (clientH > 0) {
+              prev.baseHeight = clientH
+              prev.wrapped = nextHeight > clientH
+            } else if (length <= 2) {
+              prev.baseHeight = nextHeight
+              prev.wrapped = false
+            } else {
+              prev.wrapped = false
+            }
+          }
+          prev.height = nextHeight
+          if (clientH === 0 || nextHeight > clientH) {
+            const nextStyle = `${nextHeight}px`
+            if (node.style.height !== nextStyle) node.style.height = nextStyle
+          }
+        } else if (nextHeight > prev.height) {
+          const nextStyle = `${nextHeight}px`
+          if (node.style.height !== nextStyle) node.style.height = nextStyle
+          prev.height = nextHeight
+          if (newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight) {
+            prev.wrapped = true
+          }
+        }
+      }
+    }
+    prev.newlineCount = newlines
+    prev.length = length
+  }, [])
+
+  useLayoutEffect(() => {
+    measureTextareaHeight(field.current, text, false)
+  }, [text, measureTextareaHeight])
+
+  // In the JS resize fallback (!supportsFieldSizing), recalculate textarea height whenever
+  // the composer width changes while a draft is present so wrapped lines grow or unwrap
+  // cleanly without allocating idle ResizeObservers on empty composers.
+  const hasInputText = text.length > 0
+  useEffect(() => {
+    const node = field.current
+    if (!hasInputText || !node || supportsFieldSizing()) return undefined
+    let lastWidth = node.clientWidth || 0
+    let sawZeroWidth = false
+    const checkWidth = (observedWidth) => {
+      const nextWidth = typeof observedWidth === 'number' && Number.isFinite(observedWidth)
+        ? Math.round(observedWidth)
+        : (node.clientWidth || 0)
+      if (nextWidth <= 0) {
+        lastWidth = 0
+        sawZeroWidth = true
+        return
+      }
+      if (lastWidth <= 0) {
+        lastWidth = nextWidth
+        const wasHidden = sawZeroWidth
+        sawZeroWidth = false
+        const currentText = textRef.current ?? ''
+        if (currentText && (wasHidden || resizeStateRef.current.height === null)) {
+          measureTextareaHeight(node, currentText, true)
+        }
+        return
+      }
+      if (nextWidth === lastWidth) return
+      lastWidth = nextWidth
+      const currentText = textRef.current ?? ''
+      if (currentText) measureTextareaHeight(node, currentText, true)
+    }
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver((entries) => {
+        const entryWidth = entries?.[0]?.contentRect?.width
+        checkWidth(entryWidth)
+      })
+      ro.observe(node)
+      return () => { ro.disconnect() }
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onWinResize = () => checkWidth(node.clientWidth)
+      window.addEventListener('resize', onWinResize)
+      return () => { window.removeEventListener('resize', onWinResize) }
+    }
+    return undefined
+  }, [hasInputText, measureTextareaHeight, textRef])
+
+  const mountedFocusRef = useRef(false)
+  useEffect(() => {
+    const isMount = !mountedFocusRef.current
+    mountedFocusRef.current = true
+    if (disabled) return
+    if (typeof document !== 'undefined') {
+      if (document.querySelector?.('[aria-modal="true"]')) return
+      const activeEl = document.activeElement
+      if (activeEl && activeEl !== document.body && activeEl !== document.documentElement && activeEl !== field.current
+        && typeof activeEl.closest === 'function') {
+        const activeTerm = activeEl.closest('.dsb-term')
+        const staleOtherTerm = isMount && activeTerm && sessionId
+          && activeTerm.getAttribute?.('data-session-id')
+          && activeTerm.getAttribute('data-session-id') !== sessionId
+        if (!staleOtherTerm && activeEl.closest('.dsb-term, textarea, input, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) {
+          return
+        }
+      }
+    }
+    field.current?.focus?.({ preventScroll: true })
+  }, [chatKey, sessionId, disabled])
+
+  // Composer trigger menus: "+ → Reference a chat", "@mention" / "@file", and "/command" (+ skills/files).
+  const rawTrigger = (disabled || isStaleChatText) ? null : (referenceTrigger
+    ? { kind: 'reference', start: referenceTrigger.start, end: referenceTrigger.end, query: '' }
+    : activeComposerTrigger(text, caret, { fileMentions: true }))
+  const triggerKey = rawTrigger ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}` : null
+  const trigger = rawTrigger && dismissedKey !== triggerKey ? rawTrigger : null
+
+  useEffect(() => {
+    if (isStaleChatText || trigger?.kind !== 'command') return
+    const targetSession = sessionId
+    if (isAgentChat) {
+      void Promise.resolve(ensureClassicCommandsRef.current()).then((list) => {
+        if (mountedRef.current && sessionIdRef.current === targetSession && Array.isArray(list)) {
+          setClassicCommands(list)
+        }
+      })
+    }
+    void ensureClassicSkillsRef.current()
+  }, [isStaleChatText, isAgentChat, sessionId, trigger?.kind])
+
+  useEffect(() => {
+    if (isStaleChatText || !trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
+    if (typeof actions?.sessionFiles !== 'function') return undefined
+    const targetSessionId = sessionId
+    const targetQuery = trigger.query ?? ''
+    const seq = ++fileQuerySeq.current
+    void Promise.resolve(actions.sessionFiles(targetSessionId, targetQuery))
+      .then((res) => {
+        if (mountedRef.current && fileQuerySeq.current === seq && sessionIdRef.current === targetSessionId && Array.isArray(res?.files)) {
+          setClassicFilesState({ sessionId: targetSessionId, query: targetQuery, files: res.files })
+        }
+      })
+      .catch(() => {})
+    return () => { fileQuerySeq.current += 1 }
+  }, [isStaleChatText, isAgentChat, sessionId, trigger?.kind, trigger?.query, actions])
+
+  const activeFileQuery = trigger && (trigger.kind === 'mention' || (isAgentChat && trigger.kind === 'command'))
+    ? (trigger.query ?? '')
+    : null
+  const currentClassicFiles = activeFileQuery !== null
+    && classicFilesState.sessionId === sessionId
+    && classicFilesState.query === activeFileQuery
+    ? classicFilesState.files
+    : EMPTY_LIST
+
+  const classicCatalog = useMemo(() => ({
+    commands: isAgentChat ? classicCommands : EMPTY_LIST,
+    skills: classicSkills,
+    files: currentClassicFiles,
+    planActive,
+  }), [isAgentChat, classicCommands, classicSkills, currentClassicFiles, planActive])
+
+  const composerMenus = useComposerMenusModule(Boolean(trigger))
+  const menuItems = useMemo(() => (trigger && composerMenus
+    ? composerMenus.buildComposerMenuItems({
+      mode: trigger.kind,
+      query: trigger.query,
+      quoted: trigger.quoted === true,
+      roster,
+      sessions,
+      sessionId,
+      actions,
+      classicCatalog,
+      onRunCommand: line => { void runClassicCommand(line) },
+      onOpenModel: isAgentChat ? openModelPicker : null,
+      onAttachFile: isAgentChat ? openFilePicker : null,
+      onOpenPermission: isAgentChat ? openPermissionPicker : null,
+      onOpenFeedback: isAgentChat ? openSessionFeedback : null,
+    })
+    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
+  const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
+  const menuOpenRef = useRef(false)
+  menuOpenRef.current = menuItems.length > 0
+  useEffect(() => { setMenuIndex(0) }, [triggerKey])
+
+  const bridge = useMemo(() => ({
+    getText: () => textRef.current ?? '',
+    setText: applyText,
+    syncOwnerChatKey: () => {
+      const owned = textRef.current ?? ''
+      if (renderedTextRef.current !== owned) {
+        applyText(owned, { caret: owned.length })
+        return
+      }
+      textOwnerChatKeyRef.current = chatKeyRef.current
+      setTextOwnerChatKey(chatKeyRef.current)
     },
-  }), [field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft])
-}
+    clear: ({ resetTrigger = true } = {}) => applyText('', { caret: 0, resetTrigger }),
+    captureInsertion: () => (field.current ? { start: field.current.selectionStart, end: field.current.selectionEnd } : null),
+    focus: opts => field.current?.focus?.(opts),
+    setSelectionRange: (start, end) => field.current?.setSelectionRange?.(start, end),
+    openReferenceTrigger: (start, end) => {
+      setReferenceTrigger({ start, end })
+      setDismissedKey(null)
+      setMenuIndex(0)
+      field.current?.focus?.({ preventScroll: true })
+    },
+    resetTriggers: () => {
+      setReferenceTrigger(null)
+      setDismissedKey(null)
+    },
+    isMenuOpen: () => menuOpenRef.current,
+    isComposing,
+    getFieldNode: () => field.current,
+  }), [textRef, textOwnerChatKeyRef, applyText, isComposing])
+  if (bridgeRef) bridgeRef.current = bridge
+  useEffect(() => {
+    if (bridgeRef) bridgeRef.current = bridge
+    return () => {
+      if (bridgeRef && bridgeRef.current === bridge) bridgeRef.current = null
+    }
+  }, [bridgeRef, bridge])
+
+  const menuBreadcrumb = useMemo(() => {
+    if (trigger?.kind !== 'mention' || typeof trigger.query !== 'string') return ''
+    const slash = trigger.query.lastIndexOf('/')
+    return slash >= 0 ? trigger.query.slice(0, slash + 1) : ''
+  }, [trigger?.kind, trigger?.query])
+
+  const closeMenu = () => {
+    if (referenceTrigger) setReferenceTrigger(null)
+    else if (triggerKey) setDismissedKey(triggerKey)
+  }
+
+  const selectMenuItem = (item, { via = 'click' } = {}) => {
+    if (!item || !trigger) return
+    if (item.key === 'cmd:new-part') {
+      const { text: effectiveText } = applyTriggerText(text, trigger, '/new-part')
+      setReferenceTrigger(null)
+      if (triggerKey) setDismissedKey(triggerKey)
+      void onExecuteNewPart(effectiveText)
+      return
+    }
+    noteTextEdit()
+    setReferenceTrigger(null)
+    setDismissedKey(null)
+    if (item.kind === 'insert') {
+      const replacement = item.isDirectory
+        ? (via === 'enter' ? (item.enterInsertText ?? item.insertText) : (item.drillText ?? item.insertText))
+        : item.insertText
+      const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, replacement)
+      applyText(nextText, { caret: nextCaret, focus: true })
+      return
+    }
+    const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, '')
+    applyText(nextText, { caret: nextCaret })
+    onClearError()
+    const originChatKey = chatKey
+    try {
+      void Promise.resolve(item.run?.()).catch((failure) => {
+        if (mountedRef.current && chatKeyRef.current === originChatKey) {
+          onReportError(hostText(failure?.message ?? String(failure)))
+        }
+      })
+    } catch (failure) {
+      if (mountedRef.current && chatKeyRef.current === originChatKey) {
+        onReportError(hostText(failure?.message ?? String(failure)))
+      }
+    }
+  }
+
+  const syncCaret = (event) => {
+    const pos = event?.target?.selectionStart
+    if (typeof pos !== 'number') return
+    caretRef.current = pos
+    const nextRaw = disabled ? null : (referenceTrigger
+      ? { kind: 'reference', start: referenceTrigger.start, end: referenceTrigger.end, query: '' }
+      : activeComposerTrigger(textRef.current ?? '', pos, { fileMentions: true }))
+    if (nextRaw !== null || rawTrigger !== null) {
+      setCaret(pos)
+    }
+  }
+
+  const menuLabel = trigger?.kind === 'command' ? t('Commands')
+    : trigger?.kind === 'reference' ? t('Reference a chat')
+      : isAgentChat ? t('Workspace files') : t('Mention a Bot')
+
+  const activeText = isStaleChatText ? '' : text
+  const canSteerQueuedEmpty = !disabled
+    && activeText === ''
+    && !hasNonTextDraft
+    && running
+    && userQueuedIds.length > 0
+    && typeof actions?.steerSessionQueue === 'function'
+  const canSendQueuedEmpty = !disabled
+    && !isRoomChat
+    && !isSubagent
+    && activeText === ''
+    && !hasNonTextDraft
+    && !running
+    && userQueuedIds.length > 0
+    && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
+  const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
+  const effectivePlaceholder = canSteerQueuedEmpty
+    ? (enterToSend
+      ? t('Press Enter to steer queued messages')
+      : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+    : canSendQueuedEmpty
+      ? (enterToSend
+        ? t('Press Enter to send queued messages')
+        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+      : placeholder
+
+  const menuId = useId()
+  const menuOpen = menuItems.length > 0
+  const activeOptionId = menuOpen ? composerOptionId(menuId, clampedMenuIndex) : undefined
+
+  const menuNode = menuOpen ? h(ComposerMenu, {
+    id: menuId,
+    items: menuItems,
+    activeIndex: clampedMenuIndex,
+    label: menuLabel,
+    breadcrumb: menuBreadcrumb,
+    onHover: setMenuIndex,
+    onSelect: item => selectMenuItem(item, { via: 'click' }),
+  }) : null
+
+  return h(Fragment, null,
+    menuNode && menuPortalRef?.current ? createPortal(menuNode, menuPortalRef.current) : menuNode,
+    h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
+      h('textarea', {
+        ref: field,
+        rows: 1,
+        value: isStaleChatText ? '' : text,
+        disabled,
+        placeholder: effectivePlaceholder,
+        role: 'combobox',
+        'aria-autocomplete': 'list',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': menuOpen,
+        'aria-controls': menuOpen ? menuId : undefined,
+        'aria-activedescendant': activeOptionId,
+        'aria-label': effectivePlaceholder,
+        'data-bt-composer-input': '',
+        onChange: (event) => {
+          const nextText = event.target.value
+          if (nextText.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && (attachmentsRef.current?.length ?? 0) === 0) {
+            draftSends.delete(chatKey)
+          }
+          noteTextEdit()
+          textRef.current = nextText
+          textOwnerChatKeyRef.current = chatKeyRef.current
+          const pos = event.target?.selectionStart
+          const nextCaret = typeof pos === 'number' ? pos : nextText.length
+          caretRef.current = nextCaret
+          setText(nextText)
+          setTextOwnerChatKey(chatKeyRef.current)
+          setCaret(nextCaret)
+          setReferenceTrigger(null)
+          setDismissedKey(null)
+          notifyDraftFlags(nextText)
+        },
+        onCompositionStart: () => {
+          composingRef.current = true
+          compositionEndAtRef.current = 0
+        },
+        onCompositionEnd: () => {
+          composingRef.current = false
+          compositionEndAtRef.current = Date.now()
+        },
+        onClick: syncCaret,
+        onKeyUp: (event) => {
+          if (event?.key === 'Enter') compositionEndAtRef.current = 0
+          syncCaret(event)
+        },
+        onSelect: syncCaret,
+        onBlur: () => {
+          composingRef.current = false
+          compositionEndAtRef.current = 0
+          closeMenu()
+        },
+        onPaste,
+        onKeyDown: (event) => {
+          if (menuItems.length > 0 && !isComposing(event)) {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              setMenuIndex((clampedMenuIndex + 1) % menuItems.length)
+              return
+            }
+            if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              setMenuIndex((clampedMenuIndex - 1 + menuItems.length) % menuItems.length)
+              return
+            }
+            if (event.key === 'Tab' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+              event.preventDefault()
+              closeMenu()
+              return
+            }
+            if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+              event.preventDefault()
+              selectMenuItem(menuItems[clampedMenuIndex], { via: 'tab' })
+              return
+            }
+            if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+              event.preventDefault()
+              selectMenuItem(menuItems[clampedMenuIndex], { via: 'enter' })
+              return
+            }
+            if (event.key === 'Escape') {
+              lastEscAtRef.current = 0
+              event.preventDefault()
+              event.stopPropagation()
+              closeMenu()
+              return
+            }
+          }
+          if (event.key !== 'Escape') lastEscAtRef.current = 0
+          if (event.key === 'Backspace' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !isComposing(event) && text === '' && (quotesRef.current?.length ?? 0) > 0) {
+            event.preventDefault()
+            onRemoveQuote(quotesRef.current.at(-1).id)
+            return
+          }
+          const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+          const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+          const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
+          if (submitMode !== null && !isComposing(event)) {
+            // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
+            const canTriggerQueued = running
+              ? typeof actions?.steerSessionQueue === 'function'
+              : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
+            if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && (attachmentsRef.current?.length ?? 0) === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
+              event.preventDefault()
+              if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
+              steeringRef.current = true
+              const req = running
+                ? actions.steerSessionQueue(sessionId, userQueuedIds)
+                : (typeof actions?.sendSessionQueue === 'function'
+                  ? actions.sendSessionQueue(sessionId, userQueuedIds)
+                  : (async () => {
+                    for (const id of userQueuedIds) await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
+                  })())
+              void Promise.resolve(req)
+                .catch(err => actions?.reportError?.(err, 'queue'))
+                .finally(() => { steeringRef.current = false })
+              return
+            }
+            event.preventDefault()
+            void onSubmit({ mode: running ? submitMode : undefined })
+          }
+        },
+      })))
+})
 
 const draftQuotesByChat = new Map()
 const MAX_DRAFT_QUOTES = 256
@@ -585,7 +1240,7 @@ registerDraftConfirmReconciler((chatKey, confirmedIds, { recoveredIds } = {}) =>
   return clearedStorage
 })
 
-export const Composer = memo(function Composer({
+export const Composer = /* @__PURE__ */ memo(function Composer({
   sessionId,
   placeholder,
   disabled,
@@ -624,22 +1279,25 @@ export const Composer = memo(function Composer({
   const chatId = chatInfo?.id ?? null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
   const chatKey = chatId ?? sessionId
-  const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
-  const [caret, setCaret] = useState(0)
+  const [initialText] = useState(() => readSavedDraftText(draftScopeId))
+  const [draftFlags, setDraftFlags] = useState(() => ({
+    hasText: initialText.trim() !== '',
+    isMultiline: initialText.includes('\n'),
+  }))
   const [quotes, setQuotes] = useState(() => readSavedDraftQuotes(draftScopeId, chatKey))
   const [attachments, setAttachments] = useState([])
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
   const [failedSends, setFailedSends] = useState(() => getFailedSends(chatKey))
   const [localControls, setLocalControls] = useState(null)
+  const localControlsRef = useRef(localControls)
+  localControlsRef.current = localControls
+  const classicFetchSeqRef = useRef(0)
   const hasExternalControls = typeof onExternalControlsChange === 'function'
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
   const setClassicControls = useCallback((value) => {
     if (hasExternalControls) onExternalControlsChange(value)
-    else setLocalControls(value)
+    else applyIfChanged(localControlsRef, setLocalControls, value)
   }, [hasExternalControls, onExternalControlsChange])
-  const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
-  const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
-  const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
   const [stopping, setStopping] = useState(false)
   const [continuingFailure, setContinuingFailure] = useState(false)
   const [sessionFeedbackOpen, setSessionFeedbackOpen] = useState(false)
@@ -656,15 +1314,12 @@ export const Composer = memo(function Composer({
     const timer = setTimeout(() => setCommandNotice(null), 4500)
     return () => clearTimeout(timer)
   }, [commandNotice])
-  const [menuIndex, setMenuIndex] = useState(0)
-  const [dismissedKey, setDismissedKey] = useState(null)
-  const [referenceTrigger, setReferenceTrigger] = useState(null)
-  const field = useRef(null)
+  const inputBridgeRef = useRef(null)
+  const wrapRef = useRef(null)
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
   const seqRef = useRef(0)
-  const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
   const textEditSeqRef = useRef(0)
   const hydratedTextEditSeqRef = useRef(0)
@@ -701,9 +1356,17 @@ export const Composer = memo(function Composer({
   const classicCommandsRef = useRef(EMPTY_LIST)
   const commandsLoadedForRef = useRef(null)
   const commandsPromiseRef = useRef(null)
-  const skillsLoadedForRef = useRef(null)
-  const skillsPromiseRef = useRef(null)
+  const prevCommandSessionIdRef = useRef(sessionId)
+  useLayoutEffect(() => {
+    if (prevCommandSessionIdRef.current === sessionId) return
+    prevCommandSessionIdRef.current = sessionId
+    classicCommandsRef.current = EMPTY_LIST
+    commandsLoadedForRef.current = null
+    commandsPromiseRef.current = null
+  }, [sessionId])
   const hydratedChatRef = useRef(null)
+  const hydratedChatKeyRef = useRef(chatKey)
+  const hydratedSessionIdRef = useRef(sessionId)
   const draftViewRef = useRef({})
   const lastSubmitAtRef = useRef(0)
   const skipNextSaveRef = useRef(false)
@@ -728,8 +1391,20 @@ export const Composer = memo(function Composer({
   attachmentsRef.current = attachments
   const quotesRef = useRef(undefined)
   quotesRef.current = quotes
-  const textRef = useRef(text)
-  textRef.current = text
+  const textRef = useRef(initialText)
+  const textOwnerChatKeyRef = useRef(chatKey)
+  const onDraftFlagsChange = useCallback((hasText, isMultiline) => {
+    setDraftFlags(prev => (prev.hasText === hasText && prev.isMultiline === isMultiline ? prev : { hasText, isMultiline }))
+  }, [])
+  const setComposerText = useCallback((nextText, options) => {
+    textRef.current = nextText
+    textOwnerChatKeyRef.current = chatKeyRef.current
+    if (inputBridgeRef.current) {
+      inputBridgeRef.current.setText(nextText, options)
+    } else {
+      onDraftFlagsChange(nextText.trim() !== '', nextText.includes('\n'))
+    }
+  }, [onDraftFlagsChange])
   const noteTextEdit = useCallback(() => {
     draftEditSeqRef.current += 1
     textEditSeqRef.current += 1
@@ -800,11 +1475,11 @@ export const Composer = memo(function Composer({
     persistCurrentQuotes(next)
     setQuotes(next)
     const focusComposer = () => {
-      const node = field.current
-      if (!node) return
-      node.focus?.({ preventScroll: true })
+      const bridge = inputBridgeRef.current
+      if (!bridge) return
+      bridge.focus?.({ preventScroll: true })
       const pos = (textRef.current ?? '').length
-      node.setSelectionRange?.(pos, pos)
+      bridge.setSelectionRange?.(pos, pos)
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusComposer)
     else focusComposer()
@@ -825,10 +1500,8 @@ export const Composer = memo(function Composer({
       })),
     })
   }, [])
-  const inputActions = useInput(field, textRef, setText, setCaret, noteTextEdit, insertQuote, persistCurrentDraft)
+  const inputActions = useInput(inputBridgeRef, textRef, noteTextEdit, insertQuote, persistCurrentDraft)
   useEffect(() => { setDeepViewInputActions(inputActions); return () => setDeepViewInputActions(undefined) }, [inputActions])
-  useEffect(() => { setDeepViewDraftSnapshot(text, 'plain') }, [text, chatKey])
-  useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
   useEffect(() => {
     if (!insertQuoteRef) return undefined
     insertQuoteRef.current = insertQuote
@@ -875,9 +1548,11 @@ export const Composer = memo(function Composer({
   const needsControls = !hasExternalControls && (isAgentChat || isBotDm)
   const refreshClassicControls = useCallback(() => {
     if (!needsControls || !sessionId || typeof actions?.sessionControls !== 'function') return
-    void Promise.resolve(actions.sessionControls(sessionId))
+    const targetSession = sessionId
+    const seq = ++classicFetchSeqRef.current
+    void Promise.resolve(actions.sessionControls(targetSession))
       .then((value) => {
-        if (mountedRef.current && chatKeyRef.current === chatKey && value) setClassicControls(value)
+        if (mountedRef.current && classicFetchSeqRef.current === seq && chatKeyRef.current === chatKey && value) setClassicControls(value)
       })
       .catch(() => {})
   }, [needsControls, sessionId, chatKey, actions, setClassicControls])
@@ -893,7 +1568,6 @@ export const Composer = memo(function Composer({
         if (mountedRef.current && sessionIdRef.current === targetSession) {
           classicCommandsRef.current = list
           commandsLoadedForRef.current = targetSession
-          setClassicCommands(list)
         }
         return list
       })
@@ -905,87 +1579,39 @@ export const Composer = memo(function Composer({
     return promise
   }, [isAgentChat, sessionId, actions])
 
-  const ensureClassicSkills = useCallback(async () => {
-    if (!sessionId || typeof actions?.sessionSkills !== 'function') return EMPTY_LIST
-    if (skillsLoadedForRef.current === sessionId) return EMPTY_LIST
-    if (skillsPromiseRef.current?.sessionId === sessionId) return skillsPromiseRef.current.promise
-    const targetSession = sessionId
-    const promise = Promise.resolve(actions.sessionSkills(targetSession))
-      .then((value) => {
-        const list = Array.isArray(value?.skills) ? value.skills : EMPTY_LIST
-        if (mountedRef.current && sessionIdRef.current === targetSession) {
-          skillsLoadedForRef.current = targetSession
-          setClassicSkills(list)
-        }
-        return list
-      })
-      .catch(() => EMPTY_LIST)
-      .finally(() => {
-        if (skillsPromiseRef.current?.promise === promise) skillsPromiseRef.current = null
-      })
-    skillsPromiseRef.current = { sessionId: targetSession, promise }
-    return promise
-  }, [sessionId, actions])
-
   const refreshClassicControlsRef = useRef(refreshClassicControls)
   refreshClassicControlsRef.current = refreshClassicControls
-  const ensureClassicCommandsRef = useRef(ensureClassicCommands)
-  ensureClassicCommandsRef.current = ensureClassicCommands
-  const ensureClassicSkillsRef = useRef(ensureClassicSkills)
-  ensureClassicSkillsRef.current = ensureClassicSkills
 
   useEffect(() => {
-    classicCommandsRef.current = EMPTY_LIST
-    commandsLoadedForRef.current = null
-    commandsPromiseRef.current = null
-    skillsLoadedForRef.current = null
-    skillsPromiseRef.current = null
-    fileQuerySeq.current += 1
-    setClassicCommands(EMPTY_LIST)
-    setClassicSkills(EMPTY_LIST)
-    setClassicFiles(EMPTY_LIST)
     if (!needsControls || !sessionId) {
+      classicFetchSeqRef.current += 1
       if (!hasExternalControls) setClassicControls(null)
       return undefined
     }
     refreshClassicControlsRef.current()
+    let throttleTimer = 0
+    const scheduleRefresh = () => {
+      if (throttleTimer) return
+      throttleTimer = setTimeout(() => {
+        throttleTimer = 0
+        refreshClassicControlsRef.current()
+      }, 250)
+    }
     const offFeed = feed?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) refreshClassicControlsRef.current()
+      if (event === 'hello' && data?.resumed !== true) {
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
+        refreshClassicControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        scheduleRefresh()
+      }
     })
-    return () => { offFeed?.() }
+    return () => {
+      classicFetchSeqRef.current += 1
+      if (throttleTimer) clearTimeout(throttleTimer)
+      offFeed?.()
+    }
   }, [needsControls, hasExternalControls, sessionId, feed, setClassicControls])
 
-  useLayoutEffect(() => {
-    const node = field.current
-    if (!node) return
-    if (!text) {
-      if (node.style.height !== '') node.style.height = ''
-      return
-    }
-    node.style.height = 'auto'
-    node.style.height = `${node.scrollHeight}px`
-  }, [text])
-  const mountedFocusRef = useRef(false)
-  useEffect(() => {
-    const isMount = !mountedFocusRef.current
-    mountedFocusRef.current = true
-    if (disabled) return
-    if (typeof document !== 'undefined') {
-      if (document.querySelector?.('[aria-modal="true"]')) return
-      const activeEl = document.activeElement
-      if (activeEl && activeEl !== document.body && activeEl !== document.documentElement && activeEl !== field.current
-        && typeof activeEl.closest === 'function') {
-        const activeTerm = activeEl.closest('.dsb-term')
-        const staleOtherTerm = isMount && activeTerm && sessionId
-          && activeTerm.getAttribute?.('data-session-id')
-          && activeTerm.getAttribute('data-session-id') !== sessionId
-        if (!staleOtherTerm && activeEl.closest('.dsb-term, textarea, input, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) {
-          return
-        }
-      }
-    }
-    field.current?.focus?.({ preventScroll: true })
-  }, [chatKey, sessionId, disabled])
   useEffect(() => { if (!running) setStopping(false) }, [running, sessionId])
   useEffect(() => {
     const owned = ownedUrlsRef.current
@@ -1177,11 +1803,40 @@ export const Composer = memo(function Composer({
   }, [])
 
   const lastSavedTextKeyRef = useRef('')
+  const lastSavedAttachmentsRef = useRef(null)
 
   // Restore saved draft text, staged quotes, and in-memory files once per chat/subagent scope.
   useEffect(() => {
-    if (!draftScopeId || hydratedChatRef.current === draftScopeId) return
-    const switching = hydratedChatRef.current !== null
+    const keyChanged = hydratedChatKeyRef.current !== chatKey
+    const sessionChanged = hydratedSessionIdRef.current !== sessionId
+    hydratedChatKeyRef.current = chatKey
+    hydratedSessionIdRef.current = sessionId
+    if (!draftScopeId) {
+      if (!keyChanged) return
+      hydratedChatRef.current = null
+      hydratedTextEditSeqRef.current = textEditSeqRef.current
+      draftViewRef.current = {}
+      abortAllUploads()
+      for (const item of attachmentsRef.current ?? []) {
+        if (item.previewUrl) {
+          ownedUrlsRef.current.delete(item.previewUrl)
+          if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+        }
+      }
+      attachmentsRef.current = []
+      const savedQuotes = readSavedDraftQuotes(null, chatKey)
+      quotesRef.current = savedQuotes
+      // Never leave a dangling skipNextSaveRef while draftScopeId is null: saveDraftNow
+      // already bails out until hydratedChatRef matches a resolved draftScopeId.
+      skipNextSaveRef.current = false
+      setError(null)
+      setComposerText('', { caret: 0, resetTrigger: true })
+      setQuotes(savedQuotes)
+      setAttachments([])
+      return
+    }
+    if (hydratedChatRef.current === draftScopeId) return
+    const switching = hydratedChatRef.current !== null || (keyChanged && sessionChanged)
     hydratedChatRef.current = draftScopeId
     hydratedTextEditSeqRef.current = textEditSeqRef.current
     const savedText = (switching || textRef.current === '') ? readSavedDraftText(draftScopeId) : ''
@@ -1196,14 +1851,10 @@ export const Composer = memo(function Composer({
         }
       }
       attachmentsRef.current = []
-      textRef.current = savedText
       quotesRef.current = savedQuotes
       skipNextSaveRef.current = true
-      setReferenceTrigger(null)
-      setDismissedKey(null)
       setError(null)
-      setText(savedText)
-      setCaret(savedText.length)
+      setComposerText(savedText, { caret: savedText.length, resetTrigger: true })
       setQuotes(savedQuotes)
       const taken = takeDraft({ chatId: draftScopeId, part: sessionId, text: savedText, attached: 0 })
       const { next } = taken.files.length > 0 ? buildAttachmentEntries(taken.files) : { next: [] }
@@ -1212,14 +1863,19 @@ export const Composer = memo(function Composer({
       for (const item of next) startAttachmentUpload(item)
       return
     }
-    if (savedText !== '' && textRef.current === '') {
+    // Same-session chatKey resolution (e.g. rolled-over Bot DM resolving from part sessionId
+    // to bot.id once roster loads): keep pre-roster draft/attachments and adopt the new owner key.
+    if (keyChanged) {
+      textOwnerChatKeyRef.current = chatKey
+      inputBridgeRef.current?.syncOwnerChatKey?.()
+    }
+    const hadPreResolutionText = (textRef.current ?? '') !== ''
+    if (savedText !== '' && !hadPreResolutionText) {
       skipNextSaveRef.current = true
-      textRef.current = savedText
-      setText(savedText)
-      setCaret(savedText.length)
+      setComposerText(savedText, { caret: savedText.length })
     }
     if (savedQuotes.length > 0 && (quotesRef.current ?? []).length === 0) {
-      skipNextSaveRef.current = true
+      if (!hadPreResolutionText) skipNextSaveRef.current = true
       quotesRef.current = savedQuotes
       setQuotes(savedQuotes)
     }
@@ -1227,13 +1883,13 @@ export const Composer = memo(function Composer({
     if (taken.files.length > 0 && (attachmentsRef.current ?? []).length === 0) {
       const { next } = buildAttachmentEntries(taken.files)
       if (next.length > 0) {
-        skipNextSaveRef.current = true
+        if (!hadPreResolutionText) skipNextSaveRef.current = true
         attachmentsRef.current = next
         setAttachments(current => (current.length === 0 ? next : current))
         for (const item of next) startAttachmentUpload(item)
       }
     }
-  }, [draftScopeId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload])
+  }, [chatKey, draftScopeId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload, setComposerText])
 
   // Land rescued unsubmitted text from an externally cancelled/superseded question card into
   // the composer draft and persist it before clearing the rescue queue.
@@ -1256,40 +1912,49 @@ export const Composer = memo(function Composer({
           ...(item.pastedText ? { pastedText: item.pastedText } : {}),
         })),
       })
-      setText(merged)
-      setCaret(merged.length)
+      setComposerText(merged, { caret: merged.length })
     }
     actions?.consumeRescuedDraft?.(chatId, sessionId, rescued)
-  }, [chatId, sessionId, rescued, disabled, actions, noteTextEdit])
+  }, [chatId, sessionId, rescued, disabled, actions, noteTextEdit, setComposerText])
 
   // Keep unsent draft text & quotes (localStorage) and files (in-memory) synced across chat switches and rollovers.
-  useEffect(() => {
-    if (!draftScopeId || hydratedChatRef.current !== draftScopeId) return
-    const files = attachments.map(item => ({
-      kind: item.isImage ? 'image' : 'file',
-      file: item.file,
-      ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-    }))
-    const textKey = `${draftScopeId}\0${sessionId}\0${text}\0${JSON.stringify(quotes)}`
+  const saveDraftNow = useCallback(() => {
+    const scopeId = draftScopeIdRef.current
+    const sid = sessionIdRef.current
+    if (!scopeId || hydratedChatRef.current !== scopeId) return
+    const currentText = textRef.current ?? ''
+    const currentQuotes = quotesRef.current ?? []
+    const currentAttachments = attachmentsRef.current ?? []
+    const files = draftFilesOf(currentAttachments)
+    const textKey = `${scopeId}\0${sid}\0${currentText}\0${JSON.stringify(currentQuotes)}`
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false
       lastSavedTextKeyRef.current = textKey
+      lastSavedAttachmentsRef.current = currentAttachments
       return
     }
-    if (text === '' && quotes.length === 0 && lastSavedTextKeyRef.current === textKey) {
-      keepDraftFiles({ chatId: draftScopeId, part: sessionId, files })
+    if (lastSavedTextKeyRef.current === textKey && lastSavedAttachmentsRef.current === currentAttachments) {
+      return
+    }
+    lastSavedAttachmentsRef.current = currentAttachments
+    if (currentText === '' && currentQuotes.length === 0 && lastSavedTextKeyRef.current === textKey) {
+      keepDraftFiles({ chatId: scopeId, part: sid, files })
       return
     }
     lastSavedTextKeyRef.current = textKey
     writeDraft({
-      chatId: draftScopeId,
-      part: sessionId,
-      text,
-      quotes,
+      chatId: scopeId,
+      part: sid,
+      text: currentText,
+      quotes: currentQuotes,
       files,
     })
-    syncSavedQuotes(chatKeyRef.current, quotes, { forceMemory: !lastDraftPersisted })
-  }, [draftScopeId, sessionId, text, quotes, attachments, syncSavedQuotes])
+    syncSavedQuotes(chatKeyRef.current, currentQuotes, { forceMemory: !lastDraftPersisted })
+  }, [syncSavedQuotes])
+
+  useEffect(() => {
+    saveDraftNow()
+  }, [draftScopeId, sessionId, quotes, attachments, saveDraftNow])
 
   // Open the chat-reference `@` picker when "+ → Reference a chat" is clicked,
   // or insert an `@file` mention when triggered from FileTree context menu / drag-and-drop.
@@ -1304,10 +1969,7 @@ export const Composer = memo(function Composer({
       const currentLen = (textRef.current ?? '').length
       const start = Math.max(0, Math.min(data.insertion?.start ?? currentLen, currentLen))
       const end = Math.max(start, Math.min(data.insertion?.end ?? start, currentLen))
-      setReferenceTrigger({ start, end })
-      setDismissedKey(null)
-      setMenuIndex(0)
-      field.current?.focus?.({ preventScroll: true })
+      inputBridgeRef.current?.openReferenceTrigger?.(start, end)
     })
   }, [feed, sessionId, inputActions])
 
@@ -1376,7 +2038,7 @@ export const Composer = memo(function Composer({
     if (event.target) event.target.value = ''
   }
 
-  const onPaste = (event) => {
+  const onPaste = useCallback((event) => {
     if (disabled) return
     const { files, skippedDirs } = filesFromClipboard(event.clipboardData)
     if (files.length > 0 || skippedDirs > 0) {
@@ -1392,7 +2054,7 @@ export const Composer = memo(function Composer({
       const file = new File([kept], pastedName(kept), { type: 'text/plain' })
       addFiles([file], { pastedText: kept })
     }
-  }
+  }, [disabled, addFiles])
 
   // Document-level clipboard paste: allow Cmd/Ctrl+V for screenshots/files even when focus is on the transcript.
   const addFilesLatestRef = useRef(addFiles)
@@ -1402,7 +2064,8 @@ export const Composer = memo(function Composer({
     const onDocPaste = (event) => {
       if (event.defaultPrevented) return
       const target = event.target
-      if (target && target === field.current) return
+      const fieldNode = inputBridgeRef.current?.getFieldNode?.()
+      if (target && target === fieldNode) return
       if (hasEscapeLayer() || Boolean(document.querySelector?.('[aria-modal="true"], [role="dialog"], [role="menu"]'))) return
       const activeEl = document.activeElement
       const checkEditable = (node) => {
@@ -1410,12 +2073,12 @@ export const Composer = memo(function Composer({
         if (typeof node.closest !== 'function') return false
         return Boolean(node.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], .dsb-term, .xterm'))
       }
-      if (checkEditable(target) || (activeEl && activeEl !== field.current && checkEditable(activeEl))) return
+      if (checkEditable(target) || (activeEl && activeEl !== fieldNode && checkEditable(activeEl))) return
       const { files, skippedDirs } = filesFromClipboard(event.clipboardData)
       if (files.length === 0 && skippedDirs === 0) return
       event.preventDefault()
       addFilesLatestRef.current?.(files, skippedDirs > 0 ? { skippedDirs } : null)
-      field.current?.focus?.({ preventScroll: true })
+      inputBridgeRef.current?.focus?.({ preventScroll: true })
     }
     document.addEventListener('paste', onDocPaste)
     return () => document.removeEventListener('paste', onDocPaste)
@@ -1426,16 +2089,8 @@ export const Composer = memo(function Composer({
     if (incoming === '') return
     noteTextEdit()
     const merged = mergeRescuedDraft(textRef.current ?? '', incoming)
-    textRef.current = merged
-    setText(merged)
-    setCaret(merged.length)
-    const focusEnd = () => {
-      field.current?.focus?.({ preventScroll: true })
-      field.current?.setSelectionRange?.(merged.length, merged.length)
-    }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd)
-    else focusEnd()
-  }, [noteTextEdit])
+    setComposerText(merged, { caret: merged.length, focus: true })
+  }, [noteTextEdit, setComposerText])
 
   const withdrawFnRef = useRef(withdrawIntoComposer)
   withdrawFnRef.current = withdrawIntoComposer
@@ -1688,9 +2343,7 @@ export const Composer = memo(function Composer({
           if (textOrQuotesChanged) skipNextSaveRef.current = true
           if (nextText !== textRef.current) noteTextEdit()
           else draftEditSeqRef.current += 1
-          textRef.current = nextText
-          setText(nextText)
-          setCaret(nextText.length)
+          setComposerText(nextText, { caret: nextText.length })
           if (restoredQuotes.length > 0) {
             quotesRef.current = nextQuotes
             persistCurrentQuotes(nextQuotes)
@@ -1729,9 +2382,7 @@ export const Composer = memo(function Composer({
 
     if (nextText !== textRef.current) noteTextEdit()
     else draftEditSeqRef.current += 1
-    textRef.current = nextText
-    setText(nextText)
-    setCaret(nextText.length)
+    setComposerText(nextText, { caret: nextText.length })
     if (restoredQuotes.length > 0) {
       quotesRef.current = nextQuotes
       persistCurrentQuotes(nextQuotes)
@@ -1745,7 +2396,7 @@ export const Composer = memo(function Composer({
           ownedUrlsRef.current.add(item.previewUrl)
         }
         seqRef.current += 1
-        const alreadyStaged = item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== ''
+        const alreadyStaged = isReadyStaged(item)
         return {
           ...item,
           id: `att-${seqRef.current}`,
@@ -1758,7 +2409,7 @@ export const Composer = memo(function Composer({
         return next
       })
       for (const item of rekeyed) {
-        if (!(item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== '')) {
+        if (!isReadyStaged(item)) {
           startAttachmentUpload(item)
         }
       }
@@ -1800,12 +2451,12 @@ export const Composer = memo(function Composer({
     notifyFailedSends(targetKey)
     setError(null)
     const focusEnd = () => {
-      field.current?.focus?.({ preventScroll: true })
-      field.current?.setSelectionRange?.(nextText.length, nextText.length)
+      inputBridgeRef.current?.focus?.({ preventScroll: true })
+      inputBridgeRef.current?.setSelectionRange?.(nextText.length, nextText.length)
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd)
     else focusEnd()
-  }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit])
+  }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit, setComposerText])
 
   const runClassicCommand = useCallback(async (line, items = []) => {
     if (!isAgentChat || disabled || typeof actions?.runSessionCommand !== 'function') return false
@@ -1853,7 +2504,7 @@ export const Composer = memo(function Composer({
       openModelRef.current()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
+    const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
     triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
@@ -1864,7 +2515,7 @@ export const Composer = memo(function Composer({
       openPermissionRef.current()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
+    const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
     triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
@@ -1906,75 +2557,7 @@ export const Composer = memo(function Composer({
     }
   }, [disabled, sessionFeedbackBusy, sessionId, actions, runClassicCommand])
 
-  // Composer trigger menus: "+ → Reference a chat", "@mention" / "@file", and "/command" (+ skills/files).
-  const rawTrigger = disabled ? null : (referenceTrigger
-    ? { kind: 'reference', start: referenceTrigger.start, end: referenceTrigger.end, query: '' }
-    : activeComposerTrigger(text, caret, { fileMentions: true }))
-  const triggerKey = rawTrigger ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}` : null
-  const trigger = rawTrigger && dismissedKey !== triggerKey ? rawTrigger : null
-
-  useEffect(() => {
-    if (trigger?.kind !== 'command') return
-    if (isAgentChat) void ensureClassicCommandsRef.current()
-    void ensureClassicSkillsRef.current()
-  }, [isAgentChat, sessionId, trigger?.kind])
-
-  useEffect(() => {
-    if (!trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
-    if (typeof actions?.sessionFiles !== 'function') return undefined
-    const targetSessionId = sessionId
-    const seq = ++fileQuerySeq.current
-    void Promise.resolve(actions.sessionFiles(targetSessionId, trigger.query ?? ''))
-      .then((res) => {
-        if (mountedRef.current && fileQuerySeq.current === seq && sessionIdRef.current === targetSessionId && Array.isArray(res?.files)) {
-          setClassicFiles(res.files)
-        }
-      })
-      .catch(() => {})
-    return () => { fileQuerySeq.current += 1 }
-  }, [isAgentChat, sessionId, trigger?.kind, trigger?.query, actions])
-
   const planActive = Boolean(classicControls?.plan && (classicControls.plan.pending ? !classicControls.plan.active : classicControls.plan.active))
-  const classicCatalog = useMemo(() => ({
-    commands: isAgentChat ? classicCommands : EMPTY_LIST,
-    skills: classicSkills,
-    files: classicFiles,
-    planActive,
-  }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
-
-  const composerMenus = useComposerMenusModule(Boolean(trigger))
-  const menuItems = useMemo(() => (trigger && composerMenus
-    ? composerMenus.buildComposerMenuItems({
-      mode: trigger.kind,
-      query: trigger.query,
-      quoted: trigger.quoted === true,
-      roster,
-      sessions,
-      sessionId,
-      actions,
-      classicCatalog,
-      onRunCommand: line => { void runClassicCommand(line) },
-      onOpenModel: isAgentChat ? openModelPicker : null,
-      onAttachFile: isAgentChat ? openFilePicker : null,
-      onOpenPermission: isAgentChat ? openPermissionPicker : null,
-      onOpenFeedback: isAgentChat ? openSessionFeedback : null,
-    })
-    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
-  const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
-  const menuOpenRef = useRef(false)
-  menuOpenRef.current = menuItems.length > 0
-  useEffect(() => { setMenuIndex(0) }, [triggerKey])
-
-  const menuBreadcrumb = useMemo(() => {
-    if (trigger?.kind !== 'mention' || typeof trigger.query !== 'string') return ''
-    const slash = trigger.query.lastIndexOf('/')
-    return slash >= 0 ? trigger.query.slice(0, slash + 1) : ''
-  }, [trigger?.kind, trigger?.query])
-
-  const closeMenu = () => {
-    if (referenceTrigger) setReferenceTrigger(null)
-    else if (triggerKey) setDismissedKey(triggerKey)
-  }
 
   // Unified `/new-part` execution shared by both `/` menu selection and `submit()` so menu picks
   // preserve trailing `@Bot` args, refuse attachments/quotes, and keep the draft when Bots are busy.
@@ -2011,9 +2594,7 @@ export const Composer = memo(function Composer({
         && chatKeyRef.current === originChatKey
         && draftEditSeqRef.current === submitEditSeq
       if (untouchedLive) {
-        textRef.current = ''
-        setText('')
-        setCaret(0)
+        setComposerText('', { caret: 0 })
         if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
       } else if (originChatId && (draftRevision(originChatId) ?? 0) === startDraftRev) {
         writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
@@ -2029,67 +2610,16 @@ export const Composer = memo(function Composer({
     }
   }
 
-  const selectMenuItem = (item, { via = 'click' } = {}) => {
-    if (!item || !trigger) return
-    if (item.key === 'cmd:new-part') {
-      const { text: effectiveText } = applyTriggerText(text, trigger, '/new-part')
-      setReferenceTrigger(null)
-      if (triggerKey) setDismissedKey(triggerKey)
-      void executeNewPart(effectiveText)
-      return
-    }
-    noteTextEdit()
-    setReferenceTrigger(null)
-    setDismissedKey(null)
-    if (item.kind === 'insert') {
-      const replacement = item.isDirectory
-        ? (via === 'enter' ? (item.enterInsertText ?? item.insertText) : (item.drillText ?? item.insertText))
-        : item.insertText
-      const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, replacement)
-      textRef.current = nextText
-      setText(nextText)
-      setCaret(nextCaret)
-      const focusCaret = () => {
-        field.current?.focus?.({ preventScroll: true })
-        field.current?.setSelectionRange?.(nextCaret, nextCaret)
-      }
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCaret)
-      else focusCaret()
-      return
-    }
-    const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, '')
-    textRef.current = nextText
-    setText(nextText)
-    setCaret(nextCaret)
-    setError(null)
-    const originChatKey = chatKey
-    try {
-      void Promise.resolve(item.run?.()).catch((failure) => {
-        if (mountedRef.current && chatKeyRef.current === originChatKey) {
-          setError(hostText(failure?.message ?? String(failure)))
-        }
-      })
-    } catch (failure) {
-      if (mountedRef.current && chatKeyRef.current === originChatKey) {
-        setError(hostText(failure?.message ?? String(failure)))
-      }
-    }
-  }
-
   const runningCommandForRef = useRef(null)
-  const composingRef = useRef(false)
-  const compositionEndAtRef = useRef(0)
-  const isComposing = (event) => isImeComposing(event)
-    || composingRef.current
-    || (compositionEndAtRef.current > 0 && Date.now() - compositionEndAtRef.current < 50)
+  const bareSlashSubmitForRef = useRef(null)
   const hasUploadingAttachment = attachments.some(item => item.status === 'uploading')
   const hasErrorAttachment = attachments.some(item => item.status === 'error')
   const attachmentSendBlocked = hasUploadingAttachment || hasErrorAttachment
-  const hasDraft = text.trim() !== '' || quotes.length > 0 || attachments.length > 0
+  const hasDraft = draftFlags.hasText || quotes.length > 0 || attachments.length > 0
   const sendBlocked = attachmentSendBlocked || (disabled && hasDraft)
   const canSend = !disabled && !attachmentSendBlocked && hasDraft
   const submit = async (options = {}) => {
-    const rawText = textRef.current ?? ''
+    const rawText = inputBridgeRef.current?.getText?.() ?? textRef.current ?? ''
     const rawValue = rawText.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
     const value = composeQuotedMessage(stagedQuotes, rawValue)
@@ -2108,8 +2638,7 @@ export const Composer = memo(function Composer({
       return
     }
     setError(null)
-    setReferenceTrigger(null)
-    setDismissedKey(null)
+    inputBridgeRef.current?.resetTriggers?.()
     const originChatId = chatId
     const originDraftId = draftScopeId
     const originChatKey = chatKey
@@ -2141,9 +2670,7 @@ export const Composer = memo(function Composer({
             && chatKeyRef.current === originChatKey
             && draftEditSeqRef.current === submitEditSeq
           if (untouchedLive) {
-            textRef.current = ''
-            setText('')
-            setCaret(0)
+            setComposerText('', { caret: 0 })
             if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
           } else if (originChatId && (draftRevision(originChatId) ?? 0) === startDraftRev) {
             writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
@@ -2169,27 +2696,37 @@ export const Composer = memo(function Composer({
     // `/new-part`, `/scheduled-task`, `/details`, `/shortcuts`) executes its action directly
     // instead of sending the literal slash text to the Bot.
     if (!isAgentChat && stagedQuotes.length === 0 && items.length === 0 && /^\/[^\s]+$/u.test(rawValue)) {
+      if (bareSlashSubmitForRef.current === originChatKey) return
+      bareSlashSubmitForRef.current = originChatKey
       const bare = rawValue.toLowerCase()
-      const menusMod = await loadComposerMenus().catch(() => null)
-      const matched = menusMod
-        ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
-          .find(cmd => cmd.kind !== 'insert'
-            && typeof cmd.run === 'function'
-            && (cmd.name.toLowerCase() === bare
-              || (Array.isArray(cmd.aliases) && cmd.aliases.some(alias => `/${alias}`.toLowerCase() === bare))))
-        : null
-      if (matched) {
-        textRef.current = ''
-        setText('')
-        setCaret(0)
-        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-        try {
-          await matched.run()
-        } catch (failure) {
-          if (mountedRef.current && chatKeyRef.current === originChatKey) {
-            setError(hostText(failure?.message ?? String(failure)))
-          }
+      const submitEditSeq = draftEditSeqRef.current
+      try {
+        const menusMod = await loadComposerMenus().catch(() => null)
+        if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
+          return
         }
+        const matched = menusMod
+          ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
+            .find(cmd => cmd.kind !== 'insert'
+              && typeof cmd.run === 'function'
+              && (cmd.name.toLowerCase() === bare
+                || (Array.isArray(cmd.aliases) && cmd.aliases.some(alias => `/${alias}`.toLowerCase() === bare))))
+          : null
+        if (matched) {
+          setComposerText('', { caret: 0 })
+          if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+          await matched.run()
+          return
+        }
+      } catch (failure) {
+        if (mountedRef.current && chatKeyRef.current === originChatKey) {
+          setError(hostText(failure?.message ?? String(failure)))
+        }
+        return
+      } finally {
+        if (bareSlashSubmitForRef.current === originChatKey) bareSlashSubmitForRef.current = null
+      }
+      if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
         return
       }
     }
@@ -2206,9 +2743,7 @@ export const Composer = memo(function Composer({
       if (rawToken !== '') {
         if (!hasArgs && items.length === 0) {
           const clearDraft = () => {
-            textRef.current = ''
-            setText('')
-            setCaret(0)
+            setComposerText('', { caret: 0 })
             if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
           }
           if (lowerToken === 'model' || rawToken === '模型') {
@@ -2250,17 +2785,13 @@ export const Composer = memo(function Composer({
             const resolved = resolveClassicCommand(rawToken, commands)
             if (resolved) {
               if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
-                textRef.current = ''
-                setText('')
-                setCaret(0)
+                setComposerText('', { caret: 0 })
                 if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
                 openPermissionPicker()
                 return
               }
               if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
-                textRef.current = ''
-                setText('')
-                setCaret(0)
+                setComposerText('', { caret: 0 })
                 if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
                 openSessionFeedback()
                 return
@@ -2278,10 +2809,8 @@ export const Composer = memo(function Composer({
                       revokeUrl(item.previewUrl)
                     }
                   }
-                  textRef.current = ''
                   attachmentsRef.current = []
-                  setText('')
-                  setCaret(0)
+                  setComposerText('', { caret: 0 })
                   setAttachments([])
                   if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
                 } else if (originChatId && (draftRevision(originChatId) ?? 0) === startDraftRev) {
@@ -2363,11 +2892,9 @@ export const Composer = memo(function Composer({
     // restored into an empty composer (keeping its requestId for idempotent retry) or
     // moved to FailedSendBar if the user already started typing or switched chats.
     lastSubmitAtRef.current = Date.now()
-    textRef.current = ''
     quotesRef.current = []
     attachmentsRef.current = []
-    setText('')
-    setCaret(0)
+    setComposerText('', { caret: 0, resetTrigger: true })
     setQuotes([])
     setAttachments([])
     if (originDraftId) {
@@ -2485,11 +3012,9 @@ export const Composer = memo(function Composer({
           const rekeyedItems = failedItems.map(item => ({ ...item, id: `att-${++seqRef.current}` }))
           const restoredFiles = draftFilesOf(rekeyedItems)
           for (const item of rekeyedItems) if (item.previewUrl) ownedUrlsRef.current.add(item.previewUrl)
-          textRef.current = rawText
           quotesRef.current = stagedQuotes
           attachmentsRef.current = rekeyedItems
-          setText(rawText)
-          setCaret(rawText.length)
+          setComposerText(rawText, { caret: rawText.length })
           setQuotes(stagedQuotes)
           setAttachments(rekeyedItems)
           const nextChatKey = chatKeyRef.current
@@ -2619,7 +3144,7 @@ export const Composer = memo(function Composer({
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
         // started before a remount (A -> B -> A) never collides with newly added files.
         const rekeyedItems = restoreItems.map((item) => {
-          const alreadyStaged = item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== ''
+          const alreadyStaged = isReadyStaged(item)
           return {
             ...item,
             id: `att-${++seqRef.current}`,
@@ -2629,15 +3154,13 @@ export const Composer = memo(function Composer({
         for (const item of rekeyedItems) {
           if (item.previewUrl) ownedUrlsRef.current.add(item.previewUrl)
         }
-        textRef.current = restoreText
         quotesRef.current = restoreQuotes
         attachmentsRef.current = rekeyedItems
-        setText(restoreText)
-        setCaret(restoreText.length)
+        setComposerText(restoreText, { caret: restoreText.length })
         setQuotes(restoreQuotes)
         setAttachments(rekeyedItems)
         for (const item of rekeyedItems) {
-          if (!(item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== '')) {
+          if (!isReadyStaged(item)) {
             startAttachmentUploadRef.current?.(item)
           }
         }
@@ -2733,9 +3256,7 @@ export const Composer = memo(function Composer({
         }
         let textChanged = false
         if (!draft.textEdited && textRef.current === draft.rawText && textRef.current !== '') {
-          textRef.current = ''
-          setText('')
-          setCaret(0)
+          setComposerText('', { caret: 0 })
           textChanged = true
         }
         const nextQuotes = withoutSentParts(prevQuotes, draft.quotes, byContentQuotes ? sameDraftQuoteContent : sameDraftQuote)
@@ -2788,7 +3309,7 @@ export const Composer = memo(function Composer({
     return () => {
       if (liveDraftsByChat.get(chatKey) === live) liveDraftsByChat.delete(chatKey)
     }
-  }, [chatKey, abortUpload, syncSavedQuotes])
+  }, [chatKey, abortUpload, syncSavedQuotes, setComposerText])
 
   const stop = useCallback(async () => {
     if (!running || stopping || typeof onStop !== 'function') return
@@ -2807,8 +3328,6 @@ export const Composer = memo(function Composer({
   // conversation, ignoring modals, dialogs, menus, open trigger menus, terminal, and other inputs.
   const stopRef = useRef(stop)
   stopRef.current = stop
-  const isComposingRef = useRef(isComposing)
-  isComposingRef.current = isComposing
   useEffect(() => {
     if (!running || stopping || typeof onStop !== 'function' || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       return undefined
@@ -2819,7 +3338,7 @@ export const Composer = memo(function Composer({
         lastEscAt.current = 0
         return
       }
-      if (isComposingRef.current(event) || menuOpenRef.current) {
+      if (inputBridgeRef.current?.isComposing?.(event) || inputBridgeRef.current?.isMenuOpen?.()) {
         lastEscAt.current = 0
         return
       }
@@ -2830,7 +3349,7 @@ export const Composer = memo(function Composer({
         return
       }
       const target = event.target
-      if (target && target !== field.current && typeof target.closest === 'function') {
+      if (target && target !== inputBridgeRef.current?.getFieldNode?.() && typeof target.closest === 'function') {
         if (target.closest('.dsb-term, .xterm, textarea, input, select, [contenteditable="true"], [contenteditable=""], [role="dialog"], [role="menu"]')) {
           lastEscAt.current = 0
           return
@@ -2850,15 +3369,6 @@ export const Composer = memo(function Composer({
     return () => window.removeEventListener('keydown', onWindowKeyDown)
   }, [running, stopping, onStop])
 
-  const syncCaret = (event) => {
-    const pos = event?.target?.selectionStart
-    if (typeof pos === 'number') setCaret(pos)
-  }
-
-  const menuLabel = trigger?.kind === 'command' ? t('Commands')
-    : trigger?.kind === 'reference' ? t('Reference a chat')
-      : isAgentChat ? t('Workspace files') : t('Mention a Bot')
-
   const userQueuedIds = useMemo(
     () => (Array.isArray(sessionQueue)
       ? sessionQueue.filter(item => item?.source?.kind === 'user'
@@ -2866,144 +3376,66 @@ export const Composer = memo(function Composer({
       : EMPTY_LIST),
     [sessionQueue, hiddenQueueIds],
   )
-  const canSteerQueuedEmpty = !disabled
-    && text === ''
-    && quotes.length === 0
-    && attachments.length === 0
-    && running
-    && userQueuedIds.length > 0
-    && typeof actions?.steerSessionQueue === 'function'
-  const canSendQueuedEmpty = !disabled
-    && !isRoomChat
-    && !isSubagent
-    && text === ''
-    && quotes.length === 0
-    && attachments.length === 0
-    && !running
-    && userQueuedIds.length > 0
-    && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
-  const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
-  const effectivePlaceholder = canSteerQueuedEmpty
-    ? (enterToSend
-      ? t('Press Enter to steer queued messages')
-      : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-    : canSendQueuedEmpty
-      ? (enterToSend
-        ? t('Press Enter to send queued messages')
-        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-      : placeholder
+  const hasNonTextDraft = quotes.length > 0 || attachments.length > 0
 
-  const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
-    h('textarea', {
-      ref: field,
-      rows: 1,
-      value: text,
-      disabled,
-      placeholder: effectivePlaceholder,
-      'aria-label': effectivePlaceholder,
-      'data-bt-composer-input': '',
-      onChange: (event) => {
-        if (event.target.value.trim() === '' && quotesRef.current.length === 0 && attachmentsRef.current.length === 0) {
-          draftSends.delete(chatKey)
-        }
-        noteTextEdit()
-        textRef.current = event.target.value
-        setText(textRef.current)
-        setReferenceTrigger(null)
-        setDismissedKey(null)
-        const pos = event.target?.selectionStart
-        setCaret(typeof pos === 'number' ? pos : event.target.value.length)
-      },
-      onCompositionStart: () => {
-        composingRef.current = true
-        compositionEndAtRef.current = 0
-      },
-      onCompositionEnd: () => {
-        composingRef.current = false
-        compositionEndAtRef.current = Date.now()
-      },
-      onClick: syncCaret,
-      onKeyUp: (event) => {
-        if (event?.key === 'Enter') compositionEndAtRef.current = 0
-        syncCaret(event)
-      },
-      onSelect: syncCaret,
-      onBlur: () => {
-        composingRef.current = false
-        compositionEndAtRef.current = 0
-        closeMenu()
-      },
-      onPaste,
-      onKeyDown: (event) => {
-        if (menuItems.length > 0 && !isComposing(event)) {
-          if (event.key === 'ArrowDown') {
-            event.preventDefault()
-            setMenuIndex((clampedMenuIndex + 1) % menuItems.length)
-            return
-          }
-          if (event.key === 'ArrowUp') {
-            event.preventDefault()
-            setMenuIndex((clampedMenuIndex - 1 + menuItems.length) % menuItems.length)
-            return
-          }
-          if (event.key === 'Tab' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-            event.preventDefault()
-            closeMenu()
-            return
-          }
-          if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-            event.preventDefault()
-            selectMenuItem(menuItems[clampedMenuIndex], { via: 'tab' })
-            return
-          }
-          if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-            event.preventDefault()
-            selectMenuItem(menuItems[clampedMenuIndex], { via: 'enter' })
-            return
-          }
-          if (event.key === 'Escape') {
-            lastEscAt.current = 0
-            event.preventDefault()
-            event.stopPropagation()
-            closeMenu()
-            return
-          }
-        }
-        if (event.key !== 'Escape') lastEscAt.current = 0
-        if (event.key === 'Backspace' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !isComposing(event) && text === '' && (quotesRef.current?.length ?? 0) > 0) {
-          event.preventDefault()
-          removeQuote(quotesRef.current.at(-1).id)
-          return
-        }
-        const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
-        const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
-        const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
-        if (submitMode !== null && !isComposing(event)) {
-          // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
-          const canTriggerQueued = running
-            ? typeof actions?.steerSessionQueue === 'function'
-            : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
-          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
-            event.preventDefault()
-            if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
-            steeringRef.current = true
-            const req = running
-              ? actions.steerSessionQueue(sessionId, userQueuedIds)
-              : (typeof actions?.sendSessionQueue === 'function'
-                ? actions.sendSessionQueue(sessionId, userQueuedIds)
-                : (async () => {
-                  for (const id of userQueuedIds) await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
-                })())
-            void Promise.resolve(req)
-              .catch(err => actions?.reportError?.(err, 'queue'))
-              .finally(() => { steeringRef.current = false })
-            return
-          }
-          event.preventDefault()
-          void submit({ mode: running ? submitMode : undefined })
-        }
-      },
-    }))
+  const submitRef = useRef(submit)
+  submitRef.current = submit
+  const onSubmitFromInput = useCallback(opts => submitRef.current(opts), [])
+  const executeNewPartRef = useRef(executeNewPart)
+  executeNewPartRef.current = executeNewPart
+  const onExecuteNewPart = useCallback(line => executeNewPartRef.current(line), [])
+  const onClearError = useCallback(() => setError(null), [])
+  const onReportError = useCallback(message => setError(message), [])
+  const onRetryFailedSend = useCallback((entry) => { void retryFailedSend(entry) }, [retryFailedSend])
+  const onDismissFailedSend = useCallback((entry) => { removeFailedSend(entry.id, { revoke: true }) }, [removeFailedSend])
+  const onZoomAttachment = useCallback((item) => {
+    if (item?.isImage && item.previewUrl) setZoomedAttachment(item)
+  }, [])
+  const onCompactClassic = useCallback(() => runClassicCommand('/compact'), [runClassicCommand])
+
+  const inputField = h(ComposerInput, {
+    bridgeRef: inputBridgeRef,
+    initialText,
+    textRef,
+    textOwnerChatKeyRef,
+    quotesRef,
+    attachmentsRef,
+    lastEscAtRef: lastEscAt,
+    steeringRef,
+    lastSubmitAtRef,
+    sessionId,
+    chatKey,
+    placeholder,
+    disabled,
+    running,
+    isAgentChat,
+    isRoomChat,
+    isSubagent,
+    enterToSend,
+    runningEnter,
+    hasNonTextDraft,
+    userQueuedIds,
+    roster,
+    sessions,
+    actions,
+    planActive,
+    ensureClassicCommands,
+    runClassicCommand,
+    openModelPicker,
+    openFilePicker,
+    openPermissionPicker,
+    openSessionFeedback,
+    noteTextEdit,
+    saveDraftNow,
+    onDraftFlagsChange,
+    onPaste,
+    onRemoveQuote: removeQuote,
+    onSubmit: onSubmitFromInput,
+    onExecuteNewPart,
+    onClearError,
+    onReportError,
+    menuPortalRef: wrapRef,
+  })
 
   const sendLabel = hasUploadingAttachment
     ? t('Still uploading…')
@@ -3015,7 +3447,7 @@ export const Composer = memo(function Composer({
 
   const showContinueButton = !running
     && !disabled
-    && text.trim() === ''
+    && !draftFlags.hasText
     && quotes.length === 0
     && attachments.length === 0
     && Boolean(retryableFailure)
@@ -3035,12 +3467,13 @@ export const Composer = memo(function Composer({
   }
 
   const inputRightEntries = useSlotEntries(slots, CONVERSATION_INPUT_RIGHT_SLOT)
+  const slotOwner = useMemo(() => ({ sessionId, inputActions, disabled }), [sessionId, inputActions, disabled])
   const trailingControls = h('div', { className: 'dsb-composer-trailing' },
     inputRightEntries.map((entry, idx) => h(SlotEntryView, {
       key: entry.id ?? entry.order ?? idx,
       name: CONVERSATION_INPUT_RIGHT_SLOT,
       entry,
-      owner: { sessionId, inputActions, disabled },
+      owner: slotOwner,
     })),
     !isAgentChat && isBotDm ? h(ContextMeter, {
       pressure: classicControls?.contextPressure,
@@ -3076,31 +3509,24 @@ export const Composer = memo(function Composer({
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
-  return h('div', { className: 'dsb-composer-wrap' },
+  return h('div', { ref: wrapRef, className: 'dsb-composer-wrap' },
     h(FailedSendBar, {
       items: failedSends,
       disabled,
       reconnecting,
-      onRetry: entry => { void retryFailedSend(entry) },
+      onRetry: onRetryFailedSend,
       onRestore: restoreFailedSend,
-      onDismiss: entry => removeFailedSend(entry.id, { revoke: true }),
+      onDismiss: onDismissFailedSend,
     }),
-    error ? h('p', { className: 'dsb-composer-error', role: 'alert' }, error) : null,
-    !error && commandNotice ? h('div', { className: 'dsb-composer-notice', role: 'status' },
-      h('span', { className: 'dsb-composer-notice-text' }, commandNotice),
-      h('button', { type: 'button', className: 'dsb-composer-notice-x', 'aria-label': t('Dismiss'), onClick: () => setCommandNotice(null) }, h(CloseIcon))) : null,
-    menuItems.length > 0 ? h(ComposerMenu, {
-      items: menuItems,
-      activeIndex: clampedMenuIndex,
-      label: menuLabel,
-      breadcrumb: menuBreadcrumb,
-      onHover: setMenuIndex,
-      onSelect: item => selectMenuItem(item, { via: 'click' }),
-    }) : null,
+    h(Fragment, null,
+      error ? h('p', { className: 'dsb-composer-error', role: 'alert' }, error) : null,
+      !error && commandNotice ? h('div', { className: 'dsb-composer-notice', role: 'status' },
+        h('span', { className: 'dsb-composer-notice-text' }, commandNotice),
+        h('button', { type: 'button', className: 'dsb-composer-notice-x', 'aria-label': t('Dismiss'), onClick: () => setCommandNotice(null) }, h(CloseIcon))) : null),
     h('div', {
       className: 'dsb-composer',
       'data-bt-composer': '',
-      'data-multiline': (text.includes('\n') || quotes.length > 0 || attachments.length > 0) || undefined,
+      'data-multiline': (draftFlags.isMultiline || quotes.length > 0 || attachments.length > 0) || undefined,
       'data-running': (running && typeof onStop === 'function') || undefined,
       onMouseDown: (event) => {
         if (disabled || event.button !== 0) return
@@ -3108,9 +3534,9 @@ export const Composer = memo(function Composer({
         if (!target) return
         // Ignore React portal events bubbling from dialogs/menus rendered outside the card DOM.
         if (typeof event.currentTarget?.contains === 'function' && !event.currentTarget.contains(target)) return
-        if (typeof target.closest === 'function' && target.closest('textarea, input, button, a, select, label, [role="button"], [role="slider"], [contenteditable="true"]')) return
+        if (typeof target.closest === 'function' && target.closest('textarea, input, button, a, select, label, [role="button"], [role="slider"], [role="listbox"], [contenteditable="true"]')) return
         event.preventDefault()
-        field.current?.focus?.({ preventScroll: true })
+        inputBridgeRef.current?.focus?.({ preventScroll: true })
       },
     },
     h('input', { ref: fileInput, type: 'file', multiple: true, hidden: true, disabled, tabIndex: -1, onChange: onFilePick }),
@@ -3124,23 +3550,24 @@ export const Composer = memo(function Composer({
       items: attachments,
       onRemove: removeAttachment,
       onRetry: retryAttachment,
-      onZoom: item => { if (item?.isImage && item.previewUrl) setZoomedAttachment(item) },
+      onZoom: onZoomAttachment,
       onPutBackPaste: putBackPaste,
     }),
-    zoomedAttachment?.previewUrl ? h(ImageLightbox, {
-      open: true,
-      src: zoomedAttachment.previewUrl,
-      alt: zoomedAttachment.name,
-      caption: `${zoomedAttachment.name} · ${fileSizeText(zoomedAttachment.size)}`,
-      onClose: () => setZoomedAttachment(null),
-    }) : null,
-    isAgentChat ? h(ClassicSessionFeedbackDialog, {
-      open: sessionFeedbackOpen,
-      pending: sessionFeedbackBusy,
-      error: sessionFeedbackError,
-      onClose: () => { if (!sessionFeedbackBusy) { setSessionFeedbackOpen(false); setSessionFeedbackError('') } },
-      onSubmit: data => { void submitSessionFeedback(data) },
-    }) : null,
+    h(Fragment, null,
+      zoomedAttachment?.previewUrl ? h(ImageLightbox, {
+        open: true,
+        src: zoomedAttachment.previewUrl,
+        alt: zoomedAttachment.name,
+        caption: `${zoomedAttachment.name} · ${fileSizeText(zoomedAttachment.size)}`,
+        onClose: () => setZoomedAttachment(null),
+      }) : null,
+      isAgentChat ? h(ClassicSessionFeedbackDialog, {
+        open: sessionFeedbackOpen,
+        pending: sessionFeedbackBusy,
+        error: sessionFeedbackError,
+        onClose: () => { if (!sessionFeedbackBusy) { setSessionFeedbackOpen(false); setSessionFeedbackError('') } },
+        onSubmit: data => { void submitSessionFeedback(data) },
+      }) : null),
     isAgentChat
       ? h(Fragment, null,
         inputField,
@@ -3156,7 +3583,7 @@ export const Composer = memo(function Composer({
               disabled,
               openModelRef,
               openPermissionRef,
-              onCompact: () => runClassicCommand('/compact'),
+              onCompact: onCompactClassic,
               onUpdated: setClassicControls,
             })),
           trailingControls))
@@ -3169,7 +3596,7 @@ export const Composer = memo(function Composer({
 
 // Bottom area (Member status line, Queue Dock, and Composer). All business cards live
 // in the conversation transcript tail (`ChatTail`); isolated from streaming frames.
-export const ComposerArea = memo(function ComposerArea({
+export const ComposerArea = /* @__PURE__ */ memo(function ComposerArea({
   activeSessionId,
   viewedSessionId,
   isRoom,
@@ -3197,6 +3624,7 @@ export const ComposerArea = memo(function ComposerArea({
   actions,
   hooks,
   feed,
+  sessionControlsStore,
   externalSessionControls,
   onExternalSessionControlsChange,
 }) {
@@ -3210,18 +3638,44 @@ export const ComposerArea = memo(function ComposerArea({
   const running = sessionRunning || (!isRoom && dmWriting)
   if (runningRef) runningRef.current = running
 
-  const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
+  const hasSharedSessionControls = Boolean(sessionControlsStore) || typeof onExternalSessionControlsChange === 'function'
   const [localSessionControls, setLocalSessionControls] = useState(null)
-  const sessionControls = hasSharedSessionControls ? externalSessionControls : localSessionControls
-  const setSessionControls = hasSharedSessionControls ? onExternalSessionControlsChange : setLocalSessionControls
+  const localSessionControlsRef = useRef(localSessionControls)
+  localSessionControlsRef.current = localSessionControls
+  const localFetchSeqRef = useRef(0)
+  const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
+  const getStoreSessionControls = useCallback(() => {
+    const snap = sessionControlsStore?.getSnapshot()
+    return snap?.sessionId === activeSessionId ? (snap.value ?? null) : null
+  }, [sessionControlsStore, activeSessionId])
+  const storeSessionControls = useSyncExternalStore(subscribeControls, getStoreSessionControls, getStoreSessionControls)
+  const sessionControls = sessionControlsStore
+    ? storeSessionControls
+    : (hasSharedSessionControls ? externalSessionControls : localSessionControls)
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
+  const setLocalSessionControlsIfChanged = useCallback((next) => {
+    applyIfChanged(localSessionControlsRef, setLocalSessionControls, next)
+  }, [])
+  const setSessionControls = useCallback((next) => {
+    if (typeof onExternalSessionControlsChange === 'function') {
+      onExternalSessionControlsChange(next)
+    } else if (sessionControlsStore) {
+      if (activeSessionRef.current) sessionControlsStore.update(activeSessionRef.current, next)
+    } else {
+      setLocalSessionControlsIfChanged(next)
+    }
+  }, [onExternalSessionControlsChange, sessionControlsStore, setLocalSessionControlsIfChanged])
   const fetchSessionControls = useCallback(() => {
     if (hasSharedSessionControls || isRoom || !activeSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeSessionId
+    const seq = ++localFetchSeqRef.current
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
-        if (activeSessionRef.current === targetId && value) setLocalSessionControls(value)
+        if (localFetchSeqRef.current === seq && activeSessionRef.current === targetId && value && !sessionControlsEqual(localSessionControlsRef.current, value)) {
+          localSessionControlsRef.current = value
+          setLocalSessionControls(value)
+        }
       })
       .catch(() => {})
   }, [hasSharedSessionControls, isRoom, activeSessionId, actions])
@@ -3229,15 +3683,32 @@ export const ComposerArea = memo(function ComposerArea({
   fetchSessionControlsRef.current = fetchSessionControls
   useEffect(() => {
     if (hasSharedSessionControls) return undefined
+    localFetchSeqRef.current += 1
+    localSessionControlsRef.current = null
     setLocalSessionControls(null)
     if (isRoom || !activeSessionId) return undefined
     fetchSessionControlsRef.current()
-    const offFeed = feed?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) {
+    let throttleTimer = 0
+    const scheduleRefresh = () => {
+      if (throttleTimer) return
+      throttleTimer = setTimeout(() => {
+        throttleTimer = 0
         fetchSessionControlsRef.current()
+      }, 250)
+    }
+    const offFeed = feed?.on?.((event, data) => {
+      if (event === 'hello' && data?.resumed !== true) {
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
+        fetchSessionControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        scheduleRefresh()
       }
     })
-    return () => { offFeed?.() }
+    return () => {
+      localFetchSeqRef.current += 1
+      if (throttleTimer) clearTimeout(throttleTimer)
+      offFeed?.()
+    }
   }, [hasSharedSessionControls, isRoom, activeSessionId, feed])
 
   const subagentLabel = viewingSubagent?.label || viewingSubagent?.name || ''

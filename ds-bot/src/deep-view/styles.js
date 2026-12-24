@@ -45,7 +45,7 @@ const TOKEN_BRIDGE_CSS = `
 }
 body[data-ds-dark-theme] .dvui-root {
   color-scheme: dark;
-  --dvui-accent-fg:#60a5fa; --dvui-accent-bg:rgba(30,58,138,.6); --dvui-accent-border:#1d4ed8; --dvui-accent-glow:rgba(59,130,246,.7);
+  --dvui-accent-fg:var(--bt-accent, var(--dv-accent, #60a5fa)); --dvui-accent-bg:color-mix(in srgb, var(--dvui-accent-fg) 18%, transparent); --dvui-accent-border:color-mix(in srgb, var(--dvui-accent-fg) 42%, transparent); --dvui-accent-glow:color-mix(in srgb, var(--dvui-accent-fg) 55%, transparent);
   --dvui-good-fg:#34d399; --dvui-good-bg:rgba(6,78,59,.6); --dvui-good-border:#047857; --dvui-good-glow:rgba(16,185,129,.7);
   --dvui-warn-fg:#fbbf24; --dvui-warn-bg:rgba(120,53,15,.6); --dvui-warn-border:#b45309; --dvui-warn-glow:rgba(245,158,11,.7);
   --dvui-bad-fg:#fb7185; --dvui-bad-bg:rgba(136,19,55,.6); --dvui-bad-border:#be123c; --dvui-bad-glow:rgba(244,63,94,.7);

@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isMuted, toggleMuted } from './notifications.js'
 import { inkFill } from '../shared/inks.js'
 import { isMainOf } from './sources.js'
@@ -6,7 +6,7 @@ import { HEADER, currentPart, stripHeader } from './text.js'
 import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, ChevronDownIcon, PeopleIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
+import { focusFirstMenuItem, restoreFocus, stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
 const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
@@ -233,15 +233,20 @@ function transcriptOf(list, id, name, hiddenTurns = []) {
 }
 
 export function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = false }) {
-  useEscape(() => actions.closeMenu(), !leaving, { priority: ESCAPE_PRIORITY.MENU })
   const ref = useRef(null)
   const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  useEscape(() => {
+    actions.closeMenu()
+    restoreFocus(trigger.current)
+  }, !leaving, { priority: ESCAPE_PRIORITY.MENU })
   const [armedDelete, setArmedDelete] = useState(false)
   const [place, setPlace] = useState({ left: menu.x, top: menu.y })
   const tick = useViewport()
   const isSpecial = menu.kind === 'agent' || menu.kind === 'agent-session' || menu.kind === 'section' || menu.kind === 'section-add'
   const sub = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick })
   useEffect(() => {
+    if (leaving) return undefined
+    if (!isSpecial) focusFirstMenuItem(ref.current)
     const onDown = (event) => { if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) actions.closeMenu() }
     const onKey = (event) => {
       if (sub.handleKey(event)) return
@@ -249,10 +254,28 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
         sub.closeNow(false)
       }
     }
+    const onTab = (event) => {
+      if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return
+      const active = typeof document === 'undefined' ? null : document.activeElement
+      const inMenu = Boolean(active && (
+        active === ref.current || ref.current?.contains?.(active)
+        || active === sub.subRef.current || sub.subRef.current?.contains?.(active)
+        || active.closest?.('.bt-menu')
+      ))
+      const inTrigger = Boolean(active && trigger.current && (active === trigger.current || trigger.current.contains?.(active)))
+      if (!isSpecial) sub.closeNow(false)
+      if (inMenu || inTrigger) restoreFocus(trigger.current)
+      actions.closeMenu()
+    }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
-    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
-  }, [])
+    window.addEventListener('keydown', onTab)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onTab)
+    }
+  }, [isSpecial, leaving])
   useLayoutEffect(() => {
     const box = ref.current?.getBoundingClientRect()
     if (!box) return
@@ -349,11 +372,14 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
 function SectionMenu({ menu, roster, actions, leaving }) {
   const ref = useRef(null)
   const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const colorHeadingId = useId()
   useEffect(() => {
+    if (leaving) return undefined
+    focusFirstMenuItem(ref.current)
     const onKey = (event) => { stepMenuFocus(ref.current, event, trigger.current) }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [leaving])
   const [place, setPlace] = useState({ left: menu.x, top: menu.y })
   const tick = useViewport()
   useLayoutEffect(() => {
@@ -416,15 +442,15 @@ function SectionMenu({ menu, roster, actions, leaving }) {
       onClick: () => { actions.closeMenu(); actions.openNewChat('create', sec.id) },
     }, h(PlusIcon), h('span', { className: 'bt-menu-label' }, t('Create new Bot'))),
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
-    h('div', { className: 'bt-menu-sub-head' }, t('Section color')),
-    h('div', { className: 'bt-menu-colors' },
+    h('div', { id: colorHeadingId, className: 'bt-menu-sub-head' }, t('Section color')),
+    h('div', { className: 'bt-menu-colors', role: 'group', 'aria-labelledby': colorHeadingId },
       h('button', {
-        type: 'button', className: 'bt-menu-color-dot', 'aria-label': t('None'), title: t('None'), 'aria-pressed': !sec.color,
+        type: 'button', role: 'menuitemradio', className: 'bt-menu-color-dot', 'aria-label': t('None'), title: t('None'), 'aria-checked': !sec.color,
         style: { background: 'var(--bt-hover)' },
         onClick: () => { actions.closeMenu(); void Promise.resolve(actions.saveSection({ id: sec.id, color: null })).catch(error => actions.reportError(error, 'menu')) },
       }),
       SECTION_COLORS.map(color => h('button', {
-        key: color, type: 'button', className: 'bt-menu-color-dot', 'aria-label': t(color[0].toUpperCase() + color.slice(1)), title: t(color[0].toUpperCase() + color.slice(1)), 'aria-pressed': sec.color === color,
+        key: color, type: 'button', role: 'menuitemradio', className: 'bt-menu-color-dot', 'aria-label': t(color[0].toUpperCase() + color.slice(1)), title: t(color[0].toUpperCase() + color.slice(1)), 'aria-checked': sec.color === color,
         style: { background: inkFill(color) },
         onClick: () => { actions.closeMenu(); void Promise.resolve(actions.saveSection({ id: sec.id, color })).catch(error => actions.reportError(error, 'menu')) },
       }))),
@@ -445,15 +471,25 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   const tick = useViewport()
   const sub = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === 'agent', leaving, tick })
   useEffect(() => {
+    if (leaving) return undefined
+    focusFirstMenuItem(ref.current)
     const onKey = (event) => {
       if (sub.handleKey(event)) return
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub.triggerRef.current) {
         sub.closeNow(false)
       }
     }
+    const onTab = (event) => {
+      if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return
+      sub.closeNow(false)
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+    window.addEventListener('keydown', onTab)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onTab)
+    }
+  }, [leaving])
   useLayoutEffect(() => {
     const box = ref.current?.getBoundingClientRect()
     if (!box) return

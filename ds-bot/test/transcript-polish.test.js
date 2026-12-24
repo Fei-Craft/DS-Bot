@@ -490,7 +490,7 @@ test('top DynamicIsland fade mask, tightened wide-screen measure, softened New d
   assert.match(appCss, /\.dsb-composer-wrap\{[^}]*max-width:var\(--dsb-composer-w,min\(812px,100%\)\)/)
   assert.match(appCss, /\.dsb-sub-readonly\{[^}]*max-width:var\(--dsb-composer-w,min\(812px,100%\)\)/)
   assert.match(appCss, /\.dsb-card-error-compact\{[^}]*max-width:var\(--dsb-composer-w,min\(812px,100%\)\)/)
-  assert.match(composerClassicCss, /\.dsb-queue-dock\{[^}]*max-width:var\(--dsb-composer-w,min\(812px,100%\)\)!important/)
+  assert.match(composerClassicCss, /\.bt-queue-dock\.dsb-queue-dock\{[^}]*max-width:var\(--dsb-composer-w,min\(812px,100%\)\)/)
   assert.match(composerClassicCss, /\.dsb-queue-dock\.dsb-queue-classic\{--dsb-composer-w:min\(780px,100%\)\}/)
   assert.doesNotMatch(appCss, /992px/)
   assert.doesNotMatch(composerClassicCss, /992px/)

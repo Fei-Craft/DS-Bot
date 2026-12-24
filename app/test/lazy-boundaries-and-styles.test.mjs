@@ -3650,3 +3650,144 @@ test('PR #4185 R5 P1: openBrowser keeps waiting across a same-Bot segment switch
     delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R5__
   }
 })
+
+test('activity-row-lazy isolates chunk failures with working Retry/session-switch recovery', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        export { ActivityIndicator } from './ui/src/lazy-client/activity-row-lazy.js'
+      `,
+      resolveDir: appDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'inject-activity-imports',
+      setup(bundler) {
+        bundler.onResolve({ filter: /ds-bot\/src\/client\/error-boundary\.js$/ }, () => ({
+          path: 'err-stub',
+          namespace: 'stub',
+        }))
+        bundler.onLoad({ filter: /^err-stub$/, namespace: 'stub' }, () => ({
+          contents: `
+            import { createElement as h } from 'react'
+            export const renderCardErrorFallback = ({ onRetry }) => h('button', { type: 'button', className: 'test-retry', onClick: onRetry }, 'Retry')
+          `,
+          loader: 'js',
+        }))
+        bundler.onLoad({ filter: /activity-row-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../../../../ds-bot/src/client/activity-row.js')",
+            '() => globalThis.__TEST_LOAD_ACTIVITY_ROW__()',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in activity-row-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  let activityLoads = 0
+  let activityShouldFail = true
+  const RealActivityIndicator = ({ sessionId }) => React.createElement('div', { className: 'real-activity', 'data-sid': sessionId }, `Running ${sessionId}`)
+  globalThis.__TEST_LOAD_ACTIVITY_ROW__ = () => {
+    activityLoads += 1
+    if (activityShouldFail) return Promise.reject(new Error(`activity chunk failed #${activityLoads}`))
+    return Promise.resolve({ ActivityIndicator: RealActivityIndicator })
+  }
+
+  const modExports = {}
+  const mod = { exports: modExports }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(
+    (id) => {
+      if (id === 'react') return React
+      throw new Error(`Unexpected require: ${id}`)
+    },
+    mod,
+    modExports,
+  )
+  const { ActivityIndicator } = mod.exports
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    // 1. Idle ActivityIndicator never loads chunk and calls clearLive.
+    const cleared = []
+    const makeProps = (sessionId, running) => ({
+      sessionId,
+      useRoster: fn => fn({ byId: { [sessionId]: { id: sessionId } }, roomsById: {} }),
+      useSessionStatus: fn => fn(new Map([[sessionId, { running }]])),
+      useWork: fn => fn({ bots: {}, rooms: {} }),
+      actions: { clearLive: sid => cleared.push(sid) },
+    })
+    const HeaderShell = ({ sessionId, running }) => React.createElement(
+      'header',
+      { className: 'test-header-shell' },
+      React.createElement('span', { className: 'header-title' }, `Header ${sessionId}`),
+      React.createElement(ActivityIndicator, makeProps(sessionId, running)),
+    )
+
+    await React.act(async () => {
+      root.render(React.createElement(HeaderShell, { sessionId: 's1', running: false }))
+    })
+    assert.equal(activityLoads, 0, 'idle session must not load activity-row chunk')
+    assert.deepEqual(cleared, ['s1'])
+
+    // 2. Running session hits transient chunk failure: HeaderShell stays alive, Retry recovers.
+    await React.act(async () => {
+      root.render(React.createElement(HeaderShell, { sessionId: 's1', running: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(activityLoads, 1)
+    assert.ok(container.querySelector('.header-title'), 'sibling HeaderPill content must survive activity-row chunk failure')
+    const retryBtn = container.querySelector('button')
+    assert.ok(retryBtn && /Retry/i.test(retryBtn.textContent), 'local compact ChatErrorBoundary renders Retry button')
+
+    activityShouldFail = false
+    await React.act(async () => {
+      clickEl(retryBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(activityLoads, 2, 'Retry must reset LazyActivityIndicator and re-attempt load')
+    assert.equal(container.querySelector('.real-activity')?.getAttribute('data-sid'), 's1')
+
+    // 3. Reset module state, fail again on s1, then switch to s2: session switch resets and recovers.
+    ActivityIndicator.reset()
+    activityShouldFail = true
+    await React.act(async () => {
+      root.render(React.createElement(HeaderShell, { sessionId: 's1', running: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(activityLoads, 3)
+    const retryBtn2 = container.querySelector('button')
+    assert.ok(retryBtn2 && /Retry/i.test(retryBtn2.textContent))
+
+    activityShouldFail = false
+    await React.act(async () => {
+      root.render(React.createElement(HeaderShell, { sessionId: 's2', running: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(activityLoads, 4, 'switching sessionId after failure must reset and reload activity-row chunk')
+    assert.equal(container.querySelector('.real-activity')?.getAttribute('data-sid'), 's2')
+  } finally {
+    console.error = origErr
+    delete globalThis.__TEST_LOAD_ACTIVITY_ROW__
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})

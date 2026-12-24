@@ -4,11 +4,17 @@ import { ownedPopups } from './popup-ownership.js'
 const useSafeLayoutEffect = (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof useLayoutEffect === 'function')
   ? useLayoutEffect
   : useEffect
+const scheduleMicrotask = fn => (typeof queueMicrotask === 'function' ? queueMicrotask(fn) : Promise.resolve().then(fn))
 
 // Ref-counted inert locks shared across SettingsTour and foreground modals
 // (ShortcutsDialog, PresetConfigModal, etc.) so overlapping mount/unmount and
 // MutationObserver timing never clobbers another modal's background isolation.
 const inertLocks = new WeakMap()
+const activeFocusTrapSyncs = new Set()
+
+export function syncModalFocusTraps() {
+  for (const sync of Array.from(activeFocusTrapSyncs)) sync()
+}
 
 export function acquireInert(element) {
   if (!element || typeof element !== 'object') return
@@ -16,10 +22,13 @@ export function acquireInert(element) {
   if (existing) {
     existing.count += 1
     element.inert = true
+    element.setAttribute?.('inert', '')
     return
   }
-  inertLocks.set(element, { count: 1, initial: Boolean(element.inert) })
+  const initial = Boolean(element.inert || element.hasAttribute?.('inert'))
+  inertLocks.set(element, { count: 1, initial })
   element.inert = true
+  element.setAttribute?.('inert', '')
 }
 
 export function releaseInert(element) {
@@ -30,6 +39,8 @@ export function releaseInert(element) {
   if (existing.count <= 0) {
     inertLocks.delete(element)
     element.inert = existing.initial
+    if (existing.initial) element.setAttribute?.('inert', '')
+    else element.removeAttribute?.('inert')
   }
 }
 
@@ -82,10 +93,21 @@ function activeModalsIn(doc) {
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc)
   if (modals.length === 0) return false
-  let selfIdx = -1
+  let selfIdx = modals.indexOf(container)
+  if (selfIdx >= 0) {
+    for (let i = selfIdx + 1; i < modals.length; i += 1) {
+      const modal = modals[i]
+      if (modal === container) continue
+      // Ignore non-modal inline alertdialogs inside this modal, but yield to
+      // nested aria-modal="true" dialogs (e.g. SettingsPalette inside Settings).
+      if (typeof container.contains === 'function' && container.contains(modal) && modal.getAttribute?.('aria-modal') !== 'true') continue
+      return true
+    }
+    return false
+  }
   for (let i = 0; i < modals.length; i += 1) {
     const modal = modals[i]
-    if (modal === container || (typeof container.contains === 'function' && container.contains(modal))) {
+    if (typeof container.contains === 'function' && container.contains(modal)) {
       selfIdx = i
     }
   }
@@ -100,7 +122,7 @@ function hasHigherModalThan(container, doc) {
 
 // Traps Tab / Shift+Tab and isolates background siblings with ref-counted `inert`
 // while a foreground modal (such as ShortcutsDialog or PresetConfigModal) is open.
-export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = useRef(false)
   useSafeLayoutEffect(() => {
     if (!active) return undefined
@@ -136,7 +158,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       // onto the still-connected leaving node right after cleanup; re-apply once
       // commit finishes so focus does not drop to document.body on unmount.
       if (container?.isConnected) {
-        queueMicrotask(() => {
+        scheduleMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return
           restorePreviousFocus()
         })
@@ -191,6 +213,10 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
         preferred.focus?.({ preventScroll: true })
         return
       }
+      if (!autoFocus) {
+        container.focus?.({ preventScroll: true })
+        return
+      }
       const controls = collectFocusableControls(allowedRoots, doc)
       ;(controls[0] ?? container).focus?.({ preventScroll: true })
     }
@@ -215,13 +241,20 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const onFocusIn = () => {
-      queueMicrotask(() => { if (!disposed) sync() })
+      scheduleMicrotask(() => { if (!disposed) sync() })
     }
 
     const onKeyDown = (event) => {
-      if (event.key !== 'Tab') return
+      if (event.key !== 'Tab' || event.isComposing || event.keyCode === 229) return
       if (hasHigherModalThan(container, doc)) return
       sync()
+      // Yield Tab to an open popup menu (portaled via registerPopupOwner or inline [role="menu"])
+      // so the menu's own Tab handler can move focus inside or dismiss before trapping.
+      // Permanent dialog [role="listbox"] views (e.g. CommandPalette, ModelEditor) stay trapped.
+      const activeEl = doc.activeElement
+      const inOwnedPopup = Boolean(activeEl && allowedRoots.slice(1).some(root => typeof root.contains === 'function' && root.contains(activeEl)))
+      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === 'function' && activeEl.closest('[role="menu"]'))
+      if (inOwnedPopup || inPopupMenu) return
       const controls = collectFocusableControls(allowedRoots, doc)
       event.preventDefault()
       event.stopPropagation()
@@ -229,13 +262,14 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
         container.focus?.({ preventScroll: true })
         return
       }
-      const current = controls.indexOf(doc.activeElement)
+      const current = controls.indexOf(activeEl)
       const nextIndex = current < 0
         ? (event.shiftKey ? controls.length - 1 : 0)
         : (current + (event.shiftKey ? -1 : 1) + controls.length) % controls.length
       controls[nextIndex]?.focus?.({ preventScroll: true })
     }
 
+    activeFocusTrapSyncs.add(sync)
     sync()
     let observer = null
     if (typeof MutationObserver === 'function') {
@@ -252,6 +286,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     return () => {
       disposed = true
+      activeFocusTrapSyncs.delete(sync)
       trapActiveRef.current = false
       observer?.disconnect()
       doc.removeEventListener('focusin', onFocusIn, true)
@@ -260,7 +295,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       releaseAll()
       restoreAfterCommit()
     }
-  }, [active, containerRef, initialFocusRef, isolateRootRef])
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus])
 }
 
 // -------------------------------------------------------------------------

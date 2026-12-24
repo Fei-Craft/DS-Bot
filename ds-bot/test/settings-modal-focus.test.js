@@ -17,8 +17,12 @@ const { outputFiles } = await build({
     contents: `
       export { SettingsDialog } from './src/client/settings-home.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
+      export { Dialog, DIALOG_VARIANTS } from './src/client/ui/dialog.js'
+      export { PopoverMenu, useAnchoredMenu } from './src/client/ui/popover.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
+      export { CommandPalette } from './src/client/palette.js'
+      export { FolderMenu } from './src/client/folder-menu.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
     resolveDir: join(repoRoot, 'ds-bot'),
@@ -484,6 +488,7 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   const bgShell = dom.window.document.getElementById('app-shell-bg')
   const root = createRoot(container)
 
+  let settingsOpen = true
   let settingsPage = 'overview'
   let shortcutsOpen = false
   const openedPages = []
@@ -502,13 +507,13 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
 
   const renderAll = () => act(() => {
     root.render(React.createElement(React.Fragment, null,
-      React.createElement(SettingsDialog, {
+      settingsOpen ? React.createElement(SettingsDialog, {
         page: settingsPage,
         id: null,
         roster: baseRoster,
         actions,
         useUpdate: sel => sel({}),
-      }),
+      }) : null,
       React.createElement(ShortcutsDialog, {
         open: shortcutsOpen,
         onCustomize: () => { actions.openSettings('shortcuts') },
@@ -583,12 +588,18 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
     const nextStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(nextStep && nextStep.startsWith('2 /'), `ArrowRight advances SettingsTour once ShortcutsDialog is closed (got ${nextStep})`)
 
-    // 6. Dismiss SettingsTour -> background inert clears completely (zero leaked ref-counted inert locks).
+    // 6. Dismiss SettingsTour -> SettingsDialog retains background isolation until Settings itself closes.
     const tourCloseBtn = dom.window.document.querySelector('.bt-tour-close')
     assert.ok(tourCloseBtn)
     act(() => { tourCloseBtn.click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
-    assert.equal(Boolean(bgShell.inert), false, 'dismissing tour releases all ref-counted inert locks')
+    assert.equal(Boolean(bgShell.inert), true, 'SettingsDialog retains background isolation after tour dismisses')
+
+    // 7. Close SettingsDialog -> background inert clears completely (zero leaked ref-counted inert locks).
+    settingsOpen = false
+    renderAll()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.equal(Boolean(bgShell.inert), false, 'closing SettingsDialog releases all ref-counted inert locks')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()
@@ -610,3 +621,733 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
     globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
   }
 })
+
+test('Dialog enables focus trapping by default for masked and aria-modal dialogs, supports focusTrap: false opt-out, and restores focus on close', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="trigger" type="button">Open</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog, DIALOG_VARIANTS } = loadSettingsModule()
+  const bg = dom.window.document.getElementById('bg')
+  const trigger = dom.window.document.getElementById('trigger')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  const pressTab = (shiftKey = false) => {
+    const evt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    act(() => {
+      (dom.window.document.activeElement || dom.window.document.body).dispatchEvent(evt)
+    })
+    return evt
+  }
+
+  try {
+    // Verify DIALOG_VARIANTS defaults: masked variants trap by default, maskless do not.
+    for (const v of ['modal', 'console', 'palette', 'lightbox']) {
+      assert.equal(DIALOG_VARIANTS[v].trap, true, `DIALOG_VARIANTS.${v}.trap must be true`)
+    }
+    for (const v of ['sheet', 'anchored', 'inline', 'coach', 'stage']) {
+      assert.equal(DIALOG_VARIANTS[v].trap, false, `DIALOG_VARIANTS.${v}.trap must be false`)
+    }
+
+    // 1. Default masked modal traps Tab/Shift+Tab, marks background inert, and restores focus on close.
+    trigger.focus()
+    assert.equal(dom.window.document.activeElement, trigger)
+
+    const renderDialog = (props) => act(() => {
+      root.render(props
+        ? React.createElement(Dialog, { label: 'Test dialog', ...props },
+            React.createElement('button', { id: 'first', type: 'button' }, 'First'),
+            React.createElement('button', { id: 'second', type: 'button' }, 'Second'))
+        : null)
+    })
+
+    renderDialog({ variant: 'modal' })
+    const first = dom.window.document.getElementById('first')
+    const second = dom.window.document.getElementById('second')
+    assert.equal(Boolean(bg.inert), true, 'masked modal marks background inert by default')
+    assert.equal(dom.window.document.activeElement, first, 'focus moves to first focusable control on open')
+    assert.equal(pressTab(false).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, second)
+    assert.equal(pressTab(false).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, first, 'Tab wraps inside modal')
+    assert.equal(pressTab(true).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, second, 'Shift+Tab wraps backward inside modal')
+
+    renderDialog(null)
+    assert.equal(Boolean(bg.inert), false, 'closing modal releases background inert')
+    assert.equal(dom.window.document.activeElement, trigger, 'closing modal restores focus to trigger')
+
+    // 2. Portaled lightbox on document.body traps focus and restores focus on close.
+    trigger.focus()
+    renderDialog({ variant: 'lightbox', portalTarget: dom.window.document.body })
+    assert.equal(Boolean(bg.inert), true, 'body-portaled lightbox marks background inert')
+    assert.equal(dom.window.document.activeElement, dom.window.document.getElementById('first'))
+    renderDialog(null)
+    assert.equal(Boolean(bg.inert), false)
+    assert.equal(dom.window.document.activeElement, trigger, 'closing lightbox restores focus to trigger')
+
+    // 3. Maskless sheet with ariaModal: true (e.g. NewChat / CreateBot) must NOT inert the visible sidebar.
+    trigger.focus()
+    renderDialog({ variant: 'sheet', ariaModal: true })
+    assert.equal(Boolean(bg.inert), false, 'unmasked ariaModal sheet must not inert visible background/sidebar')
+    assert.equal(pressTab(false).defaultPrevented, false, 'unmasked ariaModal sheet does not trap Tab')
+    renderDialog(null)
+    assert.equal(Boolean(bg.inert), false)
+
+    // 4. Explicit focusTrap: false opts out even when ariaModal: true (e.g. Inbox) or masked.
+    trigger.focus()
+    renderDialog({ variant: 'sheet', ariaModal: true, focusTrap: false })
+    assert.equal(Boolean(bg.inert), false, 'focusTrap: false on ariaModal sheet does not inert background')
+    assert.equal(pressTab(false).defaultPrevented, false, 'focusTrap: false does not hijack Tab')
+    renderDialog(null)
+
+    trigger.focus()
+    renderDialog({ variant: 'modal', focusTrap: false })
+    assert.equal(Boolean(bg.inert), false, 'focusTrap: false on masked modal does not inert background')
+    assert.equal(pressTab(false).defaultPrevented, false)
+    renderDialog(null)
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('Nested local aria-modal Dialog inside a parent Dialog yields inert and Tab cleanly and restores focus on close', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app-bg"><button id="open-parent" type="button">Open</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog } = loadSettingsModule()
+  const appBg = dom.window.document.getElementById('app-bg')
+  const openBtn = dom.window.document.getElementById('open-parent')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  function NestedHarness({ parentOpen, childOpen, onOpenChild, onCloseChild }) {
+    const childInputRef = React.useRef(null)
+    if (!parentOpen) return null
+    return React.createElement(Dialog, { variant: 'console', label: 'Parent console', className: 'parent-console' },
+      React.createElement('div', { id: 'parent-body' },
+        React.createElement('button', { id: 'open-child', type: 'button', onClick: onOpenChild }, 'Open child')),
+      childOpen ? React.createElement(Dialog, {
+        variant: 'palette',
+        local: true,
+        label: 'Nested palette',
+        initialFocusRef: childInputRef,
+        onClose: onCloseChild,
+        className: 'nested-palette',
+      },
+      React.createElement('input', { ref: childInputRef, id: 'child-input', type: 'text' }),
+      React.createElement('button', { id: 'child-done', type: 'button' }, 'Done')) : null)
+  }
+
+  let parentOpen = true
+  let childOpen = false
+  const renderHarness = () => act(() => {
+    root.render(React.createElement(NestedHarness, {
+      parentOpen,
+      childOpen,
+      onOpenChild: () => { childOpen = true; renderHarness() },
+      onCloseChild: () => { childOpen = false; renderHarness() },
+    }))
+  })
+
+  const pressTab = (shiftKey = false) => {
+    const evt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    act(() => {
+      (dom.window.document.activeElement || dom.window.document.body).dispatchEvent(evt)
+    })
+    return evt
+  }
+
+  try {
+    openBtn.focus()
+    renderHarness()
+    const parentEl = dom.window.document.querySelector('.parent-console')
+    const parentBody = dom.window.document.getElementById('parent-body')
+    const openChildBtn = dom.window.document.getElementById('open-child')
+    assert.ok(parentEl && parentBody && openChildBtn)
+    assert.equal(Boolean(appBg.inert), true, 'parent Dialog isolates background shell')
+    assert.equal(dom.window.document.activeElement, openChildBtn, 'focus enters parent Dialog on open')
+
+    // Open nested local palette Dialog inside parent Dialog.
+    act(() => { openChildBtn.click() })
+    const childInput = dom.window.document.getElementById('child-input')
+    const childDone = dom.window.document.getElementById('child-done')
+    assert.ok(childInput && childDone)
+    assert.equal(dom.window.document.activeElement, childInput, 'nested palette focuses initialFocusRef input')
+    assert.equal(Boolean(appBg.inert), true, 'background stays inert while nested palette is open')
+    assert.equal(Boolean(parentBody.inert), true, 'parent sibling content is inert while nested palette is open')
+
+    // Tab cycles inside nested palette without escaping to parent.
+    assert.equal(pressTab(false).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, childDone)
+    assert.equal(pressTab(false).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, childInput)
+
+    // Close nested palette with Escape -> focus returns to trigger inside parent Dialog.
+    act(() => {
+      childInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(dom.window.document.querySelector('.nested-palette'), null)
+    assert.equal(Boolean(parentBody.inert), false, 'parent content is interactive again after nested palette closes')
+    assert.equal(Boolean(appBg.inert), true, 'background stays inert while parent Dialog remains open')
+    assert.equal(dom.window.document.activeElement, openChildBtn, 'closing nested palette returns focus to trigger')
+
+    // Close parent Dialog -> focus returns to background trigger and background inert clears.
+    parentOpen = false
+    renderHarness()
+    assert.equal(Boolean(appBg.inert), false, 'closing parent Dialog clears background inert')
+    assert.equal(dom.window.document.activeElement, openBtn, 'closing parent Dialog returns focus to trigger')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('Dialog: unmasked sheet does not inert sidebar, autoFocus: false focuses container, and Tab yields to open menus', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="sidebar"><button id="side-btn">Side</button></div><div id="app"></div></body>')
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    MutationObserver: globalThis.MutationObserver,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    Event: dom.window.Event,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: el => dom.window.getComputedStyle(el),
+    requestAnimationFrame: cb => setTimeout(cb, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('app'))
+  const sidebar = dom.window.document.getElementById('sidebar')
+  try {
+    // 1. Unmasked sheet with ariaModal: true must NOT inert the visible sidebar.
+    act(() => {
+      root.render(React.createElement(Dialog, {
+        open: true,
+        variant: 'sheet',
+        ariaModal: true,
+        portal: true,
+        label: 'New chat',
+        className: 'test-sheet',
+        onClose: () => {},
+      }, React.createElement('button', { type: 'button', className: 'sheet-btn' }, 'Start')))
+    })
+    assert.equal(Boolean(sidebar.inert), false, 'unmasked sheet must not inert the visible sidebar')
+
+    // 2. Masked console with autoFocus: false must focus container instead of controls[0].
+    act(() => {
+      root.render(React.createElement(Dialog, {
+        open: true,
+        variant: 'console',
+        autoFocus: false,
+        portal: true,
+        label: 'Settings',
+        className: 'test-console',
+        onClose: () => {},
+      },
+      React.createElement('input', { type: 'text', className: 'console-input' }),
+      React.createElement('div', { role: 'menu', className: 'inline-menu' },
+        React.createElement('button', { type: 'button', role: 'menuitem', className: 'inline-menuitem' }, 'Item'))))
+    })
+    const consoleDlg = dom.window.document.querySelector('.test-console')
+    const consoleInput = dom.window.document.querySelector('.console-input')
+    const menuItem = dom.window.document.querySelector('.inline-menuitem')
+    assert.equal(Boolean(sidebar.inert), true, 'masked console traps and inerts background sidebar')
+    assert.equal(dom.window.document.activeElement, consoleDlg, 'autoFocus: false focuses container instead of controls[0]')
+    assert.notEqual(dom.window.document.activeElement, consoleInput)
+
+    // 3. Tab inside an open popup menu yields to the menu instead of being swallowed by capture trap.
+    act(() => { menuItem.focus() })
+    let sawBubble = false
+    const onBubble = () => { sawBubble = true }
+    dom.window.addEventListener('keydown', onBubble)
+    const tabEv = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { menuItem.dispatchEvent(tabEv) })
+    dom.window.removeEventListener('keydown', onBubble)
+    assert.equal(tabEv.defaultPrevented, false, 'useModalFocusTrap must not preventDefault Tab inside an open menu')
+    assert.equal(sawBubble, true, 'Tab inside an open menu must bubble to the menu Tab handler')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('CommandPalette traps Tab from the last listbox result back to the search input instead of escaping', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>')
+  dom.window.Element.prototype.scrollIntoView = () => {}
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    MutationObserver: globalThis.MutationObserver,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    Event: dom.window.Event,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: el => dom.window.getComputedStyle(el),
+    requestAnimationFrame: cb => setTimeout(cb, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { CommandPalette } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    const paletteRoster = {
+      ...baseRoster,
+      bots: [
+        ...baseRoster.bots,
+        { id: 'bot-2', name: 'Helper', role: 'Assistant', session: 'sess-2', parts: ['sess-2'], look: 'sky' },
+      ],
+      rooms: [],
+      exchangeTurns: {},
+    }
+    const actions = {
+      closePalette() {},
+      openSession() {},
+      openSettings() {},
+      openNewChat() {},
+      openMemory() {},
+      openInbox() {},
+      setFlags: async () => {},
+    }
+    act(() => {
+      root.render(React.createElement(CommandPalette, {
+        start: '',
+        token: 1,
+        roster: paletteRoster,
+        actions,
+        useSessions: fn => fn({ byId: {}, projectionsBySession: {} }),
+      }))
+    })
+    const input = dom.window.document.querySelector('.bt-palette input')
+    const options = Array.from(dom.window.document.querySelectorAll('#bt-palette-list [role="option"]'))
+    assert.ok(input, 'search input renders')
+    assert.ok(options.length >= 2, `expected multiple result buttons in listbox, got ${options.length}`)
+
+    const lastOption = options.at(-1)
+    act(() => { lastOption.focus() })
+    assert.equal(dom.window.document.activeElement, lastOption)
+
+    const tabFwd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { lastOption.dispatchEvent(tabFwd) })
+    assert.equal(tabFwd.defaultPrevented, true, 'Tab on last listbox option must be trapped by CommandPalette dialog')
+    assert.equal(dom.window.document.activeElement, input, 'Tab on last listbox option wraps focus back to search input')
+
+    const tabBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { input.dispatchEvent(tabBack) })
+    assert.equal(tabBack.defaultPrevented, true, 'Shift+Tab on search input must be trapped')
+    assert.equal(dom.window.document.activeElement, lastOption, 'Shift+Tab on search input wraps focus to last listbox option')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('FolderMenu manual path view traverses Tab from path field to Use this folder and Add folder without discarding input', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>')
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    MouseEvent: globalThis.MouseEvent,
+    MutationObserver: globalThis.MutationObserver,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: el => dom.window.getComputedStyle(el),
+    requestAnimationFrame: cb => setTimeout(cb, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const setNativeValue = (el, val) => {
+    const proto = el.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val)
+    el.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  }
+  const { createRoot } = await import('react-dom/client')
+  const { FolderMenu } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    // 1. Single-folder mode: input -> Tab -> "Use this folder" keeps menu open and preserves typed path.
+    const picked = []
+    const actions = { folders: async () => ({ picker: 'type', folders: [] }) }
+    await act(async () => {
+      root.render(React.createElement(FolderMenu, {
+        value: '',
+        actions,
+        onPick: dir => picked.push(dir),
+      }))
+      await Promise.resolve()
+    })
+    const trigger = dom.window.document.querySelector('button.bt-folder-trigger')
+    assert.ok(trigger, 'FolderMenu trigger renders')
+    await act(async () => { trigger.click(); await Promise.resolve() })
+    const enterPathItem = Array.from(dom.window.document.querySelectorAll('[role="menuitem"]'))
+      .find(el => /enter a path/i.test(el.textContent || ''))
+    assert.ok(enterPathItem, 'Enter a path menu item renders')
+    await act(async () => { enterPathItem.click(); await Promise.resolve() })
+
+    const pathInput = dom.window.document.querySelector('input.bt-folder-input')
+    const useBtn = dom.window.document.querySelector('button.bt-folder-use')
+    assert.ok(pathInput && useBtn, 'manual path input and Use this folder button render')
+    act(() => { setNativeValue(pathInput, '/tmp/example-dir') })
+    assert.equal(useBtn.disabled, false, 'Use this folder enables after typing a path')
+
+    act(() => { pathInput.focus() })
+    const tabToUse = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { pathInput.dispatchEvent(tabToUse) })
+    assert.equal(tabToUse.defaultPrevented, true, 'Tab from path input must be handled within form view')
+    assert.equal(dom.window.document.activeElement, useBtn, 'Tab focuses Use this folder instead of closing the menu')
+    assert.ok(dom.window.document.querySelector('.bt-folder-view'), 'FolderMenu stays open with typed path intact')
+    await act(async () => { useBtn.click(); await Promise.resolve() })
+    assert.deepEqual(picked, ['/tmp/example-dir'], 'clicking Use this folder commits typed path')
+
+    // 2. Multi-folder mode: textarea -> Tab -> "Add folder" -> Shift+Tab -> textarea -> Tab past boundary closes.
+    const committed = []
+    await act(async () => {
+      root.render(React.createElement(FolderMenu, {
+        value: '/tmp/primary',
+        extraDirs: ['/tmp/existing'],
+        multiple: true,
+        actions,
+        onCommit: sel => committed.push(sel),
+      }))
+      await Promise.resolve()
+    })
+    const multiTrigger = dom.window.document.querySelector('button.bt-folder-trigger')
+    await act(async () => { multiTrigger.click(); await Promise.resolve() })
+    const enterPathsItem = Array.from(dom.window.document.querySelectorAll('[role="menuitem"]'))
+      .find(el => /enter paths/i.test(el.textContent || ''))
+    assert.ok(enterPathsItem, 'Enter paths menu item renders in multi mode')
+    await act(async () => { enterPathsItem.click(); await Promise.resolve() })
+
+    const pathArea = dom.window.document.querySelector('textarea.bt-folder-textarea')
+    const addBtn = dom.window.document.querySelector('button.bt-folder-use')
+    assert.ok(pathArea && addBtn, 'multi-path textarea and Add folder button render')
+    act(() => { setNativeValue(pathArea, '/tmp/extra-two') })
+    assert.equal(addBtn.disabled, false, 'Add folder enables after typing a path')
+
+    act(() => { pathArea.focus() })
+    const tabToAdd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { pathArea.dispatchEvent(tabToAdd) })
+    assert.equal(tabToAdd.defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, addBtn, 'Tab from textarea focuses Add folder')
+
+    const shiftTabBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { addBtn.dispatchEvent(shiftTabBack) })
+    assert.equal(shiftTabBack.defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, pathArea, 'Shift+Tab from Add folder returns to textarea')
+
+    // Tabbing past the last control (Add folder) dismisses cleanly and restores trigger focus.
+    act(() => { addBtn.focus() })
+    const tabPastEnd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { addBtn.dispatchEvent(tabPastEnd) })
+    assert.equal(tabPastEnd.defaultPrevented, false)
+    assert.equal(dom.window.document.activeElement, multiTrigger, 'Tab past last form control dismisses and restores trigger focus')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('PopoverMenu marks leaving menu inert and wraps Tab/Shift+Tab at modal focus boundaries', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="bg"><button id="bg-btn">BG</button></div><div id="app"></div></body>', {
+    url: 'http://localhost/',
+    pretendToBeVisual: true,
+  })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    HTMLElement: globalThis.HTMLElement,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    MutationObserver: dom.window.MutationObserver,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    MouseEvent: dom.window.MouseEvent,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog, PopoverMenu, useAnchoredMenu } = loadSettingsModule()
+
+  function ModalWithBoundaryMenus() {
+    const firstMenu = useAnchoredMenu(160, 'left')
+    const lastMenu = useAnchoredMenu(160, 'right')
+    return React.createElement(Dialog, {
+      open: true,
+      variant: 'modal',
+      label: 'Boundary modal',
+      onClose: () => {},
+    },
+    React.createElement('button', {
+      ref: firstMenu.button,
+      id: 'first-trigger',
+      type: 'button',
+      onClick: () => (firstMenu.isOpen ? firstMenu.close() : firstMenu.open()),
+    }, 'First Menu'),
+    React.createElement('button', { id: 'mid-btn', type: 'button' }, 'Middle'),
+    React.createElement('button', {
+      ref: lastMenu.button,
+      id: 'last-trigger',
+      type: 'button',
+      onClick: () => (lastMenu.isOpen ? lastMenu.close() : lastMenu.open()),
+    }, 'Last Menu'),
+    React.createElement(PopoverMenu, {
+      menuRef: firstMenu.menu,
+      place: firstMenu.shownPlace,
+      leaving: firstMenu.leaving,
+      label: 'First menu',
+    }, React.createElement('button', { type: 'button', role: 'menuitem', id: 'first-item' }, 'Alpha')),
+    React.createElement(PopoverMenu, {
+      menuRef: lastMenu.menu,
+      place: lastMenu.shownPlace,
+      leaving: lastMenu.leaving,
+      label: 'Last menu',
+    }, React.createElement('button', { type: 'button', role: 'menuitem', id: 'last-item' }, 'Omega')))
+  }
+
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    await act(async () => { root.render(React.createElement(ModalWithBoundaryMenus)) })
+    const firstTrigger = dom.window.document.getElementById('first-trigger')
+    const lastTrigger = dom.window.document.getElementById('last-trigger')
+
+    // 1. Open menu on the LAST modal trigger -> Tab wraps cleanly to FIRST modal control and marks menu inert.
+    await act(async () => { lastTrigger.click() })
+    const lastMenuEl = dom.window.document.querySelector('[aria-label="Last menu"]')
+    const lastItem = dom.window.document.getElementById('last-item')
+    assert.ok(lastMenuEl && lastItem, 'last menu opens')
+    assert.equal(Boolean(lastMenuEl.inert), false)
+    assert.equal(lastMenuEl.hasAttribute('inert'), false)
+    act(() => { lastItem.focus() })
+    const tabWrapFwd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { lastItem.dispatchEvent(tabWrapFwd) })
+    assert.equal(tabWrapFwd.defaultPrevented, true, 'Tab at last modal boundary prevents native escape to browser chrome')
+    assert.equal(dom.window.document.activeElement, firstTrigger, 'Tab wraps cleanly to first modal control')
+    assert.equal(lastMenuEl.inert, true, 'leaving PopoverMenu is marked inert immediately')
+    assert.equal(lastMenuEl.hasAttribute('inert'), true, 'leaving PopoverMenu sets inert attribute')
+
+    // 2. Open menu on the FIRST modal trigger -> Shift+Tab wraps cleanly to LAST modal control and marks menu inert.
+    await act(async () => { firstTrigger.click() })
+    const firstMenuEl = dom.window.document.querySelector('[aria-label="First menu"]')
+    const firstItem = dom.window.document.getElementById('first-item')
+    assert.ok(firstMenuEl && firstItem, 'first menu opens')
+    act(() => { firstItem.focus() })
+    const tabWrapBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { firstItem.dispatchEvent(tabWrapBack) })
+    assert.equal(tabWrapBack.defaultPrevented, true, 'Shift+Tab at first modal boundary prevents native escape')
+    assert.equal(dom.window.document.activeElement, lastTrigger, 'Shift+Tab wraps cleanly to last modal control')
+    assert.equal(firstMenuEl.inert, true, 'leaving first PopoverMenu is marked inert immediately')
+
+    // 3. Reopening the leaving PopoverMenu inside the modal within 120ms clears inert BEFORE
+    //    focusFirstMenuItem runs (syncModalFocusTraps releases modal trap lock before .focus()).
+    await act(async () => { await Promise.resolve() })
+    let inertAtFocusTime = null
+    const origFocus = firstItem.focus.bind(firstItem)
+    firstItem.focus = (...args) => {
+      inertAtFocusTime = Boolean(firstMenuEl.inert || firstMenuEl.hasAttribute('inert'))
+      return origFocus(...args)
+    }
+    await act(async () => { firstTrigger.click() })
+    assert.equal(inertAtFocusTime, false, 'menu must already be non-inert when focusFirstMenuItem calls .focus()')
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    const reopenedFirst = dom.window.document.querySelector('[aria-label="First menu"]')
+    assert.equal(reopenedFirst, firstMenuEl, 'reuses leaving PopoverMenu node during 120ms linger')
+    assert.equal(reopenedFirst.inert, false, 'reopened PopoverMenu inside modal must not remain inert')
+    assert.equal(reopenedFirst.hasAttribute('inert'), false, 'reopened PopoverMenu must clear inert attribute')
+    assert.equal(dom.window.document.activeElement, dom.window.document.getElementById('first-item'), 'focus enters reopened menu item')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('Raw useAnchoredMenu caller clears ref-counted inert lock when reopened within linger window after Tab dismissal', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>', {
+    url: 'http://localhost/',
+    pretendToBeVisual: true,
+  })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    HTMLElement: globalThis.HTMLElement,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    MutationObserver: dom.window.MutationObserver,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    MouseEvent: dom.window.MouseEvent,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { useAnchoredMenu } = loadSettingsModule()
+
+  function RawAnchoredMenuCaller() {
+    const m = useAnchoredMenu(160, 'left')
+    return React.createElement('div', null,
+      React.createElement('button', {
+        ref: m.button,
+        id: 'raw-trigger',
+        type: 'button',
+        onClick: () => (m.isOpen ? m.close() : m.open()),
+      }, 'Raw menu'),
+      m.shownPlace && React.createElement('div', {
+        ref: m.menu,
+        id: 'raw-menu',
+        role: 'menu',
+        'data-leaving': m.leaving ? '' : undefined,
+      }, React.createElement('button', { type: 'button', role: 'menuitem', id: 'raw-item' }, 'Item 1')))
+  }
+
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    await act(async () => { root.render(React.createElement(RawAnchoredMenuCaller)) })
+    const trigger = dom.window.document.getElementById('raw-trigger')
+    await act(async () => { trigger.click() })
+    const menuEl = dom.window.document.getElementById('raw-menu')
+    const item = dom.window.document.getElementById('raw-item')
+    assert.ok(menuEl && item)
+    act(() => { item.focus() })
+
+    // Dismiss with Tab -> acquires inert lock synchronously during linger.
+    const tabEv = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { item.dispatchEvent(tabEv) })
+    assert.equal(menuEl.inert, true, 'raw anchored menu is marked inert while lingering after Tab dismissal')
+    assert.equal(menuEl.hasAttribute('inert'), true)
+
+    // Reopen before the 120ms linger timer unmounts the node -> lock must release cleanly.
+    await act(async () => { trigger.click() })
+    assert.equal(dom.window.document.getElementById('raw-menu'), menuEl, 'reuses same DOM node during linger')
+    assert.equal(menuEl.inert, false, 'reopened raw anchored menu must not stay stuck inert')
+    assert.equal(menuEl.hasAttribute('inert'), false)
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+

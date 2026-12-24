@@ -125,6 +125,12 @@ class NodeMini extends EventTargetMini {
   }
 
   get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null }
+  get isConnected() {
+    for (let current = this; current; current = current.parentNode) {
+      if (current.nodeType === 9) return true
+    }
+    return false
+  }
   get firstChild() { return this.childNodes[0] ?? null }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] ?? null }
   get children() { return this.childNodes.filter(child => child.nodeType === 1) }

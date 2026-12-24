@@ -10,6 +10,7 @@ import { Caret, ModelMenu, useAnchoredMenu } from '../../../ds-bot/src/client/mo
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
+import { memo } from './memo.js'
 
 const PRESET_LABELS = {
   'read-only': 'Read only',
@@ -297,7 +298,7 @@ export function formatTokensCompact(count) {
  * Compact context usage ring + click-open breakdown popover (System / Tools / Messages / Free)
  * with optional `/compact` trigger for Classic mode.
  */
-export function ContextMeter({ pressure, breakdown, subtle = false, disabled = false, onCompact }) {
+export const ContextMeter = /* @__PURE__ */ memo(function ContextMeter({ pressure, breakdown, subtle = false, disabled = false, onCompact }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(256, subtle ? 'right' : 'left')
   const [compacting, setCompacting] = useState(false)
 
@@ -382,9 +383,9 @@ export function ContextMeter({ pressure, breakdown, subtle = false, disabled = f
       disabled: disabled || compacting,
       onClick: () => { void triggerCompact() },
     }, h(LayersIcon), h('span', null, t('Compact conversation'))) : null), document.body) : null)
-}
+})
 
-export function ClassicControls({ sessionId, controls, roster, actions, disabled, onUpdated, openModelRef, openPermissionRef, onCompact }) {
+export const ClassicControls = /* @__PURE__ */ memo(function ClassicControls({ sessionId, controls, roster, actions, disabled, onUpdated, openModelRef, openPermissionRef, onCompact }) {
   const [savingModel, setSavingModel] = useState(false)
   const modelRef = controls?.model?.ref ?? undefined
   const modelEffort = controls?.model?.effort ?? undefined
@@ -468,4 +469,4 @@ export function ClassicControls({ sessionId, controls, roster, actions, disabled
       disabled,
       onCompact,
     }))
-}
+})

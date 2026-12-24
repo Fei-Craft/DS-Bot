@@ -446,6 +446,67 @@ test('Fix #1: /side <question> intercepts in Bot DM, opens side chat, refuses in
   } finally {
     grp.unmount()
   }
+
+  // 5. Bot DM `/side` falls back to default `call` RPC when `actions.sideCall` is omitted.
+  const fallbackFetchCalls = []
+  const openedFallback = []
+  const origFetch = sandbox.fetch
+  const fallbackRoster = makeRoster({
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 'b1', parts: ['b1'], model: 'deepseek/deepseek-chat' },
+      { id: 'b2', name: 'Scout', sessionId: 'b2', parts: ['b2'], model: 'deepseek/deepseek-chat' },
+    ],
+    byId: {
+      b1: { id: 'b1', name: 'Chief', sessionId: 'b1', parts: ['b1'], model: 'deepseek/deepseek-chat' },
+      b2: { id: 'b2', name: 'Scout', sessionId: 'b2', parts: ['b2'], model: 'deepseek/deepseek-chat' },
+    },
+  })
+  sandbox.fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    fallbackFetchCalls.push({ url, body })
+    return new Response(JSON.stringify({ ok: true, value: { chatId: 'sc-fallback', entryId: 'se-fallback' } }), { status: 200 })
+  }
+  const dmFallback = mount(Composer, {
+    sessionId: 'b2',
+    placeholder: 'Message Scout',
+    disabled: false,
+    running: false,
+    onSend: async (val) => { sent.push(val) },
+    actions: {
+      openSideChat: (sid, cid) => openedFallback.push([sid, cid]),
+      newSideChat() {},
+      canReferenceChat: () => false,
+      speech: () => null,
+      canOpenFiles: () => false,
+      canOpenTerminal: () => false,
+    },
+    useUi: s => s({}),
+    useRoster: s => s(fallbackRoster),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+    useSessionQueues: s => s({}),
+  })
+  try {
+    let tree = dmFallback.render()
+    const ta = () => all(tree, n => n.type === 'textarea')[0]
+    ta().props.onChange({ target: { value: '/side fallback check', selectionStart: 20 } })
+    tree = dmFallback.render()
+    ta().props.onKeyDown(enter())
+    await tick()
+    await tick()
+    tree = dmFallback.render()
+    assert.equal(sent.length, 0, '/side fallback must not call onSend')
+    assert.equal(all(tree, n => n.type === 'p' && n.props?.className === 'dsb-composer-error').length, 0, '/side fallback must not throw ReferenceError')
+    assert.deepEqual(plain(fallbackFetchCalls), [{
+      url: 'api/bot',
+      body: { endpoint: 'side-ask', payload: { sessionId: 'b2', text: 'fallback check', recent: true } },
+    }])
+    assert.deepEqual(plain(openedFallback), [['b2', 'sc-fallback']])
+    assert.equal(ta().props.value, '', 'draft clears after fallback /side succeeds')
+  } finally {
+    sandbox.fetch = origFetch
+    dmFallback.unmount()
+  }
 })
 
 test('Fix #2 & #3: Classic Chinese slash aliases (/计划, /压缩, /权限, /反馈) and client commands (/model, /file, bare /permission, bare /feedback)', async () => {

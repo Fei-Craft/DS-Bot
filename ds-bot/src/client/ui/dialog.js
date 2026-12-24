@@ -25,7 +25,7 @@ import { ESCAPE_PRIORITY, useCloseLayer, useEscape, useModalFocusTrap } from '..
 import { ownedPopups } from '../popup-ownership.js'
 import { t } from '../i18n.js'
 
-const mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: 'card', mask: true, trap: false, ariaModal: true, autoFocus: true, escapePriority, dismiss: 'escape+backdrop' })
+const mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: 'card', mask: true, trap: true, ariaModal: true, autoFocus: true, escapePriority, dismiss: 'escape+backdrop' })
 const bare = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: 'none', frame: 'none', mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra })
 
 export const DIALOG_VARIANTS = Object.freeze({
@@ -150,7 +150,7 @@ export function Dialog({
 
   useEscape(() => { onCloseRef.current?.() }, open && !leaving && escapeEnabled, { priority: escapePriorityEffective })
   useCloseLayer(() => { onCloseRef.current?.() }, open && !leaving && (hasMask || variant === 'sheet') && escapeEnabled, { priority: escapePriorityEffective })
-  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef })
+  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef, autoFocus: autoFocusEffective })
 
   useEffect(() => {
     if (!open || leaving || !autoFocusEffective || trapEffective) return
