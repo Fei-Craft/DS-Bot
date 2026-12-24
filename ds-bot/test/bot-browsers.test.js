@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserAddress, createBotBrowsers, getControllingSnapshot, PREVIEW_SCRIPT, serveBrowserReads, setControlling, useBrowserControlling } from '../src/client/bot-browsers.js'
+import { browserAddress, createBotBrowsers, getControllingSnapshot, PREVIEW_SCRIPT, serveBrowserReads, setControlling, sharedControlling } from '../src/client/bot-browsers.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -818,7 +818,9 @@ test('serveBrowserReads reports an open refusal as an error result, not a silent
 
 test('controlling and holds sync bridge.setLocked, serveBrowserReads updates and releases locks on stop', async () => {
   assert.equal(typeof setControlling, 'function')
-  assert.equal(typeof useBrowserControlling, 'function')
+  assert.equal(typeof getControllingSnapshot, 'function')
+  assert.equal(typeof sharedControlling.subscribe, 'function')
+  assert.equal(typeof sharedControlling.getSnapshot, 'function')
   const desktop = fakeDesktop()
   const lockCalls = []
   desktop.bridge.setLocked = (botId, locked) => { lockCalls.push([botId, locked]) }

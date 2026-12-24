@@ -7,7 +7,6 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
-import { useSyncExternalStore } from 'react'
 import { setEntry, sharedMap } from './shared-map.js'
 import { createSource as createObservable } from './sources.js'
 import { STORAGE } from './storage.js'
@@ -148,22 +147,17 @@ export function browserAddress(input) {
  */
 const EMPTY_CONTROLLING = {}
 const normalizeRecord = value => (value && typeof value === 'object' ? value : EMPTY_CONTROLLING)
-const sharedControlling = createObservable(EMPTY_CONTROLLING)
-let sharedOwner = null
-const identity = value => value
-
 /** Window-level Bot browser control map (`{ [botId]: true }`), fed by `browser-wait`. */
+export const sharedControlling = createObservable(EMPTY_CONTROLLING)
+let sharedOwner = null
+
+/** Set the window-level control map; React views subscribe to `sharedControlling`. */
 export function setControlling(value) {
   sharedControlling.set(normalizeRecord(value))
 }
 
 export function getControllingSnapshot() {
   return sharedControlling.getSnapshot()
-}
-
-export function useBrowserControlling(selector = identity) {
-  const read = () => selector(sharedControlling.getSnapshot())
-  return useSyncExternalStore(sharedControlling.subscribe, read, read)
 }
 
 export function createBotBrowsers({ bridge, createSource, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {

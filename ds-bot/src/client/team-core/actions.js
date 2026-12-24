@@ -1036,9 +1036,10 @@ export function createBrowserController({
     const offTabs = next.tabs.subscribe(() => { if (currentBrowsers === next) browserTabs.set(next.tabs.getSnapshot()) })
     const offPages = next.pages.subscribe(() => { if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot()) })
     const offHolds = next.holds.subscribe(() => { if (currentBrowsers === next) browserHolds.set(next.holds.getSnapshot()) })
-    browserControlling.set(next.controlling.getSnapshot())
-    const offControlling = next.controlling.subscribe(() => { if (currentBrowsers === next) browserControlling.set(next.controlling.getSnapshot()) })
-    detachMirrors = () => { offTabs(); offPages(); offHolds(); offControlling() }
+    const ctrl = next.controlling
+    browserControlling.set(ctrl?.getSnapshot?.() ?? {})
+    const offControlling = ctrl?.subscribe?.(() => { if (currentBrowsers === next) browserControlling.set(ctrl.getSnapshot()) })
+    detachMirrors = () => { offTabs(); offPages(); offHolds(); offControlling?.() }
     return next
   }
   if (hasBrowser) ensureBrowsers()
@@ -1052,7 +1053,7 @@ export function createBrowserController({
   // drives instances directly and is never routed through these UI actions.
   const botIdLocked = (botId) => {
     const inst = currentBrowsers
-    return Boolean(botId && inst && inst.controlling.getSnapshot()[botId] && !inst.holds.getSnapshot()[botId]?.by)
+    return Boolean(botId && inst && inst.controlling?.getSnapshot?.()[botId] && !inst.holds?.getSnapshot?.()[botId]?.by)
   }
 
   const actions = {}

@@ -26,7 +26,7 @@ import { ReaderView } from './reader-app.js'
 import { t } from './i18n.js'
 import { rectsOverlap } from './browser-overlap.js'
 import { browserControlState, browserPaneMode } from './browser-plugin-mode.js'
-import { useBrowserControlling } from './bot-browsers.js'
+import { sharedControlling } from './bot-browsers.js'
 import {
   CONSOLE_ERRORS_VISIBLE_LIMIT,
   ELEMENT_PICKER_CANCEL_SCRIPT,
@@ -57,6 +57,12 @@ attachSideAppView('reader', {
 })
 
 export { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost }
+
+const identity = value => value
+export function useBrowserControlling(selector = identity) {
+  const read = () => selector(sharedControlling.getSnapshot())
+  return useSyncExternalStore(sharedControlling.subscribe, read, read)
+}
 
 export const PANEL_LINGER_MS = 300
 const WIDTH_KEY = STORAGE.browserWidth
