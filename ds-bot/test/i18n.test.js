@@ -864,7 +864,15 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   assert.equal(toTraditional('打开团队列表'), '打開團隊列表')
   assert.equal(toTraditional('Android 安装包补齐 v1 / v2 / v3 签名，首次安装识别更顺畅'), 'Android 安裝包補齊 v1 / v2 / v3 簽名，首次安裝識別更順暢')
   assert.equal(toTraditional('添加标签与标签页'), '新增標籤與分頁')
+  assert.equal(toTraditional('牙签'), '牙籤')
+  assert.equal(toTraditional('抽签'), '抽籤')
+  assert.equal(toTraditional('允许抽签助手求签并查看签筒，签收并签署协议'), '允許抽籤助手求籤並檢視籤筒，簽收並簽署協議')
   assert.equal(toTraditional('为群内空闲 Bot 开启干净新段，干脆利落继续干活'), '為群內空閒 Bot 開啟乾淨新段，乾脆利落繼續幹活')
+  assert.equal(
+    toTraditional('优化记忆去重与资料整理，减少团队记录中的无效干扰信息'),
+    '優化記憶去重與資料整理，減少團隊記錄中的無效干擾資訊',
+  )
+  assert.equal(toTraditional('避免干预或干涉不相干的若干任务'), '避免干預或干涉不相干的若干任務')
   assert.equal(toTraditional('中文粗体更准确，搜索更精准，等待批准'), '中文粗體更準確，搜尋更精準，等待批准')
 
   // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.

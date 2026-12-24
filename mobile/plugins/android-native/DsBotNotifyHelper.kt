@@ -37,6 +37,7 @@ object DsBotNotifyHelper {
   const val KEY_BG_SUBTITLE = "bg_subtitle"
   const val KEY_LIVE_ENABLED = "live_enabled"
   const val KEY_LOCALE = "locale"
+  const val KEY_LOCALE_FOLLOW_SYSTEM = "locale_follow_system"
   private const val KEY_LOCALE_SCHEMA_VERSION = "locale_schema_version"
   private const val LOCALE_SCHEMA_VERSION = 2
   const val KEY_UP_DISTRIBUTOR = "up_distributor"
@@ -95,27 +96,46 @@ object DsBotNotifyHelper {
     return normalizeLocale(lang) ?: "en"
   }
 
-  private fun migrateLegacyLocaleIfNeeded(p: SharedPreferences) {
-    if (p.getInt(KEY_LOCALE_SCHEMA_VERSION, 0) >= LOCALE_SCHEMA_VERSION) return
-    // v1 persisted resolved "zh"/"en" even in follow-system mode. Clear KEY_LOCALE only
-    // when the stored v1 value equals the current resolveSystemLocale() (e.g. "en" on an
-    // English device or "zh" on a Simplified Chinese device), so migration never changes
-    // the effective locale or reverts explicit "en" on ja/ko/es/fr/de devices or explicit
-    // "zh" on zh-TW/HK/MO devices before JS runs and syncs the authoritative preference.
-    val stored = normalizeLocale(p.getString(KEY_LOCALE, null))
-    val systemLocale = resolveSystemLocale()
-    val editor = p.edit().putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
-    if ((stored == "zh" || stored == "en") && stored == systemLocale) {
-      editor.remove(KEY_LOCALE)
+  private fun persistLocalePreference(p: SharedPreferences, localeOverride: String) {
+    val trimmed = localeOverride.trim()
+    val normalized = normalizeLocale(trimmed)
+    if (normalized != null) {
+      p.edit()
+        .putString(KEY_LOCALE, normalized)
+        .putBoolean(KEY_LOCALE_FOLLOW_SYSTEM, false)
+        .putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
+        .apply()
+    } else if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true) || trimmed.equals("system", ignoreCase = true)) {
+      p.edit()
+        .remove(KEY_LOCALE)
+        .putBoolean(KEY_LOCALE_FOLLOW_SYSTEM, true)
+        .putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
+        .apply()
     }
-    editor.apply()
   }
 
   fun resolveEffectiveLocale(context: Context): String {
     val p = prefs(context)
-    migrateLegacyLocaleIfNeeded(p)
+    val systemLocale = resolveSystemLocale()
+    if (p.getInt(KEY_LOCALE_SCHEMA_VERSION, 0) >= LOCALE_SCHEMA_VERSION) {
+      if (p.getBoolean(KEY_LOCALE_FOLLOW_SYSTEM, false)) {
+        return systemLocale
+      }
+      return normalizeLocale(p.getString(KEY_LOCALE, null)) ?: systemLocale
+    }
+    // Pre-v2 legacy preferences (before JS performs its first v2 sync):
+    // v1 persisted resolved "zh"/"en" even in follow-system mode without a
+    // separate follow-system flag. Do not guess or prematurely consume
+    // KEY_LOCALE_SCHEMA_VERSION here; only clear KEY_LOCALE when it already
+    // equals resolveSystemLocale() (safe no-op for the current effective locale),
+    // and defer committing KEY_LOCALE_FOLLOW_SYSTEM + LOCALE_SCHEMA_VERSION until
+    // JS calls ensureChannels(context, localeOverride) with the authoritative preference.
     val stored = normalizeLocale(p.getString(KEY_LOCALE, null))
-    return stored ?: resolveSystemLocale()
+    if ((stored == "zh" || stored == "en") && stored == systemLocale) {
+      p.edit().remove(KEY_LOCALE).apply()
+      return systemLocale
+    }
+    return stored ?: systemLocale
   }
 
   private fun channelCopyFor(locale: String): ChannelCopy = when (locale) {
@@ -213,19 +233,12 @@ object DsBotNotifyHelper {
     channelCopyFor(resolveEffectiveLocale(context)).bgActiveSubtitle
 
   fun ensureChannels(context: Context, localeOverride: String? = null) {
+    val p = prefs(context)
+    if (localeOverride != null) {
+      persistLocalePreference(p, localeOverride)
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    val p = prefs(context)
-    migrateLegacyLocaleIfNeeded(p)
-    if (localeOverride != null) {
-      val trimmed = localeOverride.trim()
-      val normalized = normalizeLocale(trimmed)
-      if (normalized != null) {
-        p.edit().putString(KEY_LOCALE, normalized).apply()
-      } else if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true) || trimmed.equals("system", ignoreCase = true)) {
-        p.edit().remove(KEY_LOCALE).apply()
-      }
-    }
     val copy = channelCopyFor(resolveEffectiveLocale(context))
 
     val needsYou = NotificationChannel(

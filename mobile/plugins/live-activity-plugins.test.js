@@ -427,9 +427,25 @@ test('Android native notification channels and live activity support all 8 local
   }
   assert.match(notifyKt, /fun normalizeLocale\(/, 'DsBotNotifyHelper.kt must expose normalizeLocale()')
   assert.match(notifyKt, /trimmed == "auto" \|\| trimmed == "system"/, 'DsBotNotifyHelper.kt must treat auto and system as follow-system')
-  assert.match(notifyKt, /KEY_LOCALE_SCHEMA_VERSION/, 'DsBotNotifyHelper.kt must migrate legacy v1 KEY_LOCALE on upgrade')
-  assert.match(notifyKt, /migrateLegacyLocaleIfNeeded\(p\)/, 'DsBotNotifyHelper.kt must run legacy locale migration before reading or updating channels')
-  assert.match(notifyKt, /if \(\(stored == "zh" \|\| stored == "en"\) && stored == systemLocale\)/, 'DsBotNotifyHelper.kt must only clear legacy KEY_LOCALE when it matches resolveSystemLocale()')
+  assert.match(notifyKt, /KEY_LOCALE_FOLLOW_SYSTEM/, 'DsBotNotifyHelper.kt must persist an explicit follow-system flag')
+  assert.match(notifyKt, /KEY_LOCALE_SCHEMA_VERSION/, 'DsBotNotifyHelper.kt must track locale schema version')
+  assert.match(
+    notifyKt,
+    /fun persistLocalePreference\([\s\S]*?\.putString\(KEY_LOCALE,\s*normalized\)[\s\S]*?\.putBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)[\s\S]*?\.putInt\(KEY_LOCALE_SCHEMA_VERSION,\s*LOCALE_SCHEMA_VERSION\)[\s\S]*?\.remove\(KEY_LOCALE\)[\s\S]*?\.putBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*true\)[\s\S]*?\.putInt\(KEY_LOCALE_SCHEMA_VERSION,\s*LOCALE_SCHEMA_VERSION\)/,
+    'DsBotNotifyHelper.kt must atomically commit KEY_LOCALE_FOLLOW_SYSTEM and KEY_LOCALE_SCHEMA_VERSION on JS sync',
+  )
+  assert.match(
+    notifyKt,
+    /fun resolveEffectiveLocale\([\s\S]*?p\.getInt\(KEY_LOCALE_SCHEMA_VERSION,\s*0\) >= LOCALE_SCHEMA_VERSION[\s\S]*?p\.getBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)[\s\S]*?if \(\(stored == "zh" \|\| stored == "en"\) && stored == systemLocale\)/,
+    'DsBotNotifyHelper.kt must honor KEY_LOCALE_FOLLOW_SYSTEM once synced and avoid prematurely bumping schema version on legacy reads',
+  )
+  const resolveBodyMatch = notifyKt.match(/fun resolveEffectiveLocale\([\s\S]*?\n  \}/)
+  assert.ok(resolveBodyMatch, 'DsBotNotifyHelper.kt must define resolveEffectiveLocale')
+  assert.doesNotMatch(
+    resolveBodyMatch[0],
+    /putInt\(KEY_LOCALE_SCHEMA_VERSION/,
+    'resolveEffectiveLocale must not prematurely commit KEY_LOCALE_SCHEMA_VERSION before JS syncs',
+  )
   assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')
   assert.doesNotMatch(liveActivityKt, /DsBotNotifyHelper\.ensureChannels\(ctx,\s*(?:locale|content\.locale)\)/, 'DsBotLiveActivity.kt must not overwrite persisted KEY_LOCALE with resolved payload locale')
   assert.match(bridgeTs, /pref === 'system' \? 'auto' : pref/, 'refreshNativeLocaleChannels must pass auto in follow-system mode')
