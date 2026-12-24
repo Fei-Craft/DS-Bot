@@ -307,6 +307,7 @@ await step('the group keeps what the user asks it to remember, in the group memo
 })
 await step('the group memory panel shows it', () => api('memory-view', { roomId: roomNamed('研发群').id }), view => expect(view.entries.some(entry => entry.scope === 'group' && entry.text === groupFact), 'not in the panel'))
 await step('members recall it in the group', () => send(roomNamed('研发群').id, '回忆 out'), (_value, calls) => expect(saidText(calls, new RegExp(`记忆里有：[\\s\\S]*\\[group · MEMORY\\.md\\] ${groupFact}`)), 'no member found it'))
+await step('Code Mode is on by default: Bots call their memory tools in a script', () => api('state'), () => expect(mockLog().some(call => call.out?.some(block => block.name === 'run_code' && block.input.code.includes('bot_recall'))), 'no script called bot_recall'))
 await step('a member\'s own chat does not read it', () => send(botNamed('Writer').id, '回忆 out'), (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Writer\'s own chat found it'))
 await step('a Bot outside the group does not read it', async () => {
   // A message sent before the new Bot's kickoff turn starts runs first, before its
@@ -518,6 +519,16 @@ await step('peer delegation waits for busy Chief, then runs in the same chat', a
     ?? expect(request !== undefined && entries.some(entry => entry.role === 'reply' && entry.from === chiefId
       && entry.replyTo === request.id && entry.text.startsWith('给 Coder 的回复：')), 'Coder did not receive the result')
 })
+
+// An image that is not in DSH's store makes every later request of the Session fail.
+await step('a Bot shows an image from a script', () => send(botNamed('Coder').id, '脚本看图'), (_value, calls) => (
+  expect(calls.some(call => (call.out ?? []).some(block => block.name === 'run_code')), 'Coder ran no script')
+    ?? expect(saidText(calls, /^Code-mode ok/), 'Coder did not answer after its script')
+))
+await step('and answers the next message', () => send(botNamed('Coder').id, '长文 1'), (_value, calls) => (
+  expect(saidText(calls, /./), 'Coder did not answer')
+    ?? expect(botNamed('Coder').failures === undefined, `the request failed: ${JSON.stringify(botNamed('Coder').failures)}`)
+))
 
 if (outFile) writeFileSync(outFile, `${JSON.stringify(transcript, null, 2)}\n`)
 console.log(failures.length === 0 ? `\nsmoke: all ${transcript.length} steps passed` : `\nsmoke: ${failures.length} failed\n${failures.join('\n')}`)
