@@ -228,12 +228,26 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     requireFull()
     baselineGen.current = forceFullGen.current
   }
+  const markReadOnly = (client: typeof clientRef.current, failure: unknown) => {
+    const code = (failure as { code?: unknown } | null)?.code
+    if (code !== 'bot/read-only' && code !== 'READ_ONLY') return
+    // Record read-only BEFORE releasing any queue so queued writes immediately abort
+    // without hitting the wire, and void older in-flight replies so a stale reply
+    // cannot clear read-only before a fresh full state arrives.
+    readOnly.current = true
+    rebuild()
+    if (clientRef.current === client) {
+      setTeam(prev => (prev === null || prev.readOnly ? prev : { ...prev, readOnly: t(READ_ONLY_COPY) }))
+      pollRef.current()
+    }
+  }
 
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
     const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
     let guessed = false
+    let handledReadOnly = false
     try {
       await ensureUnlock(endpoint)
       if (clientRef.current !== client) throw offline()
@@ -294,18 +308,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         return answer.value
       } catch (writeFailure) {
-        const code = (writeFailure as { code?: unknown } | null)?.code
-        if (code === 'bot/read-only' || code === 'READ_ONLY') {
-          // Record read-only BEFORE releasing the queue in `finally` so queued writes
-          // immediately abort without hitting the wire, and void older in-flight replies
-          // so a stale reply cannot clear read-only before a fresh full state arrives.
-          readOnly.current = true
-          rebuild()
-          if (clientRef.current === client) {
-            setTeam(prev => (prev === null || prev.readOnly ? prev : { ...prev, readOnly: t(READ_ONLY_COPY) }))
-            pollRef.current()
-          }
-        }
+        handledReadOnly = true
+        markReadOnly(client, writeFailure)
         throw writeFailure
       } finally {
         writes.current = writes.current.filter(entry => entry !== write)
@@ -315,6 +319,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         releaseQueue?.()
       }
     } catch (failure) {
+      if (!handledReadOnly) markReadOnly(client, failure)
       // Snap back to the computer's truth immediately (dropping the failed optimistic
       // guess) and re-read the whole state. When the link dropped first, dropping it
       // already asked the next link for the whole state.
@@ -352,6 +357,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (clientRef.current !== client) throw offline()
       return await callBotBinary<T>(client, endpoint, payload, binary, options?.signal)
     } catch (failure) {
+      markReadOnly(client, failure)
       throw localized(failure)
     } finally {
       releaseTransfer?.()

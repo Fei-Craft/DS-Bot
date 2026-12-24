@@ -84,6 +84,7 @@ function mountUseTeamLink(options: {
   platform?: string
   onStateCall: (payload: { since?: number; live?: string; models?: string }) => Promise<TeamState>
   onCallBotState?: (endpoint: string, payload: unknown, state: unknown) => Promise<{ value: unknown; state?: TeamState }>
+  onCallBotBinary?: (endpoint: string, payload: unknown, binary?: Uint8Array) => Promise<{ value: unknown; binary?: Uint8Array }>
   onHelloCall?: () => Promise<{ api: number | null; capabilities: string[]; boot: string; seq: number }>
   onNoticesCall?: (payload: any) => Promise<any>
   onRawCallBot?: (endpoint: string, payload: unknown) => Promise<unknown>
@@ -151,6 +152,7 @@ function mountUseTeamLink(options: {
         onClose(fn: () => void) { closeListener = fn },
         close: async () => { options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
+        supportsBinary() { return options.onCallBotBinary !== undefined },
       }
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
@@ -159,6 +161,10 @@ function mountUseTeamLink(options: {
       if (endpoint === 'notices') return options.onNoticesCall ? options.onNoticesCall(payload) : { reset: false, notices: [] }
       if (options.onRawCallBot) return options.onRawCallBot(endpoint, payload)
       return {}
+    },
+    callBotBinary: async (_client: unknown, endpoint: string, payload: unknown, binary?: Uint8Array) => {
+      if (options.onCallBotBinary) return options.onCallBotBinary(endpoint, payload, binary)
+      return { value: true }
     },
     callBotState: async (_client: unknown, endpoint: string, payload: unknown, state: unknown) => {
       if (options.onCallBotState) return options.onCallBotState(endpoint, payload, state)
@@ -2123,4 +2129,69 @@ test('useTeamLink maps bot/read-only errors to a short localized message without
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.ok(stateCalls > callsBefore, 'bot/read-only refusal immediately triggers a fresh state poll')
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
+})
+
+test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.readOnly and refresh immediately', async (t) => {
+  let stateCalls = 0
+  let readOnlyNow = false
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      return readOnlyNow
+        ? { revision: 1, bots: [], readOnly: 'Opened in another window' }
+        : { revision: 1, bots: [] }
+    },
+    async onCallBotBinary() {
+      readOnlyNow = true
+      throw Object.assign(
+        new Error('The Bot team in /Users/<user>/team is open in another dsh (pid 4821 on host).'),
+        { code: 'bot/read-only' },
+      )
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const callsBefore = stateCalls
+  assert.equal(h.render().team?.readOnly, undefined)
+
+  await assert.rejects(
+    h.render().callBinary('stage-upload-start', { name: 'photo.png', size: 1024 }),
+    (err: any) => {
+      assert.equal(err?.code, 'bot/read-only')
+      assert.equal(err?.message, 'This window is read-only. Close the other DS Bot window to make changes here.')
+      return true
+    },
+  )
+  assert.ok(h.render().team?.readOnly, 'callBinary bot/read-only refusal immediately marks team.readOnly')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(stateCalls > callsBefore, 'callBinary bot/read-only refusal immediately triggers a fresh state poll')
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+
+  // Also verify non-binary stage-upload-* fallback via call().
+  let rawStateCalls = 0
+  let rawReadOnlyNow = false
+  const h2 = mountUseTeamLink({
+    async onStateCall() {
+      rawStateCalls += 1
+      return rawReadOnlyNow
+        ? { revision: 1, bots: [], readOnly: 'Opened in another window' }
+        : { revision: 1, bots: [] }
+    },
+    async onRawCallBot() {
+      rawReadOnlyNow = true
+      throw Object.assign(new Error('raw read-only'), { code: 'bot/read-only' })
+    },
+  })
+  t.after(h2.cleanup)
+  h2.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const rawCallsBefore = rawStateCalls
+  await assert.rejects(
+    h2.render().call('stage-upload-start', { name: 'photo.png', size: 1024 }),
+    (err: any) => err?.code === 'bot/read-only',
+  )
+  assert.ok(h2.render().team?.readOnly, 'stage-upload-* bot/read-only refusal immediately marks team.readOnly')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(rawStateCalls > rawCallsBefore, 'stage-upload-* bot/read-only refusal immediately triggers a fresh state poll')
 })
