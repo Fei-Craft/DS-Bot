@@ -87,6 +87,7 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
@@ -441,6 +442,7 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    eventMeta,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -536,6 +538,26 @@ export function install(rt) {
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
       ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
       ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
+      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
+        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
+        ...(typeof eventMeta.watchId === 'string' ? { watchId: eventMeta.watchId } : {}),
+        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
+        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
+        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
+        ...(typeof eventMeta.actor === 'string' && eventMeta.actor !== '' ? { actor: eventMeta.actor } : {}),
+        ...(typeof eventMeta.actorTrusted === 'boolean' ? { actorTrusted: eventMeta.actorTrusted } : {}),
+        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
+        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
+        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
+        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
+        ...(typeof eventMeta.title === 'string' && eventMeta.title !== '' ? { title: eventMeta.title } : {}),
+        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
+        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
+        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
+        ...(eventMeta.speculative === true ? { speculative: true } : {}),
+        ...(typeof eventMeta.deliveryKey === 'string' && eventMeta.deliveryKey !== '' ? { deliveryKey: eventMeta.deliveryKey } : {}),
+        ...(eventMeta.causalChain && typeof eventMeta.causalChain === 'object' ? { causalChain: eventMeta.causalChain } : {}),
+      } : {}),
     }
     const bookPeer = fromId !== undefined && from !== undefined
       ? fromId
@@ -550,7 +572,8 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
+    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
+    const renderedText = header === '' ? text : `${header}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
