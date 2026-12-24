@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -342,6 +342,29 @@ test('closing flushes the window size and reports it once', (t) => {
   assert.equal(manager.isOpen(), false)
   manager.close()
   assert.deepEqual(closed, ['closed'])
+})
+
+test('programmatic close still flushes and destroys after the window has begun closing', (t) => {
+  const { manager, closed, dir } = setup(t)
+  const first = manager.open()
+  const win = first.window
+  win.emit('ready-to-show')
+  Object.assign(win.options, { x: 40, y: 60, width: 640, height: 520 })
+  win.emit('resize')
+  win.emit('close')
+  assert.equal(manager.isOpen(), false, 'the close event has already marked the window as leaving')
+  assert.equal(win.isDestroyed(), false)
+  manager.close()
+  assert.equal(win.isDestroyed(), true, 'close() still destroys a window that is already closing')
+  assert.deepEqual(closed, ['user-closed'])
+  assert.equal(manager.isOpen(), false)
+  const saved = JSON.parse(readFileSync(join(dir, 'side-app-window-bounds.json'), 'utf8'))
+  assert.equal(saved.width, 640)
+  assert.equal(saved.height, 520)
+  const second = manager.open()
+  assert.equal(second.reused, false)
+  assert.notEqual(second.generation, first.generation)
+  assert.equal(manager.isOpen(), true)
 })
 
 test('a window the user closes is reported apart from a window the main window closes', (t) => {

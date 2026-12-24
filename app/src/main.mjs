@@ -177,6 +177,8 @@ let mainRecoveryTimer
 let showPendingRecoveryFailure
 let clearRecoveryState
 let pendingMainAction
+// Side App close notices must not replace a pending tray/notification action.
+let pendingSideAppClosed
 // Settles once the hidden team window exists.
 let mainCreated
 let startWindow
@@ -1436,6 +1438,7 @@ function handleIpc() {
   powerMonitor.on('unlock-screen', onUnlockScreen)
   app.on('before-quit', () => {
     pendingMainAction = undefined
+    pendingSideAppClosed = undefined
     powerMonitor.off?.('suspend', onSuspend)
     powerMonitor.off?.('lock-screen', onLockScreen)
     powerMonitor.off?.('resume', onResume)
@@ -3041,6 +3044,10 @@ function sendToMainFrame(contents, channel, ...args) {
 }
 
 function deliverToMain(channel, arg) {
+  if (channel === IPC.sideAppClosed) {
+    deliverSideAppClosed(arg)
+    return
+  }
   const args = arg === undefined ? [] : [arg]
   // The team page reports readiness itself. Child-frame loads do not reset that handshake.
   if (mainWindow && !mainWindow.isDestroyed() && mainReady
@@ -3051,10 +3058,25 @@ function deliverToMain(channel, arg) {
   pendingMainAction = { channel, arg }
 }
 
+function deliverSideAppClosed(payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainReady
+    && sendToMainFrame(mainWindow.webContents, IPC.sideAppClosed, payload)) {
+    pendingSideAppClosed = undefined
+    return
+  }
+  pendingSideAppClosed = payload
+}
+
 function flushPendingMainAction() {
-  if (pendingMainAction === undefined || !mainWindow || mainWindow.isDestroyed()) return
-  const { channel, arg } = pendingMainAction
-  if (sendToMainFrame(mainWindow.webContents, channel, ...(arg === undefined ? [] : [arg]))) pendingMainAction = undefined
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (pendingMainAction !== undefined) {
+    const { channel, arg } = pendingMainAction
+    if (sendToMainFrame(mainWindow.webContents, channel, ...(arg === undefined ? [] : [arg]))) pendingMainAction = undefined
+  }
+  if (pendingSideAppClosed !== undefined
+    && sendToMainFrame(mainWindow.webContents, IPC.sideAppClosed, pendingSideAppClosed)) {
+    pendingSideAppClosed = undefined
+  }
 }
 
 function trayBotIcon(dataUrl) {

@@ -35,10 +35,12 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
   let generation = 0
   let hiddenWithMain = false
   let closing = false
-  const isOpen = () => win !== null && !closing && !win.isDestroyed()
+  const hasWindow = () => win !== null && !win.isDestroyed()
+  const isOpen = () => hasWindow() && !closing
   const beforeClose = () => {
     if (closing) return
     closing = true
+    bounds?.flush()
     onBeforeClose?.()
   }
 
@@ -56,13 +58,15 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
 
   const drop = (reason, destroy = false) => {
     const leaving = win
+    if (leaving === null) return
     if (destroy) beforeClose()
+    bounds?.flush()
     bounds?.dispose()
     bounds = null
     win = null
     closing = false
     hiddenWithMain = false
-    if (destroy) leaving.destroy()
+    if (destroy && !leaving.isDestroyed()) leaving.destroy()
     onClosed?.(reason)
   }
 
@@ -194,7 +198,15 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     },
     /** Closes the window on the team window's behalf; the team window decides what the panel does next. */
     close() {
-      if (!isOpen()) return
+      if (!hasWindow()) return
+      if (closing) {
+        // The window already started leaving (its X, the system, or win.close()).
+        // Finish destroy so flush/teardown cannot stall while `isOpen()` is false.
+        bounds?.flush()
+        const leaving = win
+        if (leaving && !leaving.isDestroyed()) leaving.destroy()
+        return
+      }
       bounds?.flush()
       drop('closed', true)
     },

@@ -121,6 +121,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
   const notifications = []
   let shouldFailState = true
   let sideAppLayout = 'workbench'
+  let stateRevision = 1
   let agentSessionCalls = 0
 
   class FakeNotification {
@@ -176,7 +177,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
           throw err
         }
         return {
-          revision: sideAppLayout === 'workbench' ? 1 : 2,
+          revision: stateRevision,
           mainBotId: 'b1',
           bots: [{ id: 'b1', name: 'Main', sessionId: 'b1' }],
           rooms: [],
@@ -262,6 +263,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
     team.actions.openFiles()
     assert.equal(team.snapshots.ui().panelYield, false)
     sideAppLayout = 'sidebar'
+    stateRevision = 2
     for (const fn of docListeners.get('visibilitychange') ?? []) fn()
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'sidebar')
@@ -269,6 +271,24 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
     sandbox.window.innerWidth = 1600
     for (const fn of winListeners.get('resize') ?? []) fn()
     assert.equal(team.snapshots.ui().panelYield, false, 'installFrameSync clears panelYield when panel fits')
+
+    // Switching the same subject from a separate window back to the sidebar on a
+    // narrow frame must yield the panel. drawnMode would merge both into 'sidebar'
+    // and skip that open.
+    sandbox.window.innerWidth = 1000
+    for (const fn of winListeners.get('resize') ?? []) fn()
+    sideAppLayout = 'window'
+    stateRevision = 3
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'window')
+    assert.equal(team.snapshots.ui().panelYield, false, 'the separate window does not take the left column')
+    sideAppLayout = 'sidebar'
+    stateRevision = 4
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'sidebar')
+    assert.equal(team.snapshots.ui().panelYield, true, 'window → sidebar on a narrow frame yields the panel')
 
     // 5) Approval notifications respect chatCovered (Settings open) and clicking a notification closes Settings & Memory.
     team.actions.openSession('b1')

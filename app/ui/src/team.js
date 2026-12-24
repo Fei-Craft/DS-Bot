@@ -9,7 +9,7 @@ import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
 import { sideAppFrame } from '../../../ds-bot/src/client/frame-layout.js'
-import { drawnMode, sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
+import { sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
 import { requestPreparation } from '../../../ds-bot/src/client/speech.js'
@@ -371,7 +371,7 @@ export function createTeam({ onPluginsChange } = {}) {
     let lastDetails = ui.getSnapshot().details
     const modeFor = (id) => {
       const team = roster.getSnapshot()
-      return drawnMode(sideAppModeOf(team.prefs, id === null ? undefined : (team.byId[id] ?? team.roomsById[id])))
+      return sideAppModeOf(team.prefs, id === null ? undefined : (team.byId[id] ?? team.roomsById[id]))
     }
     let lastMode = modeFor(lastDetails)
     const sync = () => {

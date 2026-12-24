@@ -167,9 +167,9 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
         .catch(() => { /* the team window is gone; its main process settles the request */ })
     })
     const offClosed = bridge.onClosed?.((message = {}) => {
-      // Programmatic close is delivered asynchronously; a late notice from the
-      // window we just replaced must not wipe the one that is open now.
-      if (message.reason === 'closed' && message.generation !== generation.current) return
+      // A late notice from a window that is gone must not wipe the one that is
+      // open now, whatever closed it (programmatic, the user's X, or a crash).
+      if (message.generation !== generation.current) return
       epoch.current += 1
       generation.current = null
       openingRef.current = false

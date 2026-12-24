@@ -790,6 +790,12 @@ test('a late closed event from an old window does not drop the new window', asyn
 
     await view.tell(() => main.emitClosed({ reason: 'closed', generation: 1 }))
     assert.equal(state.sideAppWindowOpen(), true, 'a stale closed event does not drop the new window')
+    await view.tell(() => main.emitClosed({ reason: 'user-closed', generation: 1 }))
+    assert.equal(state.sideAppWindowOpen(), true, 'a late user-closed from the old window does not close the new one')
+    assert.deepEqual(now.actions.ran, [], 'a stale user-closed does not close the panel')
+    await view.tell(() => main.emitClosed({ reason: 'crash', generation: 1 }))
+    assert.equal(state.sideAppWindowOpen(), true, 'a late crash from the old window does not reset the new one')
+    assert.equal(now.actions.notices.length, 0, 'a stale crash does not warn about the live window')
     await view.tell(() => main.act({ id: 9, generation: 2, name: 'closePanel', args: [] }))
     assert.equal(main.answers.at(-1)[1].ok, true, 'the new window still answers actions')
   } finally {

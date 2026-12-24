@@ -2,8 +2,6 @@
 // dispatcher shared by window keydown listeners and Electron's macOS File/View menu IPC.
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 
-import { resolveActiveModal } from './shortcuts.js'
-
 const CLASSIC_BROWSER_OWNER = 'classic'
 
 function matchesLetter(event, letter, fallbackCode) {
@@ -57,7 +55,6 @@ function closeTopUiModal(uiSnap, actions) {
  */
 export function closeActiveSurface({
   fromSideApp = false,
-  hasTeamLayer = false,
   uiSnap,
   rosterSnap,
   surfaceMode = 'bot',
@@ -67,10 +64,10 @@ export function closeActiveSurface({
   closeActiveTerminal,
   isRecording,
 } = {}) {
-  if (fromSideApp) {
-    // Decline to the originating window without invoking any team-window dismiss handler.
-    if (hasTeamLayer || resolveActiveModal(uiSnap) || isRecording?.()) return false
-  } else {
+  // The separate window must not dismiss the team window's overlay, modal, or
+  // shortcut recording; those belong to the main window. It still closes its own
+  // workspace tab, browser tab, or panel, and only then falls back to window close.
+  if (!fromSideApp) {
     if (isRecording?.() === true) return true
     if (closeTopOverlay?.() === true) return true
     if (closeTopUiModal(uiSnap, actions)) return true

@@ -645,11 +645,18 @@ test('a detached close never dismisses team layers or settings', () => {
     actions: { closeSettings: () => calls.push('settings'), closeWorkspaceTab: tab => calls.push(tab) },
     closeTopOverlay: () => { calls.push('drawer'); return true },
   }
-  assert.equal(closeActiveSurface({ ...request, uiSnap: { ...uiSnap, settings: {} } }), false)
-  assert.equal(closeActiveSurface({ ...request, hasTeamLayer: true }), false)
-  assert.deepEqual(calls, [])
+  assert.equal(closeActiveSurface({ ...request, uiSnap: { ...uiSnap, settings: {} } }), true)
+  assert.equal(closeActiveSurface({ ...request, hasTeamLayer: true }), true)
+  assert.deepEqual(calls, ['files', 'files'], 'the separate window still closes its own tab while the team window keeps its overlay')
+  assert.equal(closeActiveSurface({
+    ...request,
+    uiSnap: { settings: {} },
+    hasTeamLayer: true,
+    isRecording: () => true,
+  }), false, 'with no inner layer, Cmd+W falls back to closing the separate window')
+  assert.deepEqual(calls, ['files', 'files'], 'settings, team layers and recording stay with the team window')
   assert.equal(closeActiveSurface(request), true)
-  assert.deepEqual(calls, ['files'])
+  assert.deepEqual(calls, ['files', 'files', 'files'])
 })
 
 test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, browser tabs, side chat, and details before allowing window close', () => {
