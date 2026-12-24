@@ -422,7 +422,8 @@ export class ScriptRunManager {
     let outcome
     try {
       outcome = await waitWithApprovalPause(run, this.foregroundWaitMs, signal, yieldSignal)
-      if (outcome === 'aborted' && run.status === 'running') {
+      // A run stopped with its manager does not go on in the background, so it is not reported as running.
+      if ((outcome === 'aborted' || run.disposed) && run.status === 'running') {
         await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
         if (run.status === 'running') {
           this.finalizeRun(run, { status: 'cancelled' })

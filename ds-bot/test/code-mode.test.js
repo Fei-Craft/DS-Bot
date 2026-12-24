@@ -327,6 +327,7 @@ test('a Bot in Code Mode is not told of the tools of a plugin that is off for it
     },
   })
   let off = false
+  let host
   const asked = []
   const fiber = ctx.plugin({
     inject: codeMode.inject,
@@ -335,6 +336,7 @@ test('a Bot in Code Mode is not told of the tools of a plugin that is off for it
         ctx: child, isBotSession: id => id === agent.session.id, selfOf: () => 'bot', onSaved: () => () => {},
         pluginToolBlockerFor: botId => { asked.push(botId); return name => off && name.startsWith('mcp__notes__') },
       }
+      host = rt
       installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({ mode: 'layered' }) })
       rt.scopeCodeMode(agent)
     },
@@ -350,13 +352,18 @@ test('a Bot in Code Mode is not told of the tools of a plugin that is off for it
     })
     return batch.results[0].result.content[0].text
   }
+  // What `use_pack` adds to its answer.
+  const packText = () => host.codeModeDeltaFor(agent.session.id, ctx.tools.schemas(agent).filter(tool => tool.name.startsWith('mcp__')))
   const before = sdkOf(await promptOf())
+  assert.match(packText(), /notes/)
   assert.match(before, /mcp\.notes/)
   assert.match(await names(), /mcp__notes__search/)
 
   off = true
   assert.match(await names(), /mcp__unrelated__search/)
   assert.doesNotMatch(await names(), /mcp__notes__search/)
+  assert.match(packText(), /unrelated/)
+  assert.doesNotMatch(packText(), /notes/)
   const sections = await promptOf()
   // The prompt the provider has cached stays; the change is told after it.
   assert.equal(sdkOf(sections), before)

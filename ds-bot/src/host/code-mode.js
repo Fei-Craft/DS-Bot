@@ -256,7 +256,7 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
     this._disposed = false
-    this._openBatches = 0
+    this._scriptBatches = 0
     // Resolves once this executor is disposed and its last script has ended.
     const settled = Promise.withResolvers()
     this.settled = settled.promise
@@ -1257,11 +1257,12 @@ export class CodeModeExecutor {
   }
 
   async execute(input) {
-    this._openBatches += 1
+    if (!input.calls?.some(call => call.name === 'run_code')) return this.#executeBatch(input)
+    this._scriptBatches += 1
     try {
       return await this.#executeBatch(input)
     } finally {
-      this._openBatches -= 1
+      this._scriptBatches -= 1
       this.#finalizeWhenDone()
     }
   }
@@ -1320,7 +1321,7 @@ export class CodeModeExecutor {
 
   // A script that is still being checked has no hook yet: its batch counts for it.
   #finalizeWhenDone() {
-    if (this._disposed && this._openBatches === 0 && this.liveApprovalHooks.size === 0) this.#finalizeApprovalDisposal()
+    if (this._disposed && this._scriptBatches === 0 && this.liveApprovalHooks.size === 0) this.#finalizeApprovalDisposal()
   }
 
   #finalizeApprovalDisposal() {

@@ -10,6 +10,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { isHiddenBotWorkTurnFor } from '../src/host/turns.js'
+import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { createRuntime } from '../index.js'
 
 const missingNative = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
@@ -1067,6 +1068,24 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   assert.equal(later.results[0].result.isError, false, textOf(later))
   assert.match(textOf(later), /finished/)
 
+  // A tool that is called directly needs none of this, however long it takes.
+  bot.codeMode = 'hybrid'
+  rt.scopeCodeMode(agent)
+  reached = Promise.withResolvers()
+  const direct = ctx.tools.selectExecutor(agent).execute({
+    calls: [call('mcp__test__hold', {}, 'switch-5')],
+    agent,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  await reached.promise
+  bot.codeMode = 'layered'
+  rt.scopeCodeMode(agent)
+  for (let i = 0; i < 50 && listeners() > 1; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(listeners(), 1, 'the replaced scope does not wait for it')
+  release()
+  assert.equal((await direct).results[0].result.isError, false)
+
   // Switched off while the script is being checked: it ends like one that was running.
   pool.runDryRun = heldCheck
   reached = Promise.withResolvers()
@@ -1082,4 +1101,18 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   release()
   assert.match(textOf(await stopped), /\[Script cancelled/)
   assert.equal(pool._active.size, 0, 'nothing is left running that nobody can stop')
+})
+
+test('a script that is stopped with its manager is not reported as running, even when the user writes meanwhile', async () => {
+  const manager = new ScriptRunManager({ foregroundWaitMs: 10_000 })
+  manager.disposeAll()
+  const result = await manager.startRun({
+    sessionId: 'chief',
+    toolCallId: 'steered',
+    yieldSignal: AbortSignal.abort(),
+    executeFn: ({ runSignal }) => new Promise(resolve => {
+      setTimeout(() => resolve({ status: runSignal.aborted ? 'cancelled' : 'completed' }), 20)
+    }),
+  })
+  assert.equal(result.status, 'cancelled')
 })
