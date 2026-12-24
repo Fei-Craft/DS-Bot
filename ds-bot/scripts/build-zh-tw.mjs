@@ -54,6 +54,9 @@ const PRE_PHRASES = [
   ['终端机', '終端機'],
   ['二维码', 'QR Code'],
   ['标签页', '分頁'],
+  ['标签', '標籤'],
+  ['书签', '書籤'],
+  ['签名', '簽名'],
   ['服务器', '伺服器'],
   ['二进制', '二進位'],
   ['全屏', '全螢幕'],
@@ -109,6 +112,12 @@ const PRE_PHRASES = [
   ['准备', '準備'],
   ['标准', '標準'],
   ['为准', '為準'],
+  ['准确', '準確'],
+  ['精准', '精準'],
+  ['基准', '基準'],
+  ['干净', '乾淨'],
+  ['干脆', '乾脆'],
+  ['干燥', '乾燥'],
   ['关系', '關係'],
   ['折叠', '摺疊'],
   ['已通过', '已通過'],
@@ -247,10 +256,11 @@ export const DICT_OVERRIDES = {
 const VALID_TW_CHARS = new Set(['台', '群', '准', '游', '占'])
 
 // Explicit Taiwan MOE standard single-character overrides where isolated OpenCC `s2twp(ch)`
-// defaults to surname or HK/classical forms (鍾/賬) instead of standard UI forms (鐘/帳).
+// defaults to surname, HK/classical, or narrow sense forms (鍾/賬/籤) instead of standard UI forms (鐘/帳/簽).
 const RUNTIME_CHAR_OVERRIDES = {
   钟: '鐘',
   账: '帳',
+  签: '簽',
 }
 
 /**

@@ -862,6 +862,10 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   assert.equal(ZH_TW['Exposes port on all interfaces; use a wss:// proxy'], '會在全部網路卡暴露埠，請配合 wss:// 代理使用')
   assert.equal(toTraditional('优化桌面端文字选中'), '優化桌面端文字選中')
   assert.equal(toTraditional('打开团队列表'), '打開團隊列表')
+  assert.equal(toTraditional('Android 安装包补齐 v1 / v2 / v3 签名，首次安装识别更顺畅'), 'Android 安裝包補齊 v1 / v2 / v3 簽名，首次安裝識別更順暢')
+  assert.equal(toTraditional('添加标签与标签页'), '新增標籤與分頁')
+  assert.equal(toTraditional('为群内空闲 Bot 开启干净新段，干脆利落继续干活'), '為群內空閒 Bot 開啟乾淨新段，乾脆利落繼續幹活')
+  assert.equal(toTraditional('中文粗体更准确，搜索更精准，等待批准'), '中文粗體更準確，搜尋更精準，等待批准')
 
   // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.
   const releaseNotes = JSON.parse(readFileSync(new URL('../src/shared/release-notes.json', import.meta.url), 'utf8'))
