@@ -78,6 +78,13 @@ test('the mobile springs are the shared table exactly, no drift', () => {
   assert.equal(springOf(20, 0.78).damping, 31.2)
 })
 
+test('status colors match the desktop base tokens in both modes', () => {
+  assert.deepEqual(
+    [false, true].map(dark => { const p = palette(dark); return [p.green, p.star, p.danger] }),
+    [['#158d57', '#f29d1f', '#e02135'], ['#57cb8d', '#f1b047', '#ff6b72']],
+  )
+})
+
 test('the palette carries every token the carrier and cards read', () => {
   for (const dark of [false, true]) {
     const p = palette(dark)
