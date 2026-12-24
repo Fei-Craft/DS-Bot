@@ -331,6 +331,8 @@ export function install(rt) {
   ctx.on('tools/pre-execute', async (exec, next) => {
     const owner = await ownerOf(exec.agent, exec.signal)
     if (!owner) return next()
+    // This runs before the check in permissions.js, and what reviews the call hangs on it.
+    rt.syncOwnWork?.(exec.agent)
     if (enabled(owner)) {
       if (exec.callId !== undefined) {
         const key = keyOf(exec.agent, exec.callId)

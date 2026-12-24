@@ -3688,6 +3688,7 @@ export function install(rt) {
         entry.localSideEffectTools = 0
         entry.workToolCount = 0
         entry.uiToolCount = 0
+        entry.changedFiles = false
         entry.suppressedSubagent = false
         entry.suppressedToolJobs = false
         entry.hadUserMessage = false

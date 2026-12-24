@@ -359,7 +359,8 @@ export function install(rt) {
     if (wanted === 'review') {
       if (!reviewAvailable()) throw new Error(NO_REVIEW)
       const mode = sandboxModeOf(agent.session)
-      // Work nobody asked for, not a preset the user chose: `syncOwnWork` has seen to it.
+      // Work nobody asked for, not a preset the user chose: `syncOwnWork` has seen to it. The
+      // `workspace-write` preset it sets brings `approval: ask` along (DSH's dsh-base profile).
       if (owner.id === sessionId && wanted !== (owner.room?.permission ?? owner.bot.permission) && mode !== FULL_ACCESS) return
       // Child Sessions keep a narrower sandbox; a full-access child is capped at workspace.
       if (mode !== 'workspace-write' && (owner.id === sessionId || mode !== 'read-only')) setSandboxMode(agent.session, 'workspace-write')

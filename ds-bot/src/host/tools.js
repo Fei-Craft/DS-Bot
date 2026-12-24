@@ -203,7 +203,8 @@ const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 // The team, its groups and what they share are the user's. These change them, or speak there,
 // without asking anyone first, so work the user has not asked for has no use of them. In a group
 // nobody could tell, either, that the user did not ask: its members would go on as if they had.
-// A teammate asked directly is told (`own` in delegate_work).
+// A teammate asked directly is told (`own` in delegate_work). `group_task` works only from inside
+// a group, where the Bot never works by itself, and `use_pack` loads something for this chat only.
 const TEAM_CHANGES = new Set([
   'create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'post_to_group',

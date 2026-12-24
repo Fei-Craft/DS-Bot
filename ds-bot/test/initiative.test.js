@@ -61,6 +61,13 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     return agents.get(sessionId)
   }
   const ctx = fakeContext()
+  // As in Cordis, a listener that asks to go first does: the last one to ask is the first to run.
+  const { on } = ctx
+  ctx.on = (name, listener, options) => {
+    const off = on(name, listener, options)
+    if (options?.prepend) ctx.listeners.set(name, [listener, ...ctx.listeners.get(name).slice(0, -1)])
+    return off
+  }
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
@@ -389,6 +396,20 @@ test('what nobody asked for runs on review where the Bot has Full access', async
       assert.equal(host.permission(), permission)
       assert.equal(host.bot().pace.held, undefined)
     }
+  })
+  await t.test('also for a call right after the user saved the permission anew', async (t) => {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    await host.rt.setPermission(host.bot(), 'danger-full-access')
+    assert.equal(host.modes.get('b'), 'danger-full-access')
+    // What the reviewing model needs to know is gathered only where it is asked.
+    const { reviewedByModel } = host.rt
+    const asked = []
+    host.rt.reviewedByModel = (...args) => { asked.push(reviewedByModel(...args)); return asked.at(-1) }
+    await host.beforeTool('b')
+    assert.equal(host.modes.get('b'), 'workspace-write')
+    assert.ok(asked.length > 0)
+    assert.ok(asked.every(Boolean), `each time: ${asked}`)
   })
   await t.test('and without a way to review it is not woken at all', async (t) => {
     const host = await start(t, { bot: { permission: 'workspace-write' } })
