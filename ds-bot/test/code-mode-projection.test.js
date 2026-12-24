@@ -312,7 +312,7 @@ test('mixed batch keeps direct message_bot intact and expands run_code inline wi
   // A script that failed after its calls still reads as failed.
   const failed = makeToolResult('rc-2', 'Error: 3 rows\n\n[Script failed · 0.2 s · after call 2 (read beta) · log: /tmp/c1.log]\n\nError: no such row', true)
   const [, rewritten] = projectMessagesFromScriptRuns([userMsg, assistantMixed, failed, directResult, finalAssistant], events)
-  assert.equal(rewritten.content.at(-1).text, '[Script error] 3 rows\n\nError: no such row\n[log: /tmp/c1.log]')
+  assert.equal(rewritten.content.at(-1).text, '[Script error] 3 rows\n\nError: no such row\n[after call 2 (read beta) · log: /tmp/c1.log]')
 })
 
 test('images a script showed stay, once, in a message of their own', () => {
@@ -338,7 +338,8 @@ test('images a script showed stay, once, in a message of their own', () => {
   assert.deepEqual(mixed[3].content.slice(1), [image('b')])
   assert.deepEqual(project([image('a')], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
 
-  assert.deepEqual(project([image('b'), image('b')])[1].content.slice(1), [image('b')])
+  const again = image('b')
+  assert.deepEqual(project([again, again, image('b')])[1].content.slice(1), [image('b')])
 
   // Of two copies, the one that has not been offloaded stays: the other is only text for the model.
   const offloaded = { ...image('a'), offloaded: true }
@@ -373,8 +374,12 @@ test('only what Code Mode adds after the output is left out, not lines of the sc
     assert.equal(noteOf(name, `[Script completed early]\nrow\n${steered}`), `${label} [Script completed early]\nrow`)
     assert.equal(noteOf(name, steered), undefined)
     // The log has what did not fit.
-    assert.equal(noteOf(name, '{"rows":[]}\n[Script completed · 0.1 s · 0 calls · structured output compacted (/rows) · log: /tmp/a [1]/c1.log]'), `${label} {"rows":[]}\n[log: /tmp/a [1]/c1.log]`)
-    assert.equal(noteOf(name, 'ok\n[Script completed · 0.1 s · 1 call · failed after the script returned: see · log: x · log: /tmp/c1.log]'), `${label} ok\n[log: /tmp/c1.log]`)
+    assert.equal(noteOf(name, '{"rows":[]}\n[Script completed · 0.1 s · 0 calls · structured output compacted (/rows) · log: /tmp/a [1]/c1.log]'), `${label} {"rows":[]}\n[structured output compacted (/rows) · log: /tmp/a [1]/c1.log]`)
+    assert.equal(noteOf(name, 'ok\n[Script completed · 0.1 s · 1 call · failed after the script returned: see · log: x · log: /tmp/c1.log]'), `${label} ok\n[failed after the script returned: see · log: x · log: /tmp/c1.log]`)
+    // Also without output, but the place of a log alone says nothing.
+    assert.equal(noteOf(name, '(script completed with no output)\n[Script completed · 0.1 s · 1 call · 9.0 KiB passed through unfiltered · store commit failed (rolled back): full · no log]'), `${label}\n[store commit failed (rolled back): full]`)
+    assert.equal(noteOf(name, '[Script completed · 0.1 s · 1 call · log: /tmp/c1.log]'), undefined)
+    assert.equal(noteOf(name, 'row 1\n[Script cancelled · 2.0 s · after call 1 (read a) · 1 call in flight · no log]'), `${label} row 1\n[Script cancelled · 2.0 s · after call 1 (read a) · 1 call in flight]`)
   }
 })
 

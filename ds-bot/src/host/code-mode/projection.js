@@ -61,18 +61,27 @@ function textBlocksOf(content) {
     .map(block => block.text)
 }
 
+// What the closing line says beyond the state, the time and the number of calls: a call that failed
+// after the script had returned, values that were not stored, where the whole output is.
+function closingNews(line) {
+  const [first] = line.split('\n', 1)
+  if (first.startsWith('[Script running')) return /^.* · (log: .*)\]$/.exec(first)?.[1] ?? ''
+  const rest = first.slice(1, -1).replace(/ · no log$/, '')
+  if (rest.startsWith('Script cancelled')) return rest
+  return rest.replace(/^Script (?:completed|failed) · [\d.]+ s(?: · (?:\d+\/)?\d+ calls?)?(?: · [\d.]+ KiB passed through unfiltered)?(?: · |$)/, '')
+}
+
 // Everything the script handed over, whole: the output is delivered once, so what is left out here
 // is gone for the Bot. The output cap of the script has bounded it already.
 function scriptNote(resultMessage, label) {
-  // What did not fit is in the log, and the line that is left out may be the only one to say where.
-  let log = ''
+  let news = ''
   const text = textBlocksOf(resultMessage?.content).join('\n').replace(resultMessage?.isError ? FAILED_RE : TRAILER_RE, (_match, before = '', added) => {
-    const path = /^.* · (log: .*\])$/m.exec(added)?.[1]
-    if (path !== undefined) log = `\n[${path}`
+    news = closingNews(added)
     return before
   }).trim()
-  if (text === '' || EMPTY_OUTPUT_RE.test(text)) return ''
-  return `${resultMessage.isError ? '[Script error]' : label} ${text}${log}`
+  const output = EMPTY_OUTPUT_RE.test(text) ? '' : text
+  if (output === '' && (news === '' || news.startsWith('log: '))) return ''
+  return [`${resultMessage.isError ? '[Script error]' : label} ${output}`.trimEnd(), news && `[${news}]`].filter(Boolean).join('\n')
 }
 
 // An assistant message cannot hold an image, so the images a script showed follow the tool
@@ -90,7 +99,9 @@ function scriptImagesMessage(scriptResults, toolResults) {
   const blocks = shown.flatMap((block) => {
     const id = block.attachment?.attachmentId
     if (!id) return [{ type: 'text', text: '[Image not available: it was not saved]' }]
-    return copies.get(id) === block ? [block] : []
+    if (copies.get(id) !== block) return []
+    copies.delete(id) // The ledger gives the same block for each time the script showed this image.
+    return [block]
   })
   if (blocks.length === 0) return undefined
   return createUserMessage({

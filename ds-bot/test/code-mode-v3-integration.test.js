@@ -1006,7 +1006,7 @@ test('what a script printed and showed is still there after Code Mode is switche
     createToolResultMessage({ callId: 'off-1', content, isError: false }),
     user('and?'),
   ], [])
-  assert.deepEqual(projected[1].content, [{ type: 'text', text: '[Script output] two rows' }])
+  assert.match(projected[1].content[0].text, /^\[Script output\] two rows\n\[failed after the script returned: [^\n]*first line second line[^\n]*\]$/)
   const [label, shown] = projected[2].content
   assert.equal(label.text, '[Shown by your script]')
   assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
