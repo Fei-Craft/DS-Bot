@@ -182,8 +182,10 @@ export function workerJournal(db, transaction) {
       const w = get(worker.id)
       if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
       if (w.status === 'stopping' && !['stopped', 'needs_verification'].includes(report.status)) return undefined
-      // Never launch another execution on an uncertain previous side effect.
-      if (w.edits?.length && ((waitingWorker(report) && !report.errors) || ['completed', 'reported', 'partial'].includes(report.status))) return advance(w)
+      // A queued correction can answer an ordinary tool error, but is not a
+      // fresh decision about a failed background command.
+      const canContinue = waitingWorker(report) ? !report.failedJobs : ['completed', 'reported', 'partial'].includes(report.status)
+      if (w.edits?.length && canContinue) return advance(w)
       w.status = report.status
       if (anchor) {
         w.resultTurn = anchor.turn

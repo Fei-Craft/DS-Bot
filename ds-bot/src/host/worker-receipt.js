@@ -116,7 +116,10 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
-  const trail = { tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results }
+  const trail = {
+    tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
+    ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),
+  }
   // Verifying bytes proves the write, not an analysis contained in that file.
   // Only a legacy explicit measurement or an unambiguous count-only answer
   // can be replaced with the measurement; prose stays attributed to the Worker.

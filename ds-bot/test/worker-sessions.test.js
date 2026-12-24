@@ -493,6 +493,26 @@ test('an in-turn nonzero exit contradicts a successful job launch and an optimis
   }
 })
 
+test('a queued correction answers a Worker question after an ordinary tool error', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const w = begin(db, 'read-report', 'ws-read')
+    db.workers.amend(w, 'Use report-new.md', 'path-fix')
+    const report = await workerReceipt([
+      { type: 'tool/result', data: { name: 'read', ok: false, error: 'File not found' } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ], { status: 'needs_input', summary: 'Which report?' }, text => text)
+    assert.equal(report.errors, 1)
+    const next = db.workers.settle(w, report, () => assert.fail('the correction is already queued'))
+    assert.equal(next.status, 'queued')
+    assert.equal(next.sessionId, w.sessionId)
+    assert.deepEqual(next.input, ['Use report-new.md'])
+    assert.equal(next.unapplied, undefined)
+  } finally {
+    db.close()
+  }
+})
+
 test('a failed job contradicts success without erasing a question or replaying queued edits', async () => {
   const db = openCoordinationDb({ path: ':memory:' })
   const ctx = new Context()
