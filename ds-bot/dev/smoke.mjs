@@ -520,6 +520,16 @@ await step('peer delegation waits for busy Chief, then runs in the same chat', a
       && entry.replyTo === request.id && entry.text.startsWith('给 Coder 的回复：')), 'Coder did not receive the result')
 })
 
+// An image that is not in DSH's store makes every later request of the Session fail.
+await step('a Bot shows an image from a script', () => send(botNamed('Coder').id, '脚本看图'), (_value, calls) => (
+  expect(calls.some(call => (call.out ?? []).some(block => block.name === 'run_code')), 'Coder ran no script')
+    ?? expect(saidText(calls, /^Code-mode ok/), 'Coder did not answer after its script')
+))
+await step('and answers the next message', () => send(botNamed('Coder').id, '长文 1'), (_value, calls) => (
+  expect(saidText(calls, /./), 'Coder did not answer')
+    ?? expect(botNamed('Coder').failures === undefined, `the request failed: ${JSON.stringify(botNamed('Coder').failures)}`)
+))
+
 if (outFile) writeFileSync(outFile, `${JSON.stringify(transcript, null, 2)}\n`)
 console.log(failures.length === 0 ? `\nsmoke: all ${transcript.length} steps passed` : `\nsmoke: ${failures.length} failed\n${failures.join('\n')}`)
 process.exit(failures.length === 0 ? 0 : 1)
