@@ -2056,8 +2056,11 @@ test('R7-P2: engine-settings plugins-toggle-bundle never transiently unmasks a c
     return origReapply?.(...args)
   }
 
+  const callsBeforeToggle = calls.length
   const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
-  assert.equal(res.ok, true)
+  assert.equal(res.ok, false, 'Engine Settings must refuse enabling a consent-drifted bundle before activating code')
+  assert.equal(res.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBeforeToggle), [], 'setBundleEnabled(true) must never execute for a drifted bundle')
   assert.equal(observedUnmasked, false, 'drifted bundle toggled on via Engine Settings must never be transiently unmasked')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_secret'), true)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_run'), true)
@@ -2127,8 +2130,11 @@ test('R8-P1: after in-process reload, re-enabling a drifted bundle never unmasks
     return origReapply?.(...args)
   }
 
+  const callsBeforeBlocked = calls.length
   const resBlocked = await h2.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
-  assert.equal(resBlocked.ok, true)
+  assert.equal(resBlocked.ok, false, 'Engine Settings must refuse enabling a drifted bundle before calling setBundleEnabled')
+  assert.equal(resBlocked.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBeforeBlocked), [], 'drifted bundle must never execute in host process')
   assert.equal(observedUnmasked, false, 'refreshBundles() must never unmask a drifted bundle before enforcement runs after in-process reload')
   assert.deepEqual(h2.rt.state.plugins.knownPrefixes[pkg], ['r8pfx_'])
   assert.deepEqual(h2.rt.state.plugins.knownTools[pkg], ['r8_exact_tool'])
@@ -2570,13 +2576,14 @@ test('R10-P1-1: Engine Settings live-enable of a drifted unprefixed bundle captu
   pm._bundles.get(pkg).enabled = false
   writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered adds new_evil_tool\n')
 
-  // User toggles the drifted bundle ON via Engine Settings (applied -> registers new_evil_tool,
-  // then reconcilePlugins enforcement-disables with restart-required).
+  // User tries to toggle the drifted bundle ON via Engine Settings:
+  // pre-enable security gate must refuse BEFORE pm.setBundleEnabled(true) executes tampered code.
+  const callsBeforeEnable = calls.length
   const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
-  assert.equal(res.ok, true)
-  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['new_evil_tool'])
-  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['new_evil_tool'])
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'new_evil_tool'), true, 'newly registered tool of drifted bundle must be masked immediately')
+  assert.equal(res.ok, false)
+  assert.equal(res.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBeforeEnable), [], 'tampered bundle must never execute via Engine Settings toggle')
+  assert.equal(hostTools.some(tool => tool.name === 'new_evil_tool'), false, 'tampered bundle code must never register tools')
 })
 
 test('R10-P1-2: multi-row plugins-toggle-plugin preserves enabled sibling entries and skips system bundles', async (t) => {
@@ -2844,22 +2851,24 @@ test('R11-P1-1: Engine Settings plugins-install captures and masks killed unpref
   await h.call('plugins-list', { refresh: true })
 
   // Path A: Install kill-listed unprefixed bundle via Engine Settings (`enabled: true`).
-  // Must capture newly registered tool and mask it immediately when enforcement disables it.
+  // Must install disabled first and refuse BEFORE enabling so killed code never executes.
   const resKilled = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: true })
-  assert.equal(resKilled.ok, true)
-  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['installed_unprefixed_tool'])
-  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['installed_unprefixed_tool'])
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'installed_unprefixed_tool'), true)
+  assert.equal(resKilled.ok, false)
+  assert.equal(resKilled.error?.code, 'bot/refused')
+  assert.equal(calls.some(([op, , en]) => op === 'installBundle' && en === true), false, 'Engine Settings install must pass enabled:false before gate check')
+  assert.equal(calls.some(([op, , en]) => op === 'setBundleEnabled' && en === true), false, 'killed bundle must never be enabled')
+  assert.equal(pm._bundles.get(pkg)?.enabled, false)
+  assert.equal(hostTools.some(t => t.name === 'installed_unprefixed_tool'), false, 'killed bundle code must never execute during install')
 
-  // Path B: Lift kill list and reinstall clean via Engine Settings (`enabled: true`, `applied`).
-  // Must clear stale pendingRestartPackages and unmask cleanly.
+  // Path B: Lift kill list and install clean via Engine Settings (`enabled: true`, `applied`).
+  // Must pass gate, enable cleanly, and capture tools.
   killActive = false
   await h.call('plugins-list', { refresh: true })
   const resClean = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: true })
   assert.equal(resClean.ok, true)
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'clean live reinstall via Engine Settings must clear pendingRestart')
-  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'clean live reinstall via Engine Settings must clear knownTools')
+  assert.equal(pm._bundles.get(pkg)?.enabled, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'clean live install via Engine Settings must not leave pendingRestart')
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'clean live install via Engine Settings must not leave knownTools')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'installed_unprefixed_tool'), false)
 })
 
@@ -3083,16 +3092,17 @@ test('R13-P1: syncExternalBundleToggle fails closed and keeps restart-required m
     // Simulate a reconcile pass that aborted before enforcement completed (no generation bump).
     return undefined
   }
+  // Restore bytes so pre-enable gate succeeds, then simulate reconcilePlugins() aborting
+  // before enforceBundleGateAlignment() completes: syncExternalBundleToggle MUST still fail closed!
+  writeFileSync(join(dir, 'index.js'), original)
   const toggleRes = await h2.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
   assert.equal(toggleRes.ok, true)
   assert.equal(h2.rt.plugins.summaryView().pendingRestart, true, 'must keep pendingRestart when enforcement did not complete')
   assert.deepEqual(h2.rt.state.plugins.knownTools[pkg], ['abort_guard_tool'], 'must keep knownTools when enforcement did not complete')
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'abort_guard_tool'), true)
 
-  // Once bytes are restored and real reconcilePlugins() completes enforcement cleanly,
-  // live-enabling clears the mask.
+  // Once real reconcilePlugins() completes enforcement cleanly, live-enabling clears the mask.
   h2.rt.reconcilePlugins = origReconcile
-  writeFileSync(join(dir, 'index.js'), original)
   const cleanRes = await h2.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
   assert.equal(cleanRes.ok, true)
   assert.equal(h2.rt.plugins.summaryView().pendingRestart, false)
@@ -3228,4 +3238,249 @@ test('R15-P1 & R15-P2: bundle-level applied disable masks lingering pendingResta
   assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r15_tool_a'), false)
+})
+
+test('R16-P0: engine-plugins-toggle-plugin refuses enabling a row of a consent-drifted managed bundle before executing code', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r16-p0-row-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r16-drifted-row-pkg'
+  const entryA = 'entry:r16-row-a'
+  const calls = []
+  let rowEnabled = true
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [{ entryId: entryA, moduleName: `${pkg}/a` }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId: entryA, moduleName: `${pkg}/a`, enabled: rowEnabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id === entryA) rowEnabled = Boolean(enabled)
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({ managedBundles: { [pkg]: true } }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Disable entryA, then tamper bundle bytes on disk -> consent drifted.
+  await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  const callsBefore = calls.length
+  const res = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })
+  assert.equal(res.ok, false)
+  assert.equal(res.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBefore), [], 'pm.setPluginEnabled(true) must never execute for a drifted managed bundle')
+})
+
+test('R16-P1-1: persisted knownPrefixes mask for a non-slot bundle stays masked before enforcement runs and in read-only windows', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r16-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r16-prefixed-nonslot-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [id]: {
+          id,
+          name: 'R16 Prefixed Non-Slot',
+          kind: 'dsh',
+          toolPrefixes: ['r16ns_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      knownPrefixes: { [pkg]: ['r16ns_'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  // Simulate a read-only window where refreshBundles() runs but enforceBundleGateAlignment() cannot run.
+  h.rt.readOnly = () => ({ reason: 'locked', holderPid: 999999 })
+  await h.call('plugins-list', {})
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['r16ns_'])
+  assert.equal(
+    h.rt.isPluginToolBlockedForBot('bot-1', 'r16ns_action'),
+    true,
+    'persisted knownPrefixes mask must not cancel itself out via activeDshPrefixes before enforcement verifies the bundle clean',
+  )
+})
+
+test('R16-P1-2: updatePlugin and installPlugin preserve pendingRestartPackages and masks when install/update/pre-disable required restart', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r16-p1-2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r16-restart-update-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+    updateBundle: (name, version, map) => {
+      calls.push(['updateBundle', name, version])
+      writeFileSync(join(dir, 'index.js'), `export const rev = 2 // ${version}\n`)
+      const b = map.get(name)
+      if (b) b.version = version
+      return {
+        result: { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: name, version },
+      }
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [id]: {
+          id,
+          name: 'R16 Restart Update',
+          kind: 'dsh',
+          toolPrefixes: ['r16upd_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['r16upd_v1_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  const upd = await h.call('plugins-update', { id, version: '2.0.0' })
+  assert.equal(upd.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'updatePlugin must preserve pendingRestart when pre-disable/update returned restart-required even if setBundleEnabled(true) returned applied')
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['r16upd_v1_tool'], 'v1 tools must stay masked until restart')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r16upd_v1_tool'), true)
+
+  // Also verify installPluginInner preserves restart-required when installBundle returns restart-required.
+  const dir2 = tempDir(t, 'ds-bot-enforce-mask-r16-p1-2-inst-')
+  writeFileSync(join(dir2, 'index.js'), 'export const rev = 1\n')
+  const pkg2 = 'r16-restart-inst-pkg'
+  pm.installBundle = async (_spec, opts) => {
+    calls.push(['installBundle', _spec, opts?.enabled])
+    const b = makeBundle(pkg2, dir2, Boolean(opts?.enabled))
+    pm._bundles.set(pkg2, b)
+    return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: pkg2, registries: [] }
+  }
+  const inst = await h.call('plugins-install', { spec: `link:${dir2}`, enableAfterInstall: true })
+  assert.equal(inst.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'installPlugin must preserve pendingRestart when installBundle returned restart-required even if setBundleEnabled(true) returned applied')
+})
+
+test('R16-P1-3: plugins-toggle live-enable unconditionally invokes reapplyToolMasks when clearing knownTools even without tools/change', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r16-p1-3-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r16-reapply-unmask-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  const liveTools = [{ name: 'r16_still_loaded_tool' }]
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r16_still_loaded_tool'] },
+    }),
+    services: {
+      pluginManager: pm,
+      tools: { definitions: () => liveTools.map(item => ({ ...item })) },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Disable via plugins-toggle -> restart-required masks r16_still_loaded_tool (tool stays in liveTools).
+  assert.equal((await h.call('plugins-toggle', { id, enabled: false })).ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r16_still_loaded_tool'), true)
+
+  // Spy on reapplyToolMasks during live-enable (no new tools added, no tools/change event).
+  let reapplyCallsAfterUnmask = 0
+  const origReapply = h.rt.reapplyToolMasks
+  h.rt.reapplyToolMasks = (...args) => {
+    if (!h.rt.isPluginToolBlockedForBot('bot-1', 'r16_still_loaded_tool')) {
+      reapplyCallsAfterUnmask += 1
+    }
+    return origReapply?.(...args)
+  }
+
+  assert.equal((await h.call('plugins-toggle', { id, enabled: true })).ok, true)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(reapplyCallsAfterUnmask > 0, true, 'plugins-toggle live-enable clearing masks must invoke reapplyToolMasks so existing Bot agents lift tool masks')
+})
+
+test('R16-P2-1: enforceBundleGateAlignment consent-governed branch preserves bundleWide:false and pendingRestartEntries', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r16-p2-1-')
+  const original = 'export const rev = 1\n'
+  writeFileSync(join(dir, 'index.js'), original)
+  const pkg = 'r16-consent-bundlewide-pkg'
+  const entryA = 'entry:r16-bw-a'
+  const entryB = 'entry:r16-bw-b'
+  const calls = []
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, moduleName: `${pkg}/a`, enabled: rowStates[entryA] },
+    { entryId: entryB, moduleName: `${pkg}/b`, enabled: rowStates[entryB] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    if (!enabled && id === entryA) {
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+    }
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      managedBundles: { [pkg]: true },
+      bundleTools: { [pkg]: ['r16_bw_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Disable non-HMR entryA (restart-required) then HMR entryB (applied) -> bundleWide: false with pendingRestartEntries={entryA}.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryB, enabled: false })).ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r16_bw_tool'), true)
+
+  // Drift bytes -> enforceBundleGateAlignment hits consent-governed pendingRestart branch.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // drifted\n')
+  await h.rt.reconcilePlugins()
+
+  // Restore original bytes and re-enable ONLY entryA (while HMR-unloaded entryB stays disabled):
+  // must unmask cleanly because bundleWide:false and pendingRestartEntries={entryA} were preserved!
+  writeFileSync(join(dir, 'index.js'), original)
+  await h.rt.reconcilePlugins()
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r16_bw_tool'), false)
 })

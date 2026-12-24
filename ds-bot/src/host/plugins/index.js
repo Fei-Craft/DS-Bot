@@ -1007,7 +1007,8 @@ export function install(rt) {
         const healthyEnabledPkgs = new Set()
         for (const [otherPkg, otherBundle] of next.entries()) {
           if (otherBundle?.enabled === true && isBundleResolvable(otherBundle)
-            && !pendingRestartPackages.has(otherPkg) && !hasBlockedRuntimeStatus(otherPkg)) {
+            && !pendingRestartPackages.has(otherPkg) && !hasBlockedRuntimeStatus(otherPkg)
+            && own(store.knownPrefixes, otherPkg) === undefined && own(store.knownTools, otherPkg) === undefined) {
             healthyEnabledPkgs.add(otherPkg)
             for (const t of Array.isArray(store.bundleTools[otherPkg]) ? store.bundleTools[otherPkg] : []) {
               if (typeof t === 'string' && t.trim()) activeEnabledTools.add(t.trim())
@@ -4267,6 +4268,7 @@ function oversizedConsentMessage(hashError) {
             reason: pending?.reason ?? 'no-hmr',
             catalogEntries,
             store,
+            bundleWide: pending?.bundleWide !== false,
           })
           if (storeMutated) {
             rt.reapplyToolMasks?.()
@@ -4749,7 +4751,13 @@ function oversizedConsentMessage(hashError) {
     // (skip uninstalled catalog entries so we never touch expensive `ctx.tools.schemas()` when nothing needs masking).
     const activeSlotPackages = new Set()
     for (const mount of activeMounts.values()) {
-      if (mount.kind === 'dsh' && mount.packageName && !pendingRestartPackages.has(mount.packageName)) {
+      if (
+        mount.kind === 'dsh'
+        && mount.packageName
+        && !pendingRestartPackages.has(mount.packageName)
+        && own(store.knownPrefixes, mount.packageName) === undefined
+        && own(store.knownTools, mount.packageName) === undefined
+      ) {
         activeSlotPackages.add(mount.packageName)
       }
     }
@@ -4781,7 +4789,9 @@ function oversizedConsentMessage(hashError) {
         b.enabled === true
         && isBundleResolvable(b)
         && !pendingRestartPackages.has(b.name)
-        && !hasBlockedRuntimeStatus(b.name, catalogEntries),
+        && !hasBlockedRuntimeStatus(b.name, catalogEntries)
+        && own(store.knownPrefixes, b.name) === undefined
+        && own(store.knownTools, b.name) === undefined,
       )
       if (hasHealthyEnabledSibling) {
         for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
@@ -6358,9 +6368,12 @@ function oversizedConsentMessage(hashError) {
                 const current = (await refreshBundles()).get(actualPkg)
                 if (current?.enabled === true) {
                   enforcementDisabled.delete(actualPkg)
-                  const maskCleared = clearLiveEnableMaskState(actualPkg)
-                  const discoveredChanged = recordDiscoveredBundleTools(actualPkg, beforeTools)
+                  const maskCleared = result?.application !== 'restart-required'
+                    ? clearLiveEnableMaskState(actualPkg)
+                    : false
+                  const discoveredChanged = recordDiscoveredBundleTools(actualPkg, beforeTools, { reapply: false })
                   if (maskCleared || discoveredChanged) {
+                    rt.reapplyToolMasks?.()
                     lastSyncSignature = fingerprint(store)
                     await rt.save()
                   }
@@ -6556,9 +6569,10 @@ function oversizedConsentMessage(hashError) {
         const current = (await refreshBundles()).get(pkgName)
         if (current?.enabled === true) {
           enforcementDisabled.delete(pkgName)
-          let storeMutated = clearLiveEnableMaskState(pkgName)
-          if (recordDiscoveredBundleTools(pkgName, beforeTools)) storeMutated = true
-          if (storeMutated) {
+          const maskCleared = clearLiveEnableMaskState(pkgName)
+          const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
+          if (maskCleared || discoveredChanged) {
+            rt.reapplyToolMasks?.()
             lastSyncSignature = fingerprint(store)
             await rt.save()
           }
@@ -6888,10 +6902,11 @@ function oversizedConsentMessage(hashError) {
               const current = (await refreshBundles()).get(bundle.name)
               if (current?.enabled === true) {
                 enforcementDisabled.delete(bundle.name)
-                const maskCleared = clearLiveEnableMaskState(bundle.name)
-                const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools)
-                if (maskCleared) rt.reapplyToolMasks?.()
+                const keepPendingRestart = preDisableRestartRequired || res?.restore?.application === 'restart-required'
+                const maskCleared = !keepPendingRestart ? clearLiveEnableMaskState(bundle.name) : false
+                const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools, { reapply: false })
                 if (maskCleared || discoveredChanged) {
+                  rt.reapplyToolMasks?.()
                   const store = pluginStore()
                   lastSyncSignature = fingerprint(store)
                   if (!stopped && !isReadOnly()) await rt.save()
@@ -6986,9 +7001,11 @@ function oversizedConsentMessage(hashError) {
             const current = (await refreshBundles()).get(bundle.name)
             if (current?.enabled === true) {
               enforcementDisabled.delete(bundle.name)
-              const maskCleared = clearLiveEnableMaskState(bundle.name)
-              const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools)
+              const keepPendingRestart = preDisableRestartRequired || app === 'restart-required'
+              const maskCleared = !keepPendingRestart ? clearLiveEnableMaskState(bundle.name) : false
+              const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools, { reapply: false })
               if (maskCleared || discoveredChanged) {
+                rt.reapplyToolMasks?.()
                 const store = pluginStore()
                 lastSyncSignature = fingerprint(store)
                 if (!stopped && !isReadOnly()) await rt.save()
@@ -7879,14 +7896,14 @@ function oversizedConsentMessage(hashError) {
   // `schedule-enable`): enforces the offline kill-list (id/version and hash-only),
   // synchronous pre-enable kill guard, and consent gate (when governed) right before
   // calling `pm.setBundleEnabled(pkgName, true)`, wrapped in `withHostMutation`.
-  async function enableDshBundleGated(pkgName, { bundle: hintBundle = null, manage = false } = {}) {
+  async function enableDshBundleGated(pkgName, { bundle: hintBundle = null, manage = false, allowReservedCua = false, deferUnmask = false, grantFreshConsent = false } = {}) {
     return withHostMutation(async () => {
       hostMutationTracksExternalEvents += 1
       try {
         ensureWritable()
         const cleanPkg = String(pkgName ?? '').trim()
         if (!cleanPkg) throw Object.assign(new Error('Plugin package name is required.'), { code: 'bot/invalid' })
-        if (cleanPkg === RESERVED_CUA_BUNDLE) {
+        if (!allowReservedCua && cleanPkg === RESERVED_CUA_BUNDLE) {
           throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
         }
         const pm = pluginManager()
@@ -7938,7 +7955,13 @@ function oversizedConsentMessage(hashError) {
             throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
           }
           gate = await activationSecurityCheck(targetId, spec)
-          if (gate?.blocked && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
+          const allowFreshConsent = grantFreshConsent === true
+            && gate?.blocked?.status === 'consent-required'
+            && gate?.consentState === 'missing'
+            && Boolean(gate?.fingerprint)
+            && !gate?.inputs?.oversized
+            && !gate?.inputs?.hashError
+          if (gate?.blocked && !allowFreshConsent && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
             runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
             throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
           }
@@ -7997,24 +8020,37 @@ function oversizedConsentMessage(hashError) {
         if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
           const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
           if (gate && shouldRecordOwnership) {
-            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
+            if (grantFreshConsent === true && gate.consentState === 'missing' && gate.fingerprint) {
+              const storeForConsent = pluginStore()
+              storeForConsent.consent[targetId] = {
+                fingerprint: gate.fingerprint,
+                grantedAt: new Date().toISOString(),
+                packageName: gate.inputs?.packageName ?? cleanPkg,
+              }
+            } else {
+              recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
+            }
           }
           clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
           const store = pluginStore()
-          let storeMutated = false
-          let maskCleared = false
+          let storeMutated = Boolean(gate && shouldRecordOwnership && grantFreshConsent === true && gate.consentState === 'missing' && gate.fingerprint)
+          let shouldReapply = false
           if (res.application === 'restart-required') {
             enforcementDisabled.delete(cleanPkg)
             pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
           } else if (res.application === 'applied') {
             const current = (await refreshBundles()).get(cleanPkg)
             if (current?.enabled === true) {
-              enforcementDisabled.delete(cleanPkg)
-              maskCleared = clearLiveEnableMaskState(cleanPkg)
-              if (maskCleared) storeMutated = true
+              if (!deferUnmask) {
+                enforcementDisabled.delete(cleanPkg)
+                if (clearLiveEnableMaskState(cleanPkg)) {
+                  storeMutated = true
+                  shouldReapply = true
+                }
+              }
               if (recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })) {
                 storeMutated = true
-                maskCleared = true
+                shouldReapply = true
               }
             }
           }
@@ -8022,7 +8058,7 @@ function oversizedConsentMessage(hashError) {
             markManagedBundle(cleanPkg, bundle)
             storeMutated = true
           }
-          if (maskCleared) rt.reapplyToolMasks?.()
+          if (shouldReapply) rt.reapplyToolMasks?.()
           if (storeMutated) {
             lastSyncSignature = fingerprint(store)
             await rt.save()
@@ -8041,7 +8077,7 @@ function oversizedConsentMessage(hashError) {
   // enforces the offline kill-list (id/version and hash-only, failing closed when a
   // hash-only rule targets an unresolvable/unverifiable directory) and synchronous
   // pre-enable kill guard inside `withHostMutation` + `withReconcilePmMutation`.
-  async function enableDshPluginGated(entryId, { row = null } = {}) {
+  async function enableDshPluginGated(entryId, { row = null, allowReservedCua = false, deferUnmask = false } = {}) {
     return withHostMutation(async () => {
       hostMutationTracksExternalEvents += 1
       try {
@@ -8093,13 +8129,27 @@ function oversizedConsentMessage(hashError) {
           ?? (modulePkg ? cachedBundles.get(modulePkg) : null)
           ?? null
         const pkgName = backingBundle?.name ?? bundleName ?? modulePkg ?? moduleName ?? null
-        if (pkgName === RESERVED_CUA_BUNDLE || modulePkg === RESERVED_CUA_BUNDLE) {
+        if (!allowReservedCua && (pkgName === RESERVED_CUA_BUNDLE || modulePkg === RESERVED_CUA_BUNDLE)) {
           throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
         }
         if (backingBundle) assertBundlePlatformSupported(backingBundle)
 
         const catalogEntries = peekCatalog().entries
         const targetId = pkgName ? fallbackBundleKeyFor(pkgName, catalogEntries) : `dsh:${cleanEntryId}`
+        if (backingBundle && !isHostTrustedBundle(backingBundle) && isDsBotManagedBundle(backingBundle, catalogEntries)) {
+          const entry = findKnownEntry(targetId, catalogEntries) ?? findCatalogDshByPackage(pkgName, catalogEntries)
+          const rawSpec = securitySpecForTarget(targetId)
+          const rawSpecPkg = rawSpec ? specPackageOf(targetId, rawSpec) : null
+          const spec = rawSpec && rawSpec.activationKind !== 'builtin' && rawSpec.activationKind !== 'mcp'
+            && (!rawSpecPkg || rawSpecPkg === pkgName)
+            ? (rawSpec.activationKind === 'dsh' && !rawSpec.bundle ? { ...rawSpec, bundle: backingBundle } : rawSpec)
+            : { activationKind: 'dsh', entry, bundle: backingBundle }
+          const gate = await activationSecurityCheck(targetId, spec)
+          if (gate?.blocked) {
+            runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
+            throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
+          }
+        }
         const killIds = [...new Set([
           targetId,
           cleanEntryId,
@@ -8228,23 +8278,25 @@ function oversizedConsentMessage(hashError) {
             } else if (app === 'applied') {
               const current = (await refreshBundles()).get(pkgName)
               if (!current || current.enabled === true) {
-                const entriesMap = pendingRestartEntriesMapFor(pm)
-                const pendingEntries = entriesMap.get(pkgName)
-                if (pendingEntries) {
-                  pendingEntries.delete(cleanEntryId)
-                  if (pendingEntries.size === 0) entriesMap.delete(pkgName)
-                }
-                const afterPlugins = typeof pm.listPlugins === 'function'
-                  ? await Promise.resolve(pm.listPlugins()).catch(() => [])
-                  : []
-                const { hasDisabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
-                const remainingPending = entriesMap.get(pkgName)?.size ?? 0
-                const pendingPkg = pendingRestartPackages.get(pkgName)
-                const keepMask = remainingPending > 0 || (pendingPkg && pendingPkg.bundleWide !== false && hasDisabledSibling)
                 let maskCleared = false
-                if (!keepMask) {
-                  enforcementDisabled.delete(pkgName)
-                  maskCleared = clearLiveEnableMaskState(pkgName)
+                if (!deferUnmask) {
+                  const entriesMap = pendingRestartEntriesMapFor(pm)
+                  const pendingEntries = entriesMap.get(pkgName)
+                  if (pendingEntries) {
+                    pendingEntries.delete(cleanEntryId)
+                    if (pendingEntries.size === 0) entriesMap.delete(pkgName)
+                  }
+                  const afterPlugins = typeof pm.listPlugins === 'function'
+                    ? await Promise.resolve(pm.listPlugins()).catch(() => [])
+                    : []
+                  const { hasDisabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
+                  const remainingPending = entriesMap.get(pkgName)?.size ?? 0
+                  const pendingPkg = pendingRestartPackages.get(pkgName)
+                  const keepMask = remainingPending > 0 || (pendingPkg && pendingPkg.bundleWide !== false && hasDisabledSibling)
+                  if (!keepMask) {
+                    enforcementDisabled.delete(pkgName)
+                    maskCleared = clearLiveEnableMaskState(pkgName)
+                  }
                 }
                 const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
                 if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
@@ -8671,6 +8723,7 @@ function oversizedConsentMessage(hashError) {
     reconcileAll,
     enableDshBundleGated,
     enableDshPluginGated,
+    isSurfaceSuspended: () => slotsSuspended(),
     snapshotHostToolNames,
     snapshotBundleToolSurface,
     resolvePluginOwnerBundle,
