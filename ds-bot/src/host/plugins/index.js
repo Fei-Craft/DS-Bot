@@ -607,8 +607,37 @@ export function install(rt) {
   const activeMounts = new Map()
   /** @type {Map<string, { status: string, activeId?: string, desiredId?: string, error?: string, restartReason?: string }>} */
   const runtimeStatus = new Map()
+  // Only read `pluginManager` through `ctx.get(...)`: real Cordis throws when accessing
+  // an uninjected service property directly on `ctx`.
+  const pluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : null) ?? null
+  // Track pending-restart packages per host PluginManager instance so in-process `ds-bot`
+  // Cordis reloads on the same host process keep restart-required state (and do not
+  // prematurely unmask revoked/pre-update bundles), while a true host restart starts fresh.
+  const PENDING_RESTART_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartByPm')
+  const pendingRestartByPm = (globalThis[PENDING_RESTART_BY_PM_SYM] ??= new WeakMap())
   /** @type {Map<string, { action: string, reason: string, spec?: string }>} */
-  const pendingRestartPackages = new Map()
+  const localPendingRestartPackages = new Map()
+  function pendingRestartMapFor(pm = pluginManager()) {
+    if (!pm || typeof pm !== 'object') return localPendingRestartPackages
+    let map = pendingRestartByPm.get(pm)
+    if (!map) {
+      map = new Map()
+      pendingRestartByPm.set(pm, map)
+    }
+    return map
+  }
+  const pendingRestartPackages = {
+    get size() { return pendingRestartMapFor().size },
+    has(key) { return pendingRestartMapFor().has(key) },
+    get(key) { return pendingRestartMapFor().get(key) },
+    set(key, value) { pendingRestartMapFor().set(key, value); return this },
+    delete(key) { return pendingRestartMapFor().delete(key) },
+    clear() { pendingRestartMapFor().clear() },
+    keys() { return pendingRestartMapFor().keys() },
+    values() { return pendingRestartMapFor().values() },
+    entries() { return pendingRestartMapFor().entries() },
+    [Symbol.iterator]() { return pendingRestartMapFor()[Symbol.iterator]() },
+  }
   const inactiveSlotWarned = new Set()
   /** @type {Map<string, any>} */
   let cachedBundles = new Map()
@@ -618,9 +647,6 @@ export function install(rt) {
   let lastSyncSignature = null
   let reconcileQueue = Promise.resolve()
 
-  // Only read `pluginManager` through `ctx.get(...)`: real Cordis throws when accessing
-  // an uninjected service property directly on `ctx`.
-  const pluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : null) ?? null
   const isReadOnly = () => rt.readOnly?.() !== undefined
   // True only when DS Bot owns the running DSH profile itself (the standalone Electron
   // desktop app). When running as a DSH plugin inside a shared host (DSH Desktop, DSH
@@ -776,6 +802,11 @@ export function install(rt) {
     'dsh_plugins',
     'dsh_docs',
     'present',
+    'schedule_create',
+    'schedule_edit',
+    'schedule_delete',
+    'schedule_list',
+    'schedule_view',
   ])
   // Track bundles observed enabled per host PluginManager instance so `refreshBundles()`
   // preserves pre-restart masks across in-process `ds-bot` Cordis reloads (same `pm`
@@ -804,8 +835,17 @@ export function install(rt) {
     const clean = name.trim()
     if (!clean) return true
     return BUILTIN_DSH_HOST_TOOLS.has(clean)
-      || clean.startsWith('mcp__')
-      || clean.startsWith('schedule_')
+  }
+
+  function activeMcpOwnedToolNames() {
+    const owned = new Set()
+    for (const mount of activeMounts.values()) {
+      if (mount?.kind !== 'mcp' || !mount.ownedTools) continue
+      for (const name of mount.ownedTools) {
+        if (typeof name === 'string' && name.trim()) owned.add(name.trim())
+      }
+    }
+    return owned
   }
 
   function isBuiltinOrSharedToolEntry(item) {
@@ -818,8 +858,9 @@ export function install(rt) {
     return false
   }
 
-  function isExcludedFromBundleToolDiff(name, item, pkgNameOrSet) {
+  function isExcludedFromBundleToolDiff(name, item, pkgNameOrSet, mcpOwned = activeMcpOwnedToolNames()) {
     if (isBuiltinOrSharedHostToolName(name) || isBuiltinOrSharedToolEntry(item)) return true
+    if (mcpOwned.has(name)) return true
     const ownerPkg = toolEntryOwnerPackage(item)
     if (ownerPkg) {
       if (isHostCorePackage(ownerPkg)) return true
@@ -834,13 +875,14 @@ export function install(rt) {
   function extractOwnedToolsFromHostMetadata(pkgName, bundle = null) {
     if (!pkgName) return []
     const protectedCore = coreToolsSnapshot()
+    const mcpOwned = activeMcpOwnedToolNames()
     const owned = new Set()
     if (Array.isArray(bundle?.tools)) {
       for (const item of bundle.tools) {
         const name = typeof item === 'string'
           ? item.trim()
           : (item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : '')
-        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name)) owned.add(name)
+        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name) && !mcpOwned.has(name)) owned.add(name)
       }
     }
     const entries = snapshotHostToolEntries()
@@ -849,7 +891,7 @@ export function install(rt) {
         if (toolEntryOwnerPackage(item) !== pkgName) continue
         if (isBuiltinOrSharedToolEntry(item)) continue
         const name = typeof item.name === 'string' ? item.name.trim() : ''
-        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name)) owned.add(name)
+        if (name && !protectedCore.has(name) && !isBuiltinOrSharedHostToolName(name) && !mcpOwned.has(name)) owned.add(name)
       }
     }
     return [...owned]
@@ -858,6 +900,7 @@ export function install(rt) {
   function recordDiscoveredBundleTools(pkgName, beforeTools, { reapply = true } = {}) {
     if (!pkgName) return false
     const protectedCore = coreToolsSnapshot()
+    const mcpOwned = activeMcpOwnedToolNames()
     const metaOwned = extractOwnedToolsFromHostMetadata(pkgName, cachedBundles.get(pkgName) ?? null)
     const afterEntries = beforeTools ? snapshotHostToolEntries() : null
     const diffAdded = afterEntries
@@ -865,7 +908,7 @@ export function install(rt) {
         .map((item) => {
           const name = item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : ''
           if (!name || beforeTools.has(name) || protectedCore.has(name)) return null
-          if (isExcludedFromBundleToolDiff(name, item, pkgName)) return null
+          if (isExcludedFromBundleToolDiff(name, item, pkgName, mcpOwned)) return null
           return name
         })
         .filter(Boolean)
@@ -3567,15 +3610,15 @@ function oversizedConsentMessage(hashError) {
     return { prefixes, tools }
   }
 
-  const BLOCKED_RUNTIME_STATUSES = new Set(['killed', 'consent-required', 'unverifiable', 'invalid-manifest', 'error'])
-
   function hasBlockedRuntimeStatus(pkgName, catalogEntries = peekCatalog().entries, extraKeys = []) {
-    const resolvedKeys = resolvedSpecsForBundle(pkgName, cachedBundles.get(pkgName) ?? null, catalogEntries)
+    const liveBundle = cachedBundles.get(pkgName) ?? null
+    if (liveBundle?.error) return true
+    const resolvedKeys = resolvedSpecsForBundle(pkgName, liveBundle, catalogEntries)
       .map(r => r.key)
     const keysToCheck = new Set([fallbackBundleKeyFor(pkgName, catalogEntries), ...resolvedKeys, ...extraKeys])
     return [...keysToCheck].some((key) => {
       const st = runtimeStatus.get(`plugin:${key}`)?.status
-      return Boolean(st && BLOCKED_RUNTIME_STATUSES.has(st))
+      return Boolean(st && BLOCKED_SECURITY_STATUSES.has(st))
     })
   }
 
@@ -3742,8 +3785,19 @@ function oversizedConsentMessage(hashError) {
     if (stopped || isReadOnly()) return
     const catalogEntries = peekCatalog().entries
     const store = pluginStore()
-    const clearStaleMaskIfVerifiedClean = async (pkgName, extraKeys = []) => {
-      if (stopped || isReadOnly()) return
+    const clearStaleMaskIfVerifiedClean = async (bundleObj, extraKeys = []) => {
+      const pkgName = bundleObj?.name
+      if (!pkgName || stopped || isReadOnly()) return
+      if (!bundleObj.error) {
+        const isNativeKey = k => nativePlugins.has(k) || Boolean(resolveIsolatedNativeDescriptor(k))
+        for (const key of [fallbackBundleKeyFor(pkgName, catalogEntries), ...extraKeys]) {
+          if (!key || isNativeKey(key)) continue
+          const mountKey = `plugin:${key}`
+          if (runtimeStatus.get(mountKey)?.status === 'error') {
+            runtimeStatus.delete(mountKey)
+          }
+        }
+      }
       if (pendingRestartPackages.has(pkgName)) return
       if (own(store.knownPrefixes, pkgName) === undefined && own(store.knownTools, pkgName) === undefined) return
       if (hasBlockedRuntimeStatus(pkgName, catalogEntries, extraKeys)) return
@@ -3901,7 +3955,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (bundle.enabled === true) {
-          await clearStaleMaskIfVerifiedClean(bundle.name, matchedKeys)
+          await clearStaleMaskIfVerifiedClean(bundle, matchedKeys)
           if (stopped) return
         }
         if (enforcementDisabled.has(bundle.name) && bundle.enabled === false && !stopped && !isReadOnly()) {
@@ -4174,7 +4228,7 @@ function oversizedConsentMessage(hashError) {
         recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline', bundle.name)
       }
       if (bundle.enabled === true) {
-        await clearStaleMaskIfVerifiedClean(bundle.name, matchedKeys)
+        await clearStaleMaskIfVerifiedClean(bundle, matchedKeys)
         if (stopped) return
       }
       // Auto-re-enable only what enforcement itself disabled this session, once its
@@ -8083,6 +8137,55 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
+  function resolveOwnerBundleFromPluginRow(cleanEntryId, liveRow = null, fallbackRow = null) {
+    const moduleName = typeof liveRow?.moduleName === 'string' && liveRow.moduleName.trim()
+      ? liveRow.moduleName.trim()
+      : (typeof fallbackRow?.moduleName === 'string' && fallbackRow.moduleName.trim() ? fallbackRow.moduleName.trim() : null)
+    const modulePkg = moduleName
+      ? (moduleName.startsWith('@')
+        ? (moduleName.split('/').length >= 2 ? moduleName.split('/').slice(0, 2).join('/') : null)
+        : (moduleName.split('/')[0] || null))
+      : null
+    const bundleName = typeof liveRow?.bundleName === 'string' && liveRow.bundleName.trim()
+      ? liveRow.bundleName.trim()
+      : (typeof liveRow?.bundle === 'string' && liveRow.bundle.trim()
+        ? liveRow.bundle.trim()
+        : (typeof fallbackRow?.bundleName === 'string' && fallbackRow.bundleName.trim()
+          ? fallbackRow.bundleName.trim()
+          : (typeof fallbackRow?.bundle === 'string' && fallbackRow.bundle.trim() ? fallbackRow.bundle.trim() : null)))
+    const patchId = typeof liveRow?.patchId === 'string' && liveRow.patchId.trim()
+      ? liveRow.patchId.trim()
+      : (typeof fallbackRow?.patchId === 'string' && fallbackRow.patchId.trim() ? fallbackRow.patchId.trim() : null)
+    const backingBundle = [...cachedBundles.values()].find(b =>
+      Array.isArray(b?.rows) && b.rows.some(r =>
+        r?.entryId === cleanEntryId
+        || (patchId && r?.rowId === patchId)
+        || (moduleName && r?.moduleName === moduleName),
+      ),
+    )
+      ?? (bundleName ? cachedBundles.get(bundleName) : null)
+      ?? (moduleName ? cachedBundles.get(moduleName) : null)
+      ?? (modulePkg ? cachedBundles.get(modulePkg) : null)
+      ?? null
+    const pkgName = backingBundle?.name ?? bundleName ?? modulePkg ?? moduleName ?? null
+    return { moduleName, modulePkg, bundleName, patchId, backingBundle, pkgName }
+  }
+
+  async function resolvePluginOwnerBundle(entryId) {
+    const cleanEntryId = String(entryId ?? '').trim()
+    if (!cleanEntryId) return null
+    const pm = pluginManager()
+    if (!pm) return null
+    if (cachedBundles.size === 0) await refreshBundles()
+    const livePlugins = typeof pm.listPlugins === 'function'
+      ? await Promise.resolve(pm.listPlugins()).catch(() => [])
+      : []
+    const liveRow = Array.isArray(livePlugins)
+      ? livePlugins.find(p => (p?.entryId ?? p?.id) === cleanEntryId) ?? null
+      : null
+    return resolveOwnerBundleFromPluginRow(cleanEntryId, liveRow).pkgName
+  }
+
   function snapshotBundleToolSurface(pkgName) {
     const cleanPkg = String(pkgName ?? '').trim()
     if (!cleanPkg) return { prefixes: [], tools: [] }
@@ -8197,6 +8300,7 @@ function oversizedConsentMessage(hashError) {
     enableDshPluginGated,
     snapshotHostToolNames,
     snapshotBundleToolSurface,
+    resolvePluginOwnerBundle,
     syncExternalBundleToggle,
     syncExternalBundleRemove,
     getActiveMount: key => activeMounts.get(key) ?? null,

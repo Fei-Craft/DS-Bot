@@ -1117,7 +1117,36 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const id = typeof body.id === 'string' ? body.id.trim() : ''
         if (id === '' || typeof body.enabled !== 'boolean') throw invalid('Plugin id and enabled flag are required')
-        return await pm.setPluginEnabled(id, body.enabled)
+        const ownerPkg = await rt.plugins?.resolvePluginOwnerBundle?.(id).catch(() => null)
+        const beforeTools = body.enabled && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
+        const res = await pm.setPluginEnabled(id, body.enabled)
+        const app = res?.application ?? res?.outcome
+        if (body.enabled && app === 'applied') {
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
+          })
+          if (ownerPkg) {
+            const synced = await rt.plugins?.syncExternalBundleToggle?.(ownerPkg, true, res, { beforeTools }).catch((error) => {
+              rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after plugin toggle failed: %s', error)
+              })
+            }
+          }
+          return res
+        }
+        if (ownerPkg) {
+          await rt.plugins?.syncExternalBundleToggle?.(ownerPkg, body.enabled, res, { beforeTools }).catch((error) => {
+            rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
+          })
+        }
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
+        })
+        return res
       }
       case 'plugins-install': {
         writeCheck()

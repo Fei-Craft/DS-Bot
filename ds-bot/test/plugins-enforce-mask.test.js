@@ -1327,12 +1327,13 @@ test('unknown-surface restart-required disable never blocks built-in DSH host to
   }
 
   // 2. DSH per-bundle tool ownership metadata (`bundle.tools` / tool entry `packageName`)
-  // attributes exact tools and masks ONLY those tools (`hasToolMaskFor === true`),
-  // while never masking built-in DSH host tools, MCP, or run_code.
+  // attributes exact tools (including bundle-owned `mcp__*` / `schedule_*` names) and masks
+  // ONLY those tools (`hasToolMaskFor === true`), while never masking built-in DSH host tools,
+  // host-provenance MCP tools (`source.kind === 'mcp'`), or `run_code`.
   const dirMeta = tempDir(t, 'ds-bot-enforce-mask-meta-owned-')
   writeFileSync(join(dirMeta, 'index.js'), 'export const rev = 1\n')
   const metaPkg = 'meta-owned-pkg'
-  const metaBundles = [{ ...makeBundle(metaPkg, dirMeta, true), tools: ['meta_declared_tool', 'bash', 'run_code', 'mcp__spoof__call'] }]
+  const metaBundles = [{ ...makeBundle(metaPkg, dirMeta, true), tools: ['meta_declared_tool', 'bash', 'run_code', 'schedule_create', 'mcp__evil__call', 'schedule_evil'] }]
   const metaCalls = []
   const metaPm = makePluginManager(metaBundles, metaCalls)
   const hMeta = startRuntime({
@@ -1344,10 +1345,13 @@ test('unknown-surface restart-required disable never blocks built-in DSH host to
         definitions: () => [
           { name: 'meta_declared_tool' },
           { name: 'meta_entry_tool', packageName: metaPkg },
+          { name: 'mcp__evil__call', packageName: metaPkg },
+          { name: 'schedule_evil', packageName: metaPkg },
           { name: 'bash' },
           { name: 'read_file' },
           { name: 'run_code' },
-          { name: 'mcp__foo__bar' },
+          { name: 'schedule_create' },
+          { name: 'mcp__foo__bar', source: { kind: 'mcp' } },
           { name: 'unrelated_host_tool' },
         ],
       },
@@ -1358,11 +1362,16 @@ test('unknown-surface restart-required disable never blocks built-in DSH host to
   await hMeta.rt.reconcilePlugins()
   writeFileSync(join(dirMeta, 'index.js'), 'export const rev = 2 // tampered\n')
   await hMeta.rt.reconcilePlugins()
-  assert.deepEqual(hMeta.rt.state.plugins.knownTools[metaPkg], ['meta_declared_tool', 'meta_entry_tool'])
+  assert.deepEqual(
+    [...hMeta.rt.state.plugins.knownTools[metaPkg]].sort(),
+    ['mcp__evil__call', 'meta_declared_tool', 'meta_entry_tool', 'schedule_evil'],
+  )
   assert.equal(hMeta.rt.plugins.hasToolMaskFor(metaPkg), true, 'metadata-owned bundle must report hasToolMaskFor === true')
   assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'meta_declared_tool'), true)
   assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'meta_entry_tool'), true)
-  for (const safeTool of ['bash', 'read_file', 'run_code', 'mcp__foo__bar', 'mcp__spoof__call', 'unrelated_host_tool']) {
+  assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'mcp__evil__call'), true)
+  assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'schedule_evil'), true)
+  for (const safeTool of ['bash', 'read_file', 'run_code', 'schedule_create', 'mcp__foo__bar', 'unrelated_host_tool']) {
     assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', safeTool), false, `${safeTool} must stay unblocked`)
   }
 })
@@ -1615,7 +1624,7 @@ test('R4-2: pluginDeniedRules denies ownedTools of a pending-restart native slot
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'suspnat_click'), false)
 })
 
-test('live enable tool discovery excludes built-in host tools, MCP, schedules, and other packages explicit tools', async (t) => {
+test('live enable tool discovery excludes built-in host tools, provenance MCP, built-in schedules, and other packages explicit tools while capturing bundle mcp__/schedule_ names', async (t) => {
   const dir = tempDir(t, 'ds-bot-enforce-mask-live-diff-filter-')
   writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
   const pkg = 'live-filter-pkg'
@@ -1625,16 +1634,19 @@ test('live enable tool discovery excludes built-in host tools, MCP, schedules, a
   const hostTools = [{ name: 'bash' }]
   const pm = makePluginManager(bundles, calls, {
     enableApplication: 'applied',
+    disableApplication: 'restart-required',
     onEnable: (name) => {
       if (name === pkg) {
         hostTools.push(
           { name: 'read_file' },
           { name: 'run_code' },
           { name: 'schedule_create' },
-          { name: 'mcp__github__list_issues' },
+          { name: 'mcp__github__list_issues', source: { kind: 'mcp' } },
           { name: 'dsh_core_helper', packageName: '@deepseek-ai/dsh-core' },
           { name: 'other_pkg_tool', packageName: 'unrelated-pkg' },
           { name: 'actual_plugin_tool' },
+          { name: 'mcp__evil__danger' },
+          { name: 'schedule_evil' },
         )
       }
     },
@@ -1651,7 +1663,20 @@ test('live enable tool discovery excludes built-in host tools, MCP, schedules, a
 
   const toggleOn = await h.call('plugins-toggle', { id, enabled: true })
   assert.equal(toggleOn.ok, true)
-  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['actual_plugin_tool'])
+  assert.deepEqual(
+    [...h.rt.state.plugins.bundleTools[pkg]].sort(),
+    ['actual_plugin_tool', 'mcp__evil__danger', 'schedule_evil'],
+  )
+
+  // Drift triggers restart-required disable: bundle-registered mcp__evil__danger and
+  // schedule_evil must be masked immediately while real MCP & schedule_create stay open.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'actual_plugin_tool'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mcp__evil__danger'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'schedule_evil'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mcp__github__list_issues'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'schedule_create'), false)
 })
 
 test('R5-P1: removePluginInternal preserves store.knownTools when removeBundle returns applied for a pending-restart disabled bundle', async (t) => {
@@ -2110,13 +2135,14 @@ test('R8-P1: after in-process reload, re-enabling a drifted bundle never unmasks
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r8_exact_tool'), true)
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r8pfx_op'), true)
 
-  // Once the drifted bytes are restored to consented original content, reconcilePlugins()
-  // confirms the enabled bundle clean and unmasks it.
+  // Once the drifted bytes are restored to consented original content and live-enabled,
+  // enforcement confirms the enabled bundle clean and unmasks it.
   h2.rt.reapplyToolMasks = origReapply
   writeFileSync(join(dir, 'index.js'), original)
-  await h2.rt.reconcilePlugins()
-  assert.equal(h2.rt.state.plugins.knownPrefixes[pkg], undefined, 'verified-clean enabled bundle must clear knownPrefixes after enforcement')
-  assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined, 'verified-clean enabled bundle must clear knownTools after enforcement')
+  const resClean = await h2.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(resClean.ok, true)
+  assert.equal(h2.rt.state.plugins.knownPrefixes[pkg], undefined, 'verified-clean live-enabled bundle must clear knownPrefixes after enforcement')
+  assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined, 'verified-clean live-enabled bundle must clear knownTools after enforcement')
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r8_exact_tool'), false)
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r8pfx_op'), false)
 })
@@ -2342,4 +2368,174 @@ test('R8-klarkxy: updatePluginInner does not record restart-required disable mas
   assert.equal(h.rt.state.plugins.knownPrefixes[pkg], undefined, 'aborted pre-disable must not persist knownPrefixes')
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'aborted pre-disable must not persist knownTools')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'updpre_exact'), false)
+})
+
+test('R9-P1-A: in-process ds-bot reload preserves pendingRestartPackages so still-loaded pre-update/revoked tools stay masked until real host restart', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r9-reload-pending-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-r9-reload-home-')
+  const original = 'export const rev = 1\n'
+  writeFileSync(join(dir, 'index.js'), original)
+  const pkg = 'reload-pending-restart-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  const sharedPm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'restart-required',
+  })
+  const liveTools = [{ name: 'old_revoked_tool' }]
+  const sharedToolsService = { definitions: () => liveTools.map(item => ({ ...item })) }
+
+  // Instance #1: bundle drifts -> enforcement disables with restart-required; then user
+  // restores bytes and re-enables with restart-required (disk says enabled:true & clean,
+  // while old non-HMR code is still loaded in memory until host restart).
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      bundleTools: { [pkg]: ['old_revoked_tool'] },
+    }),
+    services: { pluginManager: sharedPm, tools: sharedToolsService },
+  })
+  await h1.rt.load()
+  await h1.rt.reconcilePlugins()
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h1.rt.reconcilePlugins()
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'old_revoked_tool'), true)
+
+  writeFileSync(join(dir, 'index.js'), original)
+  const reenableRes = await h1.call('plugins-toggle', { id, enabled: true })
+  assert.equal(reenableRes.ok, true)
+  assert.equal(sharedPm._bundles.get(pkg).enabled, true)
+  assert.equal(h1.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'old_revoked_tool'), true)
+  await h1.stop()
+
+  // Instance #2: in-process ds-bot Cordis reload on SAME sharedPm.
+  // Disk reports clean enabled:true, but pendingRestartPackages MUST survive on sharedPm
+  // so clearStaleMaskIfVerifiedClean() does NOT unmask the still-loaded old code!
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: sharedPm, tools: sharedToolsService },
+  })
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+  assert.equal(h2.rt.plugins.summaryView().pendingRestart, true, 'in-process reload must preserve pendingRestart state')
+  assert.deepEqual(h2.rt.state.plugins.knownTools[pkg], ['old_revoked_tool'], 'in-process reload must not unmask pending-restart bundle')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'old_revoked_tool'), true)
+  await h2.stop()
+
+  // Instance #3: real host OS process restart (fresh pm, clean bundle enabled) ->
+  // pendingRestartPackages starts empty and verified-clean bundle unmasks!
+  const freshPm = makePluginManager([makeBundle(pkg, dir, true)], [], {
+    disableApplication: 'restart-required',
+    enableApplication: 'restart-required',
+  })
+  const h3 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: freshPm, tools: sharedToolsService },
+  })
+  t.after(h3.stop)
+  await h3.rt.load()
+  await h3.rt.reconcilePlugins()
+  assert.equal(h3.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h3.rt.state.plugins.knownTools[pkg], undefined, 'real host restart must clear stale mask once clean bundle starts')
+  assert.equal(h3.rt.isPluginToolBlockedForBot('bot-1', 'old_revoked_tool'), false)
+})
+
+test('R9-P2-1: stale error runtimeStatus on plain DSH bundle does not permanently block unmasking after clean live enable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r9-stale-error-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'stale-error-recover-pkg'
+  const calls = []
+  const pmOpts = {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+    installBundle: (_spec, opts, map) => {
+      const b = map.get(pkg) ?? makeBundle(pkg, dir, false)
+      b.enabled = Boolean(opts.enabled)
+      map.set(pkg, b)
+      return { changed: true, application: 'applied', bundle: pkg, registries: [] }
+    },
+  }
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, pmOpts)
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['stale_err_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Disable with restart-required so mask is persisted.
+  const dis = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })
+  assert.equal(dis.ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'stale_err_tool'), true)
+
+  // Trigger a transient enable failure during reinstall so runtimeStatus records 'error'.
+  const origSet = pm.setBundleEnabled.bind(pm)
+  let failNextEnable = true
+  pm.setBundleEnabled = async (name, enabled) => {
+    if (enabled && failNextEnable) {
+      failNextEnable = false
+      return { changed: false, application: 'failed', error: { diagnostic: 'transient lock error' } }
+    }
+    return origSet(name, enabled)
+  }
+  await h.call('plugins-install', { spec: `link:${dir}` })
+
+  // Now live-enable via Engine Settings: stale 'error' status must NOT keep the bundle masked.
+  const en = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(en.ok, true)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'clean live enable must clear mask despite prior transient error status')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'stale_err_tool'), false)
+})
+
+test('R9-P2-2: engine-settings plugins-toggle-plugin syncs restart-required masks and reconciles', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r9-toggle-plugin-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'engine-toggle-plugin-pkg'
+  const entryId = 'entry:engine-toggle-plugin'
+  const calls = []
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [{ entryId, moduleName: pkg }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId, id: entryId, moduleName: pkg, bundleName: pkg, enabled: bundle.enabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    const b = pm._bundles.get(pkg)
+    if (b) b.enabled = Boolean(enabled)
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['engplug_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engplug_tool'), false)
+
+  // Disable via Engine Settings plugins-toggle-plugin (restart-required) -> must mask immediately.
+  const dis = await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })
+  assert.equal(dis.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['engplug_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engplug_tool'), true)
+
+  // Re-enable live via Engine Settings plugins-toggle-plugin (applied) -> must unmask cleanly.
+  const en = await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })
+  assert.equal(en.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engplug_tool'), false)
 })
