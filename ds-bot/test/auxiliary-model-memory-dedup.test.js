@@ -38,9 +38,9 @@ const ownChat = [
   { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Saved.' }] } } } },
 ]
 
-function start({ replies = [], providers = [{ id: 'deepseek', models: ['v4', 'flash', 'review'] }, { id: 'openai', models: ['gpt-mini'] }], config = {} } = {}) {
+function start({ replies = [], providers = [{ id: 'deepseek', models: ['v4', 'flash', 'review'] }, { id: 'openai', models: ['gpt-mini'] }], config = {}, rooms = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ ...TEAM, rooms }))
   const ctx = fakeContext()
   const warnings = []
   ctx.logger.warn = (...args) => warnings.push(format(...args))
@@ -873,4 +873,108 @@ test('settings intent, palette search, and all 7 non-English locales include aux
       assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `${loc} missing translation for "${key}"`)
     }
   }
+})
+
+test('mixed-privacy groups block cross-provider auxiliaryModel across group summary, memory-ask, and automatic memory review', async (t) => {
+  const rooms = {
+    r_mixed: {
+      id: 'r_mixed',
+      name: 'MixedVault',
+      named: true,
+      members: ['b2', 'p1'],
+      admin: 'b2',
+      mode: 'everyone',
+      notice: '',
+      sessions: { b2: 'g-mixed-b2', p1: 'g-mixed-p1' },
+      seq: 2,
+      log: [
+        { who: 'User', text: 'Keep the vault rotation window private to this group', seq: 1 },
+        { who: 'Secret', botId: 'p1', text: 'Acknowledged, stored under private protocol.', seq: 2 },
+      ],
+    },
+    r_pub: {
+      id: 'r_pub',
+      name: 'PublicLaunch',
+      named: true,
+      members: ['m1', 'b2'],
+      admin: 'm1',
+      mode: 'everyone',
+      notice: '',
+      sessions: { m1: 'g-pub-m1', b2: 'g-pub-b2' },
+      seq: 2,
+      log: [
+        { who: 'User', text: 'Public launch happens every Tuesday', seq: 1 },
+        { who: 'Chief', botId: 'm1', text: 'Got it.', seq: 2 },
+      ],
+    },
+  }
+  const replies = [
+    // 1. Mixed-privacy group summary -> blocked from openai/gpt-mini, stays on keeper deepseek/v4
+    'Mixed group summary on own provider.',
+    // 2. Mixed-privacy group memory-ask -> blocked from openai/gpt-mini, stays on keeper deepseek/v4
+    JSON.stringify({ reply: 'Mixed group ask on own provider.', changes: [] }),
+    // 3. Mixed-privacy group automatic memory review -> blocked from openai/gpt-mini, stays on keeper deepseek/v4
+    JSON.stringify({ changes: [] }),
+    // 4. Control: non-private group summary -> uses cross-provider openai/gpt-mini
+    'Public group summary on auxiliary.',
+    // 5. Control: non-private group memory-ask -> uses cross-provider openai/gpt-mini
+    JSON.stringify({ reply: 'Public group ask on auxiliary.', changes: [] }),
+    // 6. Control: non-private group automatic memory review -> uses cross-provider openai/gpt-mini
+    JSON.stringify({ changes: [] }),
+    // 7. Control: mixed-privacy group with same-provider auxiliaryModel (deepseek/flash) -> allowed!
+    JSON.stringify({ reply: 'Mixed group ask on same-provider flash.', changes: [] }),
+  ]
+  const { ctx, call, tool, requests, stop } = start({ replies, rooms, config: { memoryReviewDelayMs: 0 } })
+  t.after(() => stop())
+
+  await tool('bot_remember', { text: 'Mixed group protocol note', scope: 'group' }, 'g-mixed-b2')
+  await tool('bot_remember', { text: 'Public launch note', scope: 'group' }, 'g-pub-m1')
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  // 1. Mixed-privacy group summary
+  await call('memory-view', { roomId: 'r_mixed', summarize: true })
+  await waitFor(async () => (await call('memory-view', { roomId: 'r_mixed' })).value.summarizing === false)
+  assert.equal((await call('memory-view', { roomId: 'r_mixed' })).value.summary?.text, 'Mixed group summary on own provider.')
+
+  // 2. Mixed-privacy group memory-ask
+  const mixedAsk = await call('memory-ask', { roomId: 'r_mixed', text: 'What is our protocol?' })
+  assert.equal(mixedAsk.ok, true)
+  assert.equal(mixedAsk.value.reply, 'Mixed group ask on own provider.')
+
+  // 3. Mixed-privacy group automatic memory review
+  ctx.emit('agent/status', { agent: { id: 'g-mixed-b2' }, status: 'idle' })
+  await waitFor(() => requests.length >= 3)
+
+  // 4. Control: public group summary uses cross-provider openai/gpt-mini
+  await call('memory-view', { roomId: 'r_pub', summarize: true })
+  await waitFor(async () => (await call('memory-view', { roomId: 'r_pub' })).value.summarizing === false)
+  assert.equal((await call('memory-view', { roomId: 'r_pub' })).value.summary?.text, 'Public group summary on auxiliary.')
+
+  // 5. Control: public group memory-ask uses cross-provider openai/gpt-mini
+  const pubAsk = await call('memory-ask', { roomId: 'r_pub', text: 'When is launch?' })
+  assert.equal(pubAsk.ok, true)
+  assert.equal(pubAsk.value.reply, 'Public group ask on auxiliary.')
+
+  // 6. Control: public group automatic memory review uses cross-provider openai/gpt-mini
+  ctx.emit('agent/status', { agent: { id: 'g-pub-m1' }, status: 'idle' })
+  await waitFor(() => requests.length >= 6)
+
+  // 7. Control: same-provider auxiliaryModel (deepseek/flash) IS allowed for mixed-privacy group
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+  const mixedSameProv = await call('memory-ask', { roomId: 'r_mixed', text: 'Same provider check?' })
+  assert.equal(mixedSameProv.ok, true)
+  assert.equal(mixedSameProv.value.reply, 'Mixed group ask on same-provider flash.')
+
+  assert.deepEqual(
+    requests.map(r => `${r.provider}/${r.model}`),
+    [
+      'deepseek/v4',
+      'deepseek/v4',
+      'deepseek/v4',
+      'openai/gpt-mini',
+      'openai/gpt-mini',
+      'openai/gpt-mini',
+      'deepseek/flash',
+    ],
+  )
 })

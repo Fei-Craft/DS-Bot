@@ -943,6 +943,7 @@ export function installReview(rt, memory) {
       if (group && rt.groupVaultUnavailable?.()) return
       const mask = group ? memory.groupMemoryMask(home.roomId) : undefined
       const shotOptions = {
+        ...(group ? { roomId: home.roomId ?? '' } : {}),
         ...(crossProviderRequest === undefined ? {} : { crossProviderText: mask?.(crossProviderRequest) ?? crossProviderRequest }),
         validate: raw => parseReview(raw) !== undefined,
       }

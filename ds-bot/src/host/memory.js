@@ -3377,26 +3377,40 @@ export function install(rt) {
     }
   }
 
-  const auxiliaryModelRoute = (bot) => {
+  const isPrivacyRestrictedAuxiliary = (bot, roomId) => {
+    if (bot !== undefined && rt.isPrivate?.(bot.id) === true) return true
+    if (roomId !== undefined) {
+      const room = rt.roomOf?.(roomId)
+      // Fail closed when a group room cannot be resolved or includes any Private Bot member.
+      if (room === undefined) return true
+      if (Array.isArray(room.members) && room.members.some(memberId => rt.isPrivate?.(memberId) === true)) return true
+    }
+    return false
+  }
+
+  const auxiliaryModelRoute = (bot, { roomId } = {}) => {
     const route = splitRef(state.prefs.auxiliaryModel)
     if (!route?.model || rt.isLocalAgentRoute?.(route.provider) === true) return undefined
-    if (bot !== undefined) {
-      const ownRef = splitRef(bot.model ?? bot.appliedModel ?? state.prefs.defaultBotModel)
-      const ownProvider = ownRef?.provider
-      // Local-agent Bots always stay on their own CLI (avoiding duplicate CLI retries
-      // and mismatched summary failure cache keys).
-      if (ownProvider !== undefined && rt.isLocalAgentRoute?.(ownProvider) === true) return undefined
-      // Fail closed for Private Bots: never route to a cross-provider or unknown-provider auxiliary model.
-      if (rt.isPrivate?.(bot.id) === true && ownProvider !== route.provider) return undefined
-      // Avoid duplicate retries when auxiliaryModel equals the Bot's own model.
-      if (ownRef !== undefined && ownRef.provider === route.provider && ownRef.model === route.model) return undefined
+    const privacyRestricted = isPrivacyRestrictedAuxiliary(bot, roomId)
+    if (bot === undefined) {
+      return privacyRestricted ? undefined : route
     }
+    const ownRef = splitRef(bot.model ?? bot.appliedModel ?? state.prefs.defaultBotModel)
+    const ownProvider = ownRef?.provider
+    // Local-agent Bots always stay on their own CLI (avoiding duplicate CLI retries
+    // and mismatched summary failure cache keys).
+    if (ownProvider !== undefined && rt.isLocalAgentRoute?.(ownProvider) === true) return undefined
+    // Fail closed for Private Bots and mixed-privacy groups: never route to a
+    // cross-provider or unknown-provider auxiliary model.
+    if (privacyRestricted && ownProvider !== route.provider) return undefined
+    // Avoid duplicate retries when auxiliaryModel equals the Bot's own model.
+    if (ownRef !== undefined && ownRef.provider === route.provider && ownRef.model === route.model) return undefined
     return route
   }
 
   const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
-    const auxRoute = auxiliaryModelRoute(bot)
-    const { validate, fallbackText, onFallback, ...shotOpts } = options
+    const { validate, fallbackText, onFallback, roomId, ...shotOpts } = options
+    const auxRoute = auxiliaryModelRoute(bot, { roomId })
     const resolveFallback = async () => {
       onFallback?.()
       return typeof fallbackText === 'function' ? await fallbackText() : (fallbackText ?? text)
@@ -3405,11 +3419,11 @@ export function install(rt) {
     // Compare against the Bot's fully resolved effective route (including catalog
     // default when bot.model/appliedModel/defaultBotModel are all unset) so an
     // inherited-default Bot never invokes the exact same failing route twice, and
-    // local-agent / Private-Bot guards hold even when ownRef was inherited.
+    // local-agent / Private-Bot / mixed-privacy-group guards hold even when ownRef was inherited.
     const ownResolved = bot === undefined ? undefined : (await resolveShotRoute(bot).catch(() => undefined))?.route
     if (ownResolved !== undefined) {
       if (rt.isLocalAgentRoute?.(ownResolved.provider) === true) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
-      if (rt.isPrivate?.(bot.id) === true && ownResolved.provider !== auxRoute.provider) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
+      if (isPrivacyRestrictedAuxiliary(bot, roomId) && ownResolved.provider !== auxRoute.provider) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
       if (ownResolved.provider === auxRoute.provider && ownResolved.model === auxRoute.model) {
         return botShot(bot, system, await resolveFallback(), tag, shotOpts)
       }
@@ -3428,7 +3442,7 @@ export function install(rt) {
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
     const explicit = splitRef(state.prefs.memoryReviewModel)
     if (explicit?.model && !rt.isLocalAgentRoute?.(explicit.provider)) {
-      const { validate: _validate, ...shotOpts } = options
+      const { validate: _validate, roomId: _roomId, ...shotOpts } = options
       return botShot(bot, system, text, tag, { ...shotOpts, reviewRoute: explicit, signal })
     }
     return auxiliaryShot(bot, system, text, tag, { ...options, signal })
@@ -3453,10 +3467,10 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
-  async function panelBudget(keeper, { includeAuxiliary = true } = {}) {
+  async function panelBudget(keeper, { includeAuxiliary = true, roomId } = {}) {
     if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
     let usable = keeper === undefined ? undefined : windowUsable(keeper)
-    const auxRoute = includeAuxiliary && keeper !== undefined ? auxiliaryModelRoute(keeper) : undefined
+    const auxRoute = includeAuxiliary && keeper !== undefined ? auxiliaryModelRoute(keeper, { roomId }) : undefined
     if (auxRoute !== undefined) {
       const sid = rt.chatOf?.(keeper.id) ?? keeper.id
       const resolved = await contextRuntime.resolveWindow(sid, { route: auxRoute, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
@@ -3546,18 +3560,19 @@ export function install(rt) {
   const panelBody = panel => (panel.group ? { roomId: panel.id } : { botId: panel.id })
   const panelLabel = (panel, scope) => (scope.kind === 'team' ? 'the team memory' : panel.group ? 'the group memory' : `${panel.name}'s memory`)
 
-  const summaryModelKeyOf = (keeper) => {
+  const summaryModelKeyOf = (keeper, { roomId } = {}) => {
     if (keeper === undefined) return undefined
-    const auxRoute = auxiliaryModelRoute(keeper)
+    const auxRoute = auxiliaryModelRoute(keeper, { roomId })
     return auxRoute ? `${auxRoute.provider}/${auxRoute.model}|${keeper.model ?? ''}` : keeper.model
   }
 
   function startSummary(panel, loaded, language, hash, day) {
     const { keeper } = panel
-    const model = summaryModelKeyOf(keeper)
+    const roomId = panel.group ? panel.id : undefined
+    const model = summaryModelKeyOf(keeper, { roomId })
     const job = (async () => {
-      const budget = await panelBudget(keeper)
-      const fullBudget = await panelBudget(keeper, { includeAuxiliary: false })
+      const budget = await panelBudget(keeper, { roomId })
+      const fullBudget = await panelBudget(keeper, { includeAuxiliary: false, roomId })
       if (panel.group && rt.groupVaultUnavailable?.()) return
       // Pre-redact both the auxiliary prompt and the expanded fallback prompt using the
       // live group session ID BEFORE the async auxiliary call, so even if the group is
@@ -3582,7 +3597,7 @@ export function install(rt) {
         }
         return redactGroup(preRedactedFallback)
       }
-      const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, request, panel.tag, { fallbackText })
+      const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, request, panel.tag, { fallbackText, roomId })
       if (panel.group && rt.groupVaultUnavailable?.()) return
       const text = panel.group ? rt.redactGroupVault?.(panel.tag.sessionId, raw) ?? raw : raw
       const value = { hash, text: text.slice(0, SUMMARY_TEXT_MAX), at: Date.now() }
@@ -3611,7 +3626,7 @@ export function install(rt) {
     const hash = createHash('sha256').update(JSON.stringify([language, ...Object.values(loaded).map(files => activeLinesFor(files, day))])).digest('hex')
     const [saved, tidy] = await Promise.all([savedSummaryAsync(panel.id), tidyViewAsync(panel.scopes)])
     const prior = summaryFailures.get(panel.id)
-    const summaryModel = summaryModelKeyOf(panel.keeper)
+    const summaryModel = summaryModelKeyOf(panel.keeper, { roomId: panel.group ? panel.id : undefined })
     const failed = prior?.hash === hash && prior.model === summaryModel ? prior : undefined
     const wanted = body.regenerate === true || (body.summarize === true && saved?.hash !== hash && failed === undefined)
     if (wanted && activeCount > 0 && panel.keeper !== undefined && !summarizing.has(panel.id)) startSummary(panel, loaded, language, hash, day)
@@ -3643,8 +3658,9 @@ export function install(rt) {
     if (text === '') throw new Error('Type a question or a change first')
     if (panel.group) await rt.loadSecrets?.()
     if (panel.group && rt.groupVaultUnavailable?.()) throw Object.assign(new Error('Unlock the vault before asking about group memory.'), { code: REFUSED })
-    const budget = await panelBudget(panel.keeper)
-    const fullBudget = await panelBudget(panel.keeper, { includeAuxiliary: false })
+    const roomId = panel.group ? panel.id : undefined
+    const budget = await panelBudget(panel.keeper, { roomId })
+    const fullBudget = await panelBudget(panel.keeper, { includeAuxiliary: false, roomId })
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
     let { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
     // Pre-redact both the auxiliary prompt and the expanded fallback prompt using the
@@ -3683,7 +3699,7 @@ export function install(rt) {
       if (attemptedAskJson(trimmed) && parsed.reply === trimmed) return false
       return parsed.reply !== ''
     }
-    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText, onFallback }))
+    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText, onFallback, roomId }))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
     const changes = []
