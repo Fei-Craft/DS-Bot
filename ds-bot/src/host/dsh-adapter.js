@@ -5806,6 +5806,7 @@ export function install(rt) {
                     const resolvedSid = candidate?.logicalAddress ? rt.resolveLogicalSession?.(candidate.logicalAddress) : undefined
                     const targetSid = resolvedSid ?? candidate?.sessionId
                     if (isSessionDispatchBlockedBySwitch(targetSid)) return false
+                    if (rt.ownWorkWaits?.(candidate, targetSid) === true) return false
                     return true
                   },
                 })

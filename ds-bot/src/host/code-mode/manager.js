@@ -519,8 +519,9 @@ export class ScriptRunManager {
     return false
   }
 
+  // Undefined for a call that is no script.
   isOwn(sessionId, toolCallId) {
-    return this.runs.get(this.runKey(sessionId, toolCallId))?.own === true
+    return this.runs.get(this.runKey(sessionId, toolCallId))?.own
   }
 
   listRuns(sessionId) {

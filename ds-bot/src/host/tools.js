@@ -243,6 +243,8 @@ const TEAM_CHANGES = new Set([
 // The same, but for the one action that only looks.
 const TEAM_LOOKS = { group_goal: 'show', group_todo: 'list' }
 const changesTeam = (name, args) => TEAM_CHANGES.has(name) || (Object.hasOwn(TEAM_LOOKS, name) && args?.action !== TEAM_LOOKS[name])
+// What others see in the user's name, at once and for good. `mail_send` asks the user by itself.
+const SPEAKS_FOR_USER = new Set(['x_post_tweet', 'x_delete_tweet', 'x_like_post', 'x_repost', 'x_send_dm'])
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
@@ -3579,6 +3581,9 @@ export function install(rt) {
     }
     if (changesTeam(exec.name, exec.arguments) && own) {
       return 'The user has not asked for this, so the team, its groups and what they share stay as they are. Do it here, hand it to one Bot with delegate_work, or suggest it to the user with ask_user.'
+    }
+    if (SPEAKS_FOR_USER.has(exec.name) && own) {
+      return 'The user has not asked for this, so nothing goes out in their name. Prepare it, then ask them with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

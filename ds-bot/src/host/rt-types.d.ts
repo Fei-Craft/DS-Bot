@@ -1298,6 +1298,8 @@ export interface HostRuntime {
   ownsWork: any
   /** @owner src/host/initiative.js */
   ownWork: any
+  /** @owner src/host/initiative.js */
+  ownWorkWaits: any
   /** @owner src/host/threads.js */
   parseLogicalAddress: any
   /** @owner src/host/chat-index.js */

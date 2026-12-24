@@ -310,7 +310,7 @@ test('a script in the background ends with the part of the chat it runs in', asy
   assert.equal(rt.runningScripts(agent.id).length, 1)
   told.length = 0
   await release()
-  assert.deepEqual([rt.runningScripts(agent.id), rt.isOwnScript(agent.id, 'mine')], [[], false])
+  assert.deepEqual([rt.runningScripts(agent.id), rt.isOwnScript(agent.id, 'mine')], [[], undefined])
   gate.resolve()
   await new Promise(resolve => { setTimeout(resolve, 100) })
   assert.deepEqual(calls.filter(([name]) => name === 'after'), [], 'it calls nothing more')
@@ -325,7 +325,8 @@ test('a script in the background keeps whether nobody asked for the work it was 
   await start('theirs')
   assert.deepEqual(rt.runningScripts(agent.id).map(run => [run.toolCallId, run.own]), [['mine', true], ['theirs', false]])
   assert.deepEqual(rt.runningScripts('other'), [])
-  assert.equal(rt.isOwnScript('other', 'mine'), false)
+  assert.equal(rt.isOwnScript('other', 'mine'), undefined)
+  assert.equal(rt.isOwnScript(agent.id, 'a call that is no script'), undefined)
   gate.resolve()
   const ended = () => told.filter(message => /^\[Background script/.test(message.content[0].text))
   for (let i = 0; i < 200 && ended().length < 2; i += 1) await new Promise(resolve => { setTimeout(resolve, 10) })

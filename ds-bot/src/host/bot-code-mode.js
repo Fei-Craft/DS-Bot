@@ -448,7 +448,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const projectCodeModeHistory = (messages, events) => projectMessagesFromScriptRuns(messages, events)
   rt.scopeCodeMode = scopeCodeMode
   rt.runningScripts = sessionId => (managers.get(sessionId)?.listRuns(sessionId) ?? []).filter(run => run.status === 'running')
-  rt.isOwnScript = (sessionId, toolCallId) => managers.get(sessionId)?.isOwn(sessionId, toolCallId) === true
+  rt.isOwnScript = (sessionId, toolCallId) => managers.get(sessionId)?.isOwn(sessionId, toolCallId)
   rt.codeModeFor = effectiveModeFor
   rt.codeModeDeltaFor = (sessionId, newToolSchemas) => {
     const mode = effectiveModeFor(sessionId)

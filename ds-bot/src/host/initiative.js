@@ -120,10 +120,20 @@ export function install(rt) {
   const ownWork = id => ownChatOf(id)?.pace?.alone === true
 
   // The same for one tool call. A script can go on after its turn and make calls while the chat
-  // is at something else, or has gone on in a new part.
-  const isOwnScript = (id, rootCallId) => rt.isOwnScript?.(id, rootCallId) === true
-  const ownCall = exec => ownWork(exec.agent?.id) || isOwnScript(exec.agent?.id, exec.rootCallId)
+  // is at something else, or has gone on in a new part. So its calls are what the script is.
+  const isOwn = (id, rootCallId) => rt.isOwnScript?.(id, rootCallId) ?? ownWork(id)
+  const ownCall = exec => isOwn(exec.agent?.id, exec.rootCallId)
   const scriptsOf = id => rt.runningScripts?.(id) ?? []
+
+  // A script that still runs here for the user would lose the permission it was started with, so
+  // nothing the user did not ask for starts meanwhile.
+  const runsForUser = id => scriptsOf(id).some(run => !run.own)
+  // The same for work of the coordination database that is due in this chat.
+  function ownWorkWaits(work, id) {
+    if (ownChatOf(id) === undefined || !runsForUser(id)) return false
+    const unread = rt.coordDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: null })
+    return (unread.length > 0 ? unread : [{}]).every(message => tellsOfOwnWork(work, message))
+  }
 
   const syncPermission = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
@@ -138,8 +148,8 @@ export function install(rt) {
 
   // A command was started here. It may outlast the turn and wake the Bot when it ends.
   function initiativeBegan(id, jobId, rootCallId) {
-    if (typeof jobId !== 'string' || jobId === '' || !(ownWork(id) || isOwnScript(id, rootCallId))) return
     const bot = ownChatOf(id)
+    if (bot === undefined || typeof jobId !== 'string' || jobId === '' || !isOwn(id, rootCallId)) return
     const pace = bot.pace ??= {}
     if (pace.begun?.includes(jobId)) return
     pace.begun = [...pace.begun ?? [], jobId]
@@ -461,8 +471,7 @@ export function install(rt) {
       }
       const kind = dueOf(bot, now, () => (waiting ??= waitingOnUser()))
       if (kind === undefined || busy() || (kind === OWN_TIME && (handedOn ??= waitingOnOthers()).has(bot.id))) continue
-      // A script that still runs for the user would lose the permission it was started with.
-      if ((kind === OWN_TIME || pace.next?.own === true) && scriptsOf(rt.chatOf(bot.id)).some(run => !run.own)) continue
+      if ((kind === OWN_TIME || pace.next?.own === true) && runsForUser(rt.chatOf(bot.id))) continue
       void start(bot, kind)
       // One at a time, so a team that is due together after a start does not wake at once.
       return
@@ -559,5 +568,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, ownCall, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, ownCall, ownWorkWaits, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }
