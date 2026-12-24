@@ -4,7 +4,8 @@ import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
-import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon } from './icons.js'
+import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
+import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
@@ -109,6 +110,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.textInteractionSource === b.textInteractionSource
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
+  && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
 
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
@@ -207,6 +209,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.textInteractionSource === b.textInteractionSource
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
+  && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
@@ -273,7 +276,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
         control ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),
-      live ? null : h(MessageTools, { text: folded ? text : shown, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
+      live ? null : h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
     picked.length ? h('div', { className: 'bt-reacts' }, picked.map(emoji => h('button', {
       key: emoji, type: 'button', className: 'bt-react', 'aria-label': t('Remove reaction {emoji}', { emoji }), onClick: () => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys),
     }, emoji))) : null)
@@ -302,9 +305,44 @@ function useDismiss(open, close, refs) {
   useEscape(() => close(true), open, { priority: ESCAPE_PRIORITY.MENU })
 }
 
-// The hover toolbar beside a reply bubble: Add reaction, Reply, More. `open` is
+// Single-message read-aloud toggle shared by Bot bubbles (MessageTools) and
+// Classic assistant rows. Uses the app-wide speechController so only one message
+// (or Live session) speaks at a time.
+const hasSpeakableText = text => typeof text === 'string' && text.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>|~[\]()]/g, ' ').trim() !== ''
+
+export function ReadAloudButton({ readKey, text, roster, actions, className = 'bt-tool', hoverGroup = MSG_TOOLS_HOVER_GROUP, disabled = false }) {
+  const [playback, setPlayback] = useState(() => speechController.getSnapshot())
+  useEffect(() => {
+    setPlayback(speechController.getSnapshot())
+    return speechController.subscribe(() => setPlayback(speechController.getSnapshot()))
+  }, [])
+  const speakable = useMemo(() => hasSpeakableText(text), [text])
+  if (!speakable) return null
+  const active = playback.activeKey === readKey && playback.status !== 'idle'
+  const label = active ? t('Stop reading') : t('Read aloud')
+  const toggle = () => {
+    speechController.toggleMessage({
+      key: readKey,
+      text,
+      prefs: roster?.prefs,
+      synthesizeSpeech: actions?.synthesizeSpeech,
+      onError: message => actions?.notice?.(t(message), { tone: 'warn' }),
+    })
+  }
+  const btn = h('button', {
+    type: 'button',
+    className,
+    'data-reading': active ? '' : undefined,
+    'aria-label': label,
+    'aria-pressed': active,
+    onClick: toggle,
+  }, active ? h(StopIcon) : h(VolumeIcon))
+  return hoverGroup ? h(HoverTip, { label, group: hoverGroup, disabled }, btn) : btn
+}
+
+// The hover toolbar beside a reply bubble: Read aloud, Add reaction, Reply, More. `open` is
 // the touch fallback: a tap on the bubble toggles it (see Bubble).
-function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
+function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, react, actions, open: tapped }) {
   // The anchor element is kept, not its rect: the visible viewport can move
   // (on-screen keyboard) while the popover is open.
   const [panel, setPanel] = useState(null)
@@ -362,6 +400,7 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   }
   const item = (label, Icon, run) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { close(true); run() } }, h(Icon), label)
   return h('div', { ref: tools, className: 'bt-tools', 'data-open': panel !== null || tapped || undefined },
+    h(ReadAloudButton, { readKey: msgKey ?? `msg:${sessionId ?? ''}:${name}:${text.slice(0, 24)}`, text: fullText, roster, actions, disabled: panel !== null }),
     react ? h(HoverTip, { label: t('Add reaction'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
       h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon))) : null,
     sessionId ? h(HoverTip, { label: t('Reply'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
@@ -623,6 +662,8 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
 // `code` in an activity line is the command or path the agent works on.
 const activityParts = line => line.split('`').map((part, index) => (index % 2 === 1 ? h('code', { key: index }, part) : part))
 
+const eventText = text => h('div', { className: 'bt-event' }, text)
+
 function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
   if (whole && bots.length === 1) {
     return h('div', { className: 'bt-event' },
@@ -636,7 +677,7 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
     parts.push(h('button', { key: bot.id ?? index, type: 'button', onClick: () => onOpen?.(bot) },
       h(BotMark, { bot, size: 16 }), bot.name))
   })
-  return h('div', { className: 'bt-event' }, parts)
+  return eventText(parts)
 }
 
 // The flat layout's head over a Bot's reply in its own chat: avatar, name, time.
@@ -958,7 +999,7 @@ function earlierCursorKey(cursor) {
 // The earlier parts of a Bot's own chat, above its current part as one conversation.
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
-export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
   const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
   const partIndexFor = (cursor) => {
@@ -1109,10 +1150,17 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     // the "further back" hint immediately instead of waiting for maxDurationMs.
     return undefined
   }, [jumpState, view, sessionId])
+  const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
+  onProgrammaticScrollRef.current = onProgrammaticScroll
   useLayoutEffect(() => {
     const pending = restore.current
     restore.current = null
-    if (pending) pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+    if (pending) {
+      const beforeTop = pending.scroller.scrollTop
+      pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+      const applied = pending.scroller.scrollTop - beforeTop
+      if (applied !== 0) onProgrammaticScrollRef.current?.(applied)
+    }
   }, [view.pages])
   useEffect(() => {
     const node = top.current
@@ -1133,6 +1181,38 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     ...current,
     pages: current.pages.map(page => ({ ...page, btw: page.btw.filter(card => card?.id !== cardId) })),
   })), [])
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const loadRef = useRef(load)
+  loadRef.current = load
+  if (restoreRef) {
+    restoreRef.current = {
+      sessionId,
+      loading: view.loading || view.sessionId !== sessionId,
+      failed: view.failed && view.sessionId === sessionId,
+      hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      isBusy: () => busy.current,
+      loadMore: () => {
+        const cur = viewRef.current
+        if (busy.current || cur.sessionId !== sessionId || cur.loading || cur.failed || !cur.cursor) return false
+        loadRef.current(cur.cursor)
+        return true
+      },
+    }
+  }
+  useEffect(() => {
+    if (typeof onRestoreState === 'function') {
+      onRestoreState({
+        sessionId,
+        loading: view.loading || view.sessionId !== sessionId,
+        failed: view.failed && view.sessionId === sessionId,
+        hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      })
+    }
+  }, [sessionId, view.sessionId, view.loading, view.failed, view.cursor, view.pages, onRestoreState])
+  useEffect(() => () => {
+    if (restoreRef?.current?.sessionId === sessionId) restoreRef.current = null
+  }, [sessionId, restoreRef])
   const { items, hasContent } = earlierItems(view.pages, view)
   return h('div', { className: 'bt-earlier', role: 'feed', 'aria-label': t('Earlier messages'), 'aria-busy': view.loading },
     h('div', { ref: top, className: 'bt-earlier-top' },
@@ -1403,7 +1483,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
-      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId },
+      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? 'center' : 'start' },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
@@ -1582,7 +1662,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
 export function ProfileUpdateCell({ node }) {
   const source = node?.data?.source
   return source?.kind === 'bot' && source.role === 'update'
-    ? h('div', { className: 'bt-event' }, t('Profile updated'))
+    ? eventText(t('Profile updated'))
     : h(CellEmpty)
 }
 
@@ -1681,10 +1761,10 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
         return h(GroupEvent, { prefix: t('Replies from'), room: roster.roomsById[source.roomId], name: t('a group chat'), roster, actions })
       }
       // A request carried on keeps its role, but its message line was shown already.
-      if (source.role === 'resume' || source.resumed === true) return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
-      if (source.role === 'retry' || source.retried === true) return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
+      if (source.role === 'resume' || source.resumed === true) return eventText(t('Picked up its work after a restart'))
+      if (source.role === 'retry' || source.retried === true) return eventText(t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
-      if (source.role === 'continue') return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
+      if (source.role === 'continue') return eventText(t('Went on after the failed turn'))
       const run = relayed ? commRunOf(
         order.split(',').filter(Boolean).map(Number),
         Object.fromEntries(peers.split(',').filter(Boolean).map(pair => [Number(pair.slice(0, pair.indexOf(':'))), pair.slice(pair.indexOf(':') + 1)])),
@@ -1716,10 +1796,10 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       // first-line test can never swallow one (see text.js isScheduleChangeText).
       if (isScheduleChangeText(contentText(data.content))) return null
       const prompts = reminderPrompts(contentText(data.content))
-      return h('div', { className: 'bt-event' }, prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
+      return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
     if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
-    return h('div', { className: 'bt-event' }, contentText(data.content).slice(0, 80) || t('Update'))
+    return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }
 
@@ -1748,10 +1828,18 @@ export function NewDivider() {
 
 export function TurnProcessCell({ node, sessionId, turnProcess, useRoster, useUi, useTurnClock, actions }) {
   const open = turnProcess === undefined || !turnProcess.foldable || turnProcess.open
-  useEffect(() => {
-    if (!open) turnProcess.setOpen(true)
-  }, [open, turnProcess])
   const turn = node?.location?.turn?.turn ?? node?.data?.turn
+  const turnKey = `${sessionId ?? ''}:${turn ?? node?.key ?? ''}`
+  const openedKeyRef = useRef(null)
+  useEffect(() => {
+    if (open) {
+      if (openedKeyRef.current === turnKey) openedKeyRef.current = null
+      return
+    }
+    if (openedKeyRef.current === turnKey) return
+    openedKeyRef.current = turnKey
+    turnProcess.setOpen(true)
+  }, [open, turnProcess, turnKey])
   const start = node?.location?.turn?.start?.time
   const hidden = useRoster(roster => isHiddenTurn(roster, sessionId, turn))
   // Exchange turns hide their replies but still show their trigger chip, so their start
@@ -1894,6 +1982,7 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
+    case 'tool_search':
     case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
     case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
@@ -1921,7 +2010,7 @@ function toolActivity(name, arg, findBot, self) {
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
     case 'update_bot': {
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
     }
     case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
@@ -2029,54 +2118,52 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
   const { text: arg, value: argValue } = toolArgs(call)
   const self = roster.byId[sessionId]
   switch (tool) {
+    case 'tool_search':
     case 'wait_for_script': {
       const action = arg('action')
-      if (action === 'kill') {
-        const label = done ? (call.isError ? t("Couldn't stop script") : t('Stopped script')) : t('Stopping script…')
-        return h('div', { className: 'bt-event' }, label)
-      }
-      if (action === 'status') {
-        const label = done ? (call.isError ? t("Couldn't check script") : t('Checked script status')) : t('Checking script status…')
-        return h('div', { className: 'bt-event' }, label)
-      }
-      const label = done ? (call.isError ? t('Script failed') : t('Script finished')) : t('Waiting for script…')
-      return h('div', { className: 'bt-event' }, label)
+      const query = arg('query')
+      const [running, finished, failed] = tool === 'tool_search'
+        ? [t('Preparing tools'), query ? t('Searched tools: {query}', { query }) : t('Searched tools'), t("Couldn't search tools")]
+        : action === 'kill' ? [t('Stopping script…'), t('Stopped script'), t("Couldn't stop script")]
+          : action === 'status' ? [t('Checking script status…'), t('Checked script status'), t("Couldn't check script")]
+            : [t('Waiting for script…'), t('Script finished'), t('Script failed')]
+      return eventText(!done ? running : call.isError ? failed : finished)
     }
     case 'message_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't message {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't message {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Messaged'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'delegate_work': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't delegate to {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }))
       const result = done ? contentText(call.content) : ''
       const paused = /^Paused work\b/.test(result)
       return h(EventLine, { prefix: paused ? t('Paused delegation to') : t('Delegated to'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'note_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't leave a note for {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Left a note for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'cancel_work': {
       const rawTarget = arg('target')
       const target = findBot(rawTarget)
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't cancel work"))
+      if (done && call.isError) return eventText(t("Couldn't cancel work"))
       if (target) return h(EventLine, { prefix: t('Cancelled work for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
-      return h('div', { className: 'bt-event' }, rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
+      return eventText(rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
     }
     case 'ask_back': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't ask back"))
-      return h('div', { className: 'bt-event' }, t('Asked caller for input'))
+      if (done && call.isError) return eventText(t("Couldn't ask back"))
+      return eventText(t('Asked caller for input'))
     }
     case 'answer_work': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't answer work"))
-      return h('div', { className: 'bt-event' }, t('Answered teammate'))
+      if (done && call.isError) return eventText(t("Couldn't answer work"))
+      return eventText(t('Answered teammate'))
     }
     case 'stop_bot': {
       const target = findBot(arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't stop {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'create_bot': {
@@ -2090,7 +2177,7 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       if (call.isError || !result.startsWith('Updated ')) {
         return h('div', { className: 'bt-event', title: result }, t("Couldn't update the Bot"))
       }
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':
