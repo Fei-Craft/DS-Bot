@@ -10,7 +10,7 @@
 //   - Default-ON layered activation via cordis.patch.yml
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
@@ -734,6 +734,20 @@ test('what a script printed and showed is still there after Code Mode is switche
   const [label, shown] = projected[2].content
   assert.equal(label.text, '[Shown by your script]')
   assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
+})
+
+test('a small cap keeps the path of the log whole or leaves it out', async (t) => {
+  const paths = []
+  for (const maxResultChars of [256, 400, 500, 600, 700, 1200]) {
+    const { runCall } = await bootLayered(t, { maxResultChars })
+    const { content } = await runCall('run_code', { code: `return { rows: Array.from({ length: 900 }, (_, i) => 'row ' + i) }` })
+    const text = content.map(block => block.text).join('\n')
+    assert.ok(Array.from(text).length <= maxResultChars)
+    const path = / · log: (.*)\]$/.exec(text)?.[1]
+    if (path !== undefined) assert.ok(existsSync(path), text)
+    paths.push(path)
+  }
+  assert.notEqual(paths.at(-1), undefined)
 })
 
 test('a script that is cancelled while its image is being saved stores nothing', async (t) => {

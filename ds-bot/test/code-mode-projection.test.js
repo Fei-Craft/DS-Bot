@@ -310,9 +310,9 @@ test('mixed batch keeps direct message_bot intact and expands run_code inline wi
   assert.equal(projected[5], finalAssistant)
 
   // A script that failed after its calls still reads as failed.
-  const failed = makeToolResult('rc-2', "Error: no such row\n[Script failed · 0.2 s · 2 calls]", true)
+  const failed = makeToolResult('rc-2', 'Error: 3 rows\n\n[Script failed · 0.2 s · after call 2 (read beta) · log: /tmp/c1.log]\n\nError: no such row', true)
   const [, rewritten] = projectMessagesFromScriptRuns([userMsg, assistantMixed, failed, directResult, finalAssistant], events)
-  assert.match(rewritten.content.at(-1).text, /^\[Script error\] Error: no such row/)
+  assert.equal(rewritten.content.at(-1).text, '[Script error] 3 rows\n\nError: no such row\n[log: /tmp/c1.log]')
 })
 
 test('images a script showed stay, once, in a message of their own', () => {
@@ -340,6 +340,18 @@ test('images a script showed stay, once, in a message of their own', () => {
 
   assert.deepEqual(project([image('b'), image('b')])[1].content.slice(1), [image('b')])
 
+  // Of two copies, the one that has not been offloaded stays: the other is only text for the model.
+  const offloaded = { ...image('a'), offloaded: true }
+  assert.deepEqual(project([offloaded, image('a')])[1].content.slice(1), [image('a')])
+  assert.deepEqual(project([offloaded], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
+
+  // The script went on in the background, and a later turn took over what it showed.
+  const wait = makeAssistant([{ type: 'tool-call', id: 'w-img', name: 'wait_for_script', arguments: '{"toolCallId":"rc-img"}' }])
+  const waited = createToolResultMessage({ callId: 'w-img', content: [image('a'), image('b')], isError: false })
+  const later = projectMessagesFromScriptRuns([user, run, result([]), makeUser('And?'), wait, waited, makeUser('Well?')], read)
+  assertValidLlmHistory(later)
+  assert.deepEqual(later.at(-2).content.slice(1), [image('b')])
+
   // One that names no stored image cannot be sent. The Bot is told, also if a tool result has such an image.
   const raw = { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }
   const note = { type: 'text', text: '[Image not available: it was not saved]' }
@@ -360,6 +372,7 @@ test('only what Code Mode adds after the output is left out, not lines of the sc
     assert.equal(noteOf(name, steered), undefined)
     // The log has what did not fit.
     assert.equal(noteOf(name, '{"rows":[]}\n[Script completed · 0.1 s · 0 calls · structured output compacted (/rows) · log: /tmp/a [1]/c1.log]'), `${label} {"rows":[]}\n[log: /tmp/a [1]/c1.log]`)
+    assert.equal(noteOf(name, 'ok\n[Script completed · 0.1 s · 1 call · failed after the script returned: see · log: x · log: /tmp/c1.log]'), `${label} ok\n[log: /tmp/c1.log]`)
   }
 })
 
