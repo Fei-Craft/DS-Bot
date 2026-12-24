@@ -1,6 +1,6 @@
 // Shared factory for compact desktop-only lazy components: isolates chunk load failures
 // inside a local compact ChatErrorBoundary with working Retry reset and unmount recovery.
-import { createElement as h, Suspense, useEffect, useRef } from 'react'
+import { createElement as h, Suspense, useEffect, useRef, useState } from 'react'
 import { ChatErrorBoundary } from '../error-boundary.js'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
@@ -12,37 +12,69 @@ export function createCompactLazy({
   shouldRender = null,
   getFallback = null,
   getErrorFallback = null,
+  getResetKey = null,
 }) {
   let loadFailed = false
+  let hadFailure = false
+  let loadEpoch = 0
+  const recoveryListeners = new Set()
   const baseLoadMod = createChunkLoader(load, chunkPattern)
   const loadMod = (attempt = 0) => Promise.resolve()
     .then(() => baseLoadMod(attempt))
     .then(
-      (mod) => { loadFailed = false; return mod },
-      (err) => { loadFailed = true; throw err },
+      (mod) => {
+        loadFailed = false
+        if (hadFailure) {
+          hadFailure = false
+          loadEpoch += 1
+          for (const notify of recoveryListeners) notify(loadEpoch)
+        }
+        return mod
+      },
+      (err) => {
+        loadFailed = true
+        hadFailure = true
+        throw err
+      },
     )
   const LazyComponent = createRetryableLazy(loadMod, pick)
   const reset = () => {
     loadFailed = false
     LazyComponent.reset()
   }
+  const retryLoad = () => {
+    if (loadFailed) reset()
+  }
 
   function CompactLazy(props) {
     const attemptedRef = useRef(false)
-    useEffect(() => () => {
-      if (loadFailed) reset()
+    const [epoch, setEpoch] = useState(() => loadEpoch)
+    const propResetKey = getResetKey ? getResetKey(props) : undefined
+    const prevResetKeyRef = useRef(propResetKey)
+    useEffect(() => {
+      const onRecover = (nextEpoch) => {
+        setEpoch(prev => (prev === nextEpoch ? prev : nextEpoch))
+      }
+      recoveryListeners.add(onRecover)
+      onRecover(loadEpoch)
+      return () => {
+        recoveryListeners.delete(onRecover)
+        if (recoveryListeners.size === 0 && loadFailed) reset()
+      }
     }, [])
     if (shouldRender && !shouldRender(props)) {
       attemptedRef.current = false
       return null
     }
-    if (loadFailed && !attemptedRef.current) reset()
+    if (loadFailed && (!attemptedRef.current || prevResetKeyRef.current !== propResetKey)) reset()
+    prevResetKeyRef.current = propResetKey
     attemptedRef.current = true
     const fallback = getFallback ? getFallback(props) : null
     const errorFallback = getErrorFallback ? getErrorFallback(props) : fallback
+    const resetKey = propResetKey === undefined ? epoch : `${epoch}:${String(propResetKey)}`
     return h(
       ChatErrorBoundary,
-      { name, variant: 'compact', onRetry: reset, ...(errorFallback ? { fallback: errorFallback } : {}) },
+      { name, variant: 'compact', resetKey, onRetry: retryLoad, ...(errorFallback ? { fallback: errorFallback } : {}) },
       h(Suspense, { fallback }, h(LazyComponent, props)),
     )
   }

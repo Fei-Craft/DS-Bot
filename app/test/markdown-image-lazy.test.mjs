@@ -19,10 +19,12 @@ after(() => { rmSync(dir, { recursive: true, force: true }) })
 
 async function loadLazyWrapper() {
   const srcPath = fileURLToPath(new URL('../ui/src/lazy-client/markdown-image-lazy.js', import.meta.url))
-  const source = readFileSync(srcPath, 'utf8').replace(
+  const rawSource = readFileSync(srcPath, 'utf8')
+  const source = rawSource.replace(
     /load:\s*\(\)\s*=>\s*import\([^)]+\),/,
     'load: () => globalThis.__mdImgLazyLoad(),',
   )
+  assert.notEqual(source, rawSource, 'test stub must replace dynamic import() in markdown-image-lazy.js')
   const { outputFiles } = await build({
     stdin: {
       contents: `${source}\nexport { createElement, act } from 'react'\nexport { createRoot } from 'react-dom/client'\n`,
@@ -166,10 +168,70 @@ test('MarkdownImage lazy wrapper switches placeholder to error semantics on chun
       retryBtn.dispatchEvent({ type: 'click', bubbles: true })
     })
 
-    assert.equal(calls, 2, 'Retry re-invokes chunk loader')
-    const img = host.querySelector('.recovered-md-img')
-    assert.ok(img, 'MarkdownImage renders after Retry succeeds')
-    assert.equal(img.getAttribute('src'), 'diagram.png')
+    assert.equal(calls, 2, 'Retry re-invokes chunk loader once')
+    assert.equal(host.querySelectorAll('.dsb-md-img-fallback').length, 0, 'all sibling error fallbacks clear after one Retry succeeds')
+    assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'all sibling compact error alerts clear after one Retry succeeds')
+    const imgs = host.querySelectorAll('.recovered-md-img')
+    assert.equal(imgs.length, 3, 'all sibling MarkdownImage instances recover together on a single Retry')
+    assert.equal(imgs[0].getAttribute('src'), 'diagram.png')
+    assert.equal(imgs[1].getAttribute('src'), 'charts/plot%20v1.png?cache=1')
+    assert.equal(imgs[2].getAttribute('alt'), '')
+  } finally {
+    console.error = origError
+    await act(async () => { root.unmount() })
+    host.remove()
+  }
+})
+
+test('MarkdownImage lazy wrapper resets failed boundary when src prop changes and avoids resetting resolved chunk on single-instance error Retry', async () => {
+  const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
+  let calls = 0
+  let failSrc = 'broken.png'
+  globalThis.__mdImgLazyLoad = async () => {
+    calls += 1
+    if (calls === 1) throw new Error('chunk load failed')
+    return {
+      MarkdownImage: ({ src, alt }) => {
+        if (src === failSrc) throw new Error('single image render failed')
+        return h('img', { className: 'ok-md-img', src, alt })
+      },
+    }
+  }
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const origError = console.error
+  console.error = () => {}
+
+  try {
+    await act(async () => {
+      root.render(h('div', null,
+        h(MarkdownImage, { src: 'first.png', alt: 'First' }),
+      ))
+    })
+    assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'initial chunk failure enters error boundary')
+
+    // Changing src resets the failed boundary and retries loading the chunk.
+    await act(async () => {
+      root.render(h('div', null,
+        h(MarkdownImage, { src: 'second.png', alt: 'Second' }),
+        h(MarkdownImage, { src: 'broken.png', alt: 'Broken' }),
+      ))
+    })
+    assert.equal(calls, 2, 'src change triggers fresh chunk load after prior chunk failure')
+    assert.equal(host.querySelectorAll('.ok-md-img').length, 1, 'healthy sibling renders normally')
+    assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'only the throwing image enters error boundary')
+
+    // Retrying the single throwing instance must NOT reset the already-loaded chunk.
+    failSrc = null
+    const retryBtn = host.querySelector('[role="alert"]')?.querySelector('button')
+    assert.ok(retryBtn, 'throwing image renders compact Retry button')
+    await act(async () => {
+      retryBtn.dispatchEvent({ type: 'click', bubbles: true })
+    })
+    assert.equal(calls, 2, 'single-instance render Retry does not re-fetch an already-loaded chunk')
+    assert.equal(host.querySelectorAll('.ok-md-img').length, 2, 'both images render after single-instance Retry')
   } finally {
     console.error = origError
     await act(async () => { root.unmount() })
