@@ -13,6 +13,8 @@ import { install as installBotTasks } from '../src/host/bot-tasks.js'
 import { install as installDelivery } from '../src/host/delivery.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { install as installHandoffs } from '../src/host/handoffs.js'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 
 const tempDirs = []
 function makeHome() {
@@ -53,6 +55,7 @@ function makeFakeCtx({
 
   const ctx = {
     sessionController,
+    listeners,
     sessions: {
       async flush() {},
     },
@@ -5189,24 +5192,30 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(second.rt.hasWorkExternalWaits(second.rt.coordDb.getWork(work.workId)), false)
   })
 
-  it('#3532 Margo-2: adopted live turn after in-place reload preserves untracked running jobs and post-reload job/registered', async (t) => {
+  it('#3532 Margo-2: adopted live turn persists provable jobs to externalWaits without freezing unrelated pre-existing jobs', async (t) => {
     const home = makeHome()
-    const jobs = [{ id: 'pre-reload-job', status: 'running' }]
+    const jobs = []
     const rig = delegationWaitRig(t, { home, jobs })
     rig.rt.chatOwners = new Map()
     rig.rt.selfOf = id => id === rig.callee.id ? 'callee' : (id === rig.caller.id ? 'caller' : undefined)
     rig.rt.save = async () => {}
     const work = await rig.start()
     const started = rig.begin(1)
+    const turnStart = Date.now()
     // Simulate in-place reload: live turn is adopted while sessionJobs and entry.calls are empty.
     rig.callee.status = 'running'
     rig.callee.session.snapshotEvents = () => [
-      { type: 'turn/start', time: 1, data: { turn: 1 } },
-      { type: 'user/message', time: 2, data: { source: started } },
+      { type: 'turn/start', time: turnStart, data: { turn: 1 } },
+      { type: 'user/message', time: turnStart + 1, data: { source: started } },
     ]
     rig.rt.live.delete(rig.callee.id)
     await rig.rt.adoptLiveTurnMaps()
     assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 1), true)
+    const adoptedSince = rig.rt.live.get(rig.callee.id).since ?? turnStart
+    jobs.push({ id: 'pre-reload-job', startedAt: adoptedSince - 10_000, status: 'running' })
+    // Untracked job that provably started inside this turn (startedAt >= turn since) counts as provable.
+    const inTurnUntracked = { id: 'in-turn-untracked', startedAt: adoptedSince + 50, status: 'running' }
+    jobs.push(inTurnUntracked)
     // Post-reload job/registered for a pre-reload tool call (entry.calls empty) is still captured.
     jobs.push({ id: 'post-reload-reg', status: 'running' })
     rig.ctx.emit('session/event', rig.callee.session, {
@@ -5214,21 +5223,29 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     })
     assert.deepEqual(
       rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 1, adopted: true }).sort(),
-      ['post-reload-reg', 'pre-reload-job'],
+      ['in-turn-untracked', 'post-reload-reg'],
+      'only provable turn jobs (started within turn or registered in turn) match, never pre-existing unrelated jobs',
     )
-    // When adopted turn 1 ends via real turn/end (live entry retained with lastAdoptedTurn),
-    // both jobs are persisted in meta.externalWaits so work waits instead of settling early.
-    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    // Ending adopted turn 1 persists ONLY provable ids in fresh meta.externalWaits.
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/end', data: { turn: 1, time: 2000, reason: { kind: 'completed' } } })
     const afterEnd = rig.rt.coordDb.getWork(work.workId)
     assert.equal(afterEnd.status, 'waiting')
-    assert.deepEqual(afterEnd.meta?.externalWaits?.jobIds?.sort(), ['post-reload-reg', 'pre-reload-job'])
-    assert.equal(rig.caller.followups.length, 0)
-    // A subsequent non-adopted turn on the same session must restore strict workId isolation.
-    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/start', data: { turn: 2 } })
+    assert.deepEqual(afterEnd.meta?.externalWaits?.jobIds?.slice().sort(), ['in-turn-untracked', 'post-reload-reg'])
+    assert.equal(afterEnd.meta?.externalWaitsStale === true, false)
+    assert.equal(rig.caller.followups.length, 0, 'own provable jobs still hold work in waiting rather than settling early')
+    // A subsequent non-adopted turn on the same session restores strict workId isolation.
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/start', time: 2100, data: { turn: 2 } })
     assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 2), false)
     assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 1), false)
-    jobs.push({ id: 'unrelated-job', status: 'running' })
+    jobs.push({ id: 'unrelated-job', startedAt: 2200, status: 'running' })
     assert.equal(rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 2 }).includes('unrelated-job'), false)
+
+    // Once both provable jobs finish, pre-reload-job (still running!) must NOT keep blocking the work.
+    while (jobs.length > 1) jobs.splice(jobs.findIndex(j => j.id !== 'pre-reload-job'), 1)
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'job/settled', data: { owner: rig.callee.id, jobId: 'in-turn-untracked' } })
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'job/settled', data: { owner: rig.callee.id, jobId: 'post-reload-reg' } })
+    assert.equal(rig.rt.hasWorkExternalWaits(rig.rt.coordDb.getWork(work.workId)), false,
+      'unprovable pre-existing job not in fresh externalWaits.jobIds never blocks work after own jobs settle')
   })
 
   it('#3532 Margo-3: savedIds never claim a continuable subagent resumed by another work or user turn, while keeping unknown-owner restart fallback', async (t) => {
@@ -5274,6 +5291,206 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     rig.rt.live.delete(rig.callee.id)
     rig.ctx.emit('session/event', rig.callee.session, { type: 'subagent/catalog', data: { childId: 'child-c', label: 'Adopted' } })
     assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId, { savedIds: ['child-c'] }), ['child-c'])
+  })
+
+  function continuableSubagentRig(t) {
+    const childAgent = makeFakeAgent('child-c', { status: 'running' })
+    childAgent.session.header = { origin: 'subagent', parentSession: 'sess-callee' }
+    const ownChildAgent = makeFakeAgent('child-own', { status: 'running' })
+    ownChildAgent.session.header = { origin: 'subagent', parentSession: 'sess-callee' }
+    const rig = delegationWaitRig(t, { jobs: [], agents: [childAgent, ownChildAgent] })
+    installHandoffs(rig.rt)
+    rig.rt.chatOwners = new Map([[rig.callee.id, 'callee']])
+    rig.rt.selfOf = id => (id === rig.callee.id || id === rig.nextPart.id ? 'callee' : undefined)
+    rig.rt.groupOwners = new Map()
+    const emitScopedStart = (info, parentAgent = rig.callee) => {
+      const carrier = scopeTarget({}, parentAgent)
+      for (const fn of rig.ctx.listeners.get('subagent/start') ?? []) fn.call(carrier, info)
+    }
+    const emitCatalog = childId => {
+      rig.ctx.emit('session/event', rig.callee.session, { type: 'subagent/catalog', data: { childId, label: 'helper run' } })
+    }
+    const makeWorkAWithChild = async (suffix = 'a') => {
+      const workA = rig.rt.coordDb.createWork({ workId: `w-${suffix}`, botId: 'callee', kind: 'task', sessionId: rig.callee.id }).work
+      rig.rt.liveOf(rig.callee.id).turn = 1
+      rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workA.workId }
+      rig.rt.liveOf(rig.callee.id).adopted = false
+      emitScopedStart({ id: 'child-c', runId: `run-${suffix}`, provider: 'spawn', local: true })
+      const subWork = rig.rt.coordDb.getWork(`run-${suffix}`)
+      assert.equal(subWork?.meta?.child, 'child-c', 'production subagent/start -> rt.openWork must persist meta.child row')
+      assert.equal(subWork?.parentWorkId, workA.workId)
+      rig.ctx.emit('subagent/end', { id: 'child-c' })
+      rig.rt.liveOf(rig.callee.id).turn = undefined
+      rig.rt.liveOf(rig.callee.id).info = undefined
+      rig.rt.coordDb.parkWaiting(workA.workId)
+      return workA
+    }
+    return { ...rig, childAgent, ownChildAgent, emitScopedStart, emitCatalog, makeWorkAWithChild }
+  }
+
+  it('#3532 R2 (Finding 1): cancelling work A never stops child-c resumed by work B or a user turn, while still stopping A-owned child', async (t) => {
+    // Case A: child-c resumed by work B on old part session, work A cancelled after switching to a new part.
+    {
+      const rig = continuableSubagentRig(t)
+      const workA = await rig.makeWorkAWithChild('a1')
+      const workB = rig.rt.coordDb.createWork({ workId: 'w-b1', botId: 'callee', kind: 'task', sessionId: rig.callee.id }).work
+      // Work B resumes child-c on the old part session before A switches parts.
+      rig.rt.liveOf(rig.callee.id).turn = 2
+      rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workB.workId }
+      rig.emitCatalog('child-c')
+      assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workB.workId), ['child-c'])
+      rig.switchPart()
+      rig.rt.coordDb.rebindSession(workA.workId, rig.nextPart.id)
+      // Recorded snapshot on old part carries no child ids so meta.child provenance is what filters.
+      rig.rt.coordDb.updateWorkMeta(workA.workId, m => ({ ...m, externalWaits: { sessionId: rig.callee.id, jobIds: [], subagentIds: [] } }))
+      rig.childAgent.cancelled.length = 0
+      await rig.rt.abortWorkExecution(workA.workId, { reason: 'cancel A after resume by B' })
+      assert.equal(rig.childAgent.cancelled.length, 0, 'work B resumed child-c must never be cancelled by abortWorkExecution(A)')
+      assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workB.workId), ['child-c'], 'child-c stays active for work B')
+    }
+
+    // Case B: child-c resumed by a plain user turn (info.workId = null).
+    {
+      const rig = continuableSubagentRig(t)
+      const workA = await rig.makeWorkAWithChild('a2')
+      rig.rt.liveOf(rig.callee.id).turn = 5
+      rig.rt.liveOf(rig.callee.id).info = undefined
+      rig.rt.liveOf(rig.callee.id).adopted = false
+      rig.emitCatalog('child-c')
+      assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId, { savedIds: ['child-c'] }), [])
+      rig.childAgent.cancelled.length = 0
+      await rig.rt.abortWorkExecution(workA.workId, { reason: 'cancel A after user resume' })
+      assert.equal(rig.childAgent.cancelled.length, 0, 'user-turn resumed child-c must never be cancelled by abortWorkExecution(A)')
+
+      // Defense-in-depth: direct stopSubagents with explicit childIds still skips work B / user-owned info.workId.
+      rig.rt.stopSubagents && await rig.rt.stopSubagents(rig.callee.id, { workId: workA.workId, childIds: ['child-c'] })
+      assert.equal(rig.childAgent.cancelled.length, 0, 'stopSubagents({ workId, childIds }) must skip childId owned by user turn (info.workId === null)')
+    }
+
+    // Positive control: child-c still owned by work A IS cancelled by abortWorkExecution(A).
+    {
+      const rig = continuableSubagentRig(t)
+      const workA = await rig.makeWorkAWithChild('a3')
+      rig.rt.liveOf(rig.callee.id).turn = 6
+      rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workA.workId }
+      rig.rt.coordDb.parkWaiting(workA.workId)
+      rig.emitCatalog('child-own')
+      assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId), ['child-own'])
+      rig.ownChildAgent.cancelled.length = 0
+      await rig.rt.abortWorkExecution(workA.workId, { reason: 'cancel A own child' })
+      assert.ok(rig.ownChildAgent.cancelled.length >= 1, 'a child provably owned by work A must still be stopped when A is cancelled')
+    }
+  })
+
+  it('#3532 R2 (Finding 2): collectExternalWaitBlocks fails closed per work on throw and returns undefined busyWorkIds on listWorks failure', async (t) => {
+    const { rt, coordDb, callee } = (() => { const r = delegationWaitRig(t, { jobs: [] }); return { rt: r.rt, coordDb: r.rt.coordDb, callee: r.callee } })()
+    const workA = coordDb.createWork({ workId: 'w-ext-err-a', botId: 'callee', kind: 'task', sessionId: callee.id }).work
+    const workB = coordDb.createWork({ workId: 'w-ext-ok-b', botId: 'callee', kind: 'task', sessionId: callee.id }).work
+    coordDb.parkWaiting(workA.workId)
+    coordDb.parkWaiting(workB.workId)
+    assert.equal(coordDb.getWork(workA.workId).status, 'waiting')
+    assert.equal(coordDb.getWork(workB.workId).status, 'waiting')
+
+    // Case 1: per-work check for work A throws (jobsForWork fails for its session). A must stay waiting; B still unstarves.
+    coordDb.updateWorkMeta(workA.workId, m => ({ ...m, externalWaits: { sessionId: 'sess-throw', jobIds: [], subagentIds: [] } }))
+    const origJobsForWork = rt.jobsForWork
+    rt.jobsForWork = (sid, ...args) => {
+      if (sid === 'sess-throw') throw new Error('simulated EIO reading jobs')
+      return origJobsForWork(sid, ...args)
+    }
+    const captured = []
+    const origReconcile = coordDb.reconcileRuntimeInvariants.bind(coordDb)
+    coordDb.reconcileRuntimeInvariants = opts => { captured.push(opts); return origReconcile(opts) }
+    try {
+      rt.reconcileScheduler({ kick: false })
+    } finally {
+      coordDb.reconcileRuntimeInvariants = origReconcile
+    }
+    assert.equal(coordDb.getWork(workA.workId).status, 'waiting', 'work whose external wait check threw must fail-closed and stay waiting')
+    assert.ok(captured.length > 0 && captured[captured.length - 1].busyWorkIds instanceof Set)
+    const lastBusy = captured[captured.length - 1].busyWorkIds
+    assert.equal(lastBusy.has(workA.workId), true, 'failed work A must be in busyWorkIds')
+    assert.equal(lastBusy.has(workB.workId), false, 'healthy sibling work B must NOT be blocked from sweep by A failing')
+    rt.jobsForWork = origJobsForWork
+
+    // Case 2: listWorks itself throws -> busyWorkIds must be undefined so sweep/unblockedUnread
+    // fall back to waitingOnExternalActivity, keeping a work with REAL external activity waiting.
+    const jobsArr = [{ id: 'live-job-for-work-c', status: 'running' }]
+    rt.runningJobs = sid => sid === callee.id ? jobsArr : []
+    const workC = coordDb.createWork({ workId: 'w-ext-real-c', botId: 'callee', kind: 'task', sessionId: callee.id }).work
+    coordDb.parkWaiting(workC.workId)
+    coordDb.updateWorkMeta(workC.workId, m => ({ ...m, externalWaits: { sessionId: callee.id, jobIds: ['live-job-for-work-c'], subagentIds: [] } }))
+    assert.equal(rt.hasWorkExternalWaits(coordDb.getWork(workC.workId)), true, 'work C provably waits on a running external job')
+    const origListWorks = coordDb.listWorks.bind(coordDb)
+    coordDb.listWorks = opts => {
+      if (opts?.statuses?.includes('waiting') && opts?.limit === null) throw new Error('simulated listWorks failure')
+      return origListWorks(opts)
+    }
+    captured.length = 0
+    coordDb.reconcileRuntimeInvariants = opts => { captured.push(opts); return origReconcile(opts) }
+    try {
+      rt.reconcileScheduler({ kick: false })
+    } catch { /* outer scheduler loop may rethrow listWorks; collectExternalWaitBlocks already ran */ } finally {
+      coordDb.reconcileRuntimeInvariants = origReconcile
+    }
+    assert.equal(captured[captured.length - 1]?.busyWorkIds, undefined, 'outer listWorks failure must pass busyWorkIds: undefined')
+    assert.equal(coordDb.getWork(workC.workId).status, 'waiting',
+      'when collectExternalWaitBlocks returns busyWorkIds: undefined, sweep must fall back to waitingOnExternalActivity and keep genuinely waiting work C waiting')
+    jobsArr.length = 0
+  })
+
+  it('#3532 R2 (Finding 3): externalWaitsStale session-level fallback ignores stale old part sessions', async (t) => {
+    const jobs = []
+    const nextJobs = []
+    const rig = delegationWaitRig(t, { jobs, nextJobs })
+    const { rt } = rig
+    const work = await rig.start()
+    rig.begin(1)
+    rig.end(1, 'done part 1')
+    rig.switchPart()
+    rt.coordDb.rebindSession(work.workId, rig.nextPart.id)
+    // Stale externalWaits still records old part session id, triggering needsSessionFallback.
+    rt.coordDb.updateWorkMeta(work.workId, m => ({
+      ...m,
+      externalWaits: { sessionId: rig.callee.id, jobIds: [], subagentIds: [] },
+      externalWaitsStale: true,
+    }))
+    assert.equal(rt.coordDb.getWork(work.workId).meta?.externalWaitsStale, true)
+    // Unrelated job left running on old part session; nothing running on current part.
+    jobs.push({ id: 'unrelated-on-old-part', status: 'running' })
+    assert.equal(rt.hasWorkExternalWaits(rt.coordDb.getWork(work.workId)), false,
+      'session-level runningJobs fallback must not inspect stale recorded old part session')
+    const rec = rt.recoverStrandedRunningWork(work.workId)
+    assert.notEqual(rec.reason, 'session_active', 'stale old part job must not block recoverStrandedRunningWork as session_active')
+
+    // Positive guard: an untracked running job on CURRENT work.sessionId still blocks via session fallback.
+    nextJobs.push({ id: 'live-on-current-part', status: 'running' })
+    assert.equal(rt.hasWorkExternalWaits(rt.coordDb.getWork(work.workId)), true,
+      'session-level fallback still protects jobs on the current work.sessionId')
+  })
+
+  it('#3532 R2 (Finding 4): noteSubagentStart prefers workId null over subRunParent on active non-adopted user turn', async (t) => {
+    const rig = continuableSubagentRig(t)
+    const workA = await rig.makeWorkAWithChild('f4a')
+    // Verify real subRunParent fallback exists in DB (subWorkRun finds work A as parent).
+    assert.equal(rig.rt.subWorkRun('child-c', new Set())?.parent, workA.workId)
+
+    // Plain user turn (active non-adopted parent turn, no coordWorkId/taskWorkId) resumes child-c.
+    rig.rt.liveOf(rig.callee.id).turn = 9
+    rig.rt.liveOf(rig.callee.id).info = undefined
+    rig.rt.liveOf(rig.callee.id).adopted = false
+    rig.emitCatalog('child-c')
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId), [],
+      'active non-adopted user turn must write workId: null instead of stale subRunParent workId')
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId, { savedIds: ['child-c'] }), [],
+      'workId: null must not be treated as unknown-owner restart fallback either')
+
+    // After subagent/end and unknown parent turn (restart-adopted, no live parent entry), subRunParent fallback is preserved.
+    rig.ctx.emit('subagent/end', { id: 'child-c' })
+    rig.rt.live.delete(rig.callee.id)
+    rig.emitCatalog('child-c')
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId), ['child-c'],
+      'when parent turn ownership is unknown (no active non-adopted turn), subRunParent fallback still applies')
   })
 
   it('#3532: startup preserves a legacy idle child while its session has a live job', async (t) => {

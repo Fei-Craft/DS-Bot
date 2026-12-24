@@ -4433,9 +4433,15 @@ export function install(rt) {
     const needsSessionFallback = work.status !== 'waiting'
       || work.meta?.externalWaits === undefined
       || work.meta?.externalWaitsStale === true
+    const fallbackSids = new Set([
+      work?.sessionId,
+      work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined,
+      activeWorkClaims.get(work.workId),
+    ].filter(s => typeof s === 'string' && s !== ''))
     for (const sid of sessionIds) {
       const closedSubagents = closedSubagentsFor(work, sid)
       if (needsSessionFallback
+        && fallbackSids.has(sid)
         && ((rt.runningJobs?.(sid)?.length ?? 0) > 0
           || rt.hasSubagents?.(sid, { excludedIds: closedSubagents }) === true
           || rt.waitsForApproval?.(sid) === true
@@ -4449,9 +4455,16 @@ export function install(rt) {
   const collectExternalWaitBlocks = (coordDb) => {
     const busySessionIds = collectBusySessions()
     const busyWorkIds = new Set()
+    let candidateWorks
     try {
-      const candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
-      for (const work of candidateWorks) {
+      candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
+    } catch {
+      // Unknown across the board: busyWorkIds undefined makes sweep/unblockedUnread fall
+      // back to waitingOnExternalActivity instead of treating checks as already done.
+      return { busySessionIds, busyWorkIds: undefined }
+    }
+    for (const work of candidateWorks) {
+      try {
         const sessionIds = candidateSessionsForWork(work)
         for (const sid of sessionIds) {
           if (isSessionTurnLive(sid)
@@ -4465,8 +4478,12 @@ export function install(rt) {
           busyWorkIds.add(work.workId)
         }
         if (work.kind !== 'foreground' && hasWorkExternalWaits(work, sessionIds)) busyWorkIds.add(work.workId)
+      } catch {
+        // Fail closed for just this work: a failed external check never unstars or wakes it.
+        busyWorkIds.add(work.workId)
+        if (typeof work.sessionId === 'string' && work.sessionId !== '') busySessionIds.add(work.sessionId)
       }
-    } catch { /* best-effort */ }
+    }
     return { busySessionIds, busyWorkIds }
   }
 
@@ -5262,7 +5279,7 @@ export function install(rt) {
     if (shouldKick) {
       void kickScheduler()
     }
-    return { ...healed, hasReady, kicked: shouldKick, busyCount: waitBlocks.busySessionIds.size + waitBlocks.busyWorkIds.size }
+    return { ...healed, hasReady, kicked: shouldKick, busyCount: waitBlocks.busySessionIds.size + (waitBlocks.busyWorkIds?.size ?? 0) }
   }
 
   const MAX_IDLE_RECONCILE_INTERVAL_MS = 60_000
@@ -7022,18 +7039,18 @@ export function install(rt) {
     let claimSnapshot
     let directDeliveryKey
     let recordedWaits = externalWaitSessions(executionSnapshot?.meta?.externalWaits)
-    const ownedSubagentChildIds = new Set()
+    const historicalSubagentIds = new Set()
     const collectCoordSubagentChildren = (targetWorkId) => {
       if (!targetWorkId || !coordDb || coordDb.isClosed?.()) return
       try {
         for (const w of coordDb.listWorks?.({ limit: null }) ?? []) {
           if (w.parentWorkId === targetWorkId && typeof w.meta?.child === 'string' && w.meta.child !== '') {
-            ownedSubagentChildIds.add(w.meta.child)
+            historicalSubagentIds.add(w.meta.child)
           }
         }
         for (const wait of coordDb.listWaits?.({ workId: targetWorkId, kind: 'subagent' }) ?? []) {
           const cid = wait.meta?.childId ?? wait.targetId
-          if (typeof cid === 'string' && cid !== '') ownedSubagentChildIds.add(cid)
+          if (typeof cid === 'string' && cid !== '') historicalSubagentIds.add(cid)
         }
       } catch { /* best-effort */ }
     }
@@ -7095,12 +7112,16 @@ export function install(rt) {
         }
       }
 
+      const stoppedElsewhere = new Set()
       for (const recorded of recordedWaits) {
-        if (recorded.sessionId === sessionId || !Array.isArray(recorded.subagentIds) || recorded.subagentIds.length === 0) continue
+        if (recorded.sessionId === sessionId) continue
+        const baseSaved = Array.isArray(recorded.subagentIds) ? recorded.subagentIds : []
+        const savedIds = [...new Set([...baseSaved, ...historicalSubagentIds])]
+        if (savedIds.length === 0) continue
         const excludedIds = workId ? closedSubagentsFor({ workId }, recorded.sessionId) : undefined
-        const childIds = rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds: recorded.subagentIds, excludedIds }) ?? []
+        const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
         if (childIds.length === 0) continue
-        for (const childId of childIds) ownedSubagentChildIds.delete(childId)
+        for (const childId of childIds) stoppedElsewhere.add(childId)
         await rt.stopSubagents?.(recorded.sessionId, { workId, childIds }).catch(() => {})
       }
 
@@ -7124,14 +7145,14 @@ export function install(rt) {
             warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
           })
         } else if (workId) {
-          const saved = recordedWaits.find(record => record.sessionId === sessionId)?.subagentIds
-          const savedIds = Array.isArray(saved) ? saved : []
+          const saved = recordedWaits
+            .filter(record => record.sessionId === sessionId)
+            .flatMap(record => Array.isArray(record.subagentIds) ? record.subagentIds : [])
+          const savedIds = [...new Set([...saved, ...historicalSubagentIds])]
           const excludedIds = closedSubagentsFor({ workId }, sessionId)
-          for (const childId of rt.subagentsForWork?.(sessionId, workId, { savedIds, excludedIds }) ?? []) {
-            ownedSubagentChildIds.add(childId)
-          }
-          if (ownedSubagentChildIds.size > 0) {
-            await rt.stopSubagents?.(sessionId, { workId, childIds: [...ownedSubagentChildIds] }).catch((error) => {
+          const childIds = (rt.subagentsForWork?.(sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+          if (childIds.length > 0) {
+            await rt.stopSubagents?.(sessionId, { workId, childIds }).catch((error) => {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
             })
           }

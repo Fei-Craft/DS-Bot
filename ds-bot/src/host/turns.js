@@ -446,11 +446,12 @@ export function install(rt) {
     const taskRecord = rt.taskBySession?.(parentId)?.task
     const taskWorkId = taskRecord?.workId ?? (taskRecord?.origin === 'bot-handoff' ? taskRecord.exchangeId : undefined)
     const subRunParent = rt.subWorkRun?.(childId, new Set())?.parent
+    const activeNonAdoptedParent = parentEntry?.turn !== undefined && parentEntry.adopted !== true
     const workId = explicitWorkId !== undefined
       ? explicitWorkId
       : (existing !== undefined && 'workId' in existing)
           ? existing.workId
-          : (entryWorkId ?? taskWorkId ?? subRunParent ?? (parentEntry?.turn !== undefined && parentEntry.adopted !== true ? null : undefined))
+          : (entryWorkId ?? taskWorkId ?? (activeNonAdoptedParent ? null : (subRunParent ?? undefined)))
     map.set(childId, {
       childId,
       label: redact(label) || existing?.label || subagentLabelFromCall(parentEntry, redact),
@@ -553,14 +554,23 @@ export function install(rt) {
   rt.jobsForWork = (sessionId, workId, { turn, savedIds = [], adopted = false } = {}) => {
     if (typeof workId !== 'string' || workId === '') return []
     const jobs = sessionJobs.get(sessionId)
+    const entry = live.get(sessionId)
+    const turnSince = turn !== undefined && (entry?.turn === turn || entry?.lastAdoptedTurn === turn) && Number.isFinite(entry?.since)
+      ? entry.since
+      : (turn !== undefined && entry?.lastAdoptedTurn === turn && Number.isFinite(entry?.lastTurnSince) ? entry.lastTurnSince : undefined)
     return (rt.runningJobs?.(sessionId) ?? [])
       .filter(job => {
         const activity = jobs?.get(job.id)
         if (savedIds.includes(job.id) || activity?.workId === workId) return true
         if (turn !== undefined && activity?.turn === turn && activity.workId === undefined) return true
-        // On an adopted in-place-reloaded turn, pre-reload `sessionJobs` provenance is
-        // gone; conservatively retain untracked session jobs instead of settling early.
-        if (adopted && activity === undefined) return true
+        // On an adopted in-place-reloaded turn, sessionJobs provenance for pre-reload jobs
+        // is gone. Only persist an untracked job into a fresh externalWaits snapshot when
+        // its own start timestamp falls inside this turn; pre-existing untracked session
+        // jobs are never frozen into fresh externalWaits.jobIds.
+        if (adopted && activity === undefined) {
+          const startedAt = Number.isFinite(job?.startedAt) ? job.startedAt : (Number.isFinite(job?.since) ? job.since : undefined)
+          return turnSince !== undefined && startedAt !== undefined && startedAt >= turnSince
+        }
         return false
       })
       .map(job => job.id)
@@ -952,7 +962,13 @@ export function install(rt) {
         }
       }
       if (options.childIds !== undefined) {
-        for (const childId of options.childIds) addWithDescendants(childId)
+        for (const childId of options.childIds) {
+          if (typeof options.workId === 'string' && options.workId !== '') {
+            const info = map?.get(childId)
+            if (info?.workId !== undefined && info.workId !== options.workId) continue
+          }
+          addWithDescendants(childId)
+        }
       }
       childIds = found
     } else {
@@ -3712,6 +3728,7 @@ export function install(rt) {
         entry.turn = undefined
         entry.adopted = false
         entry.lastAdoptedTurn = wasAdopted ? turn : undefined
+        entry.lastTurnSince = wasAdopted ? since : undefined
         entry.info = undefined
         entry.texts = []
         entry.shown = 0
