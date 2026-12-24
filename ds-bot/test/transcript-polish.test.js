@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { EventGroup, compactChatRows, compactGroupReplies, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EventGroup, compactChatRows, compactGroupReplies, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
       "export { CONVERSATION_CSS } from './src/client/styles.js'",
@@ -79,6 +79,7 @@ const {
   EventGroup,
   compactChatRows,
   compactGroupReplies,
+  readComposerInset,
   summarizeEventGroup,
   turnErrorSignature,
   ChangesCard,
@@ -188,6 +189,90 @@ test('EventGroup summarizes participating bots and latest preview, and toggles a
   const kBtn = walk(kRemounted, n => n.type === 'button' && n.props?.className === 'bt-event-group-toggle')[0]
   assert.equal(kBtn.props['aria-expanded'], true, 'keyed EventGroup preserves expanded state across remount')
   kBtn.props.onClick()
+})
+
+test('EventGroup summarizes homogeneous Bot batches into semantic headline + compact clickable chips with field hints', () => {
+  const manyBots = Array.from({ length: 21 }, (_, i) => ({
+    id: `eng-${i + 1}`,
+    name: `UI-Neon-${i + 1}`,
+    color: i % 2 === 0 ? 'orange' : 'blue',
+    sessionId: `eng-${i + 1}`,
+  }))
+  const bigRoster = {
+    byId: { self: roster.byId.self, ...Object.fromEntries(manyBots.map(b => [b.id, b])) },
+    bots: [roster.byId.self, ...manyBots],
+    rooms: [],
+    roomsById: {},
+    exchangeTurns: {},
+  }
+  const updateItems = manyBots.map((b, i) => ({
+    kind: 'tool',
+    key: `u:${i}`,
+    time: 1000 + i * 10,
+    block: {
+      kind: 'tool-result',
+      callId: `c-${i}`,
+      name: 'update_bot',
+      argsRaw: JSON.stringify({ bot: b.name, instructions: 'new rules' }),
+      content: [{ type: 'text', text: `Updated ${b.name}.` }],
+    },
+  }))
+
+  const bigSummary = summarizeEventGroup(updateItems, { roster: bigRoster, sessionId: 'self' })
+  assert.equal(bigSummary.headline, 'Updated 21 Bots')
+  assert.equal(bigSummary.batchPreview, '', '4+ homogeneous bots omit truncated single-name preview')
+  assert.equal(bigSummary.batchChips.length, 21)
+  assert.match(bigSummary.batchChips[0].title, /Updated UI-Neon-1 · instructions/)
+
+  // Small 2-bot homogeneous batch shows both names inline so users do not even need to expand.
+  const smallSummary = summarizeEventGroup(updateItems.slice(0, 2), { roster: bigRoster, sessionId: 'self' })
+  assert.equal(smallSummary.headline, 'Updated 2 Bots')
+  assert.equal(smallSummary.batchPreview, 'UI-Neon-1, UI-Neon-2')
+
+  // Repeated updates on the same Bot never misreport "Updated 2 Bots".
+  const repeatSummary = summarizeEventGroup([updateItems[0], { ...updateItems[0], key: 'u:dup', block: { ...updateItems[0].block, callId: 'c-dup' } }], { roster: bigRoster, sessionId: 'self' })
+  assert.equal(repeatSummary.headline, null)
+  assert.equal(repeatSummary.batchChips, null)
+
+  // Expanded homogeneous batch renders clickable Bot chips inside one unified surface.
+  const openedSessions = []
+  stateSlots.clear(); scope = ''; cursor = 0
+  const renderBatch = () => expand(react.createElement(
+    EventGroup,
+    { items: updateItems, roster: bigRoster, sessionId: 'self', align: 'start', actions: { openSession: id => openedSessions.push(id) } },
+    react.createElement('div', { className: 'bt-event', key: 'fallback' }, 'fallback'),
+  ))
+  const collapsed = renderBatch()
+  const rootCollapsed = walk(collapsed, n => String(n.props?.className ?? '').includes('bt-event-group'))[0]
+  assert.equal(rootCollapsed.props['data-align'], 'start')
+  assert.equal(rootCollapsed.props['data-mode'], 'chips')
+  const toggle = walk(collapsed, n => n.type === 'button' && n.props?.className === 'bt-event-group-toggle')[0]
+  assert.match(textOf(toggle), /Updated 21 Bots/)
+  assert.equal(textOf(toggle).includes('UI-Neon-21'), false, 'header must not show only the last bot name')
+  toggle.props.onClick()
+  const expanded = renderBatch()
+  const chips = walk(expanded, n => n.type === 'button' && n.props?.className === 'bt-event-chip')
+  assert.equal(chips.length, 21)
+  assert.match(chips[0].props.title, /instructions/)
+  chips[0].props.onClick()
+  assert.deepEqual(openedSessions, ['eng-1'])
+
+  // Homogeneous delegate_work batch opens exchanges on chip click.
+  const openedExchanges = []
+  const delegateItems = [
+    { kind: 'tool', key: 'd:1', block: { kind: 'tool-result', callId: 'd1', name: 'delegate_work', argsRaw: JSON.stringify({ to: 'Architect' }), content: [{ type: 'text', text: 'Delegated' }] } },
+    { kind: 'tool', key: 'd:2', block: { kind: 'tool-result', callId: 'd2', name: 'delegate_work', argsRaw: JSON.stringify({ to: 'Coder' }), content: [{ type: 'text', text: 'Delegated' }] } },
+  ]
+  stateSlots.clear(); scope = ''; cursor = 0
+  const renderDel = () => expand(react.createElement(
+    EventGroup,
+    { items: delegateItems, roster, sessionId: 'self', actions: { openExchange: (a, b) => openedExchanges.push([a, b]) } },
+  ))
+  walk(renderDel(), n => n.type === 'button' && n.props?.className === 'bt-event-group-toggle')[0].props.onClick()
+  const delExpanded = renderDel()
+  assert.match(textOf(walk(delExpanded, n => n.type === 'button' && n.props?.className === 'bt-event-group-toggle')[0]), /Delegated to 2 Bots/)
+  walk(delExpanded, n => n.type === 'button' && n.props?.className === 'bt-event-chip')[1].props.onClick()
+  assert.deepEqual(openedExchanges, [['self', 'b2']])
 })
 
 test('turnErrorSignature preserves distinct raw messages without exposing auth secrets', () => {
@@ -414,5 +499,57 @@ test('top DynamicIsland fade mask, tightened wide-screen measure, softened New d
   assert.match(DSH_CONVERSATION_CSS, /max-width:var\(--bt-composer-max-w,min\(812px,100%\)\)!important/)
   assert.match(CONVERSATION_CSS, /\.bt-new-sep>span\{[^}]*border-radius:999px/)
   assert.match(CONVERSATION_CSS, /\.bt-new-sep::before\{background:linear-gradient\(to right,transparent 0%/)
-  assert.match(CONVERSATION_CSS, /\.bt-event-group-toggle\{[^}]*border-radius:999px/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group\{[^}]*border-radius:12px/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group\[data-align=start\]\{align-self:flex-start;margin:4px 0\}/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group-collapse\{display:grid;grid-template-rows:0fr/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*max-height:min\(240px,38vh\);overflow-y:auto;overscroll-behavior-y:auto/)
+  assert.doesNotMatch(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*overscroll-behavior:contain/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group-list\[data-fade=both\]/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-chip\{[^}]*height:28px/)
+})
+
+test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bot ignores unknown id', () => {
+  const styleOf = (map) => ({ getPropertyValue: (k) => map[k] ?? '' })
+  assert.equal(readComposerInset(styleOf({ '--bt-composer-inset': '0px', '--bt-composer-h': '140px' })), 0)
+  assert.equal(readComposerInset(styleOf({ '--bt-composer-inset': '152px' })), 152)
+  assert.equal(readComposerInset(styleOf({ '--bt-composer-inset': '', '--bt-composer-h': '120px' })), 120)
+  assert.equal(readComposerInset(styleOf({})), 88)
+  assert.equal(readComposerInset(null), 88)
+
+  const selfUpdateWithUnknownId = [
+    {
+      kind: 'tool',
+      key: 'u:self-1',
+      block: {
+        kind: 'tool-result',
+        callId: 'c1',
+        name: 'update_bot',
+        argsRaw: JSON.stringify({ id: 'b2', instructions: 'self edit' }),
+        content: [{ type: 'text', text: 'Updated Lead.' }],
+      },
+    },
+    {
+      kind: 'tool',
+      key: 'u:b1',
+      block: {
+        kind: 'tool-result',
+        callId: 'c2',
+        name: 'update_bot',
+        argsRaw: JSON.stringify({ bot: 'Coder', instructions: 'coder edit' }),
+        content: [{ type: 'text', text: 'Updated Coder.' }],
+      },
+    },
+  ]
+  const summary = summarizeEventGroup(selfUpdateWithUnknownId, { roster, sessionId: 'self' })
+  assert.equal(summary.headline, 'Updated 2 Bots')
+  assert.deepEqual([...summary.batchChips.map(c => c.bot.id)], ['self', 'b2'], 'update_bot without bot must attribute to self even if an unsupported id is present')
+  assert.match(summary.batchChips[0].title, /Lead/)
+
+  const unresolvedBatch = [
+    { kind: 'tool', key: 'm1', block: { kind: 'tool-result', callId: 'mc1', name: 'message_bot', argsRaw: JSON.stringify({ to: 'Deleted-A' }), content: [{ type: 'text', text: 'Sent' }] } },
+    { kind: 'tool', key: 'm2', block: { kind: 'tool-result', callId: 'mc2', name: 'message_bot', argsRaw: JSON.stringify({ to: 'Coder' }), content: [{ type: 'text', text: 'Sent' }] } },
+  ]
+  const unresolvedSummary = summarizeEventGroup(unresolvedBatch, { roster, sessionId: 'self' })
+  assert.equal(unresolvedSummary.headline, null, 'unresolved targets without roster id must fall back to list mode instead of dead chips')
+  assert.equal(unresolvedSummary.batchChips, null)
 })
