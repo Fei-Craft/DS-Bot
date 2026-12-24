@@ -897,6 +897,7 @@ var init_chat = __esm({
       "Couldn't message {name}": "没能给 {name} 发消息",
       "Couldn't post in the group": "没能在群里发言",
       "Couldn't reach the speech service": "语音识别服务不可用",
+      "Couldn't search tools": "无法检索工具",
       "Couldn't start dictation": "无法开始听写",
       "Couldn't stop script": "无法停止脚本",
       "Couldn't stop {name}": "没能叫停 {name}",
@@ -1082,6 +1083,8 @@ var init_chat = __esm({
       "Running subagent · {role}": "运行子 Agent · {role}",
       "Scheduled task": "定时任务",
       "Script finished": "脚本已完成",
+      "Searched tools": "已检索工具",
+      "Searched tools: {query}": "已检索工具：{query}",
       "Searching online": "上网搜索",
       "Section color": "分组颜色",
       Selected: "已选",
@@ -1315,6 +1318,7 @@ var init_common = __esm({
       "Background tasks": "后台任务",
       Backoff: "退避",
       Balance: "余额",
+      "Batch core tools in run_code; discover MCP on demand.": "高频工具在 run_code 中并行编排；长尾 MCP 按需发现。",
       "Batch steps": "批量步骤",
       Beacon: "灯塔",
       Binary: "二进制",
@@ -1496,7 +1500,7 @@ var init_common = __esm({
       "Finish sign-in": "完成登录",
       "First delay": "首次等待",
       "First in the sidebar. Pick another Bot to hand it the role; {name} then stops being a Main Bot.": "排在侧栏最上面。选另一个 Bot 就会把主 Bot 交给它，{name} 随之不再是主 Bot。",
-      "Follow the profile setting (off unless enabled).": "跟随配置默认设置（未启用时关闭）。",
+      "Follow the profile setting (Layered by default).": "跟随配置默认设置（默认分层并发）。",
       "For {names}": "受 {names} 委托",
       Found: "已找到",
       From: "发件人",
@@ -1541,6 +1545,7 @@ var init_common = __esm({
       Large: "大文件",
       "Large diff — showing full replacement": "改动较大，显示完整替换",
       "Last used {date}": "上次使用：{date}",
+      Layered: "分层并发",
       Library: "头像库",
       Listening: "在听",
       "Live output": "实时输出",
@@ -5276,6 +5281,7 @@ var init_chat2 = __esm({
       "Couldn't message {name}": "{name} にメッセージを送信できませんでした",
       "Couldn't post in the group": "グループに投稿できませんでした",
       "Couldn't reach the speech service": "音声認識サービスに接続できません",
+      "Couldn't search tools": "ツールを検索できませんでした",
       "Couldn't start dictation": "音声入力を開始できませんでした",
       "Couldn't stop script": "スクリプトを停止できませんでした",
       "Couldn't stop {name}": "{name} を停止できませんでした",
@@ -5461,6 +5467,8 @@ var init_chat2 = __esm({
       "Running subagent · {role}": "サブエージェントを実行中 · {role}",
       "Scheduled task": "定期タスク",
       "Script finished": "スクリプトが完了しました",
+      "Searched tools": "ツールを検索しました",
+      "Searched tools: {query}": "ツールを検索しました：{query}",
       "Searching online": "Web を検索中",
       "Section color": "セクションの色",
       Selected: "選択済み",
@@ -5694,6 +5702,7 @@ var init_common2 = __esm({
       "Background tasks": "バックグラウンドタスク",
       Backoff: "バックオフ",
       Balance: "残高",
+      "Batch core tools in run_code; discover MCP on demand.": "主要ツールは run_code で並列実行し、MCP はオンデマンドで検索します。",
       "Batch steps": "一括操作",
       Beacon: "灯台",
       Binary: "バイナリ",
@@ -5875,7 +5884,7 @@ var init_common2 = __esm({
       "Finish sign-in": "サインインを完了",
       "First delay": "初回の待機",
       "First in the sidebar. Pick another Bot to hand it the role; {name} then stops being a Main Bot.": "サイドバーの最上部に配置されます。別の Bot を選ぶとメイン Bot の役割を引き継ぎ、{name} はメイン Bot ではなくなります。",
-      "Follow the profile setting (off unless enabled).": "プロファイル設定に従います（有効化されない限りオフ）。",
+      "Follow the profile setting (Layered by default).": "プロファイル設定に従います（デフォルトはレイヤー）。",
       "For {names}": "{names} の依頼",
       Found: "検出済み",
       From: "差出人",
@@ -5920,6 +5929,7 @@ var init_common2 = __esm({
       Large: "大容量",
       "Large diff — showing full replacement": "差分が大きいため全体を置換表示しています",
       "Last used {date}": "最終使用：{date}",
+      Layered: "レイヤー",
       Library: "ライブラリ",
       Listening: "聞き取り中",
       "Live output": "リアルタイム出力",
@@ -10112,6 +10122,7 @@ var init_chat3 = __esm({
       "Couldn't message {name}": "{name}에게 메시지를 보내지 못했습니다",
       "Couldn't post in the group": "그룹에 글을 올리지 못했습니다",
       "Couldn't reach the speech service": "음성 인식 서비스에 연결할 수 없습니다",
+      "Couldn't search tools": "도구를 검색하지 못했습니다",
       "Couldn't start dictation": "받아쓰기를 시작할 수 없습니다",
       "Couldn't stop script": "스크립트를 중지하지 못했습니다",
       "Couldn't stop {name}": "{name}을(를) 중지하지 못했습니다",
@@ -10297,6 +10308,8 @@ var init_chat3 = __esm({
       "Running subagent · {role}": "서브에이전트 실행 중 · {role}",
       "Scheduled task": "예약 작업",
       "Script finished": "스크립트 완료",
+      "Searched tools": "도구를 검색했습니다",
+      "Searched tools: {query}": "도구 검색: {query}",
       "Searching online": "웹 검색 중",
       "Section color": "섹션 색상",
       Selected: "선택됨",
@@ -10530,6 +10543,7 @@ var init_common3 = __esm({
       "Background tasks": "백그라운드 작업",
       Backoff: "백오프",
       Balance: "잔액",
+      "Batch core tools in run_code; discover MCP on demand.": "핵심 도구는 run_code로 일괄 실행하고 MCP는 필요 시 검색합니다.",
       "Batch steps": "일괄 단계",
       Beacon: "등대",
       Binary: "바이너리",
@@ -10711,7 +10725,7 @@ var init_common3 = __esm({
       "Finish sign-in": "로그인 완료",
       "First delay": "첫 대기",
       "First in the sidebar. Pick another Bot to hand it the role; {name} then stops being a Main Bot.": "사이드바 맨 위에 표시됩니다. 다른 Bot을 선택하면 역할이 넘어가며 {name}은(는) 더 이상 메인 Bot이 아니게 됩니다.",
-      "Follow the profile setting (off unless enabled).": "프로필 설정을 따릅니다(활성화하지 않으면 끔).",
+      "Follow the profile setting (Layered by default).": "프로필 설정을 따릅니다(기본값: 계층형).",
       "For {names}": "{names}의 요청",
       Found: "감지됨",
       From: "보내는 사람",
@@ -10756,6 +10770,7 @@ var init_common3 = __esm({
       Large: "대용량",
       "Large diff — showing full replacement": "변경 폭이 커서 전체 대체를 표시합니다",
       "Last used {date}": "마지막 사용: {date}",
+      Layered: "계층형",
       Library: "아바타 라이브러리",
       Listening: "듣는 중",
       "Live output": "실시간 출력",
@@ -14949,6 +14964,7 @@ var init_chat4 = __esm({
       "Couldn't message {name}": "No se pudo enviar mensaje a {name}",
       "Couldn't post in the group": "No se pudo publicar en el grupo",
       "Couldn't reach the speech service": "No se pudo conectar con el servicio de voz",
+      "Couldn't search tools": "No se pudieron buscar herramientas",
       "Couldn't start dictation": "No se pudo iniciar el dictado",
       "Couldn't stop script": "No se pudo detener el script",
       "Couldn't stop {name}": "No se pudo detener a {name}",
@@ -15134,6 +15150,8 @@ var init_chat4 = __esm({
       "Running subagent · {role}": "Ejecutando subagente · {role}",
       "Scheduled task": "Tarea programada",
       "Script finished": "Script finalizado",
+      "Searched tools": "Herramientas buscadas",
+      "Searched tools: {query}": "Herramientas buscadas: {query}",
       "Searching online": "Buscando en línea",
       "Section color": "Color de la sección",
       Selected: "Seleccionado",
@@ -15367,6 +15385,7 @@ var init_common4 = __esm({
       "Background tasks": "Tareas en segundo plano",
       Backoff: "Espera entre reintentos",
       Balance: "Saldo",
+      "Batch core tools in run_code; discover MCP on demand.": "Agrupa herramientas base en run_code; descubre MCP bajo demanda.",
       "Batch steps": "Pasos por lotes",
       Beacon: "Faro",
       Binary: "Binario",
@@ -15548,7 +15567,7 @@ var init_common4 = __esm({
       "Finish sign-in": "Finalizar inicio de sesión",
       "First delay": "Primera espera",
       "First in the sidebar. Pick another Bot to hand it the role; {name} then stops being a Main Bot.": "Primero en la barra lateral. Elige otro Bot para cederle el rol; {name} dejará entonces de ser Bot principal.",
-      "Follow the profile setting (off unless enabled).": "Sigue la configuración del perfil (desactivado salvo que se active).",
+      "Follow the profile setting (Layered by default).": "Sigue la configuración del perfil (Por capas por defecto).",
       "For {names}": "Para {names}",
       Found: "Encontrado",
       From: "De",
@@ -15593,6 +15612,7 @@ var init_common4 = __esm({
       Large: "Grande",
       "Large diff — showing full replacement": "Cambio extenso: se muestra reemplazo completo",
       "Last used {date}": "Último uso: {date}",
+      Layered: "Por capas",
       Library: "Biblioteca",
       Listening: "Escuchando",
       "Live output": "Salida en vivo",
@@ -19786,6 +19806,7 @@ var init_chat5 = __esm({
       "Couldn't message {name}": "Impossible d’envoyer un message à {name}",
       "Couldn't post in the group": "Impossible de publier dans le groupe",
       "Couldn't reach the speech service": "Impossible de joindre le service vocal",
+      "Couldn't search tools": "Impossible de rechercher les outils",
       "Couldn't start dictation": "Impossible de démarrer la dictée",
       "Couldn't stop script": "Impossible d’arrêter le script",
       "Couldn't stop {name}": "Impossible d’arrêter {name}",
@@ -19971,6 +19992,8 @@ var init_chat5 = __esm({
       "Running subagent · {role}": "Exécution du sous-agent · {role}",
       "Scheduled task": "Tâche planifiée",
       "Script finished": "Script terminé",
+      "Searched tools": "Outils recherchés",
+      "Searched tools: {query}": "Outils recherchés : {query}",
       "Searching online": "Recherche en ligne",
       "Section color": "Couleur de la section",
       Selected: "Sélectionné",
@@ -20204,6 +20227,7 @@ var init_common5 = __esm({
       "Background tasks": "Tâches en arrière-plan",
       Backoff: "Délai entre tentatives",
       Balance: "Solde",
+      "Batch core tools in run_code; discover MCP on demand.": "Regroupe les outils clés dans run_code ; découvre MCP à la demande.",
       "Batch steps": "Actions groupées",
       Beacon: "Phare",
       Binary: "Binaire",
@@ -20385,7 +20409,7 @@ var init_common5 = __esm({
       "Finish sign-in": "Terminer la connexion",
       "First delay": "Premier délai",
       "First in the sidebar. Pick another Bot to hand it the role; {name} then stops being a Main Bot.": "En tête de la barre latérale. Choisissez un autre Bot pour lui confier ce rôle ; {name} cessera alors d’être Bot principal.",
-      "Follow the profile setting (off unless enabled).": "Suit le réglage du profil (désactivé sauf activation).",
+      "Follow the profile setting (Layered by default).": "Suit le réglage du profil (Par couches par défaut).",
       "For {names}": "Pour {names}",
       Found: "Trouvé",
       From: "De",
@@ -20430,6 +20454,7 @@ var init_common5 = __esm({
       Large: "Volumineux",
       "Large diff — showing full replacement": "Diff volumineux — affichage du remplacement complet",
       "Last used {date}": "Dernière utilisation : {date}",
+      Layered: "Par couches",
       Library: "Bibliothèque",
       Listening: "Écoute",
       "Live output": "Sortie en direct",
@@ -24622,6 +24647,7 @@ var init_chat6 = __esm({
       "Couldn't message {name}": "Nachricht an {name} fehlgeschlagen",
       "Couldn't post in the group": "Beitrag in der Gruppe fehlgeschlagen",
       "Couldn't reach the speech service": "Sprachdienst nicht erreichbar",
+      "Couldn't search tools": "Tools konnten nicht durchsucht werden",
       "Couldn't start dictation": "Diktat konnte nicht gestartet werden",
       "Couldn't stop script": "Skript konnte nicht gestoppt werden",
       "Couldn't stop {name}": "{name} konnte nicht gestoppt werden",
@@ -24807,6 +24833,8 @@ var init_chat6 = __esm({
       "Running subagent · {role}": "Subagent wird ausgeführt · {role}",
       "Scheduled task": "Geplante Aufgabe",
       "Script finished": "Skript abgeschlossen",
+      "Searched tools": "Tools durchsucht",
+      "Searched tools: {query}": "Tools durchsucht: {query}",
       "Searching online": "Sucht im Web",
       "Section color": "Abschnittsfarbe",
       Selected: "Ausgewählt",
@@ -25040,6 +25068,7 @@ var init_common6 = __esm({
       "Background tasks": "Hintergrundaufgaben",
       Backoff: "Backoff",
       Balance: "Guthaben",
+      "Batch core tools in run_code; discover MCP on demand.": "Kerntools gebündelt in run_code; MCP bei Bedarf ermitteln.",
       "Batch steps": "Stapel-Schritte",
       Beacon: "Leuchtfeuer",
       Binary: "Binär",
@@ -25221,7 +25250,7 @@ var init_common6 = __esm({
       "Finish sign-in": "Anmeldung abschließen",
       "First delay": "Erste Wartezeit",
       "First in the sidebar. Pick another Bot to hand it the role; {name} then stops being a Main Bot.": "Steht ganz oben in der Seitenleiste. Wähle einen anderen Bot aus, um ihm die Rolle zu übergeben; {name} ist dann kein Haupt-Bot mehr.",
-      "Follow the profile setting (off unless enabled).": "Folgt der Profileinstellung (aus, sofern nicht aktiviert).",
+      "Follow the profile setting (Layered by default).": "Folgt der Profileinstellung (standardmäßig Gestuft).",
       "For {names}": "Für {names}",
       Found: "Gefunden",
       From: "Von",
@@ -25266,6 +25295,7 @@ var init_common6 = __esm({
       Large: "Groß",
       "Large diff — showing full replacement": "Großer Diff — vollständige Ersetzung wird angezeigt",
       "Last used {date}": "Zuletzt verwendet: {date}",
+      Layered: "Gestuft",
       Library: "Mediathek",
       Listening: "Hört zu",
       "Live output": "Live-Ausgabe",
@@ -73583,13 +73613,14 @@ var AGENT_PRESET_CSS = `
 var import_react47 = require("react");
 var import_react_dom9 = require("react-dom");
 init_i18n();
-var VALID_MODES = /* @__PURE__ */ new Set(["off", "hybrid", "script", "code-only"]);
+var VALID_MODES = /* @__PURE__ */ new Set(["off", "layered", "hybrid", "script", "code-only"]);
 var CODE_MODE_OPTIONS = Object.freeze([
-  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (off unless enabled)." }),
-  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." }),
+  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (Layered by default)." }),
+  Object.freeze({ id: "layered", label: "Layered", desc: "Batch core tools in run_code; discover MCP on demand." }),
   Object.freeze({ id: "hybrid", label: "Hybrid", desc: "Direct tools plus run_code; MCP tools run inside scripts." }),
   Object.freeze({ id: "script", label: "Script", desc: "Orchestrate tools via run_code; interactive tools stay direct." }),
-  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." })
+  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." }),
+  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." })
 ]);
 var normalizeCodeMode = (value) => VALID_MODES.has(value) ? value : null;
 var optionOf = (value) => {
@@ -81084,7 +81115,7 @@ function peekEarlierPage(sessionId) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
@@ -82074,6 +82105,11 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
         const res = contentText(call2.content);
         const entryKey2 = `${call2.callId ?? item.key ?? idx}:${itemCalls}`;
         switch (tool) {
+          case "tool_search": {
+            const q2 = arg("query");
+            preview = q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools");
+            break;
+          }
           case "wait_for_script":
             homogeneous = false;
             preview = arg("action") === "kill" ? t("Stopped script") : arg("action") === "status" ? t("Checked script status") : t("Script finished");
@@ -84307,6 +84343,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   );
 }
 var activityParts = (line) => line.split("`").map((part, index) => index % 2 === 1 ? (0, import_react67.createElement)("code", { key: index }, part) : part);
+var eventText = (text) => (0, import_react67.createElement)("div", { className: "bt-event" }, text);
 function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
   if (whole2 && bots.length === 1) {
     return (0, import_react67.createElement)(
@@ -84332,7 +84369,7 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
       bot.name
     ));
   });
-  return (0, import_react67.createElement)("div", { className: "bt-event" }, parts);
+  return eventText(parts);
 }
 function SpeakerHead({ bot, time }) {
   return (0, import_react67.createElement)(
@@ -85240,7 +85277,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
 }
 function ProfileUpdateCell({ node }) {
   const source = node?.data?.source;
-  return source?.kind === "bot" && source.role === "update" ? (0, import_react67.createElement)("div", { className: "bt-event" }, t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
+  return source?.kind === "bot" && source.role === "update" ? eventText(t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
 }
 function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTurnClock, useUi, actions }) {
   const roster = useRosterPick(useRoster, TRIGGER_ROSTER_FIELDS);
@@ -85328,9 +85365,9 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react67.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
-      if (source.role === "resume" || source.resumed === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
-      if (source.role === "retry" || source.retried === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
-      if (source.role === "continue") return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
+      if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
+      if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
+      if (source.role === "continue") return eventText(t("Went on after the failed turn"));
       const run2 = relayed ? commRunOf(
         order.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
@@ -85354,10 +85391,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
     if (source.kind === "schedule") {
       if (isScheduleChangeText(contentText(data.content))) return null;
       const prompts = reminderPrompts(contentText(data.content));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
+      return eventText(prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
     }
     if (source.kind === "user-question-reply" || source.kind === "goal") return null;
-    return (0, import_react67.createElement)("div", { className: "bt-event" }, contentText(data.content).slice(0, 80) || t("Update"));
+    return eventText(contentText(data.content).slice(0, 80) || t("Update"));
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
@@ -85517,6 +85554,7 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "request_secret":
       return null;
+    case "tool_search":
     case "capabilities":
       return { label: t("Preparing tools"), state: "working" };
     case "list_secrets":
@@ -85649,54 +85687,48 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
   const { text: arg, value: argValue } = toolArgs(call2);
   const self = roster.byId[sessionId];
   switch (tool) {
+    case "tool_search":
     case "wait_for_script": {
       const action = arg("action");
-      if (action === "kill") {
-        const label2 = done ? call2.isError ? t("Couldn't stop script") : t("Stopped script") : t("Stopping script…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      if (action === "status") {
-        const label2 = done ? call2.isError ? t("Couldn't check script") : t("Checked script status") : t("Checking script status…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      const label = done ? call2.isError ? t("Script failed") : t("Script finished") : t("Waiting for script…");
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, label);
+      const query = arg("query");
+      const [running, finished, failed] = tool === "tool_search" ? [t("Preparing tools"), query ? t("Searched tools: {query}", { query }) : t("Searched tools"), t("Couldn't search tools")] : action === "kill" ? [t("Stopping script…"), t("Stopped script"), t("Couldn't stop script")] : action === "status" ? [t("Checking script status…"), t("Checked script status"), t("Couldn't check script")] : [t("Waiting for script…"), t("Script finished"), t("Script failed")];
+      return eventText(!done ? running : call2.isError ? failed : finished);
     }
     case "message_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't message {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't message {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Messaged"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "delegate_work": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't delegate to {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }));
       const result = done ? contentText(call2.content) : "";
       const paused = /^Paused work\b/.test(result);
       return (0, import_react67.createElement)(EventLine, { prefix: paused ? t("Paused delegation to") : t("Delegated to"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "note_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't leave a note for {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Left a note for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "cancel_work": {
       const rawTarget = arg("target");
       const target = findBot2(rawTarget);
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't cancel work"));
+      if (done && call2.isError) return eventText(t("Couldn't cancel work"));
       if (target) return (0, import_react67.createElement)(EventLine, { prefix: t("Cancelled work for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
+      return eventText(rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
     }
     case "ask_back": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't ask back"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked caller for input"));
+      if (done && call2.isError) return eventText(t("Couldn't ask back"));
+      return eventText(t("Asked caller for input"));
     }
     case "answer_work": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't answer work"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Answered teammate"));
+      if (done && call2.isError) return eventText(t("Couldn't answer work"));
+      return eventText(t("Answered teammate"));
     }
     case "stop_bot": {
       const target = findBot2(arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't stop {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't stop {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Stopped"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "create_bot": {
