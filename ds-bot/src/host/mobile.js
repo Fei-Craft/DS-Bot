@@ -2065,7 +2065,7 @@ export function install(rt) {
         }
       }
     }
-    const missKey = `${allowAgents ? '1' : '0'}\0${attachmentId}`
+    const missKey = `${allowAgents ? '1' : '0'}\0${state.revision ?? 0}\0${attachmentId}`
     const cachedMissUntil = fileTextMissCache.get(missKey)
     if (cachedMissUntil !== undefined) {
       if (cachedMissUntil > Date.now()) return undefined

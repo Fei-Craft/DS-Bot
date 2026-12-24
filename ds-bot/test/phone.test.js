@@ -2109,6 +2109,8 @@ test('standalone desktop app host allows paired browsers to use DS Bot DSH Agent
               { id: 'rev-bot', botId: 'm1', tool: 'read', outcome: 'allow' },
               { id: 'rev-agent', tool: 'bash', outcome: 'deny' },
               { id: 'rev-unknown', botId: 'a1', tool: 'bash', outcome: 'deny' },
+              { id: 'rev-bot-agent-sid', botId: 'm1', sessionId: 'agent-s1', tool: 'bash', outcome: 'deny' },
+              { id: 'rev-bot-standalone-sid', botId: 'm1', ownerSessionId: 'standalone-dsh-s1', tool: 'bash', outcome: 'deny' },
             ],
           },
         }

@@ -545,6 +545,15 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
         if (!entry || typeof entry !== 'object') return false
         const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
         const roomId = typeof entry.roomId === 'string' ? entry.roomId.trim() : ''
+        const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : ''
+        const ownerSessionId = typeof entry.ownerSessionId === 'string' ? entry.ownerSessionId.trim() : ''
+        if ((sessionId !== '' && isAgent(sessionId)) || (ownerSessionId !== '' && isAgent(ownerSessionId))) {
+          return false
+        }
+        const effectiveSessionId = ownerSessionId !== '' ? ownerSessionId : sessionId
+        if (effectiveSessionId !== '' && isAllowedTeamSession !== undefined && isAllowedTeamSession(effectiveSessionId) !== true) {
+          return false
+        }
         if (botId !== '' && !isRegisteredAgentKey(botId) && (isKnownTeamBot === undefined || isKnownTeamBot(botId) === true)) return true
         if (roomId !== '' && !isRegisteredAgentKey(roomId) && (isKnownTeamRoom === undefined || isKnownTeamRoom(roomId) === true)) return true
         return false
