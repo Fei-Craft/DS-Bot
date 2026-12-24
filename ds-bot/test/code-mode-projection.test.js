@@ -219,7 +219,7 @@ test('multi-tool run_code projects cleanly into 3 direct tool-call blocks and 3 
     { type: 'text', text: 'Let me inspect and update the file.' },
     { type: 'tool-call', id: 'rc-1', name: 'run_code', arguments: JSON.stringify({ code: '/* multi-tool */' }) },
   ])
-  const runResult = makeToolResult('rc-1', 'Updated 1 line\n[Script completed · 0.4 s · 3 calls]')
+  const runResult = makeToolResult('rc-1', `Updated 1 line\n\n${'row\n'.repeat(400)}last row\n[Script completed · 0.4 s · 3 calls]`)
   const finalAssistant = makeAssistant([{ type: 'text', text: 'Done updating src/app.js.' }])
 
   // Note: grep completes before read in the event log; projection must keep start order (read, grep, edit).
@@ -254,6 +254,8 @@ test('multi-tool run_code projects cleanly into 3 direct tool-call blocks and 3 
       { type: 'tool-call', id: 'rc-1:ptc:2', name: 'grep', arguments: '{"pattern":"TODO"}' },
       { type: 'tool-call', id: 'rc-1:ptc:3', name: 'edit', arguments: '{"path":"src/app.js","old":"false","next":"true"}' },
     ])
+    // What the script made of the results stays, whole.
+    assert.equal(rewrittenAssistant.content.at(-1).text, `[Script output] Updated 1 line\n\n${'row\n'.repeat(400)}last row`)
 
     assert.equal(projected[2].role, 'tool')
     assert.equal(projected[2].toolCallId, 'rc-1:ptc:1')
@@ -305,6 +307,11 @@ test('mixed batch keeps direct message_bot intact and expands run_code inline wi
   assert.equal(projected[4].toolCallId, 'rc-2:ptc:2')
   assert.deepEqual(projected[4].content, [{ type: 'text', text: 'beta' }])
   assert.equal(projected[5], finalAssistant)
+
+  // A script that failed after its calls still reads as failed.
+  const failed = makeToolResult('rc-2', "Error: no such row\n[Script failed · 0.2 s · 2 calls]", true)
+  const [, rewritten] = projectMessagesFromScriptRuns([userMsg, assistantMixed, failed, directResult, finalAssistant], events)
+  assert.match(rewritten.content.at(-1).text, /^\[Script error\] Error: no such row/)
 })
 
 test('wait_for_script calls and results are cleanly elided without empty turns or dangling callIds', () => {
@@ -314,7 +321,7 @@ test('wait_for_script calls and results are cleanly elided without empty turns o
   ])
   const bgStartResult = makeToolResult('rc-bg', '[Script running (rc-bg) · 0.1 s · 0/1 calls]\n{"toolCallId":"rc-bg","status":"running"}')
 
-  // First wait: still running (should be completely dropped, leaving no empty assistant turn).
+  // First wait: still running, with nothing new (dropped, leaving no empty assistant turn).
   const statusAssistant = makeAssistant([
     { type: 'tool-call', id: 'wait-1', name: 'wait_for_script', arguments: '{"toolCallId":"rc-bg","action":"status"}' },
   ])
@@ -367,6 +374,11 @@ test('wait_for_script calls and results are cleanly elided without empty turns o
   assert.equal(projected[3].content[0].type, 'text')
   assert.match(projected[3].content[0].text, /42 tests passed/)
   assert.equal(projected[4], finalAssistant)
+
+  // Output of a script that is still running is handed over once, so it stays.
+  const partial = makeToolResult('wait-1', '12 of 42 passed\n[Script running (rc-bg) · 2.0 s · 0/1 calls]\n{"toolCallId":"rc-bg","status":"running"}')
+  const [, note] = projectMessagesFromScriptRuns([userMsg, statusAssistant, partial], events)
+  assert.deepEqual(note.content, [{ type: 'text', text: '[Script result] 12 of 42 passed' }])
 })
 
 test('pure-JS run_code with 0 nested dispatches (output, preflight error, empty) leaves zero dangling pairs', () => {

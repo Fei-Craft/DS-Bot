@@ -1,7 +1,6 @@
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
 
 const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script', 'tool_search'])
-const MAX_NOTE_CHARS = 500
 const BOILERPLATE_LINE_RE = /^\[Script (?:completed|cancelled|running)\b.*\]$/
 const EMPTY_OUTPUT_RE = /^\(script completed with no output\)$/i
 const UNSETTLED_DISPATCH_TEXT = 'Tool call did not complete before the script ended.'
@@ -56,25 +55,9 @@ function isStatusTrailerJson(line) {
   }
 }
 
-function isRunningSnapshotText(raw) {
-  const trimmed = raw.trim()
-  if (trimmed === '') return false
-  if (/^\[Script running\b/.test(trimmed)) return true
-  const lines = trimmed.split('\n')
-  const last = lines[lines.length - 1]?.trim() ?? ''
-  if (!last.startsWith('{') || !last.endsWith('}')) return false
-  try {
-    const parsed = JSON.parse(last)
-    return Boolean(parsed && parsed.status === 'running' && typeof parsed.toolCallId === 'string')
-  } catch {
-    return false
-  }
-}
-
 function stripScriptBoilerplate(raw) {
   const lines = raw.split('\n').filter(line => {
     const trimmed = line.trim()
-    if (trimmed === '') return false
     if (BOILERPLATE_LINE_RE.test(trimmed)) return false
     if (EMPTY_OUTPUT_RE.test(trimmed)) return false
     if (isStatusTrailerJson(trimmed)) return false
@@ -83,29 +66,11 @@ function stripScriptBoilerplate(raw) {
   return lines.join('\n').trim()
 }
 
-function truncateNote(text, maxChars = MAX_NOTE_CHARS) {
-  if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
-}
-
-function extractRunCodeNote(resultMessage) {
-  if (!resultMessage) return ''
-  const raw = textBlocksOf(resultMessage.content).join('\n').trim()
-  if (raw === '') return ''
-  const cleaned = stripScriptBoilerplate(raw)
-  if (cleaned === '') return ''
-  const prefix = resultMessage.isError ? '[Script error]' : '[Script output]'
-  return `${prefix} ${truncateNote(cleaned)}`
-}
-
-function extractWaitNote(resultMessage) {
-  if (!resultMessage) return ''
-  const raw = textBlocksOf(resultMessage.content).join('\n').trim()
-  if (raw === '' || isRunningSnapshotText(raw)) return ''
-  const cleaned = stripScriptBoilerplate(raw)
-  if (cleaned === '') return ''
-  const prefix = resultMessage.isError ? '[Script error]' : '[Script result]'
-  return `${prefix} ${truncateNote(cleaned)}`
+// Everything the script handed over, whole: the output is delivered once, so what is left out here
+// is gone for the Bot. The output cap of the script has bounded it already.
+function scriptNote(resultMessage, label) {
+  const text = stripScriptBoilerplate(textBlocksOf(resultMessage?.content).join('\n'))
+  return text === '' ? '' : `${resultMessage.isError ? '[Script error]' : label} ${text}`
 }
 
 function hasSubstantiveContent(blocks) {
@@ -315,16 +280,15 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
               isError: dispatch.settled ? Boolean(dispatch.isError) : true,
             }))
           }
-        } else {
-          const note = extractRunCodeNote(scriptResult)
-          if (note !== '') notes.push({ type: 'text', text: note })
         }
+        const note = scriptNote(scriptResult, '[Script output]')
+        if (note !== '') notes.push({ type: 'text', text: note })
         continue
       }
 
       if (block.name === 'wait_for_script') {
         const waitResult = resultByCallId.get(block.id)
-        const note = extractWaitNote(waitResult)
+        const note = scriptNote(waitResult, '[Script result]')
         if (note !== '') notes.push({ type: 'text', text: note })
         continue
       }
