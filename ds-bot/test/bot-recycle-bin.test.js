@@ -2172,6 +2172,14 @@ test('i18n translates new recycle bin host errors in zh', async () => {
   })
   try {
     assert.equal(
+      hostText('Retention period must be between 1 and 365 days'),
+      '保留天数必须在 1 到 365 天之间',
+    )
+    assert.equal(
+      hostText('Could not restore archived memory for Beta: an active memory folder already exists. The Bot remains in Recently deleted.'),
+      '无法恢复 Beta 的归档记忆：已存在非空活动记忆文件夹。该 Bot 仍保留在「最近删除」中。',
+    )
+    assert.equal(
       hostText('Could not restore archived memory for Beta. The Bot remains in Recently deleted.'),
       '无法恢复 Beta 的归档记忆，该 Bot 仍保留在「最近删除」中。',
     )
@@ -2242,6 +2250,99 @@ test('RecentlyDeletedSection keeps retention SelectMenu when empty and renders n
   assert.match(badDateHtml, /Expiring soon/)
   assert.doesNotMatch(badDateHtml, /30 days left/)
 })
+
+test('store load filters null, non-object, invalid-id, and duplicate entries from corrupted deletedBots', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      null,
+      undefined,
+      'corrupt',
+      42,
+      ['nested'],
+      {},
+      { id: '   ', name: 'Blank' },
+      { id: 'valid', name: 'Valid Bot', deletedAt: Date.now() },
+      { id: 'valid', name: 'Duplicate Valid Bot', deletedAt: Date.now() },
+    ],
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  assert.deepEqual(
+    host.rt.state.deletedBots.map(entry => entry.id),
+    ['valid'],
+    'corrupted and duplicate deletedBots entries must be stripped on load',
+  )
+  assert.equal(host.rt.state.deletedBots[0].name, 'Valid Bot')
+})
+
+test('coexisting non-empty active memory folder reports explicit conflict error (online and offline) and preserves both dirs', async (t) => {
+  for (const memoryEnabled of [true, false]) {
+    const host = startHost({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+        analyst: { id: 'analyst', name: 'Research Analyst', role: '', instructions: 'Prompt', capabilities: [], packs: [] },
+      },
+    }, { memory: memoryEnabled })
+    t.after(() => host.stop())
+
+    await host.rt.load()
+    const botMemDir = join(host.home, 'memory', 'bots', 'analyst')
+    mkdirSync(botMemDir, { recursive: true })
+    writeFileSync(join(botMemDir, 'MEMORY.md'), '# archived\n')
+    await host.rt.deleteBot('analyst')
+
+    const savedArchivePath = host.rt.state.deletedBots[0].archivePath
+    assert.ok(savedArchivePath && existsSync(savedArchivePath))
+
+    mkdirSync(botMemDir, { recursive: true })
+    writeFileSync(join(botMemDir, 'CONFLICT.md'), 'keep me')
+
+    await assert.rejects(
+      () => host.rt.restoreBot('analyst'),
+      /Could not restore archived memory for Research Analyst: an active memory folder already exists\. The Bot remains in Recently deleted\./,
+    )
+    assert.equal(existsSync(join(botMemDir, 'CONFLICT.md')), true, 'non-empty active memory folder must not be overwritten')
+    assert.equal(existsSync(savedArchivePath), true, 'archived memory folder must be preserved')
+    assert.equal(host.rt.state.bots.analyst, undefined)
+    assert.equal(host.rt.state.deletedBots.length, 1)
+  }
+})
+
+test('client Undo restore toast includes sessionWarning when unarchiveSession failed', async () => {
+  let uiState = { toast: null }
+  const actions = teamActions({
+    call: (endpoint) => {
+      if (endpoint === 'delete-bot') return Promise.resolve({ ok: true, value: {} })
+      if (endpoint === 'restore-bot') {
+        return Promise.resolve({ restoredBot: { id: 'beta', name: 'Beta', renamed: false, sessionWarning: true } })
+      }
+      return Promise.resolve({ ok: true, value: {} })
+    },
+    after: p => p,
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ byId: { beta: { id: 'beta', name: 'Beta' } } }) },
+    ui: {
+      getSnapshot: () => uiState,
+      set: (fn) => { uiState = typeof fn === 'function' ? fn(uiState) : fn },
+    },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+
+  await actions.deleteBot('beta')
+  uiState.toast.action.run()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.match(uiState.toast.text, /Beta restored\./)
+  assert.match(uiState.toast.text, /Chat history could not be unarchived; open the Bot to start a fresh chat\./)
+})
+
 
 
 

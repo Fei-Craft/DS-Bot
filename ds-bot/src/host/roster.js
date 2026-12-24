@@ -2651,7 +2651,15 @@ export function install(rt) {
         if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
         let memoryRestored = false
         if (stillThere.archivePath !== undefined && typeof rt.restoreBotMemory === 'function') {
-          const restoredMemory = await rt.restoreBotMemory(targetId, stillThere.archivePath)
+          let restoredMemory = false
+          try {
+            restoredMemory = await rt.restoreBotMemory(targetId, stillThere.archivePath)
+          } catch (memoryError) {
+            if (memoryError?.code === 'bot/memory-conflict') {
+              throw new Error(`Could not restore archived memory for ${stillThere.name || targetId}: an active memory folder already exists. The Bot remains in Recently deleted.`)
+            }
+            throw memoryError
+          }
           if (!restoredMemory) {
             throw new Error(`Could not restore archived memory for ${stillThere.name || targetId}. The Bot remains in Recently deleted.`)
           }

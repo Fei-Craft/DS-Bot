@@ -848,6 +848,20 @@ export function install(rt) {
     }
     state.mainBotIds = state.mainBotIds.filter(id => state.bots[id])
     if (!Array.isArray(state.deletedBots)) state.deletedBots = []
+    else {
+      const seenDeleted = new Set()
+      const cleanDeleted = state.deletedBots.filter(entry => entry !== null
+        && typeof entry === 'object'
+        && !Array.isArray(entry)
+        && typeof entry.id === 'string'
+        && entry.id.trim() !== ''
+        && !seenDeleted.has(entry.id)
+        && seenDeleted.add(entry.id))
+      if (cleanDeleted.length !== state.deletedBots.length) {
+        state.deletedBots = cleanDeleted
+        migrated = true
+      }
+    }
     if (!Array.isArray(state.privateArchives)) state.privateArchives = []
     if (!Array.isArray(state.sections)) state.sections = []
     else {

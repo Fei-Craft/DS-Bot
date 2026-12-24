@@ -2395,6 +2395,7 @@ var init_zh = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "已将 {name} 移至最近删除（部分清理步骤失败，请查看日志）",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "已恢复 {name}。密钥、定时任务、群聊、浏览器配置及其他辅助记录未保留，如需使用请重新配置。",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "已恢复 {name}，并移除了已不存在的能力：{capabilities}。密钥、定时任务、群聊、浏览器配置及其他辅助记录未保留，如需使用请重新配置。",
+      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "历史对话未能解除归档，打开该 Bot 后将从新对话开始。",
       "Bot is currently being deleted; try again in a moment": "Bot 正在删除中，请稍后再试",
       "Bot is already being restored": "Bot 正在恢复中",
       "Bot is currently being permanently deleted": "Bot 正在永久删除中",
@@ -3681,6 +3682,8 @@ var init_zh = __esm({
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
       [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      [/^Retention period must be between 1 and 365 days$/, "保留天数必须在 1 到 365 天之间"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "无法恢复 $1 的归档记忆：已存在非空活动记忆文件夹。该 Bot 仍保留在「最近删除」中。"],
       [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "无法恢复 $1 的归档记忆，该 Bot 仍保留在「最近删除」中。"],
       [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "无法永久删除 $1 的归档记忆，请重试。"],
       [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "无法永久删除 $1 的归档记忆，已保留在「最近删除」中以便重试。"]
@@ -6638,6 +6641,7 @@ var init_ja = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} を最近削除した項目に移動しました（一部のクリーンアップに失敗しました。ログを確認してください）",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
+      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "チャット履歴のアーカイブ解除に失敗しました。Bot を開くと新しいチャットが始まります。",
       "Bot is currently being deleted; try again in a moment": "Bot は現在削除中です。しばらくしてから再試行してください",
       "Bot is already being restored": "Bot はすでに復元中です",
       "Bot is currently being permanently deleted": "Bot は現在完全に削除中です",
@@ -8507,6 +8511,8 @@ var init_ja = __esm({
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
       [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      [/^Retention period must be between 1 and 365 days$/, "保持期間は 1〜365 日の範囲で指定してください"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "$1 のアーカイブ済みメモリを復元できませんでした：アクティブなメモリフォルダがすでに存在します。Bot は「最近削除した項目」に残っています。"],
       [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "$1 のアーカイブ済みメモリを復元できませんでした。Bot は「最近削除した項目」に残っています。"],
       [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "$1 のアーカイブ済みメモリを完全に削除できませんでした。再試行してください。"],
       [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "$1 のアーカイブ済みメモリを完全に削除できませんでした。再試行するため「最近削除した項目」に残っています。"]
@@ -11438,6 +11444,7 @@ var init_ko = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name}을(를) 최근 삭제됨으로 이동했습니다(일부 정리 단계 실패, 로그를 확인하세요)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name}을(를) 복원했습니다. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.",
+      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "채팅 기록의 보관을 해제하지 못했습니다. Bot을 열어 새 채팅을 시작하세요.",
       "Bot is currently being deleted; try again in a moment": "Bot을 삭제하는 중입니다. 잠시 후 다시 시도하세요",
       "Bot is already being restored": "Bot을 이미 복원하는 중입니다",
       "Bot is currently being permanently deleted": "Bot을 영구 삭제하는 중입니다",
@@ -13310,6 +13317,8 @@ var init_ko = __esm({
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
       [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      [/^Retention period must be between 1 and 365 days$/, "보관 기간은 1일에서 365일 사이여야 합니다"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "$1의 보관된 메모리를 복원하지 못했습니다: 활성 메모리 폴더가 이미 존재합니다. Bot은 최근 삭제됨에 남아 있습니다."],
       [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "$1의 보관된 메모리를 복원하지 못했습니다. Bot은 최근 삭제됨에 남아 있습니다."],
       [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "$1의 보관된 메모리를 영구 삭제하지 못했습니다. 다시 시도하세요."],
       [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "$1의 보관된 메모리를 영구 삭제하지 못했습니다. 다시 시도할 수 있도록 최근 삭제됨에 유지됩니다."]
@@ -16241,6 +16250,7 @@ var init_es = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} se movió a Eliminados recientemente (algunos pasos de limpieza fallaron; revisa los registros)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restaurado. Los secretos, tareas programadas, chats grupales, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos si es necesario.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restaurado. Capacidades no disponibles eliminadas: {capabilities}. Los secretos, tareas programadas, chats grupales, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos si es necesario.",
+      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "No se pudo desarchivar el historial de chat; abre el Bot para iniciar un chat nuevo.",
       "Bot is currently being deleted; try again in a moment": "El Bot se está eliminando; inténtalo de nuevo en un momento",
       "Bot is already being restored": "El Bot ya se está restaurando",
       "Bot is currently being permanently deleted": "El Bot se está eliminando permanentemente",
@@ -18113,6 +18123,8 @@ var init_es = __esm({
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
       [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      [/^Retention period must be between 1 and 365 days$/, "El período de retención debe estar entre 1 y 365 días"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "No se pudo restaurar la memoria archivada de $1: ya existe una carpeta de memoria activa. El Bot permanece en Eliminados recientemente."],
       [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "No se pudo restaurar la memoria archivada de $1. El Bot permanece en Eliminados recientemente."],
       [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "No se pudo eliminar permanentemente la memoria archivada de $1. Inténtalo de nuevo."],
       [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "No se pudo eliminar permanentemente la memoria archivada de $1. Se mantiene en Eliminados recientemente para reintentarlo."]
@@ -21002,6 +21014,7 @@ var init_fr = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} déplacé dans Supprimés récemment (certaines étapes de nettoyage ont échoué ; consultez les journaux)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
+      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "Impossible de désarchiver l’historique des discussions ; ouvrez le Bot pour démarrer une nouvelle discussion.",
       "Bot is currently being deleted; try again in a moment": "Le Bot est en cours de suppression ; réessayez dans un instant",
       "Bot is already being restored": "Le Bot est déjà en cours de restauration",
       "Bot is currently being permanently deleted": "Le Bot est en cours de suppression définitive",
@@ -22871,6 +22884,8 @@ var init_fr = __esm({
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
       [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      [/^Retention period must be between 1 and 365 days$/, "La durée de conservation doit être comprise entre 1 et 365 jours"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "Impossible de restaurer la mémoire archivée de $1 : un dossier de mémoire actif existe déjà. Le Bot reste dans Supprimés récemment."],
       [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "Impossible de restaurer la mémoire archivée de $1. Le Bot reste dans Supprimés récemment."],
       [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "Impossible de supprimer définitivement la mémoire archivée de $1. Réessayez."],
       [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "Impossible de supprimer définitivement la mémoire archivée de $1. Conservé dans Supprimés récemment pour réessayer."]
@@ -25802,6 +25817,7 @@ var init_de = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} in „Zuletzt gelöscht“ verschoben (einige Bereinigungsschritte fehlgeschlagen; Protokolle prüfen)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} wiederhergestellt. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.",
+      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "Der Chatverlauf konnte nicht aus dem Archiv wiederhergestellt werden; öffne den Bot, um einen neuen Chat zu starten.",
       "Bot is currently being deleted; try again in a moment": "Der Bot wird gerade gelöscht; versuche es gleich noch einmal",
       "Bot is already being restored": "Der Bot wird bereits wiederhergestellt",
       "Bot is currently being permanently deleted": "Der Bot wird gerade endgültig gelöscht",
@@ -27674,6 +27690,8 @@ var init_de = __esm({
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
       [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      [/^Retention period must be between 1 and 365 days$/, "Die Aufbewahrungsdauer muss zwischen 1 und 365 Tagen liegen"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "Archivierter Speicher für $1 konnte nicht wiederhergestellt werden: Ein aktiver Speicherordner existiert bereits. Der Bot bleibt in „Zuletzt gelöscht“."],
       [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "Archivierter Speicher für $1 konnte nicht wiederhergestellt werden. Der Bot bleibt in „Zuletzt gelöscht“."],
       [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "Archivierter Speicher für $1 konnte nicht endgültig gelöscht werden. Bitte erneut versuchen."],
       [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "Archivierter Speicher für $1 konnte nicht endgültig gelöscht werden. Zum erneuten Versuch in „Zuletzt gelöscht“ behalten."]
@@ -83191,7 +83209,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
               void after(call2("restore-bot", { id })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName;
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
-                const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
+                const sessionWarning = restored?.restoredBot?.sessionWarning === true;
+                const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
+                const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to start a fresh chat.")}` : baseText;
                 ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {
@@ -110988,7 +111008,9 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     void Promise.resolve(run2(actions.restoreBot(entry.id).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name;
       const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
-      const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
+      const sessionWarning = restored?.restoredBot?.sessionWarning === true;
+      const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
+      const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to start a fresh chat.")}` : baseText;
       actions.notice?.(text, { tone: "info" });
     }))).finally(() => setBusy(null));
   };

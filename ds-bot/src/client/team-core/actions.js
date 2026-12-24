@@ -466,9 +466,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
               void after(call('restore-bot', { id })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : []
-                const text = dropped.length > 0
+                const sessionWarning = restored?.restoredBot?.sessionWarning === true
+                const baseText = dropped.length > 0
                   ? t('{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.', { name: restoredName, capabilities: dropped.join(', ') })
                   : t('{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.', { name: restoredName })
+                const text = sessionWarning
+                  ? `${baseText} ${t('Chat history could not be unarchived; open the Bot to start a fresh chat.')}`
+                  : baseText
                 ui.set(cur => (cur.toast?.token !== undefined && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {

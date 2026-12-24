@@ -245,6 +245,7 @@ export function install(rt) {
           await rm(dir, { recursive: true, force: true })
           return true
         }
+        safeWarn('ds-bot: archived memory for %s coexists with non-empty active memory folder %s; keeping both to avoid data loss', botId, dir)
         return false
       }
       throw error
@@ -267,13 +268,23 @@ export function install(rt) {
         assertWriteLease(lease, 'memory/reconcile-archive')
         try {
           await stat(targetArchive)
+          const dir = dirOf(ownScope(entry.id))
+          if (await existsAsync(dir)) {
+            if (await isEmptyDir(dir)) {
+              assertWriteLease(lease, 'memory/reconcile-archive')
+              await rm(dir, { recursive: true, force: true })
+              onReconciled?.(dir)
+            } else {
+              safeWarn('ds-bot: archived memory for %s coexists with non-empty active memory folder %s; keeping both to avoid data loss', entry.id, dir)
+            }
+          }
           return
         } catch (error) {
           if (error?.code !== 'ENOENT') throw error
         }
         const reconciled = await reconcileInterruptedRestore(entry.id, targetArchive, lease, 'memory/reconcile-archive')
         if (reconciled) onReconciled?.(dirOf(ownScope(entry.id)))
-      }).catch(error => rt.warn('ds-bot: could not reconcile archived memory for %s: %s', entry.id, error))
+      }).catch(error => safeWarn('ds-bot: could not reconcile archived memory for %s: %s', entry.id, error))
     }
   }
 
@@ -306,7 +317,7 @@ export function install(rt) {
         await reconcileDeletedBotArchives()
         if (recycleStopped) return
         await sweepRecycleBin()
-      }).catch(error => rt.warn('ds-bot: recycle bin startup cleanup failed: %s', error?.message ?? error))
+      }).catch(error => safeWarn('ds-bot: recycle bin startup cleanup failed: %s', error?.message ?? error))
       const recycleTimer = setInterval(() => { if (!recycleStopped) void sweepRecycleBin() }, RECYCLE_BIN_SWEEP_MS)
       recycleTimer.unref?.()
       return async () => {
@@ -354,7 +365,10 @@ export function install(rt) {
           if (!reconciled) return false
         }
         if (await existsAsync(dir)) {
-          if (!isDeletedOnlyArchive(botId, targetArchive) || !await isEmptyDir(dir)) return false
+          if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+          if (!await isEmptyDir(dir)) {
+            throw Object.assign(new Error('Active memory folder already exists'), { code: 'bot/memory-conflict' })
+          }
           assertWriteLease(lease, 'memory/restore')
           await rm(dir, { recursive: true, force: true })
         }
@@ -363,7 +377,8 @@ export function install(rt) {
         await rename(targetArchive, dir)
         return true
       }).catch((error) => {
-        rt.warn('ds-bot: memory of %s not restored: %s', botId, error)
+        if (error?.code === 'bot/memory-conflict') throw error
+        safeWarn('ds-bot: memory of %s not restored: %s', botId, error)
         return false
       })
     }
@@ -1589,7 +1604,7 @@ export function install(rt) {
       })
       if (snapshotPruneStopped) return
       await sweepRecycleBin()
-    }).catch(error => rt.warn('ds-bot: memory recovery failed: %s', error?.message ?? error))
+    }).catch(error => safeWarn('ds-bot: memory recovery failed: %s', error?.message ?? error))
     const timer = setInterval(() => void pruneInBackground(), SNAPSHOT_PRUNE_MS)
     timer.unref?.()
     const recycleTimer = setInterval(() => { if (!snapshotPruneStopped) void sweepRecycleBin() }, RECYCLE_BIN_SWEEP_MS)
@@ -2064,7 +2079,10 @@ export function install(rt) {
         if (!reconciled) return false
       }
       if (await existsAsync(dir)) {
-        if (!isDeletedOnlyArchive(botId, targetArchive) || !await isEmptyDir(dir)) return false
+        if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+        if (!await isEmptyDir(dir)) {
+          throw Object.assign(new Error('Active memory folder already exists'), { code: 'bot/memory-conflict' })
+        }
         assertWriteLease(lease, 'memory/restore')
         await rm(dir, { recursive: true, force: true })
       }
@@ -2078,7 +2096,8 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: restore of the memory of %s not logged: %s', botId, error))
       return true
     }).catch((error) => {
-      rt.warn('ds-bot: memory of %s not restored: %s', botId, error)
+      if (error?.code === 'bot/memory-conflict') throw error
+      safeWarn('ds-bot: memory of %s not restored: %s', botId, error)
       return false
     })
   }
