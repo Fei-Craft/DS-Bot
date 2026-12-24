@@ -1324,3 +1324,158 @@ test('addTeamTool looks up pluginDeniedRules at most once per unique botId acros
   assert.equal(callsByBot.get('agy1'), 1, 'addTeamTool should query pluginDeniedRules once for agy1')
 })
 
+test('pluginDeniedRules cache invalidates synchronously on knownPrefixes/knownTools deletion before pending await windows resolve', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-cache-await-window-'))
+  // Simulate post-restart persisted knownPrefixes/knownTools while in-memory pendingRestartPackages is empty.
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+    },
+    rooms: {},
+    plugins: {
+      slots: {},
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: {},
+      sources: [],
+      knownPrefixes: {
+        'tool-gamma': ['gamma_'],
+        'stale-pkg': ['stale_'],
+      },
+      knownTools: {
+        'tool-gamma': ['gamma_exact'],
+        'stale-pkg': ['stale_exact'],
+      },
+      bundleTools: {
+        'orphan-pkg': ['orphan_tool'],
+      },
+      consent: {},
+    },
+  }))
+
+  let releaseListPlugins = null
+  let listPluginsPending = null
+  let pauseNextListPlugins = false
+
+  const pm = makeFakePluginManager([
+    {
+      name: 'tool-gamma',
+      official: false,
+      availability: 'profile',
+      installed: true,
+      optional: false,
+      version: '1.0.0',
+      enabled: false,
+      removable: true,
+      updatable: true,
+      rows: [],
+      overrides: [],
+    },
+  ])
+  const origListPlugins = pm.listPlugins
+  pm.listPlugins = () => {
+    if (!pauseNextListPlugins) return origListPlugins()
+    pauseNextListPlugins = false
+    return new Promise((resolve) => {
+      releaseListPlugins = () => resolve([])
+      listPluginsPending?.()
+    })
+  }
+
+  const catalogFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    plugins: [
+      {
+        id: 'dsh:tool-gamma',
+        name: 'Tool Gamma',
+        category: 'tools',
+        kind: 'dsh',
+        toolPrefixes: ['gamma_'],
+        install: { spec: 'tool-gamma@1.0.0', packageName: 'tool-gamma' },
+      },
+    ],
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+
+  const ctx = fakeContext({ services: { pluginManager: pm } })
+  // Keep tool-gamma's tools live on the host so refreshBundles() preserves its persisted masks until live enable.
+  ctx.tools.schemas = () => [{ name: 'gamma_run' }, { name: 'gamma_exact' }]
+  const rt = createRuntime(ctx, { home, pluginFetch: catalogFetch })
+  t.after(async () => {
+    releaseListPlugins?.()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+
+  // Warm the cache while persisted knownPrefixes/knownTools are present and pendingRestartPackages is empty.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_exact'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'stale_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'stale_exact'), true)
+
+  // 1. During refreshBundles(), stale-pkg masks are pruned before awaiting pm.listPlugins().
+  // Cache must reflect the deletion immediately while pm.listPlugins() is still pending.
+  pauseNextListPlugins = true
+  const reachedListPlugins = new Promise((resolve) => { listPluginsPending = resolve })
+  const reconcilePromise = rt.reconcilePlugins()
+  await reachedListPlugins
+  assert.equal(rt.state.plugins.knownPrefixes['stale-pkg'], undefined)
+  assert.equal(rt.state.plugins.knownTools['stale-pkg'], undefined)
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'stale_run'),
+    false,
+    'isPluginToolBlockedForBot must reflect deleted knownPrefixes before pm.listPlugins() resolves',
+  )
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'stale_exact'),
+    false,
+    'isPluginToolBlockedForBot must reflect deleted knownTools before pm.listPlugins() resolves',
+  )
+  releaseListPlugins()
+  await reconcilePromise
+
+  // 2. Live-enabling tool-gamma with empty pendingRestartPackages deletes knownPrefixes/knownTools
+  // in clearLiveEnableMaskState() before awaiting rt.save(). Cache must reflect the deletion
+  // immediately while rt.save() is still pending.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_exact'), true)
+  const origSave = rt.save
+  let releaseSave = null
+  let reachedSaveResolve = null
+  const reachedSave = new Promise((resolve) => { reachedSaveResolve = resolve })
+  let pausedMaskSave = false
+  rt.save = async (...args) => {
+    if (!pausedMaskSave && rt.state.plugins.knownPrefixes['tool-gamma'] === undefined) {
+      pausedMaskSave = true
+      reachedSaveResolve()
+      await new Promise((resolve) => { releaseSave = resolve })
+    }
+    return origSave.apply(rt, args)
+  }
+  try {
+    const togglePromise = rt.pluginEndpoint('toggle', { id: 'dsh:tool-gamma', enabled: true })
+    await reachedSave
+    assert.equal(
+      rt.isPluginToolBlockedForBot('chief', 'gamma_run'),
+      false,
+      'isPluginToolBlockedForBot must reflect deleted knownPrefixes before rt.save() resolves',
+    )
+    assert.equal(
+      rt.isPluginToolBlockedForBot('chief', 'gamma_exact'),
+      false,
+      'isPluginToolBlockedForBot must reflect deleted knownTools before rt.save() resolves',
+    )
+    releaseSave()
+    await togglePromise
+  } finally {
+    releaseSave?.()
+    rt.save = origSave
+  }
+})
+
+
