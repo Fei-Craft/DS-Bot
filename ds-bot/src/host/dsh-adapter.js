@@ -5554,7 +5554,8 @@ export function install(rt) {
           ],
           source: {
             ...extraSource,
-            ...(msgs.some(message => rt.tellsOfOwnWork?.(work, message)) ? { own: true } : {}),
+            // Taken up again with nothing new to say, it is still what it was.
+            ...((msgs.length > 0 ? msgs : [{}]).some(message => rt.tellsOfOwnWork?.(work, message)) ? { own: true } : {}),
             kind: SOURCE_KIND,
             form: 'relay',
             role: resolvedRole,

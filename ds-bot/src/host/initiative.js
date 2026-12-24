@@ -253,7 +253,9 @@ export function install(rt) {
     }
     opening.asked = true
     opening.user ||= source.kind === 'user' || source.kind === REPLY_KIND
-    opening.own ||= goesOn ? bot.pace?.alone === true : source.own === true || bot.pace?.begun?.includes(commandOf(message)) === true
+    // After a restart another turn can have come first. What a teammate handed on says it itself.
+    const wasOwn = bot.pace?.alone === true || (source.resumed === true && source.own === true)
+    opening.own ||= goesOn ? wasOwn : source.own === true || bot.pace?.begun?.includes(commandOf(message)) === true
     if (opening.own && !opening.user) setAlone(bot, id, true)
   }
 

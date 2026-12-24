@@ -742,6 +742,31 @@ test('work the Bot began by itself stays its own when it goes on later', async (
       assert.equal(host.permission(), own ? 'review' : 'danger-full-access')
     }
   })
+  await t.test('also when the user wrote before it goes on', async (t) => {
+    for (const own of [true, undefined]) {
+      const host = await start(t, { bot: FULL })
+      host.open('b', host.userWrites('b')); host.end('b')
+      await host.open('b', { content: textBlock('Go on'), source: { kind: SOURCE_KIND, role: 'resume', resumed: true, ...(own ? { own } : {}), exchangeId: 'r' } })
+      assert.equal(host.permission(), own ? 'review' : 'danger-full-access')
+    }
+  })
+  await t.test('what is tried again with nothing new to say, too', async (t) => {
+    for (const own of [true, undefined]) {
+      const host = await start(t, { bot: FULL, times: { quietMs: 60_000 } })
+      host.rt.config.coordTransientRetryDelaysMs = [5]
+      const sent = () => host.steps.filter(item => item.sessionId === 'b')
+      host.open('a', own ? { content: textBlock('x'), source: { kind: SOURCE_KIND, role: 'own-time', own, exchangeId: 'x1' } } : host.userWrites('a'))
+      await host.call('delegate_work', { to: 'Writer', goal: 'Check the links' }, 'a')
+      host.end('a')
+      host.open('b', (await host.until(() => sent()[0], 'the request')).message)
+      host.end('b', { kind: 'error', error: { code: 'HTTP_429', status: 429, message: 'rate limited' } })
+      const { message } = await host.until(() => sent()[1], 'the second try')
+      assert.equal(message.content[0].text, '(continue work)')
+      assert.equal(message.source.own, own)
+      host.open('b', message)
+      assert.equal(host.permission(), own ? 'review' : 'danger-full-access')
+    }
+  })
   await t.test('what moves to a new part of the chat goes on as what it is by then', async (t) => {
     for (const joined of [false, true]) {
       const host = await start(t, { bot: FULL })
