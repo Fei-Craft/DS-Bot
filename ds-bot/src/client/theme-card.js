@@ -102,15 +102,16 @@ export function ThemeCard({ id, theme, current, dark, pick, disabled = false, ch
  * @param {{ value: string | null, fallback: string, disabled?: boolean, pick: (accent: string | null) => unknown }} props
  */
 export function AccentSwatches({ value, fallback, disabled = false, pick, delay }) {
-  const [accent, pickAccent, dropAccent] = useResting(value ?? fallback, pick, delay)
   const preset = value === null ? undefined : accentPreset(value)
+  const shown = value === null ? fallback : preset === undefined ? value : ACCENTS[preset][0]
+  const [accent, pickAccent, dropAccent] = useResting(shown, pick, delay)
   const custom = value !== null && preset === undefined
   const choose = (next) => { if (disabled) return; dropAccent(); void pick(next) }
   return h('div', { className: 'bt-swatches' },
     h('button', { type: 'button', className: 'bt-swatch bt-swatch-default', disabled, title: t('Theme accent'), 'aria-label': t('Theme accent'), 'aria-pressed': value === null, onClick: () => choose(null) }),
     ACCENT_INKS.map(ink => h('button', {
       key: ink, type: 'button', className: 'bt-swatch', disabled, title: t(capitalize(ink)), 'aria-label': t(capitalize(ink)), 'aria-pressed': preset === ink,
-      style: { background: `var(--bt-preset-${ink})` }, onClick: () => choose(ACCENTS[ink][0]),
+      style: { background: `var(--bt-preset-${ink})` }, onClick: () => choose(ink),
     })),
     h('label', { className: 'bt-swatch bt-swatch-custom', title: t('Custom accent'), 'data-on': custom },
       h('input', { type: 'color', value: accent, disabled, 'aria-label': t('Custom accent'), onChange: event => { if (!disabled) pickAccent(event.target.value) } })))

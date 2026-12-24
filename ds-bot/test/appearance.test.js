@@ -139,6 +139,22 @@ test('the appearance and the themes of your own are saved with the team', async 
 })
 
 
+test('set-prefs keeps preset accent identities apart from literal colors', async (t) => {
+  const { call } = team(t)
+  for (const preset of ['charcoal', 'graphite']) {
+    assert.equal((await call('set-prefs', { accent: preset })).ok, true, preset)
+    assert.equal((await call('state', {})).value.prefs.accent, preset)
+  }
+  for (const color of ['#202225', '#586478']) {
+    assert.equal((await call('set-prefs', { accent: color })).ok, true, color)
+    assert.equal((await call('state', {})).value.prefs.accent, color)
+  }
+  // Legacy saved ink light values are still accepted as colors.
+  assert.equal((await call('set-prefs', { accent: '#4D6BFE' })).ok, true)
+  assert.equal((await call('state', {})).value.prefs.accent, '#4D6BFE')
+  assert.equal((await call('set-prefs', { accent: 'not-a-preset' })).ok, false)
+})
+
 test('a paired device cannot change computer-window appearance fields', async (t) => {
   const { rt, call } = team(t)
   assert.equal((await call('set-prefs', { appearance: { css: 'body{--x:red}', material: false, mode: 'dark', uiFont: 'Inter', codeFont: 'Menlo', fontSize: 16, lineHeight: 1.8, radius: 40 } })).ok, true)

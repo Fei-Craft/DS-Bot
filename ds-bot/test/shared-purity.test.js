@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
+import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
+import { ACCENTS, INKS } from '../src/shared/inks.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
@@ -79,15 +80,28 @@ test('accentInk keeps white text on readable accents and goes dark only on brigh
   assert.equal(accentInk('#141414'), '#ffffff')
 })
 
-test('accentIn resolves the dark preset accent and falls back to the theme accent', () => {
+test('accentIn resolves preset identities and legacy preset values without touching custom colors', () => {
   const theme = BUILT_IN_THEMES.deepseek
-  // A preset accent saved as its light value takes the preset's dark value in dark
-  // mode. Presets match the exact case Settings saves, like the desktop's darkAccent.
+  // A preset accent saved by its id takes its palette value in each mode.
+  for (const ink of ['charcoal', 'graphite', 'deepseek']) {
+    assert.equal(lightAccent(ink), ACCENTS[ink][0], ink)
+    assert.equal(darkAccent(ink), ACCENTS[ink][1], ink)
+    assert.equal(accentIn(theme, 'dark', ink), ACCENTS[ink][1], ink)
+  }
+  // Teams that saved a preset before preset identities hold the ink's uppercase light value.
+  for (const ink of ['charcoal', 'graphite', 'deepseek']) {
+    assert.equal(lightAccent(INKS[ink][0]), ACCENTS[ink][0], ink)
+    assert.equal(darkAccent(INKS[ink][0]), ACCENTS[ink][1], ink)
+  }
   assert.equal(darkAccent('#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(theme, 'dark', '#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(theme, 'light', '#4D6BFE'), '#4D6BFE')
-  // A custom accent is the same in both modes; none picks the theme's own.
-  assert.equal(accentIn(theme, 'dark', '#123456'), '#123456')
+  // A custom accent is literal in both modes, including all-digit preset values.
+  for (const custom of ['#123456', '#202225', '#586478']) {
+    assert.equal(lightAccent(custom), custom, custom)
+    assert.equal(darkAccent(custom), custom, custom)
+    assert.equal(accentIn(theme, 'dark', custom), custom, custom)
+  }
   assert.equal(accentIn(theme, 'dark', undefined), theme.dark.accent)
 })
 

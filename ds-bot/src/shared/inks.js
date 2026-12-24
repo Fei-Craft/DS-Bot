@@ -20,12 +20,16 @@ export const ACCENTS = {
   rose: ['#D43665', '#F17993'], sky: ['#007DA4', '#54C1E3'], tangerine: ['#CC541C', '#F59359'],
   cobalt: ['#204CA4', '#639AE4'],
 }
-// The preset a saved accent names. Teams saved the light value, and before ACCENTS that
-// was the ink's (LEGACY: INKS light values), so both spell the same preset.
-export const accentPreset = accent => ACCENT_INKS.find(id => ACCENTS[id][0] === accent || INKS[id][0] === accent)
+// The preset a saved accent names. A preset is saved as its id; before that, Settings
+// saved the ink's light value (LEGACY: INKS light values), which still names its preset.
+export const accentPreset = accent => (typeof accent !== 'string' ? undefined
+  : ACCENT_INKS.includes(accent) ? accent
+  : ACCENT_INKS.find(id => INKS[id][0] === accent))
 // Renamed ink ids still found in saved Bots and Bot-to-Bot replies (LEGACY: old id → new id).
 const LEGACY_INKS = { kimi: 'charcoal', zai: 'graphite', minimax: 'rose', stepfun: 'sky', mimo: 'tangerine', qwen: 'cobalt' }
 export const isHex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)
+// A saved accent is a preset id or a literal #rrggbb color.
+export const isAccent = accent => ACCENT_INKS.includes(accent) || isHex(accent)
 export const luminance = hex => [1, 3, 5]
   .map(index => parseInt(hex.slice(index, index + 2), 16) / 255)
   .map(channel => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))

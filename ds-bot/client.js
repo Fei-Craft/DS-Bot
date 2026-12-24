@@ -30655,9 +30655,10 @@ var ACCENTS = {
   tangerine: ["#CC541C", "#F59359"],
   cobalt: ["#204CA4", "#639AE4"]
 };
-var accentPreset = (accent) => ACCENT_INKS.find((id) => ACCENTS[id][0] === accent || INKS[id][0] === accent);
+var accentPreset = (accent) => typeof accent !== "string" ? void 0 : ACCENT_INKS.includes(accent) ? accent : ACCENT_INKS.find((id) => INKS[id][0] === accent);
 var LEGACY_INKS = { kimi: "charcoal", zai: "graphite", minimax: "rose", stepfun: "sky", mimo: "tangerine", qwen: "cobalt" };
 var isHex = (color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color);
+var isAccent = (accent) => ACCENT_INKS.includes(accent) || isHex(accent);
 var luminance = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255).map((channel3) => channel3 <= 0.04045 ? channel3 / 12.92 : ((channel3 + 0.055) / 1.055) ** 2.4).reduce((sum, channel3, index) => sum + channel3 * [0.2126, 0.7152, 0.0722][index], 0);
 var inkName = (color) => INKS[color] ? color : INKS[LEGACY_INKS[color]] ? LEGACY_INKS[color] : "gray";
 var inkFill = (color) => isHex(color) ? color : `var(--bt-ink-${inkName(color)})`;
@@ -76204,8 +76205,9 @@ function ThemeCard({ id, theme, current: current2, dark, pick: pick2, disabled =
   );
 }
 function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay }) {
-  const [accent, pickAccent, dropAccent] = useResting(value ?? fallback, pick2, delay);
   const preset = value === null ? void 0 : accentPreset(value);
+  const shown = value === null ? fallback : preset === void 0 ? value : ACCENTS[preset][0];
+  const [accent, pickAccent, dropAccent] = useResting(shown, pick2, delay);
   const custom = value !== null && preset === void 0;
   const choose = (next) => {
     if (disabled) return;
@@ -76225,7 +76227,7 @@ function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay 
       "aria-label": t(capitalize(ink)),
       "aria-pressed": preset === ink,
       style: { background: `var(--bt-preset-${ink})` },
-      onClick: () => choose(ACCENTS[ink][0])
+      onClick: () => choose(ink)
     })),
     (0, import_react57.createElement)(
       "label",
@@ -132514,7 +132516,7 @@ ${rules.join("\n")}` : rules.join("\n");
       if (userSheet.textContent !== mine) userSheet.textContent = mine;
       const through = backgroundShown({ appearance: prefs.appearance, background: chat?.background, pictureUrl: (picture) => pictureUrl(picture, call, render), safe: safe2 });
       ownBackground = through;
-      const accent = isHex(prefs.accent) ? prefs.accent : void 0;
+      const accent = isAccent(prefs.accent) ? prefs.accent : void 0;
       const motion = prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal";
       const layout = layoutOf(prefs);
       const effects = effectsOf(prefs);
@@ -133403,7 +133405,7 @@ ${rules.join("\n")}` : rules.join("\n");
     const offs = [
       roster.subscribe(syncEffects),
       ...SHELL_SHEETS.map(([text, tag]) => installCompiledStyles(botOwnCss(text), `settings-${tag}`)),
-      installCompiledStyles(botOwnCss(themeCss(theme, isHex(prefs.accent) ? prefs.accent : void 0)), "settings-theme")
+      installCompiledStyles(botOwnCss(themeCss(theme, isAccent(prefs.accent) ? prefs.accent : void 0)), "settings-theme")
     ];
     return () => {
       delete document.body.dataset.btEffects;

@@ -1,6 +1,6 @@
 import { createElement as h, useLayoutEffect } from 'react'
 import { call } from './api.js'
-import { isHex, inkText, paintCss } from '../shared/inks.js'
+import { isAccent, inkText, paintCss } from '../shared/inks.js'
 import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from '../shared/characters.js'
 import {
   assembleTeamActions,
@@ -440,7 +440,7 @@ export function apply(ctx) {
       if (userSheet.textContent !== mine) userSheet.textContent = mine
       const through = backgroundShown({ appearance: prefs.appearance, background: chat?.background, pictureUrl: picture => pictureUrl(picture, call, render), safe })
       ownBackground = through
-      const accent = isHex(prefs.accent) ? prefs.accent : undefined
+      const accent = isAccent(prefs.accent) ? prefs.accent : undefined
       const motion = prefs.motion === 'quiet' || prefs.motion === 'lively' ? prefs.motion : 'normal'
       const layout = layoutOf(prefs)
       const effects = effectsOf(prefs)
@@ -1385,7 +1385,7 @@ export function apply(ctx) {
     const offs = [
       roster.subscribe(syncEffects),
       ...SHELL_SHEETS.map(([text, tag]) => installCompiledStyles(botOwnCss(text), `settings-${tag}`)),
-      installCompiledStyles(botOwnCss(themeCss(theme, isHex(prefs.accent) ? prefs.accent : undefined)), 'settings-theme'),
+      installCompiledStyles(botOwnCss(themeCss(theme, isAccent(prefs.accent) ? prefs.accent : undefined)), 'settings-theme'),
     ]
     return () => {
       delete document.body.dataset.btEffects

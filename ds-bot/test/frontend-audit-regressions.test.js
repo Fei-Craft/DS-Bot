@@ -547,7 +547,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
     const presetSaved = runScenario(tree => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-swatch')[0])
     assert.equal(presetSaved.length, 1, 'preset accent must not be overwritten by cancelled custom accent')
     assert.notEqual(presetSaved[0].accent, '#ff00aa')
-    assert.ok(typeof presetSaved[0].accent === 'string' && presetSaved[0].accent.startsWith('#'))
+    assert.equal(presetSaved[0].accent, 'deepseek', 'preset accents save their identity, not a literal color')
   } finally {
     harness.unmount()
     globalThis.window = origWin

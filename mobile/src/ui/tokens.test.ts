@@ -13,16 +13,18 @@ test('accentInk keeps 4.2 white contrast or falls back to dark ink, like the des
   assert.equal(accentInk('#4d6bfe'), '#ffffff')
 })
 
-test('darkAccent lifts only preset accents to their dark value, as on the desktop', () => {
-  // The deepseek preset is saved as its light value and lifts in dark mode.
+test('darkAccent lifts preset identities and legacy preset values to their dark palette, as on the desktop', () => {
+  assert.equal(darkAccent('charcoal'), '#E7E8EB')
+  assert.equal(darkAccent('graphite'), '#A4AEC2')
+  // Legacy saves hold the uppercase ink light value; a lowercase variant is a custom color.
   assert.equal(darkAccent('#4D6BFE'), '#6A84FF')
-  // The preset is stored as its exact light value; a lowercase variant is a custom color.
   assert.equal(darkAccent('#4d6bfe'), '#4d6bfe')
-  // A custom accent is the same in both modes.
-  assert.equal(darkAccent('#123456'), '#123456')
-  // accentIn composes: dark mode with the preset picks the lifted value.
+  // A custom accent is the same in both modes, including all-digit preset light values.
+  for (const custom of ['#123456', '#202225', '#586478']) assert.equal(darkAccent(custom), custom)
+  // accentIn composes: dark mode with a preset picks the lifted value.
   assert.equal(accentIn(deepseekTheme, 'dark', '#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(deepseekTheme, 'light', '#4D6BFE'), '#4D6BFE')
+  assert.equal(accentIn(deepseekTheme, 'dark', 'charcoal'), '#E7E8EB')
   // No accent picked: the theme's own wins.
   assert.equal(accentIn(deepseekTheme, 'light', undefined), '#4d6bfe')
 })

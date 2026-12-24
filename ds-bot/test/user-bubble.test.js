@@ -102,7 +102,7 @@ test('the accent ink is the more readable of the two inks for every accent', () 
     for (const dark of [false, true]) cases.push([`${id} ${dark ? 'dark' : 'light'}`, allThemes()[id], undefined, dark])
   }
   for (const ink of ACCENT_INKS) {
-    for (const dark of [false, true]) cases.push([`${ink} ${dark ? 'dark' : 'light'}`, allThemes().deepseek, ACCENTS[ink][0], dark])
+    for (const dark of [false, true]) cases.push([`${ink} ${dark ? 'dark' : 'light'}`, allThemes().deepseek, ink, dark])
   }
   for (const [name, theme, accent, dark] of cases) {
     const vars = varsOf(theme, accent, dark)
@@ -112,22 +112,25 @@ test('the accent ink is the more readable of the two inks for every accent', () 
   }
 })
 
-// A preset accent is saved as its light value. Dark mode used it too, so Charcoal
-// (#141416) was 1.00:1 on the dark background, Graphite 1.34:1 and Cobalt 2.48:1.
-test('a preset accent takes its dark value in dark mode; a custom accent stays the same', () => {
+// A preset accent is saved by its id. Dark mode uses the preset's dark value, so
+// Charcoal did not vanish on the dark background. A custom accent is literal in both
+// modes, even when its hex is all digits and spells a preset's light value.
+test('a preset accent takes its palette in each mode; a custom accent stays the same', () => {
   for (const [id, theme] of Object.entries(allThemes())) {
     for (const ink of ACCENT_INKS) {
       const [light, dark] = ACCENTS[ink]
-      assert.equal(varsOf(theme, light, false)['--bt-accent'], light)
-      assert.equal(varsOf(theme, light, true)['--bt-accent'], dark, `${id} ${ink}`)
-      // Teams that saved a preset before ACCENTS hold the ink's light value.
+      assert.equal(varsOf(theme, ink, false)['--bt-accent'], light)
+      assert.equal(varsOf(theme, ink, true)['--bt-accent'], dark, `${id} ${ink}`)
+      // Teams that saved a preset before preset identities hold the ink's light value.
       assert.equal(varsOf(theme, INKS[ink][0], false)['--bt-accent'], light)
       assert.equal(varsOf(theme, INKS[ink][0], true)['--bt-accent'], dark)
       const ratio = contrast(dark, theme.dark.bg)
       assert.ok(ratio >= 3, `${id} ${ink}: ${dark} on ${theme.dark.bg} is ${ratio.toFixed(2)}:1`)
     }
-    // A color picked by hand is not a preset, even when it spells one in lower case.
-    for (const custom of ['#123456', INKS.deepseek[0].toLowerCase()]) {
+    // A color picked by hand is not a preset, even when it spells one in lower case or
+    // equals the all-digit light value of Charcoal or Graphite.
+    for (const custom of ['#123456', INKS.deepseek[0].toLowerCase(), ACCENTS.charcoal[0], ACCENTS.graphite[0]]) {
+      assert.equal(varsOf(theme, custom, false)['--bt-accent'], custom)
       assert.equal(varsOf(theme, custom, true)['--bt-accent'], custom)
     }
     assert.equal(varsOf(theme, undefined, true)['--bt-accent'], theme.dark.accent)

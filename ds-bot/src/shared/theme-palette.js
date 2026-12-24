@@ -47,9 +47,9 @@ export const accentInk = accent => (contrast('#ffffff', accent) >= 4.2
 
 export const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
 
-// A preset accent is saved as its light value; in dark mode it takes the preset's
-// dark value, as Bot names do, so Charcoal does not vanish on a dark background. A
-// custom accent is the same in both modes. A preset is matched the way Settings marks it.
+// A preset accent is saved by its id and takes its palette value in each mode, as Bot
+// names do; a legacy saved ink light value names the same preset. A custom accent is
+// literal and the same in both modes.
 const presetAccent = (accent, at) => {
   const preset = accentPreset(accent)
   return preset === undefined ? accent : ACCENTS[preset][at]
