@@ -17,7 +17,7 @@ export const ACCENT_INKS = ['deepseek', 'charcoal', 'graphite', 'rose', 'sky', '
 // white text reads on each light value.
 export const ACCENTS = {
   deepseek: INKS.deepseek, charcoal: ['#202225', '#E7E8EB'], graphite: ['#586478', '#A4AEC2'],
-  rose: ['#D43665', '#F17993'], sky: ['#007DA4', '#54C1E3'], tangerine: ['#CC541C', '#F59359'],
+  rose: ['#D43665', '#F17993'], sky: ['#007DA4', '#54C1E3'], tangerine: ['#C6501A', '#F59359'],
   cobalt: ['#204CA4', '#639AE4'],
 }
 // The preset a saved accent names. A preset is saved as its id; before that, Settings

@@ -70,7 +70,7 @@ export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
     feedback: stage.feedback,
   }))
   return {
-    status: goal.status, idle: goal.idle === true, title: goal.title ?? '',
+    status: goal.status, idle: goal.status === 'active' && goal.idle === true, title: goal.title ?? '',
     number, count, barLabel, stateLabel, faces, stages: stageViews,
   }
 }

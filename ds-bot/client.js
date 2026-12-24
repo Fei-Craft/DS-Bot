@@ -30652,7 +30652,7 @@ var ACCENTS = {
   graphite: ["#586478", "#A4AEC2"],
   rose: ["#D43665", "#F17993"],
   sky: ["#007DA4", "#54C1E3"],
-  tangerine: ["#CC541C", "#F59359"],
+  tangerine: ["#C6501A", "#F59359"],
   cobalt: ["#204CA4", "#639AE4"]
 };
 var accentPreset = (accent) => typeof accent !== "string" ? void 0 : ACCENT_INKS.includes(accent) ? accent : ACCENT_INKS.find((id) => INKS[id][0] === accent);
@@ -80747,7 +80747,7 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   }));
   return {
     status: goal.status,
-    idle: goal.idle === true,
+    idle: goal.status === "active" && goal.idle === true,
     title: goal.title ?? "",
     number,
     count,
@@ -110835,7 +110835,11 @@ function acceptValue(spec, value, models2 = []) {
     }
     case "color":
       if (typeof value !== "string") return void 0;
-      if (HEX6.test(value)) return { value: value.toLowerCase() };
+      if (HEX6.test(value)) {
+        const preset = accentPreset(value);
+        if (preset !== void 0 && spec.presets?.includes(preset)) return { value: preset };
+        return { value: value.toLowerCase() };
+      }
       return spec.presets?.includes(value) ? { value } : void 0;
     case "text": {
       if (typeof value !== "string" || value.length > TEXT_VALUE_MAX) return void 0;

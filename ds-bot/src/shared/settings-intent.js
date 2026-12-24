@@ -3,6 +3,8 @@
 // these rules. A value that does not fit its setting is dropped here and never reaches a
 // control or a save (docs/plans/2026-12-18-settings-intent.md).
 
+import { accentPreset } from './inks.js'
+
 export const INTENT_TEXT_MAX = 2_000
 export const INTENT_SPECS_MAX = 600
 const ID_MAX = 200
@@ -77,7 +79,11 @@ export function acceptValue(spec, value, models = []) {
     }
     case 'color':
       if (typeof value !== 'string') return undefined
-      if (HEX.test(value)) return { value: value.toLowerCase() }
+      if (HEX.test(value)) {
+        const preset = accentPreset(value)
+        if (preset !== undefined && spec.presets?.includes(preset)) return { value: preset }
+        return { value: value.toLowerCase() }
+      }
       return spec.presets?.includes(value) ? { value } : undefined
     case 'text': {
       if (typeof value !== 'string' || value.length > TEXT_VALUE_MAX) return undefined

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
 import { ACCENTS, INKS, isAccent } from '../src/shared/inks.js'
+import { acceptValue } from '../src/shared/settings-intent.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
@@ -105,6 +106,12 @@ test('accentIn resolves preset identities and legacy preset values without touch
   }
   // Unknown, empty or future-version preset names fall back to the theme's own accent.
   for (const invalid of ['', 'kimi', 'constructor']) assert.equal(accentIn(theme, 'dark', invalid), theme.dark.accent, invalid)
+  // Settings Intent turns a legacy uppercase preset spelling into its preset identity
+  // before dark mode resolves it, while leaving custom colors lower-cased literals.
+  const accentSpec = { kind: 'color', presets: ['deepseek', 'charcoal'] }
+  assert.deepEqual(acceptValue(accentSpec, '#4D6BFE'), { value: 'deepseek' })
+  assert.equal(darkAccent(acceptValue(accentSpec, '#4D6BFE').value), '#6A84FF')
+  assert.deepEqual(acceptValue(accentSpec, '#AABBCC'), { value: '#aabbcc' })
   // Only preset ids and #rrggbb colors pass the accent validation used by set-prefs.
   for (const valid of ['charcoal', 'graphite', '#202225', '#586478', '#4D6BFE']) assert.equal(isAccent(valid), true, valid)
   for (const invalid of ['', 'kimi', '#12345', 'constructor']) assert.equal(isAccent(invalid), false, invalid)

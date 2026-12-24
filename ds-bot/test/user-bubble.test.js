@@ -127,6 +127,9 @@ test('a preset accent takes its palette in each mode; a custom accent stays the 
       const ratio = contrast(dark, theme.dark.bg)
       assert.ok(ratio >= 3, `${id} ${ink}: ${dark} on ${theme.dark.bg} is ${ratio.toFixed(2)}:1`)
     }
+    // Tangerine's light value reaches the 4.5:1 white-text floor, not the 4.2 floor.
+    const tangerine = contrast('#ffffff', ACCENTS.tangerine[0])
+    assert.ok(tangerine >= 4.5, `white on ${ACCENTS.tangerine[0]} is ${tangerine.toFixed(2)}:1`)
     // A color picked by hand is not a preset, even when it spells one in lower case or
     // equals the all-digit light value of Charcoal or Graphite.
     for (const custom of ['#123456', INKS.deepseek[0].toLowerCase(), ACCENTS.charcoal[0], ACCENTS.graphite[0]]) {
