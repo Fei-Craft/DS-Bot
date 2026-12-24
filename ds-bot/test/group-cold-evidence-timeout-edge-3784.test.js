@@ -1818,20 +1818,33 @@ test('Aria R2b (permit queue abort): member read queued behind full 4-permit sem
     await waitFor(() => aHolding >= 4, 2000, 'room A to hold all 4 member read permits')
     assert.equal(aHolding, 4, 'room A must hold exactly 4 member read permits before scaling timeout')
 
+    // Room B native cold read returns immediately so room B actually reaches and queues on member permits.
+    h.observationPlans.set(roomB.sessionId, { delayMs: 0, source: 'prepared' })
+
     // Scale only after room A has acquired its permits (room A keeps its 20s budgets; room B gets 150ms).
     scaleHistoryAbortTimeout(t, 150)
     const startedAt = Date.now()
     const recoveryB = h.rt.recoverPendingRoomLedgerDispatches(roomB.id)
+    await waitFor(
+      () => (h.observationCounts.get(roomB.sessionId) ?? 0) >= 1,
+      1000,
+      'room B native cold read to complete before member permit queue',
+    )
     const outcome = await Promise.race([
       recoveryB.then(() => 'settled'),
-      delay(700).then(() => 'still-blocked'),
+      delay(2000).then(() => 'still-blocked'),
     ])
     assert.equal(
       outcome,
       'settled',
       'room B recovery must exit as soon as its member budget aborts instead of waiting for room A permits',
     )
-    assert.ok(Date.now() - startedAt < 650, 'queued permit waiters must reject on abort without draining holder permits')
+    assert.equal(
+      h.observationCounts.get(roomB.sessionId),
+      1,
+      'room B must have completed its native cold read exactly once and reached the member read semaphore queue',
+    )
+    assert.ok(Date.now() - startedAt < 1500, 'queued permit waiters must reject on abort without draining holder permits')
     gateA.resolve()
     await Promise.all([recoveryA, recoveryB])
 

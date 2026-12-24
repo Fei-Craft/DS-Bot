@@ -1127,21 +1127,37 @@ export function install(rt) {
           reject(evidenceAbortError(readSignal))
         }
         entry.grant = () => {
+          if (readSignal?.aborted) {
+            const index = memberReadPermits.queue.indexOf(entry)
+            if (index !== -1) memberReadPermits.queue.splice(index, 1)
+            cleanup()
+            reject(evidenceAbortError(readSignal))
+            return false
+          }
           cleanup()
+          memberReadPermits.active += 1
           resolve()
+          return true
         }
         memberReadPermits.queue.push(entry)
-        if (readSignal?.aborted) entry.onAbort()
+        if (readSignal?.aborted) {
+          entry.onAbort()
+          return
+        }
+        readSignal?.addEventListener('abort', entry.onAbort, { once: true })
       })
+    } else {
+      memberReadPermits.active += 1
     }
-    if (readSignal?.aborted) throw evidenceAbortError(readSignal)
-    memberReadPermits.active += 1
     try {
+      if (readSignal?.aborted) throw evidenceAbortError(readSignal)
       return await work()
     } finally {
       memberReadPermits.active -= 1
-      const next = memberReadPermits.queue.shift()
-      if (next !== undefined) next.grant()
+      while (memberReadPermits.active < ROOM_MEMBER_RECEIPT_READ_CONCURRENCY && memberReadPermits.queue.length > 0) {
+        const next = memberReadPermits.queue.shift()
+        if (next.grant()) break
+      }
     }
   }
 
