@@ -636,6 +636,32 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.open('a', (await host.until(() => steps('a', 'answer'), 'the answer')).message)
     assert.equal(host.permission('a'), 'review')
   })
+  await t.test('but it does not answer for the user what came up in their work', async (t) => {
+    const host = await start(t, { bot: FULL, times: { quietMs: 60_000 } })
+    host.rt.botOf('a').permission = 'danger-full-access'
+    const steps = (id, role) => host.steps.find(item => item.sessionId === id && item.message.source.role === role)
+    const answer = args => host.call('answer_work', { answer: 'Delete them', ...args })
+    host.open('b', host.userWrites('b'))
+    await host.call('delegate_work', { to: 'Chief', goal: 'Tidy the notes' })
+    host.end('b')
+    await host.open('a', (await host.until(() => steps('a', 'request'), 'the request')).message)
+    await host.call('ask_back', { question: 'Keep the old ones?' }, 'a')
+    host.end('a')
+    // The Bot leaves it to the user, and is at something of its own when it comes back to it.
+    await host.open('b', (await host.until(() => steps('b', 'ask_back'), 'the question')).message)
+    host.end('b')
+    const [{ work }] = host.rt.needInputWorksFor('b')
+    host.open('b', { content: textBlock('Your own time'), source: { kind: SOURCE_KIND, role: 'own-time', own: true, exchangeId: 'x1' } })
+    for (const args of [{}, { work_id: work.ref }]) await assert.rejects(answer(args), /^Error: Not answered: this was handed on for what the user asked for/)
+    await delay(20)
+    assert.equal(host.rt.needInputWorksFor('b').length, 1)
+    assert.equal(steps('a', 'answer'), undefined)
+    // Once they say so, it does.
+    host.open('b', host.userWrites('b', 'Delete them'))
+    await answer()
+    await host.open('a', (await host.until(() => steps('a', 'answer'), 'the answer')).message)
+    assert.equal(host.permission('a'), 'danger-full-access')
+  })
   await t.test('a result nobody asked for, taken in with one the user asked for', async (t) => {
     const host = await start(t, { bot: FULL })
     const results = []
@@ -1276,6 +1302,15 @@ test('a script keeps whose it is after the turn that started it', async (t) => {
       host.end('b')
       assert.equal(host.rt.ownWork('b'), false, `${what}, once it is over`)
     }
+  })
+  await t.test('and it ends where it is when the chat goes on in a new part', async (t) => {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    host.script('s1')
+    host.rt.chatOwners.delete('b')
+    host.rt.pastOwners.set('b', { botId: 'b' })
+    for (const name of ['bash', 'come_back', 'schedule_create', 'create_group']) assert.match(host.guard(name, {}, 's1'), /so this script ends here/, name)
+    assert.equal(host.guard('bash', {}, 'other'), undefined, 'one that ran for the user is not held up')
   })
   await t.test('while one runs for the user, the Bot starts nothing of its own', async (t) => {
     const host = await start(t, { bot: FULL })

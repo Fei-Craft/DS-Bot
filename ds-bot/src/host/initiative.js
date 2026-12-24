@@ -120,8 +120,8 @@ export function install(rt) {
   const ownWork = id => ownChatOf(id)?.pace?.alone === true
 
   // The same for one tool call. A script can go on after its turn and make calls while the chat
-  // is at something else.
-  const isOwnScript = (id, rootCallId) => ownChatOf(id) !== undefined && rt.isOwnScript?.(id, rootCallId) === true
+  // is at something else, or has gone on in a new part.
+  const isOwnScript = (id, rootCallId) => rt.isOwnScript?.(id, rootCallId) === true
   const ownCall = exec => ownWork(exec.agent?.id) || isOwnScript(exec.agent?.id, exec.rootCallId)
   const scriptsOf = id => rt.runningScripts?.(id) ?? []
 

@@ -1278,6 +1278,10 @@ export function install(rt) {
       if (resolved.work.state !== 'need_input') {
         refuse(`Work #${resolved.work.ref ?? resolved.id} is ${resolved.work.state}, not waiting for an answer.`)
       }
+      // What nobody asked for decides only what it handed on itself.
+      if (rt.ownCall?.(exec) && !rt.tellsOfOwnWork?.({ workId: resolved.id }, {})) {
+        refuse('Not answered: this was handed on for what the user asked for. Ask them with ask_user first.')
+      }
       const worker = rt.botOf(resolved.work.to)
       if (worker === undefined) refuse('The assigned Bot is no longer on the team.')
       const body = absoluteLinks(answerText, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
@@ -3539,7 +3543,11 @@ export function install(rt) {
     scheduleReapplyToolMasks()
   })
   ctx.tools.guard((exec) => {
-    if (!rt.isBotSession(exec.agent?.id)) return undefined
+    if (!rt.isBotSession(exec.agent?.id)) {
+      // Such a script ends with its part of the chat (`onSessionReleased`, bot-code-mode.js).
+      // Until that part is archived, nothing here would hold what the script does.
+      return rt.ownCall?.(exec) === true ? 'The chat has gone on in a new part, so this script ends here.' : undefined
+    }
     if (exec.name === BLOCKING_QUESTION_TOOL) return `Bots cannot use ${BLOCKING_QUESTION_TOOL}. Ask with ask_user in your own chat, or ask in your reply.`
     const botId = rt.selfOf(exec.agent?.id)
     if (botId && rt.isPluginToolBlockedForBot?.(botId, exec.name)) {
