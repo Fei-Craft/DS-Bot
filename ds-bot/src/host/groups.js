@@ -1146,7 +1146,7 @@ export function install(rt) {
       // Defer retries requested by post-stop work (matching the post-bump stopGen)
       // until stopRoomWork exits while immediately clearing any pre-stop timer.
       const currentGen = roomStopGen.get(roomId) ?? 0
-      if (Number.isInteger(stopGen) && stopGen === currentGen) {
+      if (!Number.isInteger(stopGen) || stopGen === currentGen) {
         deferredRoomLedgerRetryGen.set(roomId, currentGen)
       }
       clearPendingRoomLedgerRetry(roomId)
@@ -1154,7 +1154,7 @@ export function install(rt) {
     }
     let entry = pendingRoomLedgerRetries.get(roomId)
     if (entry === undefined) {
-      entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false, exhausted: false, deferredWhileActive: false }
+      entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false, exhausted: false, deferredWhileActive: false, deferredWhileActiveStopGen: undefined }
       pendingRoomLedgerRetries.set(roomId, entry)
     }
     if (resetBackoff) {
@@ -1194,7 +1194,10 @@ export function install(rt) {
       if ((activeRoomLedgerRecoveries.get(roomId) ?? 0) > 0) {
         // Defer without consuming an attempt while an explicit recovery is in flight;
         // recoverPendingRoomLedgerDispatches re-arms once active recoveries drain to 0.
+        // Remember the room's current generation so an older draining recovery cannot
+        // discard a post-stop retry deferred on its behalf.
         current.deferredWhileActive = true
+        current.deferredWhileActiveStopGen = roomStopGen.get(roomId) ?? 0
         return
       }
       current.inFlight = true
@@ -4097,7 +4100,7 @@ export function install(rt) {
           if (changed) laterPosts.set(room.id, boundLater)
         }
         clearFailedRoomLedgerHandover(room.id, identity)
-        if (isRoomIdentityCancelled(room, identity) || stopSuperseded()) {
+        if (isRoomIdentityCancelled(room, identity)) {
           markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true, rpcId, ...(inboxId !== '' ? { messageId: inboxId } : {}) })
           try {
             await rt.ledger.written?.(book)
@@ -4107,6 +4110,7 @@ export function install(rt) {
           if (stopSuperseded()) break
           continue
         }
+        if (stopSuperseded()) break
         await supersedeRoomLedgerLine(room, rec, 'session-claimed', { ...options, stopGen: entryStopGen })
         created += 1
         if (roomGone() || stopSuperseded()) break
@@ -4126,6 +4130,7 @@ export function install(rt) {
     }
     if (stopSuperseded()) {
       if (isStoppingRoom(room.id)) clearPendingRoomLedgerRetry(room.id)
+      else if (!roomGone() && hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
       return created
     }
     if (hadFailure) {
@@ -9280,6 +9285,7 @@ export function install(rt) {
     deferredRoomLedgerRetryGen.clear()
     activeRoomLedgerRecoveries.clear()
     activeStopGuards.clear()
+    roomPostStopKeys.clear()
     stoppingRoomDepth.clear()
     strippedPreStepByTurn.clear()
     roomRoundSeq.clear()
@@ -11986,6 +11992,7 @@ export function install(rt) {
 
   const stoppingRoomDepth = new Map()
   const activeStopGuards = new Map()
+  const roomPostStopKeys = new Map()
   const strippedPreStepByTurn = new Map()
   const isStoppingRoom = roomId => (stoppingRoomDepth.get(roomId) ?? 0) > 0
   const noteStrippedPreStep = (sid, turn, keys) => {
@@ -12549,14 +12556,18 @@ export function install(rt) {
         stoppingRoomDepth.delete(room.id)
         const currentGen = roomStopGen.get(room.id) ?? 0
         const deferredGen = deferredRoomLedgerRetryGen.get(room.id)
-        if (deferredGen !== undefined && deferredGen !== currentGen) {
-          deferredRoomLedgerRetryGen.delete(room.id)
-        }
-        const hasDeferredPostStopRetry = deferredGen === currentGen
-          || (stopGuard.postStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some((item) => {
+        const accumulatedPostStopKeys = new Set(roomPostStopKeys.get(room.id) ?? [])
+        for (const key of stopGuard.postStopKeys) accumulatedPostStopKeys.add(key)
+        // Overlapping stops bump roomStopGen mid-flight: keep pending deferrals from an
+        // earlier nested stop and aggregate every stop round's postStopKeys until depth
+        // reaches 0, gated by uncancelled pending room ledger work.
+        const hasDeferredPostStopRetry = deferredGen !== undefined
+          || (accumulatedPostStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some((item) => {
             const keys = roomIdentityKeysOf({ inboxId: item.record?.messageId, rpcId: item.record?.rpcId })
-            return keys.some(key => stopGuard.postStopKeys.has(key))
+            return keys.some(key => accumulatedPostStopKeys.has(key))
           }))
+        deferredRoomLedgerRetryGen.delete(room.id)
+        roomPostStopKeys.delete(room.id)
         if (
           hasDeferredPostStopRetry
           && !disposed
@@ -12565,7 +12576,6 @@ export function install(rt) {
           && rt.roomOf(room.id) === room
           && hasPendingRoomLedgerWork(room)
         ) {
-          deferredRoomLedgerRetryGen.delete(room.id)
           schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
         }
       } else {
@@ -12813,8 +12823,9 @@ export function install(rt) {
       return 0
     }
     if (isStoppingRoom(room.id)) {
-      if (Number.isInteger(stopGen) && stopGen === (roomStopGen.get(room.id) ?? 0)) {
-        deferredRoomLedgerRetryGen.set(room.id, stopGen)
+      const currentGen = roomStopGen.get(room.id) ?? 0
+      if (!Number.isInteger(stopGen) || stopGen === currentGen) {
+        deferredRoomLedgerRetryGen.set(room.id, currentGen)
       }
       clearPendingRoomLedgerRetry(room.id)
       return 0
@@ -12829,6 +12840,14 @@ export function install(rt) {
         clearPendingRoomLedgerRetry(room.id)
       } else if (isStoppingRoom(room.id)) {
         clearPendingRoomLedgerRetry(room.id)
+      } else {
+        // Stop already completed while this stale recovery was in flight: never leave a
+        // stale cold-reconstruction marker orphaned; re-arm under current gen if work remains.
+        pendingColdRoomReconstructions.delete(room.id)
+        const currentGen = roomStopGen.get(room.id) ?? 0
+        if (hasPendingRoomLedgerWork(room) || deferredRoomLedgerRetryGen.get(room.id) === currentGen) {
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
+        }
       }
       return 0
     }
@@ -13781,6 +13800,8 @@ export function install(rt) {
               else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
             } else if (roomGone() || isStoppingRoom(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
+            } else if (hasPendingRoomLedgerWork(room)) {
+              schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
             }
           })
         } else {
@@ -13791,6 +13812,8 @@ export function install(rt) {
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
           } else if (roomGone() || isStoppingRoom(room.id)) {
             clearPendingRoomLedgerRetry(room.id)
+          } else if (hasPendingRoomLedgerWork(room)) {
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
           }
         }
         return batch.length
@@ -13814,6 +13837,8 @@ export function install(rt) {
         untrackRecoveredDispatches(room.id, seqs)
         if (!recoveryStale() && pendingRoomLedgerDispatches(room).length > 0) {
           schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
+        } else if (recoveryStale() && !roomGone() && !isStoppingRoom(room.id) && pendingRoomLedgerDispatches(room).length > 0) {
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
         }
       }
     }
@@ -13828,8 +13853,9 @@ export function install(rt) {
     const roomId = room.id
     const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(roomId) ?? 0)
     if (isStoppingRoom(roomId)) {
-      if (Number.isInteger(stopGen) && stopGen === (roomStopGen.get(roomId) ?? 0)) {
-        deferredRoomLedgerRetryGen.set(roomId, stopGen)
+      const currentGen = roomStopGen.get(roomId) ?? 0
+      if (!Number.isInteger(stopGen) || stopGen === currentGen) {
+        deferredRoomLedgerRetryGen.set(roomId, currentGen)
       }
       clearPendingRoomLedgerRetry(roomId)
       return 0
@@ -13850,14 +13876,21 @@ export function install(rt) {
         activeRoomLedgerRecoveries.delete(roomId)
         const retryEntry = pendingRoomLedgerRetries.get(roomId)
         if (retryEntry?.deferredWhileActive === true) {
-          retryEntry.deferredWhileActive = false
+          const currentGen = roomStopGen.get(roomId) ?? 0
+          const deferredGen = Number.isInteger(retryEntry.deferredWhileActiveStopGen)
+            ? retryEntry.deferredWhileActiveStopGen
+            : currentGen
           const currentRoom = rt.roomOf(roomId)
           if (disposed || rt.deletingRooms?.has(roomId) || rt.readOnly?.() !== undefined || currentRoom === undefined || isStoppingRoom(roomId)) {
+            retryEntry.deferredWhileActive = false
+            retryEntry.deferredWhileActiveStopGen = undefined
             clearPendingRoomLedgerRetry(roomId)
-          } else if ((roomStopGen.get(roomId) ?? 0) === entryStopGen && !retryEntry.exhausted) {
-            if (hasPendingRoomLedgerWork(currentRoom) || retryEntry.pendingReschedule) {
+          } else if (deferredGen === currentGen) {
+            retryEntry.deferredWhileActive = false
+            retryEntry.deferredWhileActiveStopGen = undefined
+            if (!retryEntry.exhausted && (hasPendingRoomLedgerWork(currentRoom) || retryEntry.pendingReschedule)) {
               retryEntry.pendingReschedule = false
-              schedulePendingRoomLedgerRetry(roomId, { stopGen: entryStopGen })
+              schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
             } else if (!retryEntry.inFlight && !inFlightRecoveredDispatches.has(roomId)) {
               clearPendingRoomLedgerRetry(roomId)
             }
@@ -13948,12 +13981,18 @@ export function install(rt) {
           }
         }
         clearFailedRoomLedgerHandover(room.id, identity)
-        if (isRoomIdentityCancelled(room, identity) || stale()) {
+        if (isRoomIdentityCancelled(room, identity)) {
           markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true })
           try {
             await rt.ledger.written?.(book)
           } catch (error) {
             warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+          }
+          return
+        }
+        if (stale()) {
+          if (!isStoppingRoom(room.id) && !disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined && hasPendingRoomLedgerWork(room)) {
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
           }
           return
         }
@@ -14184,6 +14223,12 @@ export function install(rt) {
             for (const guard of guards) {
               for (const k of keys) guard.postStopKeys.add(k)
             }
+            let roomKeys = roomPostStopKeys.get(room.id)
+            if (roomKeys === undefined) {
+              roomKeys = new Set()
+              roomPostStopKeys.set(room.id, roomKeys)
+            }
+            for (const k of keys) roomKeys.add(k)
           }
         }
       }

@@ -711,3 +711,331 @@ test('Margo-3 (#3726): retry timer firing while an explicit recovery is in fligh
   assert.equal(memberReads, 17, 'room must still get its final real retry after the in-flight recovery finishes')
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1, 'retry cap still converges cleanly after the real 16th retry fails')
 })
+
+test('[R2-1] (#3726) Devin P1: cross-stop old recovery must not swallow post-stop retry deferred while it is active', async (t) => {
+  const { rt } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'pre-stop A', rpcId: 'rpc-r2-1-a', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  let memberReadable = false
+  let holdNext = false
+  let holdStarted = false
+  const holdGate = Promise.withResolvers()
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') return { status: 'ok', events: [], persisted: true }
+    if (holdNext) {
+      holdNext = false
+      holdStarted = true
+      return holdGate.promise
+    }
+    if (!memberReadable) return { status: 'error', error: new Error('member flush pending') }
+    return { status: 'ok', events: [], persisted: true }
+  }
+  const delivered = []
+  rt.deliver = async (args) => {
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => {
+    holdGate.resolve({ status: 'error', error: new Error('cleanup') })
+    t.mock.timers.reset()
+  })
+
+  // 1. Recovery A enters at stopGen=0 and blocks inside member readSessionEvidence.
+  holdNext = true
+  const recA = rt.recoverPendingRoomLedgerDispatches('r1')
+  while (!holdStarted) await loopTurn(2)
+
+  // 2. Stop completes fully while A is still in flight, bumping gen to 1.
+  await rt.stopRoomWork('r1')
+  const postStopGen = rt.roomStopGenOf('r1')
+  assert.ok(postStopGen >= 1)
+
+  // 3. Post-stop message C lands with a pending ledger row.
+  rt.ledger.append(book, { seq: 2, who: 'User', text: 'post-stop C', rpcId: 'rpc-r2-1-c', messageId: 'msg-r2-1-c', dispatch: 'pending', time: 200 })
+  await rt.ledger.written(book)
+  room.seq = 2
+
+  // 4. While A is still active, post-stop recovery schedules a retry timer that fires during A.
+  await rt.recoverPendingRoomLedgerDispatches('r1', undefined, { stopGen: postStopGen })
+  await flushTimersAndMicrotasks(t, 2, 1_000)
+
+  // 5. A finishes with a stale generation: the deferred retry saved for gen=1 must be re-armed.
+  memberReadable = true
+  holdGate.resolve({ status: 'error', error: new Error('stale read aborted') })
+  await recA
+  await flushTimersAndMicrotasks(t, 4, 30_000)
+  for (let i = 0; i < 300 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+
+  assert.equal(delivered.length, 1, 'post-stop C must be recovered after cross-stop recovery A drains its deferred retry')
+  assert.ok(delivered[0].includes('post-stop C'))
+})
+
+test('[R2-2] (#3726) Margo high: overlapping Stop A + Stop B must still resume Stop A post-stop pending work when both finish', async (t) => {
+  const { rt } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'pre-stop A', rpcId: 'rpc-r2-2-a', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  const gates = [Promise.withResolvers(), Promise.withResolvers()]
+  const reached = [Promise.withResolvers(), Promise.withResolvers()]
+  const origResolveAgent = rt.resolveAgent
+  let resolveCalls = 0
+  rt.resolveAgent = async (sid, ...args) => {
+    if (sid === 'r1' && resolveCalls < 2) {
+      const idx = resolveCalls
+      resolveCalls += 1
+      reached[idx].resolve()
+      await gates[idx].promise
+    }
+    return origResolveAgent.call(rt, sid, ...args)
+  }
+  t.after(() => {
+    gates[0].resolve()
+    gates[1].resolve()
+    rt.resolveAgent = origResolveAgent
+  })
+
+  let readable = false
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') return { status: 'ok', events: [], persisted: true }
+    if (!readable) return { status: 'error', error: new Error('member flush pending') }
+    return { status: 'ok', events: [], persisted: true }
+  }
+  const delivered = []
+  rt.deliver = async (args) => {
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+
+  // Stop A suspends after bumping gen; a deferral is recorded under Stop A's gen.
+  const stopA = rt.stopRoomWork('r1')
+  await reached[0].promise
+  const genA = rt.roomStopGenOf('r1')
+  await rt.recoverPendingRoomLedgerDispatches('r1', undefined, { stopGen: genA })
+
+  // Overlapping Stop B bumps generation again and suspends after its own pass-1/scope freeze.
+  const stopB = rt.stopRoomWork('r1')
+  await reached[1].promise
+  const genB = rt.roomStopGenOf('r1')
+  assert.ok(genB > genA)
+
+  // Post-stop pending C lands while both stops are suspended (outside B's postStopKeys and
+  // outside both stops' frozen cancel scopes, so C remains uncancelled through both stops).
+  rt.ledger.append(book, { seq: 2, who: 'User', text: 'overlap C', rpcId: 'rpc-r2-2-c', messageId: 'msg-r2-2-c', dispatch: 'pending', time: 200 })
+  await rt.ledger.written(book)
+  room.seq = 2
+
+  gates[0].resolve()
+  await stopA
+  gates[1].resolve()
+  await stopB
+
+  const cancelled = rt.ledger.records(book).filter(rec => rec?.event === 'dispatched' && rec?.cancelled === true)
+  assert.equal(cancelled.some(rec => rec.targetSeq === 2), false, 'overlap C must remain uncancelled after both stops finish')
+
+  readable = true
+  await flushTimersAndMicrotasks(t, 4, 30_000)
+  for (let i = 0; i < 300 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+  assert.equal(delivered.length, 1, 'post-stop deferral from overlapping Stop A must still resume uncancelled pending C when both stops finish')
+  assert.ok(delivered[0].includes('overlap C'))
+})
+
+test('[R2-3] (#3726) Margo 0069897beed0: untagged stopGen retry request during stop is deferred and re-armed at stop exit', async (t) => {
+  const { rt } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+
+  const gate = Promise.withResolvers()
+  const reached = Promise.withResolvers()
+  const origResolveAgent = rt.resolveAgent
+  let held = false
+  rt.resolveAgent = async (sid, ...args) => {
+    if (sid === 'r1' && !held) {
+      held = true
+      reached.resolve()
+      await gate.promise
+    }
+    return origResolveAgent.call(rt, sid, ...args)
+  }
+  t.after(() => {
+    gate.resolve()
+    rt.resolveAgent = origResolveAgent
+  })
+
+  let readable = false
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') return { status: 'ok', events: [], persisted: true }
+    if (!readable) return { status: 'error', error: new Error('member flush pending') }
+    return { status: 'ok', events: [], persisted: true }
+  }
+  const delivered = []
+  rt.deliver = async (args) => {
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+
+  const stopPromise = rt.stopRoomWork('r1')
+  await reached.promise
+
+  // Post-stop pending row without inbox splice membership in stopGuard.postStopKeys,
+  // and an untagged (no stopGen) recovery request — e.g. holdForNextRound / drainRoomInbox style.
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'untagged post-stop C', rpcId: 'rpc-r2-3-c', messageId: 'msg-r2-3-c', dispatch: 'pending', time: 200 })
+  await rt.ledger.written(book)
+  room.seq = 1
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+
+  gate.resolve()
+  await stopPromise
+
+  readable = true
+  await flushTimersAndMicrotasks(t, 4, 30_000)
+  for (let i = 0; i < 300 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+  assert.equal(delivered.length, 1, 'untagged post-stop retry request during stop must still schedule recovery once stop exits')
+  assert.ok(delivered[0].includes('untagged post-stop C'))
+})
+
+test('[R2-4] (#3726) Margo 6ce8869d01c5: stale cold reconstruction after stop completes must not write cancelled tombstone for uncancelled identity', async (t) => {
+  const nativeEvent = {
+    seq: 1,
+    type: 'user/message',
+    time: 101,
+    data: { id: 'msg-r2-4-orphan', content: [{ type: 'text', text: 'orphan native turn' }], source: { kind: 'user', rpcId: 'rpc-r2-4-orphan' } },
+  }
+  const { rt, ctx, agents } = await createColdRoomHarness(t, { roomSessionEvents: [nativeEvent] })
+  const book = 'group-r1'
+
+  const writeGate = Promise.withResolvers()
+  const writeStarted = Promise.withResolvers()
+  const origWritten = rt.ledger.written.bind(rt.ledger)
+  let pausedWrite = false
+  rt.ledger.written = (targetBook, ...args) => {
+    const base = origWritten(targetBook, ...args)
+    if (!pausedWrite && targetBook === book && rt.ledger.records(book).some(r => r.rpcId === 'rpc-r2-4-orphan' && r.dispatch === 'pending')) {
+      pausedWrite = true
+      writeStarted.resolve()
+      return Promise.all([base, writeGate.promise])
+    }
+    return base
+  }
+  t.after(() => {
+    writeGate.resolve()
+    rt.ledger.written = origWritten
+  })
+
+  let memberReadable = false
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') return { status: 'ok', events: [nativeEvent], persisted: true }
+    if (!memberReadable) return { status: 'error', error: new Error('member flush pending') }
+    return { status: 'ok', events: [], persisted: true }
+  }
+
+  const recovery = rt.recoverPendingRoomLedgerDispatches('r1')
+  await writeStarted.promise
+
+  // Stop runs completely while cold reconstruction is awaiting the pending append's write.
+  // Deliver a matching inbox splice as stop scans its guards so stop's own cancel passes exclude
+  // this post-stop identity (the tombstone below must therefore come only from stale reconstruction).
+  const origRecords = rt.ledger.records.bind(rt.ledger)
+  let injected = false
+  rt.ledger.records = (targetBook, ...args) => {
+    if (!injected && targetBook === book) {
+      injected = true
+      for (const listener of ctx.listeners.get('session/event') ?? []) {
+        listener({ id: 'r1' }, { type: 'agent/inbox/spliced', data: { inserted: [{ id: 'msg-r2-4-orphan', source: { kind: 'user', rpcId: 'rpc-r2-4-orphan' } }] } })
+      }
+    }
+    return origRecords(targetBook, ...args)
+  }
+  try {
+    await rt.stopRoomWork('r1')
+  } finally {
+    rt.ledger.records = origRecords
+  }
+  writeGate.resolve()
+  await recovery
+  rt.ledger.written = origWritten
+
+  const orphanRec = rt.ledger.records(book).find(r => r.rpcId === 'rpc-r2-4-orphan' && r.dispatch === 'pending')
+  assert.ok(orphanRec, 'pending orphan reconstruction row exists')
+  const cancelledForOrphan = rt.ledger.records(book).filter(r => r.event === 'dispatched' && r.cancelled === true && r.targetSeq === orphanRec.seq)
+  assert.equal(cancelledForOrphan.length, 0, 'stale stopSuperseded alone must NOT write cancelled:true tombstone for an identity not cancelled by stop')
+
+  // The identity must remain eligible for current-generation recovery (not skipped as cancelled).
+  memberReadable = true
+  await rt.recoverPendingRoomLedgerDispatches('r1', undefined, { stopGen: rt.roomStopGenOf('r1') })
+  for (let i = 0; i < 200 && (agents.get('gb')?.calls.length ?? 0) === 0; i += 1) await loopTurn(5)
+  assert.ok((agents.get('gb')?.calls.length ?? 0) >= 1, 'uncancelled orphan identity remains recoverable after stale write completes')
+})
+
+test('[R2-5] (#3726) Margo 7a84fa0d271f: stale recovery exiting after stop completed cleans cold marker and re-arms current-gen retry', async (t) => {
+  const { rt } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+
+  const evidenceGate = Promise.withResolvers()
+  const readStarted = Promise.withResolvers()
+  let firstRoomRead = true
+  let memberReadable = false
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') {
+      if (firstRoomRead) {
+        firstRoomRead = false
+        readStarted.resolve()
+        return evidenceGate.promise
+      }
+      return { status: 'ok', events: [], persisted: true }
+    }
+    if (!memberReadable) return { status: 'error', error: new Error('member flush pending') }
+    return { status: 'ok', events: [], persisted: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => {
+    evidenceGate.resolve({ status: 'ok', events: [], persisted: true })
+    t.mock.timers.reset()
+  })
+
+  // Stale recovery blocks in cold room readSessionEvidence before stopRoomWork starts.
+  const recovery = rt.recoverPendingRoomLedgerDispatches('r1')
+  await readStarted.promise
+
+  // Stop completes fully while recovery is still blocked (clears retry timers, bumps gen).
+  await rt.stopRoomWork('r1')
+
+  // Post-stop uncancelled pending C exists after stop; stale recovery then returns through abortStaleRecovery.
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'post-stop stale-exit C', rpcId: 'rpc-r2-5-c', messageId: 'msg-r2-5-c', dispatch: 'pending', time: 200 })
+  await rt.ledger.written(book)
+  room.seq = 1
+  memberReadable = true
+
+  evidenceGate.resolve({ status: 'ok', events: [], persisted: true })
+  await recovery
+
+  const delivered = []
+  rt.deliver = async (args) => {
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+  await flushTimersAndMicrotasks(t, 4, 30_000)
+  for (let i = 0; i < 300 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+  assert.equal(delivered.length, 1, 'stale recovery abort after stop completion must re-arm current-gen recovery for uncancelled pending work')
+  assert.ok(delivered[0].includes('post-stop stale-exit C'))
+})
