@@ -3972,3 +3972,73 @@ test('R20-P1: restart-required enable of a disabled sibling entry preserves runn
   assert.equal(enSys.ok, true)
   assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'system bundle entry must not pollute pendingRestartPackages')
 })
+
+test('R21-P1: invalid-manifest confined-tier DSH bundle fails closed in pre-enable gate and enforcement', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r21-p1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r21-invalid-tier-pkg'
+  const customId = 'r21-invalid-custom'
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, false)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      custom: {
+        [customId]: {
+          id: customId,
+          name: 'Confined Tier DSH Plugin',
+          kind: 'dsh',
+          execution: 'data',
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['r21_invalid_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Pre-enable gate must fail closed with invalid-manifest before calling setBundleEnabled(true).
+  const callsBefore = calls.length
+  const toggleRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(toggleRes.ok, false, 'invalid-manifest DSH bundle must fail closed in pre-enable gate')
+  assert.equal(toggleRes.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBefore), [], 'setBundleEnabled(true) must never run for invalid-manifest DSH bundle')
+
+  // If the invalid-manifest bundle is already enabled in the profile, enforceBundleGateAlignment
+  // must disable and mask it rather than skipping it.
+  pm._bundles.get(pkg).enabled = true
+  await h.rt.reconcilePlugins()
+  assert.equal(pm._bundles.get(pkg).enabled, false, 'enforcement must disable invalid-manifest DSH bundle')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r21_invalid_tool'), true, 'invalid-manifest DSH bundle tools must be masked')
+})
+
+test('R21-P2: engine-settings plugins-install surfaces failed/overridden enableRes when installApp is restart-required', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r21-p2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r21-inst-override-pkg'
+  const calls = []
+  const pm = makePluginManager([], calls, {
+    enableApplication: 'overridden',
+    installBundle: (_spec, opts, map) => {
+      calls.push(['installBundle', _spec, opts.enabled])
+      const b = makeBundle(pkg, dir, Boolean(opts.enabled))
+      map.set(pkg, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: pkg, registries: [] }
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+
+  const res = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: true })
+  assert.equal(res.ok, true)
+  assert.equal(res.value.application, 'overridden', 'must surface overridden enableRes instead of discarding it under restart-required installApp')
+})

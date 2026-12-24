@@ -1223,6 +1223,14 @@ export function install(rt) {
             await rt.reconcilePlugins?.().catch((error) => {
               rt.warn?.('ds-bot: reconcile after restart-required bundle install failed: %s', error)
             })
+            if (enableApp === 'failed' || enableApp === 'cancelled' || enableApp === 'overridden') {
+              return {
+                ...res,
+                application: enableRes?.application ?? enableApp,
+                ...(enableRes?.error ? { error: enableRes.error } : {}),
+                ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+              }
+            }
             return res
           }
           if (enableApp === 'applied') {

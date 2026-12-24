@@ -4153,14 +4153,22 @@ function oversizedConsentMessage(hashError) {
       // slot and replaces differ per entry, and the fingerprint must match what the
       // gate recorded under that key. Hash cost is bounded: keys of one package share
       // one tree and user-installed bundles are few.
+      let invalidManifestError = null
       const evaluateResolvedSpecs = async () => {
         const list = []
+        invalidManifestError = null
         for (const { key, spec } of resolvedSpecs) {
           if (stopped || isReadOnly()) return null
           try {
             const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill })
             if (stopped || isReadOnly()) return null
-            if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
+            if (!inputs || inputs.kind === 'builtin') continue
+            if (inputs.kind === 'invalid') {
+              if (!invalidManifestError) {
+                invalidManifestError = inputs.error ?? 'Plugin manifest declares an impossible execution tier.'
+              }
+              continue
+            }
             if (inputs.packageName && inputs.packageName !== bundle.name) continue
             list.push({ key, spec, inputs })
           } catch { /* an unresolvable target contributes no consent coverage */ }
@@ -4169,7 +4177,7 @@ function oversizedConsentMessage(hashError) {
       }
       let evaluations = await evaluateResolvedSpecs()
       if (!evaluations || stopped || isReadOnly()) return
-      if (evaluations.length === 0) continue
+      if (evaluations.length === 0 && !invalidManifestError) continue
       let unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
       // During package-manager directory relayout (pnpm link/move), a non-asar bundle
       // tree can fail with a transient raw fs error (ENOENT/EBUSY/EACCES/EPERM) for a
@@ -4223,21 +4231,24 @@ function oversizedConsentMessage(hashError) {
       })
       const consented = states.some(s => s.state === 'granted')
       const unverifiable = Boolean(unverifiableError)
+      const invalidManifest = !reservedEngineCua && Boolean(invalidManifestError)
       const oversizedUnconsented = Boolean(oversizedError) && !consented
       const invalid = reservedEngineCua
         ? (unverifiable || Boolean(killHit))
-        : (unverifiable || Boolean(killHit) || oversizedUnconsented || (!consented && states.some(s => s.state === 'required')))
+        : (unverifiable || Boolean(killHit) || invalidManifest || oversizedUnconsented || (!consented && states.some(s => s.state === 'required')))
 
       if (!invalid) enforcementWarned.delete(bundle.name)
       if (invalid) {
-        const status = killHit ? 'killed' : unverifiable ? 'unverifiable' : 'consent-required'
+        const status = killHit ? 'killed' : unverifiable ? 'unverifiable' : invalidManifest ? 'invalid-manifest' : 'consent-required'
         const error = killHit
           ? (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
           : unverifiable
             ? unverifiableMessage(unverifiableError, { shippedWithApp: unverifiableInputs?.shippedWithApp === true })
-            : oversizedUnconsented
-              ? oversizedConsentMessage(oversizedError)
-              : 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
+            : invalidManifest
+              ? invalidManifestError
+              : oversizedUnconsented
+                ? oversizedConsentMessage(oversizedError)
+                : 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
         if (bundle.enabled && !stopped && !isReadOnly()) {
           enforcementDisabled.delete(bundle.name)
           try {
@@ -7968,17 +7979,43 @@ function oversizedConsentMessage(hashError) {
     const needsHashKill = hasHashKillRuleForTarget(matchedKeys, pkgName)
     const allowOversized = reservedEngineCua || !consentGoverned || hasOversizedApproval || needsHashKill
     const evaluations = []
+    let invalidManifestError = null
     for (const { key, spec } of resolvedSpecs) {
       try {
         const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill })
-        if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
+        if (!inputs || inputs.kind === 'builtin') continue
+        if (inputs.kind === 'invalid') {
+          if (!invalidManifestError) {
+            invalidManifestError = inputs.error ?? 'Plugin manifest declares an impossible execution tier.'
+          }
+          continue
+        }
         if (inputs.packageName && inputs.packageName !== pkgName) continue
         evaluations.push({ key, spec, inputs })
       } catch { /* unresolvable target contributes no consent coverage */ }
     }
+    if (!reservedEngineCua && invalidManifestError) {
+      return {
+        blocked: {
+          status: 'invalid-manifest',
+          error: invalidManifestError,
+        },
+        states: [],
+        hasExistingConsentRecord: false,
+        preInputs: null,
+        primarySpec: resolvedSpecs[0]?.spec ?? null,
+        primaryKey: fallbackBundleKeyFor(pkgName, catalogEntries),
+        matchedKeys,
+      }
+    }
     if (evaluations.length === 0) {
       return {
-        blocked: null,
+        blocked: resolvedSpecs.length > 0
+          ? {
+              status: 'unverifiable',
+              error: `Plugin "${pkgName}" could not be verified.`,
+            }
+          : null,
         states: [],
         hasExistingConsentRecord: false,
         preInputs: null,
