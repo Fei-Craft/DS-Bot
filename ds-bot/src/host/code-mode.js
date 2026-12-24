@@ -576,9 +576,10 @@ export class CodeModeExecutor {
     return { snapshot, baseRevisions }
   }
 
+  /** Returns `rolledBack` when nothing changed, `unsaved` when the change is only in memory. */
   #commitStoreOps(sessionId, ops, baseRevisions) {
     const store = this.#storeFor(sessionId)
-    if (!store || !Array.isArray(ops) || ops.length === 0) return null
+    if (!store || !Array.isArray(ops) || ops.length === 0) return {}
     const expectedRevisions = new Map()
     for (const op of ops) {
       if (!op || typeof op.key !== 'string') continue
@@ -599,11 +600,10 @@ export class CodeModeExecutor {
           tx.set(op.key, val, op.desc)
         }
       }
-      tx.commit()
-      return null
+      return tx.commit()
     } catch (error) {
       try { tx.rollback() } catch {}
-      return error instanceof Error ? error.message : String(error)
+      return { rolledBack: error instanceof Error ? error.message : String(error) }
     }
   }
 
@@ -1025,12 +1025,11 @@ export class CodeModeExecutor {
                 if (outcome.storeOpsError) {
                   ledger.recordStoreWarning(outcome.storeOpsError)
                 } else {
-                  const storeCommitErr = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
-                  if (storeCommitErr) {
-                    // Record on ledger's unbudgeted closingLine channel so the warning is never
-                    // dropped even if outcome.returnValue already filled sharedTextBudget.
-                    ledger.recordStoreWarning(storeCommitErr)
-                  }
+                  // Record on ledger's unbudgeted closingLine channel so the warning is never
+                  // dropped even if outcome.returnValue already filled sharedTextBudget.
+                  const { rolledBack, unsaved } = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
+                  if (rolledBack) ledger.recordStoreWarning(rolledBack)
+                  if (unsaved) ledger.recordStoreUnsaved(unsaved)
                 }
                 const stats = dispatcher.stats()
                 return { status: 'completed', ...stats }

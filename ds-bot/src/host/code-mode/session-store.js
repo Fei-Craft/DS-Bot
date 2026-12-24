@@ -171,8 +171,10 @@ export class ScriptSessionStore {
     if (filePath) rmSync(filePath, { force: true })
   }
 
+  /** Returns why the entries are not on the disk. A store without a file never goes there. */
   _persist() {
-    if (!this.filePath || !this._canPersist()) return
+    if (!this.filePath) return null
+    if (!this._canPersist()) return 'another DS Bot holds the team'
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${++this._persistSeq}`
     try {
       mkdirSync(dirname(this.filePath), { recursive: true })
@@ -182,9 +184,11 @@ export class ScriptSessionStore {
       })
       writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
       replaceFileSync(tmpPath, this.filePath)
+      return null
     } catch (error) {
       try { rmSync(tmpPath, { force: true }) } catch {}
       this._onPersistError?.('save', error)
+      return error?.code ?? String(error?.message ?? error)
     }
   }
 
@@ -511,7 +515,7 @@ export class ScriptSessionStore {
         store._totalBytes = totalBytes
         overlay.clear()
         settled = true
-        store._persist()
+        return { unsaved: store._persist() }
       },
 
       rollback() {

@@ -10,7 +10,7 @@
 //   - Default-ON layered activation via cordis.patch.yml
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
@@ -662,6 +662,34 @@ test('store() batch commit handles delete-then-grow and shrink-then-grow under t
     assert.deepEqual(tightStore.keys().map(item => item.key), ['k2', 'k3'])
     assert.equal(tightStore.get('k3'), 'h'.repeat(10))
   }
+})
+
+test('a script hears that what it stored did not reach the disk', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-unsaved-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const errors = []
+  let writable = true
+  // A file stands where the folder of the store would be.
+  writeFileSync(join(dir, 'blocked'), '')
+  const sessionStore = new ScriptSessionStore({
+    filePath: join(dir, 'blocked', 'bot-m1.json'),
+    canPersist: () => writable,
+    onPersistError: op => errors.push(op),
+  })
+  const { runCall } = await bootLayered(t, {}, { sessionStore })
+  const run = async code => (await runCall('run_code', { code, description: 'store' })).content.map(b => b.text).join('\n')
+
+  assert.match(await run("store('step', 3); return 'done'"), /done[^]*stored values are not on the disk and are lost when DS Bot restarts: [A-Z]+/)
+  assert.deepEqual(errors, ['save'], 'the host log has it too')
+  assert.match(await run("return load('step')"), /^3\n/, 'the value is there until then')
+  assert.doesNotMatch(await run("return load('step')"), /not on the disk/, 'a script that stores nothing is not told')
+
+  writable = false
+  assert.match(await run("store('step', 4)"), /lost when DS Bot restarts: another DS Bot holds the team/)
+  writable = true
+  rmSync(join(dir, 'blocked'))
+  assert.doesNotMatch(await run("store('next', 1)"), /not on the disk/)
+  assert.deepEqual(new ScriptSessionStore({ filePath: sessionStore.filePath }).keys().map(item => item.key), ['next', 'step'], 'the next save has all of it')
 })
 
 test('a lost tool is named when others of its kind are left', async () => {
