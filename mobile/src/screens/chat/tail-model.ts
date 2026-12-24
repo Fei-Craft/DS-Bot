@@ -152,8 +152,10 @@ export function withTimeDividers(
     const visible = rendersInline(item, inlineView(item, index))
     const time = visible && typeof item.time === 'number' && Number.isFinite(item.time) ? item.time : undefined
     if (item.kind === 'divider') {
-      // A timed host divider prints its own clock label; a timeless one leaves the
-      // next visible row to carry the opening separator.
+      // Mobile's part divider renders clockLabel(time) itself (desktop PartLine shows
+      // only a day label and always opens the next row with its own separator), so a
+      // timed divider covers the opening time unless a real >= gapMs idle gap follows.
+      // A timeless divider leaves the next visible row to carry the opening separator.
       before = time
       out.push(item)
       continue

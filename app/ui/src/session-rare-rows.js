@@ -456,6 +456,9 @@ const CLASSIC_TIME_SEPARATOR_GAP_MS = 18e5
 function classicRowMeta(row, showThinking) {
   if (!row || typeof row !== 'object') return null
   if (row.kind === 'part-start') return { reset: true }
+  // SessionChangesRow returns null until workspace-changes has a non-empty result;
+  // never let an async-empty changes row own or advance the classic timeline.
+  if (row.kind === 'changes') return null
   if (row.kind === 'assistant') {
     const visible = (row.texts?.length ?? 0) > 0
       || (row.images?.length ?? 0) > 0

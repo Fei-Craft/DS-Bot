@@ -47,8 +47,10 @@ test('withTimeDividers adds desktop-style 30-minute time separators without dupl
   assert.equal(out[3].time, t0 + 31 * 60_000)
   assert.equal(out[5].time, t0 + 32 * 60_000, 'host part divider is kept once and resets the gap')
   assert.equal(out.filter(item => item.kind === 'divider').length, 3)
-  // A timed host divider followed by a >30m idle gap still gets the new message's
-  // own opening separator (matching desktop), but a message at/near divider time does not.
+  // Mobile's part divider already prints its own clock label, so a close first
+  // message shares that opening time instead of stacking two labels; a real >30m
+  // idle gap still gets a fresh separator (desktop PartLine has no clock, so it
+  // always opens the next row with its own separator).
   const afterIdle = withTimeDividers([
     { kind: 'divider' as const, time: t0 },
     { kind: 'bot' as const, text: 'later', time: t0 + 45 * 60_000 },
