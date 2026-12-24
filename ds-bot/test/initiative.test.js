@@ -35,13 +35,16 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
   const gate = {}
   const service = {
     catalog: () => ({ options: ['workspace-write', 'danger-full-access'].map(value => ({ value, name: value })), defaultPreset: 'workspace-write' }),
-    resolve: name => ({ sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }),
+    resolve: (name) => {
+      if (!['read-only', 'workspace-write', 'danger-full-access'].includes(name)) throw new Error('no such preset')
+      return { sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }
+    },
     current: ({ id }) => (service.resolve(modes.get(id) ?? 'danger-full-access').approval === (policies.get(id) ?? 'never') ? modes.get(id) ?? 'danger-full-access' : 'custom'),
     set: (session, name) => {
-      if (name === 'custom') throw new Error('no such preset')
+      const { approval } = service.resolve(name)
       presets.push(`${session.id}=${name}`)
       modes.set(session.id, name)
-      policies.set(session.id, service.resolve(name).approval)
+      policies.set(session.id, approval)
     },
   }
   const agents = new Map()
@@ -377,6 +380,33 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     await open(false)
     assert.deepEqual(now(), ['read-only', 'ask'])
     assert.equal(host.bot().pace.held, undefined)
+  })
+  await t.test('also when it is the very sandbox it is held on, of which DSH notes only the command', async (t) => {
+    const host = await start(t, { bot: FULL })
+    let count = 0
+    const picks = (args, { name = 'permission', kind = 'success' } = {}) => {
+      const commandId = `c${count += 1}`
+      host.emit('b', 'command/run', { commandId, name, args, source: { kind: 'user' } })
+      host.emit('b', 'command/done', { commandId, kind })
+    }
+    const held = () => host.bot().pace.held?.b
+    await host.ownTurn()
+    // What is no such choice changes nothing, nor does one that is refused, as in every Bot's chat
+    // unless the host is set up otherwise (agent-commands.js).
+    for (const args of ['', undefined, 'no-such', 'danger-full-access']) picks(args)
+    picks('workspace-write', { name: 'compact' })
+    picks(' workspace-write ', { kind: 'error' })
+    assert.equal(held(), 'danger-full-access')
+    picks(' workspace-write ')
+    assert.equal(held(), undefined)
+    await host.until(() => host.view().bots.b.pace?.held === undefined, 'saved')
+    host.presets.length = 0
+    await host.beforeTool('b')
+    assert.equal(host.rt.reviewedByModel(host.bot(), undefined, 'b'), false, 'what goes beyond that is for the user to allow')
+    host.end('b')
+    await host.open('b', host.userWrites('b'))
+    await host.beforeTool('b')
+    assert.deepEqual([host.modes.get('b'), host.presets], ['workspace-write', []], 'nothing is given back')
   })
   await t.test('and the host goes on when it cannot be held, but the turn does not', async (t) => {
     const host = await start(t, { bot: FULL })

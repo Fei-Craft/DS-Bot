@@ -71,9 +71,10 @@ export function install(rt) {
   // Where nothing was written, the hold is still what gives Full access back.
   function forgetHold(sessionId) {
     const pace = rt.botOf?.(rt.chatOwners?.get(sessionId))?.pace
-    if (pace?.held?.[sessionId] === undefined) return
+    if (pace?.held?.[sessionId] === undefined) return false
     delete pace.held[sessionId]
     if (Object.keys(pace.held).length === 0) delete pace.held
+    return true
   }
 
   function writePreset(agent, sessionId, wanted, clearPolicy) {
@@ -388,6 +389,22 @@ export function install(rt) {
     return next()
   })
 
+  // Where DSH's own commands run in a Bot's chat (`commandShield: false`, agent-commands.js), the
+  // user can pick the very sandbox it is held on. It is theirs from then on. As nothing changes
+  // by that, the command is all DSH notes of it.
+  const picks = new Set()
+  ctx.on?.('session/event', (session, event) => {
+    if (event?.type === 'command/run' && event.data?.name === 'permission') {
+      try {
+        if (presets()?.resolve(event.data.args?.trim()).sandbox === 'workspace-write') picks.add(event.data.commandId)
+      } catch {
+        // No such preset: DSH tells the user, and nothing changes.
+      }
+    } else if (event?.type === 'command/done' && picks.delete(event.data?.commandId)
+      && event.data.kind === 'success' && forgetHold(session.id)) saveHold(session.id)
+  })
+  const saveHold = sessionId => void rt.save().catch(error => rt.warn('ds-bot: saving the permission of %s failed: %s', sessionId, error?.message ?? error))
+
   // DSH reads the permission from the Session itself, so it is written there when the Bot's
   // own chat goes over to work nobody asked for, and when it comes back from it. Checked
   // before every tool call, so it holds whoever started the turn; the earlier calls are for
@@ -421,13 +438,13 @@ export function install(rt) {
         try {
           presets().set(agent.session, before)
         } catch {
-          // No preset by that name: full access that asks, which it still does.
+          // `custom`: full access that asks, as what never asks is a preset. It still does.
           setSandboxMode(agent.session, FULL_ACCESS)
         }
       }
       forgetHold(sessionId)
     }
-    void rt.save().catch(error => rt.warn('ds-bot: saving the permission of %s failed: %s', bot.name, error?.message ?? error))
+    saveHold(sessionId)
   }
 
   // Asked before a turn nobody asked for is started: without review it could not be held.
