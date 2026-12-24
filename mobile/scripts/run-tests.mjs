@@ -24,6 +24,7 @@ export const VALUE_FLAGS = new Set([
   '--test-coverage-include',
   '--test-coverage-exclude',
   '--test-global-setup',
+  '--test-global-teardown',
   '--test-rerun-failures',
   '--import',
   '--require',
