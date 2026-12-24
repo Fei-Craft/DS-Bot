@@ -47247,8 +47247,7 @@ function DeepViewRow({
       state: statusState,
       size: "sm",
       className: "dsb-tool-dot",
-      decorative: running || isError,
-      label: running || isError ? void 0 : t("Done")
+      decorative: true
     }),
     icon4 ? (0, import_react5.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react5.createElement)(icon4) : icon4) : null,
     (0, import_react5.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),

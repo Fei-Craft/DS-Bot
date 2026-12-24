@@ -141,8 +141,9 @@ test('DeepViewRow maps running, isError, and completed states to StatusIndicator
   const okTree = expand(react.createElement(DeepViewRow, { label: 'Read', phase: 'end', duration: '0.4s' }))
   const [okInd] = walk(okTree, node => node.props?.['data-status-ind'] !== undefined)
   assert.equal(okInd.props['data-state'], 'ok')
-  assert.equal(okInd.props.role, 'img')
-  assert.equal(okInd.props['aria-label'], 'Done')
+  assert.equal(okInd.props['aria-hidden'], true)
+  assert.equal(okInd.props.role, undefined)
+  assert.equal(okInd.props['aria-label'], undefined)
 })
 
 test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {
@@ -251,6 +252,7 @@ test('app.css applies persistent default underlines to markdown and code URL lin
   assert.match(css, /\.md_markdown a\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
   assert.match(css, /\.md_markdown a:is\(\[role=button\],\[class\*="btn"\],\[class\*="card"\]\)\{text-decoration:none\}/)
   assert.match(css, /\.md_markdown a\.dsb-code-url\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
+  assert.match(css, /@keyframes dsb-tool-pulse\{0%,100%\{opacity:1\}50%\{opacity:\.35\}\}/)
 })
 
 test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=reduced|off], and meets >=3:1 contrast from real CSS tokens across all 10 built-in theme modes', () => {

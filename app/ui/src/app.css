@@ -130,6 +130,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-steer-unread{margin-top:-4px;line-height:14px;font-variant-numeric:tabular-nums}
 .dsb-pending-meta[data-reconnecting]{color:var(--bt-warn)}
 .dsb-pending-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor;animation:dsb-tool-pulse 1.3s ease-in-out infinite}
+@keyframes dsb-tool-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @media (prefers-reduced-motion:reduce){.dsb-pending .bt-umsg,.dsb-pending .dsb-dsh-user,.dsb-pending .dsb-pending-meta:not([data-reconnecting]),.dsb-initial-loading{animation:none}}
 body[data-bt-effects=off] .dsb-pending :is(.bt-umsg,.dsb-dsh-user,.dsb-pending-meta:not([data-reconnecting])),body[data-bt-effects=off] .dsb-initial-loading{animation:none}
 
