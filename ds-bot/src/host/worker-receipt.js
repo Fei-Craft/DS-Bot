@@ -83,9 +83,13 @@ function conflictsWithWrite(summary, measured) {
   return Number(match[1]) !== actual
 }
 
-export async function workerReceipt(turn, candidate, redact, { check, workDir, answerOnly } = {}, isProtectedData) {
+export async function workerReceipt(turn, candidate, redact, { check, workDir, answerOnly } = {}, isProtectedData, job) {
   const end = turn.at(-1)?.data?.reason
   const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim().slice(0, 1200) : ''
+  // A failed command can be exactly why the Worker needs a decision. It
+  // contradicts a success claim, not a question from a completed model turn.
+  if (job && !(job.status === 'failed' && end?.kind === 'completed'
+    && ['blocked', 'needs_input'].includes(candidate?.status) && clean(candidate.summary))) return job
   if (end?.kind !== 'completed') {
     if (end?.kind === 'error') return { status: 'failed', summary: clean(end.error?.code) || 'Worker failed' }
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
@@ -112,7 +116,7 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
-  const trail = { tools: results.length, errors: failures.length, evidence: results }
+  const trail = { tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results }
   // Verifying bytes proves the write, not an analysis contained in that file.
   // Only a legacy explicit measurement or an unambiguous count-only answer
   // can be replaced with the measurement; prose stays attributed to the Worker.
@@ -147,7 +151,7 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     : candidate?.status === 'failed' ? 'failed'
     : candidate?.status === 'partial' || failures.length || clean(candidate?.gap) ? 'partial'
     : answerOnly ? 'completed' : 'reported'
-  const gap = clean(candidate?.gap)
+  const gap = [job?.summary, clean(candidate?.gap)].filter(Boolean).join(' ')
   const failedNames = [...new Set(failures.map(r => clean(r.name)).filter(Boolean))].join(', ')
   return {
     ...trail, status,

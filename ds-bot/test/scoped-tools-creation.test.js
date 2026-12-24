@@ -585,9 +585,13 @@ test('Main Router guidance matches scoped management tools without Direct execut
   }
   assert.ok(!scopedNames(host, 'b').includes('delete_section'))
   assert.doesNotMatch(identity('b'), /delete_section/)
-  for (const name of ['mcp_call', 'bash', 'run_code', 'read', 'write']) assert.equal(rt.workerToolAllowed('a', name), false)
+  for (const name of ['mcp_call', 'bash', 'run_code', 'read', 'write', 'browser_exec']) assert.equal(rt.workerToolAllowed('a', name), false)
   rt.workerOwners.set('research', { id: 'w', sessionId: 'research', botId: 'a', status: 'running', model: 'test/model' })
   await host.agentCreated('research')
+  for (const name of ['watch', 'unwatch', 'list_watches', 'read_event']) {
+    assert.ok(tools.includes(name), `Router manages ${name}`)
+    assert.equal(rt.workerToolAllowed('research', name), false)
+  }
   for (const name of LAZY_MCP_TOOLS) {
     assert.equal(rt.workerToolAllowed('a', name), false)
     assert.equal(rt.workerToolAllowed('research', name), true)

@@ -386,6 +386,38 @@ test('late results skip hidden exchanges, including ones hidden only after settl
   }
 })
 
+test('a receipt on a clean part is pinned to the first visible turn even after hidden turns and restart', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const state = { exchangeTurns: { fresh: [] } }
+    const { worker } = db.workers.accept({ ...brief, parentTurn: 2, parentSessionId: 'dm' }, 'late')
+    db.workers.settle(worker, done, () => {}, { sessionId: 'fresh', turn: null })
+    const rt = runtime(ctx, db, { state, chatOf: () => 'fresh' })
+    await rt.recoverWorkers()
+    const start = turn => ctx.emit('session/event', { id: 'fresh' }, { type: 'turn/start', data: { turn } })
+    const end = turn => ctx.emit('session/event', { id: 'fresh' }, { type: 'turn/end', data: { turn } })
+    const anchor = () => rt.publicWorkersOf(bot.id)[0].resultTurn
+    for (const turn of [1, 2]) {
+      start(turn)
+      state.exchangeTurns.fresh.push(turn)
+      end(turn)
+      assert.equal(anchor(), null, 'stay at the tail during a hidden exchange')
+      if (turn === 1) await rt.recoverWorkers()
+    }
+    start(3)
+    end(3)
+    start(4)
+    assert.equal(anchor(), 3)
+    assert.equal(db.workers.get(worker.id).resultTurn, 3)
+    await rt.recoverWorkers()
+    assert.equal(anchor(), 3)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a real DSH job keeps a Worker running and stoppable after model turn/end', async t => {
   const done = Promise.withResolvers()
   let jobId
@@ -455,6 +487,56 @@ test('an in-turn nonzero exit contradicts a successful job launch and an optimis
     assert.equal(report.status, 'failed')
     assert.equal(report.errors, 1)
     assert.doesNotMatch(report.summary, /succeeded/)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('a failed job contradicts success without erasing a question or replaying queued edits', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const events = new Map()
+    const questions = [
+      { status: 'blocked', askRouter: true, summary: 'Which branch?', gap: 'Two choices.' },
+      { status: 'needs_input', summary: 'Which file?' },
+    ]
+    const runs = questions.map((candidate, i) => {
+      const w = begin(db, `question-${i}`, `ws-${i}`)
+      db.workers.change(w, ['running'], { candidate })
+      db.workers.amend(w, 'old edit', `edit-${i}`)
+      const turn = [
+        { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+        { type: 'job/registered', data: { jobId: 'compile' } },
+        { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ]
+      turn.splice(2 + i, 0, { type: 'job/settled', data: { jobId: 'compile', status: 'failed', exitCode: 1 } })
+      events.set(w.sessionId, turn)
+      return w
+    })
+    let wakes = 0
+    const rt = runtime(ctx, db, {
+      readSessionEvidence: async sid => ({ status: 'ok', events: events.get(sid) }),
+      kickScheduler: () => { wakes++ }, createSession: assert.fail,
+    })
+    await rt.recoverWorkers()
+    await rt.recoverWorkers()
+    for (const [i, w] of runs.entries()) {
+      const row = db.workers.get(w.id)
+      assert.equal(row.status, questions[i].status)
+      assert.equal(row.report.summary, questions[i].summary)
+      assert.equal(row.report.confidence, 'contradicted')
+      assert.equal(row.report.execution, 'waiting')
+      assert.match(row.report.gap, /background command/i)
+      assert.deepEqual(row.unapplied, ['old edit'])
+      assert.deepEqual(db.workers.amend(row, 'new answer', `answer-${i}`).worker.input, ['new answer'])
+    }
+    assert.equal(wakes, 1)
+    const inbox = db.listInbox('fg:b', { includeNotes: true })
+    assert.equal(inbox.length, 2)
+    assert.match(inbox.find(m => m.kind === 'result').payload.renderedText, /Which branch\?/)
+    assert.match(inbox.find(m => m.kind === 'note').payload.renderedText, /Which file\?/)
   } finally {
     await ctx.fiber.dispose()
     db.close()

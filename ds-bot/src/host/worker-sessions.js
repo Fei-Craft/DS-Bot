@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { LAZY_MCP_TOOLS, SOURCE_KIND, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { sameImOrigin } from './im/origin.js'
 import { splitRef } from './text.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
 import { compactResult, workerEnvelope, workerHistory, workerJobOutcome, workerReceipt, workerTurn } from './worker-receipt.js'
@@ -15,6 +16,7 @@ const routerTools = new Set([
   'list_bots', 'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'note_bot', 'stop_bot',
   'create_bot', 'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group',
   'delete_section', 'group_goal', 'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
+  'watch', 'unwatch', 'list_watches', 'read_event',
 ])
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
   ...workerOnly, ...LAZY_MCP_TOOLS, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
@@ -67,7 +69,10 @@ export function install(rt) {
   let disposed = false
 
   function remember(w) {
-    if (w.resultSessionId && w.resultTurn === null) {
+    // The first visible turn is provisional until DSH has classified it.
+    // Rebuild this index on restart even if the provisional pin is on disk.
+    if (w.resultSessionId && w.resultSessionId === rt.chatOf(w.botId)
+      && (w.resultTurn === null || visibleTurn(w.resultSessionId, w.resultTurn - 1) === null)) {
       if (!awaitingFirstTurn.has(w.resultSessionId)) awaitingFirstTurn.set(w.resultSessionId, new Set())
       awaitingFirstTurn.get(w.resultSessionId).add(w.id)
     }
@@ -177,7 +182,7 @@ export function install(rt) {
     const { work } = db.ensureForegroundWork({ botId: bot.id, sessionId: rt.chatOf(bot.id) })
     const key = `worker:${batch ? w.batchId : w.runId}${waitingWorker(w) ? ':question' : ''}`
     const wake = !!batch || w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
-    const origin = w.imOrigin && (!batch || batch.every(item => JSON.stringify(item.imOrigin) === JSON.stringify(w.imOrigin))) ? w.imOrigin : undefined
+    const origin = w.imOrigin && (!batch || batch.every(item => sameImOrigin(item.imOrigin, w.imOrigin))) ? w.imOrigin : undefined
     const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send only from the authorized brief or known facts. If unclear, ask the user. Do not grant permissions or send secrets.'
       : wake ? 'Synthesize one concise answer for the user from these Worker receipts. Preserve uncertainty. Do not dispatch more work.'
       : w.delivery === 'silent' ? 'Silent Worker receipt. No response requested.' : 'Worker result already shown to the user.'
@@ -193,7 +198,7 @@ export function install(rt) {
     })
   }
   function visibleTurn(sessionId, turn) {
-    if (!Number.isInteger(turn)) return null
+    if (!Number.isInteger(turn) || turn < 1) return null
     const hidden = rt.state?.exchangeTurns?.[sessionId]
     if (!hidden?.includes(turn)) return turn
     const skipped = new Set(hidden)
@@ -281,7 +286,8 @@ export function install(rt) {
     const turn = workerTurn(events, w.runId)
     if (!turn) return false
     if (deferForJobs(w, unknown)) return true
-    const report = workerJobOutcome(turn, events) ?? await workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, w, rt.isProtectedData)
+    const job = workerJobOutcome(turn, events)
+    const report = await workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, w, rt.isProtectedData, job)
       .catch(error => {
         rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
         return unknown
@@ -291,8 +297,8 @@ export function install(rt) {
   }
   const unknown = { status: 'needs_verification', summary: 'Execution outcome unknown. Inspect before continuing; no automatic retry.' }
   ctx.on('session/event', (session, event) => {
-    // A clean part may have no turn at delivery time. Show the receipt at the
-    // tail immediately, then pin it once so it doesn't follow later messages.
+    // turn/start precedes the trigger and even a silent turn/end can hide
+    // the tentative pin. Only move it if there is still no visible anchor.
     if (event.type === 'turn/start' && awaitingFirstTurn.has(session.id) && Number.isInteger(event.data?.turn)
       && !rt.state?.exchangeTurns?.[session.id]?.includes(event.data.turn)
       && !disposed && rt.readOnly() === undefined) {
@@ -300,7 +306,8 @@ export function install(rt) {
       awaitingFirstTurn.delete(session.id)
       for (const id of ids) {
         const row = journal()?.get(id)
-        if (row?.resultSessionId !== session.id || row.resultTurn !== null || rt.chatOf(row.botId) !== session.id) continue
+        if (row?.resultSessionId !== session.id || rt.chatOf(row.botId) !== session.id
+          || visibleTurn(session.id, row.resultTurn) !== null) continue
         const updated = journal().change(row, [row.status], { resultTurn: event.data.turn })
         if (updated) changed(updated)
       }

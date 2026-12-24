@@ -1,6 +1,7 @@
 // The foreground is never a parent wait. A Worker has a durable brief, an execution
 // lease, and a return address, but no row in the legacy task scheduler.
 import { randomUUID } from 'node:crypto'
+import { sameImOrigin } from './im/origin.js'
 
 const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_id)`
 const finished = `json_extract(body, '$.finishedAt')`
@@ -158,7 +159,7 @@ export function workerJournal(db, transaction) {
       if (!w || w.runId !== worker.runId || w.status === 'stopping'
         || (expectedRevision !== undefined && expectedRevision !== w.revision)) throw new Error('Worker changed; check its status first')
       // Mixing two channels must not export material from a private edit.
-      if (JSON.stringify(w.imOrigin) !== JSON.stringify(imOrigin)) delete w.imOrigin
+      if (!sameImOrigin(w.imOrigin, imOrigin)) delete w.imOrigin
       w.revision++
       ;(w.edits ??= []).push(message)
       if (!activeWorker(w)) return advance(w)
@@ -182,7 +183,7 @@ export function workerJournal(db, transaction) {
       if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
       if (w.status === 'stopping' && !['stopped', 'needs_verification'].includes(report.status)) return undefined
       // Never launch another execution on an uncertain previous side effect.
-      if (w.edits?.length && (waitingWorker(report) || ['completed', 'reported', 'partial'].includes(report.status))) return advance(w)
+      if (w.edits?.length && ((waitingWorker(report) && !report.errors) || ['completed', 'reported', 'partial'].includes(report.status))) return advance(w)
       w.status = report.status
       if (anchor) {
         w.resultTurn = anchor.turn
