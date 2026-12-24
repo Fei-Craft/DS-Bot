@@ -4186,15 +4186,17 @@ test('codex retries an unsent image prompt after a secret change closes the brid
   await collect(adapter.stream(options('s1', messages, route)))
   const request = options('s1', [...messages, imageMsg('m2', 'describe this', ref)], route)
   const pending = collect(adapter.stream(request))
-  const rejected = assert.rejects(pending, { code: 'LOCAL_AGENT_EXIT' })
   await reading.promise
+  const oldLive = adapter.live.get('s1')
   secrets = {}
   await adapter.secretsChanged()
-  image.resolve({ ref, data: bytes })
-  await rejected
+  assert.equal(oldLive.dead, true)
+  assert.equal(oldLive.closeFailure?.error?.secretsStaleRetry, true)
   assert.equal(records.s1.handedId, 'm1')
+  image.resolve({ ref, data: bytes })
 
-  const retried = await collect(adapter.stream(request))
+  const retried = await pending
+  assert.notEqual(adapter.live.get('s1'), oldLive)
   assert.match(retried.text, new RegExp(`data:image/png;base64,${bytes.toString('base64')}`))
   assert.equal(records.s1.handedId, 'm2')
 })
@@ -5110,7 +5112,7 @@ test('failed CLI resume preserves a >2000-char request followed by a clock messa
   // doubled injection or a hash over the pre-refresh system both fail.
   assert.equal(freshPrompt.split('## Working inside DS Bot').length - 1, 1, 'bridge rules appear exactly once after the memory refresh')
   assert.equal(freshPrompt.split('schedule_create / schedule_list / schedule_view / schedule_edit').length - 1, 1, 'the schedule bridge line is not duplicated after the memory refresh')
-  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(refreshedInstructions).digest('hex'), 'promptHash covers the refreshed instructions exactly once')
 
   // On Codex fallback thread/start (after thread/resume fails), startup developerInstructions
@@ -5182,7 +5184,7 @@ test('bridge rules reach ACP prompts exactly once with a matching promptHash, an
   // The recorded hash describes exactly what the prompt carried: the team's words
   // plus one copy of the rules — recomputed here byte for byte, so a doubled
   // injection or a hash over different content both fail.
-  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(expectedInstructions).digest('hex'), 'promptHash covers the instructions exactly once')
 
   // Codex and Claude native channels stay verbatim after the same instructions.

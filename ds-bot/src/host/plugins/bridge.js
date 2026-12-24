@@ -503,7 +503,8 @@ export function installPluginManagerBridge(rt, api) {
 
     if (action === 'install_bundle') {
       const enableAfterInstall = args.enabled !== false
-      const registry = typeof args.registry === 'string' && args.registry.trim() ? args.registry.trim() : undefined
+      const registry = (typeof args.registry === 'string' && args.registry.trim() ? args.registry.trim() : undefined)
+        || (typeof item?.installRegistry === 'string' && item.installRegistry.trim() ? item.installRegistry.trim() : undefined)
       const approvedBuilds = Array.isArray(args.approvedBuilds)
         ? [...new Set(args.approvedBuilds.map(entry => String(entry ?? '').trim()).filter(Boolean))]
         : []
@@ -535,7 +536,13 @@ export function installPluginManagerBridge(rt, api) {
         }
       }
       if (!api.canInstallBundles()) {
-        return failResult('operation-error', `Plugin installation is unavailable in this environment. Tell the user to install manually via: dsh plugin --profile <profile> add ${installSpec}`)
+        const safeBare = !registry && !installSpec.startsWith('-') && /^[A-Za-z0-9@._/:#+-]+$/.test(installSpec)
+        const safePath = !registry && !installSpec.startsWith('-') && /^[A-Za-z0-9@._/:#+-]+&path:[A-Za-z0-9._/-]+$/.test(installSpec)
+          && installSpec.slice(installSpec.indexOf('&path:') + 6).split('/').every(seg => seg && seg !== '.' && seg !== '..')
+        const hint = safeBare
+          ? ` Tell the user to install manually via: dsh plugin --profile <profile> add ${installSpec}`
+          : (safePath ? ` Tell the user to install manually via: dsh plugin --profile <profile> add "${installSpec}"` : '')
+        return failResult('operation-error', `Plugin installation is unavailable in this environment.${hint}`)
       }
       try {
         await api.assertInstallAllowed({ id: item?.id, spec: installSpec, signal: exec.signal })
@@ -655,8 +662,11 @@ export function installPluginManagerBridge(rt, api) {
             : 'applied'
         const restartReason = pmResult?.restartReason || pending?.reason || undefined
         const slotActive = item.slot ? nextView?.slots?.[item.slot]?.active : undefined
+        const hasMask = Boolean(item.packageName && api.hasToolMaskFor?.(item.packageName))
         const nextStep = application === 'restart-required'
-          ? `Tell the user to restart DS Bot to finish unloading ${item.packageName || item.id}${restartReason ? ` (${restartReason})` : ''}; its tools are hidden until restart.`
+          ? (hasMask
+            ? `Tell the user to restart DS Bot to finish unloading ${item.packageName || item.id}${restartReason ? ` (${restartReason})` : ''}; its tools are hidden until restart.`
+            : `Tell the user to restart DS Bot to finish unloading ${item.packageName || item.id}${restartReason ? ` (${restartReason})` : ''}; any tools it registered remain active until restart.`)
           : application === 'overridden'
             ? 'Saved, but a higher-priority layer such as the agent preset overrides this change; tell the user it is not in effect.'
             : undefined
