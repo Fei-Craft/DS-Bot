@@ -38,12 +38,12 @@ export function createCompactLazy({
       },
     )
   const LazyComponent = createRetryableLazy(loadMod, pick)
-  const reset = () => {
+  const resetLoader = () => {
     loadFailed = false
     LazyComponent.reset()
   }
-  const retryLoad = () => {
-    if (loadFailed) reset()
+  const reset = () => {
+    if (loadFailed) resetLoader()
   }
 
   function CompactLazy(props) {
@@ -59,14 +59,14 @@ export function createCompactLazy({
       onRecover(loadEpoch)
       return () => {
         recoveryListeners.delete(onRecover)
-        if (recoveryListeners.size === 0 && loadFailed) reset()
+        if (recoveryListeners.size === 0 && loadFailed) resetLoader()
       }
     }, [])
     if (shouldRender && !shouldRender(props)) {
       attemptedRef.current = false
       return null
     }
-    if (loadFailed && (!attemptedRef.current || prevResetKeyRef.current !== propResetKey)) reset()
+    if (loadFailed && (!attemptedRef.current || prevResetKeyRef.current !== propResetKey)) resetLoader()
     prevResetKeyRef.current = propResetKey
     attemptedRef.current = true
     const fallback = getFallback ? getFallback(props) : null
@@ -74,10 +74,10 @@ export function createCompactLazy({
     const resetKey = propResetKey === undefined ? epoch : `${epoch}:${String(propResetKey)}`
     return h(
       ChatErrorBoundary,
-      { name, variant: 'compact', resetKey, onRetry: retryLoad, ...(errorFallback ? { fallback: errorFallback } : {}) },
+      { name, variant: 'compact', resetKey, onRetry: reset, ...(errorFallback ? { fallback: errorFallback } : {}) },
       h(Suspense, { fallback }, h(LazyComponent, props)),
     )
   }
-  CompactLazy.reset = reset
+  CompactLazy.reset = resetLoader
   return CompactLazy
 }
