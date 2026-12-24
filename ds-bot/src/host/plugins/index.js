@@ -6869,9 +6869,11 @@ function oversizedConsentMessage(hashError) {
       if (afterPre?.enabled === true) {
         throw Object.assign(new Error('Could not disable the plugin before updating; refusing to activate unverified bytes.'), { code: 'bot/refused' })
       }
-      if (pre?.application === 'restart-required') {
+      if (pre?.application === 'restart-required' || (pre?.application === 'applied' && hasPendingRestartEntries(bundle.name))) {
         preDisableRestartRequired = true
-        await applyRestartRequiredDisableMask(bundle.name, pre.restartReason, peekCatalog().entries, pluginStore())
+        await applyRestartRequiredDisableMask(bundle.name, pre?.restartReason ?? 'no-hmr', peekCatalog().entries, pluginStore(), {
+          bundleWide: pre?.application === 'restart-required',
+        })
       }
     }
 
@@ -7960,7 +7962,8 @@ function oversizedConsentMessage(hashError) {
         const nativeId = spec?.descriptor?.id ?? findNativeForPackage(cleanPkg)?.id ?? null
 
         const hostTrusted = isHostTrustedBundle(bundle)
-        const consentGoverned = manage === true || isDsBotManagedBundle(bundle, catalogEntries)
+        const reservedEngineCua = cleanPkg === RESERVED_CUA_BUNDLE
+        const consentGoverned = !reservedEngineCua && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
         let gate = null
         let preInputs = null
 
@@ -8044,7 +8047,7 @@ function oversizedConsentMessage(hashError) {
         const beforeTools = snapshotHostToolNames()
         const res = await withReconcilePmMutation(() => pm.setBundleEnabled(cleanPkg, true))
         if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
-          const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
+          const shouldRecordOwnership = !hostTrusted && !reservedEngineCua && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
           if (gate && shouldRecordOwnership) {
             recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
           }
@@ -8071,7 +8074,7 @@ function oversizedConsentMessage(hashError) {
               }
             }
           }
-          if (!hostTrusted && manage === true) {
+          if (!hostTrusted && !reservedEngineCua && manage === true) {
             markManagedBundle(cleanPkg, bundle)
             storeMutated = true
           }
@@ -8154,7 +8157,8 @@ function oversizedConsentMessage(hashError) {
         const catalogEntries = peekCatalog().entries
         const targetId = pkgName ? fallbackBundleKeyFor(pkgName, catalogEntries) : `dsh:${cleanEntryId}`
         if (backingBundle && !isHostTrustedBundle(backingBundle)) {
-          const consentGoverned = isDsBotManagedBundle(backingBundle, catalogEntries)
+          const reservedEngineCua = pkgName === RESERVED_CUA_BUNDLE
+          const consentGoverned = !reservedEngineCua && isDsBotManagedBundle(backingBundle, catalogEntries)
           const entry = findKnownEntry(targetId, catalogEntries) ?? findCatalogDshByPackage(pkgName, catalogEntries)
           const rawSpec = securitySpecForTarget(targetId)
           const rawSpecPkg = rawSpec ? specPackageOf(targetId, rawSpec) : null
@@ -8617,7 +8621,7 @@ function oversizedConsentMessage(hashError) {
             return { maskCleared, discoveredChanged }
           }
           if (discoveredChanged) {
-            if (pendingRestartPackages.has(cleanPkg) || isBlocked || !enforcementVerified || current?.enabled === false) {
+            if (pendingRestartPackages.has(cleanPkg) || isBlocked || current?.enabled === false) {
               const prevPending = pendingRestartPackages.get(cleanPkg)
               recordRestartRequiredDisableMaskState(cleanPkg, {
                 action: prevPending?.action ?? 'disable',

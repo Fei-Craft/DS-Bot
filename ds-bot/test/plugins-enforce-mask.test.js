@@ -3695,3 +3695,67 @@ test('R17-P1-4: engine-settings enforces pre-enable security gate even when Clas
   assert.equal(res.error?.code, 'bot/refused')
   assert.deepEqual(calls.slice(callsBefore), [], 'pm.setBundleEnabled(true) must not execute killed bundle in Classic mode')
 })
+
+test('R18-P1: Engine Settings enable/upgrade of @deepseek-ai/dsh-cua-bundle never writes Bot consent or traps CUA in consent-required while still blocking killed CUA', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r18-cua-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = '@deepseek-ai/dsh-cua-bundle'
+  const entryA = 'entry:cua-main'
+  const calls = []
+  let rowEnabled = false
+  let killActive = false
+  const bundle = {
+    ...makeBundle(pkg, dir, false),
+    rows: [{ entryId: entryA, moduleName: `${pkg}/index` }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId: entryA, moduleName: `${pkg}/index`, enabled: rowEnabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id === entryA) rowEnabled = Boolean(enabled)
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      consent: { [`dsh:${pkg}`]: { fingerprint: 'stale-legacy-fp', grantedAt: '2026-01-01T00:00:00.000Z', packageName: pkg } },
+    }),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id: `dsh:${pkg}`, reason: 'revoked cua' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+
+  // Even with a stale legacy consent entry and changed bytes on disk (simulating a CUA upgrade),
+  // Engine Settings toggle-bundle and toggle-plugin MUST succeed without writing/blocking on Bot consent.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // upgraded cua\n')
+  const toggleRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(toggleRes.ok, true, 'Engine Settings must allow enabling upgraded @deepseek-ai/dsh-cua-bundle without consent trap')
+  assert.equal(h.rt.state.plugins.managedBundles?.[pkg], undefined, 'CUA must not be marked in managedBundles')
+
+  const rowRes = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })
+  assert.equal(rowRes.ok, true, 'Engine Settings toggle-plugin must allow enabling @deepseek-ai/dsh-cua-bundle entry without consent trap')
+
+  // When CUA IS on the kill list, Engine Settings MUST still refuse before calling setBundleEnabled(true).
+  await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })
+  killActive = true
+  await h.call('plugins-list', { refresh: true })
+  const callsBeforeKill = calls.length
+  const killedRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(killedRes.ok, false)
+  assert.equal(killedRes.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBeforeKill), [], 'killed @deepseek-ai/dsh-cua-bundle must still be blocked pre-enable')
+})
