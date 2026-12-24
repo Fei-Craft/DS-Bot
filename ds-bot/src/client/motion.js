@@ -545,6 +545,7 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
     const fromW = running.length ? node.offsetWidth : state.width
     for (const animation of running) animation.cancel()
     delete node.dataset.morph
+    if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
     const toH = node.offsetHeight
     const toW = node.offsetWidth
     const dh = fromH !== null && Math.abs(fromH - toH) >= 1
@@ -565,7 +566,7 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
     node.dataset.morph = ''
     const clearMorph = () => {
       delete node.dataset.morph
-      if (dw) node.style?.removeProperty?.('--bt-morph-w')
+      if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
     }
     const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: 'bt-morph' })
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax)

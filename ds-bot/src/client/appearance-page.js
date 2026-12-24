@@ -260,7 +260,7 @@ export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readO
     field('accent', BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors, accent) => ({ ...colors, accent }), { accent: null }),
     field('bg', BASIC_LABELS.bg, colors.bg, basic('bg')),
     field('text', BASIC_LABELS.text, colors.text, basic('text')),
-    h(Collapse, { open: more }, Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key)))),
+    h(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
     // A color under "More settings" that is hard to read shows its hint while they are folded.
     h('button', { type: 'button', className: 'bt-set-row bt-look-more', 'aria-expanded': more, onClick: () => setMore(open => !open) },
       h('span', { className: 'bt-look-more-copy' },

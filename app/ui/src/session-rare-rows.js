@@ -13,9 +13,8 @@ import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { clockTitle, elapsedLabel, messageClock } from '../../../ds-bot/src/client/text.js'
 import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
-import { Collapse } from '../../../ds-bot/src/client/ui/collapse.js'
 import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
-import { useScrollFade } from '../../../ds-bot/src/client/ui/scroll-fade.js'
+import { Collapse, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
 import { DeliveredImage } from './delivered-image.js'
 
 export const CompactionRow = memo(function CompactionRow({ row }) {
@@ -38,8 +37,8 @@ export const CompactionRow = memo(function CompactionRow({ row }) {
         : h('span', { className: 'dsb-compaction-pill', 'data-static': '' }, label)),
     hasSummary
       ? h(Collapse, { open },
-          h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
-            h('div', { className: 'dsb-compaction-summary-text' }, row.summary)))
+          open ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
+            h('div', { className: 'dsb-compaction-summary-text' }, row.summary)) : null)
       : null)
 })
 
@@ -452,7 +451,7 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   h('span', { className: 'dsb-turn-proc-label' }, primaryLabel),
   duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
   h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
-  h(Collapse, { open }, h('div', { ref: bodyRef, className: 'dsb-turn-proc-body' }, children)))
+  h(Collapse, { open }, open ? h('div', { ref: bodyRef, className: 'dsb-turn-proc-body' }, children) : null))
 })
 
 function renderClassicGrouped(props, renderRows) {

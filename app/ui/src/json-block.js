@@ -1,7 +1,7 @@
 import { createElement as h, useMemo, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronRightIcon } from '../../../ds-bot/src/client/icons.js'
-import { Collapse } from '../../../ds-bot/src/client/ui/collapse.js'
+import { Collapse } from '../../../ds-bot/src/client/ui/popover.js'
 
 const JSON_BLOCK_MAX_CHARS = 20_000
 
@@ -29,5 +29,5 @@ export function JsonBlock({ label, payload, defaultOpen = false, truncatedLabel 
     },
     h('span', { className: 'dsb-json-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
     label ?? t('Content')),
-    h(Collapse, { open }, h('pre', { className: 'dsb-json-body' }, body)))
+    h(Collapse, { open }, open ? h('pre', { className: 'dsb-json-body' }, body) : null))
 }

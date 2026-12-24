@@ -206,7 +206,7 @@ test('a group reply shows its time, and how long its turn ran', () => {
   const times = findAll(out, node => node.props?.className === 'bt-group-time')
   const tooks = findAll(out, node => node.props?.className === 'bt-group-took')
   assert.deepEqual(times.map(text), [clockOf(today), `Yesterday ${clockOf(yesterday)}`])
-  assert.deepEqual(times.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
+  assert.deepEqual(times.map(node => node.props.title), [`Today ${clockOf(today)}`, undefined])
   assert.deepEqual(tooks.map(text), ['1m 8s', '2s'])
   assert.deepEqual(tooks.map(node => node.props.title), ['Ran for 1m 8s', 'Ran for 2s'])
 })

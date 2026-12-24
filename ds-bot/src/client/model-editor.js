@@ -874,7 +874,7 @@ function DragList({
           'aria-label': t('Dismiss'), title: t('Dismiss'),
           onClick: () => onDismissTest(row.id),
         }, h(CloseIcon)) : null) : null,
-      h(Collapse, { open: expanded }, renderEditor(row, index)))
+      h(Collapse, { open: expanded }, expanded ? renderEditor(row, index) : null))
     }))
 }
 

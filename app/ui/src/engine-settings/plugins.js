@@ -4,7 +4,7 @@ import { hostText, language, t } from '../../../../ds-bot/src/client/i18n.js'
 import { ChevronDownIcon, ChevronLeftIcon, CodeIcon, FolderIcon, PaletteIcon, PlusIcon, PuzzleIcon, RefreshIcon } from '../../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../../ds-bot/src/client/mark.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../../ds-bot/src/client/overlay-hooks.js'
-import { Collapse } from '../../../../ds-bot/src/client/ui/collapse.js'
+import { Collapse } from '../../../../ds-bot/src/client/ui/popover.js'
 import { SettingRow as EngineRow, SettingSection as EngineSection, Switch } from '../../../../ds-bot/src/client/ui/controls.js'
 import { pluginRuntime, usePlugins } from '../plugin-runtime.js'
 import { approveExternalUiPlugin, reloadExternalUiPlugins } from '../ui-plugin-loader.js'
@@ -597,7 +597,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
         onClick: () => setInstallOpen(open => !open),
       }, h(PlusIcon), t('Add plugin')) : null,
     },
-    h(Collapse, { open: installOpen }, h('form', { className: 'dsb-engine-install', onSubmit: installBundle },
+    h(Collapse, { open: installOpen }, installOpen ? h('form', { className: 'dsb-engine-install', onSubmit: installBundle },
       h('input', {
         className: 'bt-input',
         type: 'text',
@@ -617,7 +617,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
         className: 'bt-soft bt-soft-sm',
         disabled: Boolean(busyKey),
         onClick: () => { setInstallOpen(false); setSpec('') },
-      }, t('Cancel')))),
+      }, t('Cancel'))) : null),
     installedBundles.length > 0
       ? installedBundles.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: true }))
       : (loading && !data

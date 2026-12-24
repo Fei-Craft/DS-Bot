@@ -44572,6 +44572,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     const fromW = running.length ? node.offsetWidth : state.width;
     for (const animation2 of running) animation2.cancel();
     delete node.dataset.morph;
+    if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
     const toH = node.offsetHeight;
     const toW = node.offsetWidth;
     const dh = fromH !== null && Math.abs(fromH - toH) >= 1;
@@ -44593,7 +44594,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     node.dataset.morph = "";
     const clearMorph = () => {
       delete node.dataset.morph;
-      if (dw) node.style?.removeProperty?.("--bt-morph-w");
+      if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
     };
     const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: "bt-morph" });
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax);
@@ -47207,18 +47208,36 @@ var import_react4 = require("react");
 function Collapse({ open, className = "", innerClassName = "", children }) {
   const [shown] = useLinger(open, SPRING_SLIDE.duration);
   const [expanded, setExpanded] = (0, import_react4.useState)(open);
+  const [settled, setSettled] = (0, import_react4.useState)(open);
   const box = (0, import_react4.useRef)(null);
   const last = (0, import_react4.useRef)(children);
   if (open) last.current = children;
   (0, import_react4.useLayoutEffect)(() => {
     if (open) void box.current?.offsetHeight;
     setExpanded(open);
+    if (!open) setSettled(false);
+  }, [open]);
+  (0, import_react4.useEffect)(() => {
+    if (!open) return void 0;
+    const ms = reducedMotion() ? 0 : SPRING_SLIDE.duration;
+    if (ms === 0) {
+      setSettled(true);
+      return void 0;
+    }
+    const timer3 = setTimeout(() => setSettled(true), ms);
+    return () => clearTimeout(timer3);
   }, [open]);
   if (!shown) return null;
+  const closing = !open;
   return (0, import_react4.createElement)("div", {
-    ref: box,
+    ref: (node) => {
+      box.current = node;
+      if (node && "inert" in node) node.inert = closing;
+    },
     className: className ? `bt-collapse ${className}` : "bt-collapse",
-    "data-open": expanded || void 0
+    "data-open": expanded || void 0,
+    "data-settled": settled && open ? "" : void 0,
+    "aria-hidden": closing || void 0
   }, (0, import_react4.createElement)("div", {
     className: innerClassName ? `bt-collapse-in ${innerClassName}` : "bt-collapse-in"
   }, open ? children : last.current));
@@ -47294,7 +47313,7 @@ function DeepViewRow({
       headButton,
       (0, import_react5.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
     ) : headButton,
-    hasBody ? collapsible ? (0, import_react5.createElement)(Collapse, { open: expanded }, (0, import_react5.createElement)("div", { className: "dsb-tool-body" }, children)) : expanded ? (0, import_react5.createElement)("div", { className: "dsb-tool-body" }, children) : null : null
+    hasBody ? collapsible ? (0, import_react5.createElement)(Collapse, { open: expanded }, expanded ? (0, import_react5.createElement)("div", { className: "dsb-tool-body" }, children) : null) : expanded ? (0, import_react5.createElement)("div", { className: "dsb-tool-body" }, children) : null : null
   );
 }
 var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
@@ -49200,6 +49219,7 @@ var CONTROLS_CSS = `
 .bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
 .bt-collapse:not([data-open]){pointer-events:none}
 .bt-collapse-in{min-height:0;overflow:hidden}
+.bt-collapse[data-settled]>.bt-collapse-in{overflow:visible}
 body[data-bt-effects=off] .bt-collapse{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
 `;
@@ -76527,7 +76547,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors2, accent) => ({ ...colors2, accent }), { accent: null }),
     field("bg", BASIC_LABELS.bg, colors.bg, basic("bg")),
     field("text", BASIC_LABELS.text, colors.text, basic("text")),
-    (0, import_react55.createElement)(Collapse, { open: more }, Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key)))),
+    (0, import_react55.createElement)(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
     // A color under "More settings" that is hard to read shows its hint while they are folded.
     (0, import_react55.createElement)(
       "button",
@@ -81420,7 +81440,7 @@ var TURN_ERROR_CSS = `
 .bt-fail-tech[open] .bt-fail-tech-chev{transform:rotate(90deg)}
 @supports selector(::details-content){.bt-fail-tech{interpolate-size:allow-keywords}.bt-fail-tech::details-content{overflow:hidden;block-size:0;opacity:0;transition:block-size ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},opacity .15s ease,content-visibility ${SPRING_SLIDE.duration}ms allow-discrete}.bt-fail-tech[open]::details-content{block-size:auto;opacity:1}}
 @media (prefers-reduced-motion:reduce){.bt-fail-tech-chev,.bt-fail-tech::details-content{transition:none}}
-body[data-bt-effects=off] :is(.bt-fail-tech-chev,.bt-fail-tech::details-content){transition:none}
+body[data-bt-effects=off] .bt-fail-tech-chev,body[data-bt-effects=off] .bt-fail-tech::details-content{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
@@ -103093,7 +103113,7 @@ function DragList({
             onClick: () => onDismissTest(row.id)
           }, (0, import_react100.createElement)(CloseIcon)) : null
         ) : null,
-        (0, import_react100.createElement)(Collapse, { open: expanded }, renderEditor(row, index))
+        (0, import_react100.createElement)(Collapse, { open: expanded }, expanded ? renderEditor(row, index) : null)
       );
     })
   );
@@ -108618,7 +108638,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         ),
         (0, import_react108.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": advancedOpen || void 0 }, (0, import_react108.createElement)(ChevronDownIcon))
       ),
-      (0, import_react108.createElement)(Collapse, { open: advancedOpen }, [
+      (0, import_react108.createElement)(Collapse, { open: advancedOpen }, advancedOpen ? [
         (0, import_react108.createElement)(
           SettingRow,
           { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
@@ -108666,7 +108686,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           (0, import_react108.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
         ),
         ...more.map((id) => dshItem(dsh, id))
-      ])
+      ] : null)
     )
   ];
 }
@@ -109270,17 +109290,13 @@ function LiveFold({ hit, env, open, onToggle }) {
       headText(hit),
       (0, import_react109.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": open || void 0 }, (0, import_react109.createElement)(ChevronDownIcon))
     ),
-    (0, import_react109.createElement)(
-      Collapse,
-      { open },
-      (0, import_react109.createElement)(
-        "div",
-        { className: "bt-live-body" },
-        (0, import_react109.createElement)(Trail, { live: live2, title: t("Back") }),
-        live2.error,
-        (0, import_react109.createElement)("div", { className: "bt-live-page", "data-page": live2.at.page }, (0, import_react109.createElement)(PageBoundary, { reset: `${live2.at.page}:${live2.at.id ?? ""}` }, (0, import_react109.createElement)(LivePage, { live: live2 })))
-      )
-    )
+    open ? (0, import_react109.createElement)(
+      "div",
+      { className: "bt-live-body" },
+      (0, import_react109.createElement)(Trail, { live: live2, title: t("Back") }),
+      live2.error,
+      (0, import_react109.createElement)("div", { className: "bt-live-page", "data-page": live2.at.page }, (0, import_react109.createElement)(PageBoundary, { reset: `${live2.at.page}:${live2.at.id ?? ""}` }, (0, import_react109.createElement)(LivePage, { live: live2 })))
+    ) : null
   );
 }
 function PlaceRow({ hit, roster, open }) {

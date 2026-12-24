@@ -62,11 +62,14 @@ const userProps = (data = {}, sessionId = 'b') => ({
 })
 
 test('a user message shows when it was sent, in its own chat as in a group', () => {
+  const today = Date.now()
   for (const [sessionId, where] of [['b', 'own chat'], ['room-1', 'group']]) {
-    const [when] = times(UserMessageCell(userProps({}, sessionId)))
+    const [when] = times(UserMessageCell(userProps({ time: today }, sessionId)))
     assert.equal(when.props.className, 'bt-utime', where)
     assert.equal(typeof when.props.title, 'string', where)
     assert.equal(typeof when.children[0], 'string', where)
+    const [earlier] = times(UserMessageCell(userProps({}, sessionId)))
+    assert.equal(earlier.props.title, undefined, `${where}: earlier stamp already displays full date`)
   }
 })
 
@@ -91,10 +94,12 @@ const assistantProps = (data = {}, rosterPrefs) => ({
 const bubbles = node => expand(node, ['Bubbles', 'Bubble', 'SpeakerHead'])
 
 test('a Bot reply in its own chat shows when it went out under the bubbles', () => {
-  const [when] = times(bubbles(AssistantCell(assistantProps())))
+  const [when] = times(bubbles(AssistantCell(assistantProps({ time: Date.now() }))))
   assert.equal(when.props.className, 'bt-utime')
   assert.equal(typeof when.props.title, 'string')
   assert.equal(typeof when.children[0], 'string')
+  const [earlier] = times(bubbles(AssistantCell(assistantProps())))
+  assert.equal(earlier.props.title, undefined)
 })
 
 test('a reply without a real time, and the flat layout whose head already shows one, draw no extra time', () => {

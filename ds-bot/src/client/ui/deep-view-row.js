@@ -77,7 +77,7 @@ export function DeepViewRow({
     : headButton,
   hasBody
     ? (collapsible
-        ? h(Collapse, { open: expanded }, h('div', { className: 'dsb-tool-body' }, children))
+        ? h(Collapse, { open: expanded }, expanded ? h('div', { className: 'dsb-tool-body' }, children) : null)
         : (expanded ? h('div', { className: 'dsb-tool-body' }, children) : null))
     : null)
 }

@@ -272,6 +272,7 @@ export const CONTROLS_CSS = `
 .bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
 .bt-collapse:not([data-open]){pointer-events:none}
 .bt-collapse-in{min-height:0;overflow:hidden}
+.bt-collapse[data-settled]>.bt-collapse-in{overflow:visible}
 body[data-bt-effects=off] .bt-collapse{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
 `
