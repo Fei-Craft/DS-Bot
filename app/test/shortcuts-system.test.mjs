@@ -749,8 +749,37 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
   }), true)
   assert.deepEqual(calls, [])
 
+  // Modal with data-leaving on itself or an ancestor mask (e.g. .bt-ui-dialog-mask[data-leaving] > .bt-priv-dialog)
+  // is detected via querySelectorAll + closest('[data-leaving]').
+  const leavingMask = { tagName: 'DIV' }
+  const activeModal = { tagName: 'DIV', closest: () => null }
+  const leavingModal = { tagName: 'DIV', closest: selector => (selector === '[data-leaving]' ? leavingMask : null) }
+  let queriedModals = [activeModal, leavingModal]
+  doc.querySelectorAll = selector => (selector === '[aria-modal="true"], [role="alertdialog"]' ? queriedModals : [])
+  try {
+    assert.equal(closeActiveSurface({
+      uiSnap: { newChat: 'create' },
+      actions: actionsWithOverlay,
+      closeTopOverlay: () => false,
+    }), true)
+    assert.deepEqual(calls, [])
+
+    // Once only non-leaving modals remain, Cmd/Ctrl+W closes newChat normally.
+    queriedModals = [activeModal]
+    assert.equal(closeActiveSurface({
+      uiSnap: { newChat: 'create' },
+      actions: actionsWithOverlay,
+      closeTopOverlay: () => false,
+    }), true)
+    assert.deepEqual(calls, [['closeNewChat']])
+  } finally {
+    delete doc.querySelectorAll
+  }
+
+  // Fallback when querySelectorAll is unavailable but querySelector is present.
+  calls.length = 0
   let leavingDialog = { tagName: 'DIV' }
-  doc.querySelector = selector => (selector.includes('data-leaving') ? leavingDialog : null)
+  doc.querySelector = selector => (selector.includes('[data-leaving]') ? leavingDialog : null)
   try {
     assert.equal(closeActiveSurface({
       uiSnap: { newChat: 'create' },

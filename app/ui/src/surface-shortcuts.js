@@ -31,8 +31,17 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
 }
 
 function hasLeavingModal() {
-  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false
-  return Boolean(document.querySelector('[aria-modal="true"][data-leaving], [role="alertdialog"][data-leaving]'))
+  if (typeof document === 'undefined') return false
+  if (typeof document.querySelectorAll === 'function') {
+    for (const modal of document.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
+      if (typeof modal?.closest === 'function' && modal.closest('[data-leaving]')) return true
+    }
+    return false
+  }
+  if (typeof document.querySelector === 'function') {
+    return Boolean(document.querySelector('[aria-modal="true"][data-leaving], [role="alertdialog"][data-leaving], [data-leaving] [aria-modal="true"], [data-leaving] [role="alertdialog"]'))
+  }
+  return false
 }
 
 function closeTopUiModal(uiSnap, actions) {
