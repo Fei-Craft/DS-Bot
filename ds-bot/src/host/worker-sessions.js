@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { LAZY_MCP_TOOLS, SOURCE_KIND, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
 import { sameImOrigin } from './im/origin.js'
 import { splitRef } from './text.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
@@ -23,6 +23,7 @@ const privateTools = new Set(TEAM_TOOLS.filter(name => ![
 ].includes(name)))
 const required = description => ({ type: 'string', required: true, description })
 const workerId = required('Exact worker_id from worker_start or worker_list.')
+const needsRouter = w => w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
 const output = { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] }
 const receiptText = w => {
   const result = compactResult(w)
@@ -124,7 +125,7 @@ export function install(rt) {
   function allowed(id, name) {
     if (router(id)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
-    if (owners.has(id)) return !privateTools.has(name)
+    if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
     return !workerOnly.has(name)
   }
   ctx.on('tools/execute', async (exec, next) => {
@@ -186,10 +187,12 @@ export function install(rt) {
     const db = rt.coordDb
     const { work } = db.ensureForegroundWork({ botId: bot.id, sessionId: rt.chatOf(bot.id) })
     const key = `worker:${batch ? w.batchId : w.runId}${waitingWorker(w) ? ':question' : ''}`
-    const wake = !!batch || w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
+    const wake = !!batch || needsRouter(w)
     const origin = w.imOrigin && (!batch || batch.every(item => sameImOrigin(item.imOrigin, w.imOrigin))) ? w.imOrigin : undefined
     const silentException = w.delivery === 'silent' && !['completed', 'reported'].includes(w.status)
-    if (origin && !batch && !w.report.askRouter && (!w.delivery || w.delivery === 'direct' || silentException || waitingWorker(w))) {
+    // A stopped synthesis has no Router turn to carry its receipt.
+    const direct = !w.delivery || w.delivery === 'direct' || (w.delivery === 'synthesize' && w.status === 'stopped')
+    if (origin && !wake && (direct || silentException || waitingWorker(w))) {
       db.workers.stageDirectIm(w, receiptText(w))
     }
     const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send with expected_revision from this request, only from the authorized brief or known facts. If the revision changed, discard this decision. If unclear, ask the user. Do not grant permissions or send secrets.'
@@ -302,7 +305,7 @@ export function install(rt) {
     schedule()
     if (settled.status !== 'queued') {
       if (settled.roomId) void postRoom(settled.id)
-      else if (settled.batchClosed || settled.report.askRouter || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
+      else if (settled.batchClosed || needsRouter(settled)) void rt.kickScheduler?.({ botId: settled.botId })
       if (!settled.roomId && settled.imOrigin) rt.flushWorkerIm?.()
       // The adapter owns ordinary idle eviction. Only discard an unsafe or stopped process.
       if (settled.sessionId && rt.isLocalAgentRef?.(settled.model) && ['stopped', 'needs_verification'].includes(settled.status)) {

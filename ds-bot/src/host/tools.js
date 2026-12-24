@@ -16,7 +16,9 @@ import {
   MESSAGE_INLINE_MAX,
   ROLE_MAX,
   ROOM_MODES,
+  SCHEDULE_TARGET_TOOLS,
   SOURCE_KIND,
+  TASK_HIDDEN_GLOBAL_TOOLS,
   TASK_HIDDEN_TEAM_TOOLS,
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
@@ -230,8 +232,6 @@ const HIDDEN_SECTIONS = new Set([...HIDDEN_TOOLS.map(name => `tool:${name}`), 't
 const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
-const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const ROUTER_HIDDEN_TRANSPORTS = ['run_code', 'wait_for_script', 'tool_search']
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
@@ -3549,7 +3549,7 @@ export function install(rt) {
     if (botId && isConnectorDeniedTool(botId, exec.name)) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
     }
-    if (rt.taskOwners?.has(exec.agent?.id)) {
+    if (rt.taskOwners?.has(exec.agent?.id) || rt.workerOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'

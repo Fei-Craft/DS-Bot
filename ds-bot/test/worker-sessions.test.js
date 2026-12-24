@@ -312,6 +312,22 @@ test('a Worker decision wakes the Router once only after turn end; a late direct
   }
 })
 
+test('stopping a synthesized IM Worker notifies the original chat without waking the Router', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const imOrigin = { connId: 'one', chatKey: 'from', senderId: 'u', binding: 'bot:b' }
+  const { worker } = db.workers.accept({ ...brief, imOrigin, delivery: 'synthesize' }, 'stop-synthesis')
+  const rt = runtime(ctx, db, { kickScheduler: assert.fail })
+  await rt.stopWorker(bot.id, worker.id)
+  await rt.recoverWorkers()
+  const pending = db.workers.pendingRoomIm()
+  assert.equal(pending.length, 1)
+  assert.deepEqual(pending[0].imOrigin, imOrigin)
+  assert.match(pending[0].imText, /stopped/)
+  assert.deepEqual(db.peekReady(), [])
+})
+
 test('silent IM delivery suppresses only successful receipts, not failures or uncertainty', async t => {
   const ctx = new Context()
   const db = openCoordinationDb({ path: ':memory:' })

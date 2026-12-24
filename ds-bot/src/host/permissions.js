@@ -28,7 +28,7 @@ export function install(rt) {
   const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   // Update resident Workers now. Cold Workers reapply the effective preset
   // before followup, without paging every historical session into memory.
-  const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id
+  const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id && w.sessionId
     && w.status !== 'retired' && (['starting', 'running', 'stopping'].includes(w.status)
       || ctx.get?.('agents')?.get?.(w.sessionId) || rt.hasWarmLocalAgentSession?.(w.sessionId)))
   const stagedSessions = new WeakMap()

@@ -76,7 +76,6 @@ export function install(rt) {
       'Talk directly for conversation, clarification and questions answerable from this chat. Never perform execution yourself.',
       'For every deliverable, investigation, lookup, edit or command, use worker_start immediately. One independent goal per Worker, not one per message or tool. Pass the relevant original instructions, constraints, attachments and acceptance criteria; never dump the whole conversation.',
       'Set answer_only only for a standalone text deliverable. A Worker claim is not independent confirmation. Request credentials with request_secret, never ask for a raw secret or send one to a Worker.',
-      workerRoutePrompt(bot, rt.state?.prefs?.workerConfig),
       'Keep taking requests. Never wait, poll or promise success. Acknowledge dispatch briefly, then end the turn.',
       rt.groupOwners?.has(id) ? 'Worker results go directly to this group only. Do not dispatch private work here.'
         : 'Use worker_batch instead of separate starts when the user wants one combined judgment. For one job needing your interpretation, use delivery=synthesize. These wake you once for synthesis; reply without delegating again. Otherwise the host delivers the result directly.',
@@ -105,6 +104,7 @@ export function install(rt) {
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        ...(rt.isRouterPrimarySession?.(id) ? [workerRoutePrompt(bot, rt.state?.prefs?.workerConfig)] : []),
         ...(main && !rt.workerOwners?.has(id) ? ['', rt.isRouterPrimarySession?.(id) ? MAIN_ROUTER_RULES : MAIN_RULES] : []),
       ].join('\n')
     }

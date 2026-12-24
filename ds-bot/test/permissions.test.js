@@ -85,6 +85,7 @@ test('revoking a room override immediately resets resident Workers only in that 
   const get = rt.ctx.get
   rt.ctx.get = name => name === 'agents' ? { get: () => ({ status: 'idle' }) } : get(name)
   rt.workerOwners = new Map([
+    ['binding', { botId: 'b1', status: 'starting', roomId: 'r' }],
     ['waiting', { botId: 'b1', sessionId: 'waiting', status: 'needs_input', roomId: 'r' }],
     ['finished', { botId: 'b1', sessionId: 'finished', status: 'completed', roomId: 'r' }],
     ['other', { botId: 'b1', sessionId: 'other', status: 'blocked', roomId: 'r2' }],

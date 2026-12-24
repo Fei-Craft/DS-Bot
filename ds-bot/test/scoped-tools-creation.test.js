@@ -600,6 +600,31 @@ test('Main Router guidance matches scoped management tools without Direct execut
   }
 })
 
+test('Router profiles do not fragment shared rules', async t => {
+  const team = structuredClone(TEAM)
+  for (const id of ['a', 'b']) Object.assign(team.bots[id], { workMode: 'router', workerModel: `test/${id}` })
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  const section = (name, id) => host.ctx.sections.get(name).text({ agent: host.agentOf(id) })
+  assert.equal(section('bot-team-rules', 'a'), section('bot-team-rules', 'b'))
+  for (const id of ['a', 'b']) assert.ok(section('bot-identity', id).includes(`Default Worker: test/${id}`))
+})
+
+test('Worker execution refuses hidden global tools even for nested calls', async t => {
+  const host = start()
+  t.after(host.stop)
+  await host.call('state', {})
+  rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: 'a', status: 'running', model: 'test/a' })
+  await host.agentCreated('ws')
+  for (const name of ['plugin_manager', 'browser_handoff', 'browser_resume', 'schedule_create', 'schedule_edit']) {
+    const exec = { agent: host.agentOf('ws'), name, arguments: { target: 'this_session' }, parent: 'ptc' }
+    assert.equal(rt.workerToolAllowed('ws', name), false, name)
+    assert.ok(host.ctx.guards.some(guard => guard(exec)), name)
+    assert.equal(rt.workerToolAllowed('plain', name), true, name)
+  }
+})
+
 test('a modern DSH PTC root serves a Router native Worker calls while other sessions retain PTC', async t => {
   const root = new Context()
   t.after(() => root.fiber.dispose())
