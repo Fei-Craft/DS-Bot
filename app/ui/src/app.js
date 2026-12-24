@@ -24,7 +24,6 @@ import { appearanceCss, backgroundShown, effectiveBackground, onSafeAppearance, 
 import { call } from '../../../ds-bot/src/client/api.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { paintMode } from './mode.js'
-import { publishDesktopTheme, resetDesktopTheme } from './desktop-theme-bus.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
@@ -174,20 +173,13 @@ function useTheme(prefs, chat, actions, registryVersion) {
       if (styleRef.current === style) styleRef.current = null
       lastCssRef.current = null
       lastBodyRef.current = null
-      resetDesktopTheme()
     }
   }, [])
-  // Apply color mode before publishing the theme snapshot so combined mode + theme
-  // changes emit one snapshot with matching colorScheme and derived tokens.
-  const mode = readAppearance(prefs?.appearance).mode
-  useEffect(() => paintMode(mode), [mode])
   useEffect(() => {
     const style = styleRef.current
     if (!style) return
     const appearance = readAppearance(prefs?.appearance)
-    const themes = themesOf(prefs)
-    const themeId = typeof prefs?.theme === 'string' && Object.hasOwn(themes, prefs.theme) ? prefs.theme : 'deepseek'
-    const theme = themes[themeId] ?? allThemes().deepseek
+    const theme = themesOf(prefs)[prefs?.theme] ?? allThemes().deepseek
     const resolvePicture = id => pictureUrl(id, call, () => setLoaded(count => count + 1))
     const css = themeCss(theme, prefs?.accent) + '\n' + appearanceCss({
       appearance: prefs?.appearance, theme, background: chat?.background, fonts: true, safe,
@@ -216,13 +208,14 @@ function useTheme(prefs, chat, actions, registryVersion) {
     if (!prev || prev.msgW !== nextMsgW) document.body.style.setProperty('--bt-msg-w', nextMsgW)
     if (!prev || prev.flatW !== nextFlatW) document.body.style.setProperty('--bt-flat-w', nextFlatW)
     lastBodyRef.current = { through, material: nextMaterial, motion: nextMotion, effects: nextEffects, layout: nextLayout, msgW: nextMsgW, flatW: nextFlatW }
-    publishDesktopTheme({ themeId, theme, themes, accent: prefs?.accent, appearance })
   }, [prefs, chat?.background, safe, loaded, registryVersion])
   useLayoutEffect(() => {
     const owner = pictureOwnerRef.current
     setPinnedPicture(owner, pinnedPicture)
     return () => setPinnedPicture(owner, undefined)
   }, [pinnedPicture])
+  const mode = readAppearance(prefs?.appearance).mode
+  useEffect(() => paintMode(mode), [mode])
 }
 
 // Bot mentions in rendered replies (`.bt-bubble a[href="https://bot.mention.invalid/<id>"]`)

@@ -8,21 +8,10 @@ import * as ReactDomClient from 'react-dom/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
-import { accentIn, themeVars } from '../../../ds-bot/src/client/themes.js'
-import { fontStack, readAppearance } from '../../../ds-bot/src/shared/appearance.js'
+import { effectiveBackground, onSafeAppearance, safeAppearance } from '../../../ds-bot/src/client/appearance.js'
+import { accentIn, allThemes, registry as themeRegistry, surfaceVars, themesOf, themeVars } from '../../../ds-bot/src/client/themes.js'
+import { fontStack, readAppearance, SURFACE } from '../../../ds-bot/src/shared/appearance.js'
 import { getAppLocale } from './locale.js'
-import {
-  BUILTIN_THEME_DEFS,
-  DEFAULT_FONT_FAMILIES,
-  DEFAULT_FONT_SIZES,
-  desktopThemeSnapshotEqual,
-  getDesktopTheme,
-  observeThemeDocument,
-  readDomMode,
-  readDomPreference,
-  registerDesktopThemeProjector,
-  subscribeDesktopTheme,
-} from './desktop-theme-bus.js'
 import * as OwnPrimitives from './primitives.js'
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
@@ -33,17 +22,17 @@ const DSH_TOKEN_BRIDGE_CSS = `
 html body {
   --dsw-font-family: var(--bt-font, system-ui, -apple-system, sans-serif);
   --dsw-font-markdown-code-font-family: var(--bt-mono, ui-monospace, SFMono-Regular, monospace);
-  --dsw-font-xs-13: 13px;
-  --dsw-font-markdown-base: 14px;
+  --dsw-font-xs-13: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-base: var(--bt-content-fs, 14px);
   --dsw-font-markdown-base-strong: 600;
-  --dsw-font-markdown-code: 13px;
-  --dsw-font-markdown-code-block: 13px;
-  --dsw-font-markdown-h1: 20px;
-  --dsw-font-markdown-h2: 17px;
-  --dsw-font-markdown-h3: 15px;
-  --dsw-font-markdown-h4: 14px;
-  --dsw-font-markdown-table: 13px;
-  --dsw-font-markdown-table-head: 13px;
+  --dsw-font-markdown-code: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-code-block: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-h1: calc(20px * var(--bt-fs, 1));
+  --dsw-font-markdown-h2: calc(17px * var(--bt-fs, 1));
+  --dsw-font-markdown-h3: calc(15px * var(--bt-fs, 1));
+  --dsw-font-markdown-h4: var(--bt-content-fs, 14px);
+  --dsw-font-markdown-table: calc(13px * var(--bt-fs, 1));
+  --dsw-font-markdown-table-head: calc(13px * var(--bt-fs, 1));
   --dsw-radius-xs: 4px;
   --dsw-radius-sm: 6px;
   --dsw-radius-md: 8px;
@@ -217,7 +206,9 @@ function createStaticObservable(initial) {
         try { listener() } catch { /* ignore */ }
       }
     },
-    dispose() {
+    dispose(finalValue) {
+      if (closed) return
+      if (arguments.length > 0) value = finalValue
       closed = true
       listeners.clear()
     },
@@ -357,10 +348,40 @@ export function createDshRemote(rpc) {
   })
 }
 
+const EMPTY_TOKENS = Object.freeze({})
+const BUILTIN_THEME_DEFS = Object.freeze([
+  Object.freeze({ id: 'light', colorScheme: 'light', tokens: EMPTY_TOKENS }),
+  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: EMPTY_TOKENS }),
+])
+const DEFAULT_FONT_SIZES = Object.freeze({ text: 14, code: 11, terminal: 13 })
+const DEFAULT_FONT_FAMILIES = Object.freeze({ text: '', code: '', terminal: '' })
 const THEME_HEX = /^#[0-9a-f]{6}$/i
 const DANGER_LIGHT = '#e02135'
 const DANGER_DARK = '#ff6b72'
 const SUCCESS_COLOR = '#16a34a'
+const SKIN_MAIN_RE = /--bt-skin-main:([^;]+)/
+const SKIN_SIDEBAR_RE = /--bt-skin-sidebar:([^;]+)/
+const SKIN_CARD_RE = /--bt-skin-card:([^;]+)/
+
+const readDomMode = doc => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
+
+const readDomPreference = (doc, currentMode) => {
+  const raw = doc?.documentElement?.dataset?.dsThemeSource
+    ?? doc?.documentElement?.getAttribute?.('data-ds-theme-source')
+  return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : currentMode
+}
+
+const observeThemeDocument = (doc, callback) => {
+  if (typeof globalThis.MutationObserver !== 'function' || (!doc?.body && !doc?.documentElement)) return null
+  const observer = new globalThis.MutationObserver(callback)
+  if (doc?.body && doc.body === doc.documentElement) {
+    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-theme-source'] })
+  } else {
+    if (doc?.body) observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+    if (doc?.documentElement) observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
+  }
+  return observer
+}
 
 const clampThemeInt = (value, min, max, fallback) => {
   const n = Number(value)
@@ -368,6 +389,8 @@ const clampThemeInt = (value, min, max, fallback) => {
   return Math.max(min, Math.min(max, Math.round(n)))
 }
 
+// DSH FONT_SIZE_SPECS validates integer px (`z.number().step(1)`) across text 10..22,
+// code 10..16, and terminal 10..20.
 function deriveFontSizes(appearance) {
   const text = clampThemeInt(appearance.fontSize, 10, 22, 14)
   if (text === 14) return DEFAULT_FONT_SIZES
@@ -385,15 +408,26 @@ function deriveFontFamilies(appearance) {
   return Object.freeze({ text, code, terminal: code })
 }
 
-function deriveDshTokens(modeColors, dark, accent) {
+function resolveSurfaceColors(modeColors, paintedBg) {
+  if (!paintedBg) return { main: modeColors.bg, sidebar: modeColors.sidebar, card: modeColors.card }
+  const css = surfaceVars(modeColors, (paintedBg.surface ?? SURFACE.initial) / 100)
+  return {
+    main: SKIN_MAIN_RE.exec(css)?.[1] ?? modeColors.bg,
+    sidebar: SKIN_SIDEBAR_RE.exec(css)?.[1] ?? modeColors.sidebar,
+    card: SKIN_CARD_RE.exec(css)?.[1] ?? modeColors.card,
+  }
+}
+
+function deriveDshTokens(modeColors, dark, accent, paintedBg) {
   const v = themeVars(modeColors, dark, accent)
+  const surfaces = resolveSurfaceColors(modeColors, paintedBg)
   return Object.freeze({
-    '--dsw-alias-bg-base': v['--bt-solid-main'],
-    '--dsw-alias-bg-layer-1': modeColors.sidebar,
-    '--dsw-alias-bg-layer-2': modeColors.card,
+    '--dsw-alias-bg-base': surfaces.main,
+    '--dsw-alias-bg-layer-1': surfaces.sidebar,
+    '--dsw-alias-bg-layer-2': surfaces.card,
     '--dsw-alias-bg-layer-3': v['--bt-hover'],
     '--dsw-alias-bg-layer-4': v['--bt-active'],
-    '--dsw-alias-bg-overlay': modeColors.card,
+    '--dsw-alias-bg-overlay': surfaces.card,
     '--dsw-alias-border-l1': v['--bt-line'],
     '--dsw-alias-border-l2': v['--bt-line-2'],
     '--dsw-alias-brand-primary': v['--bt-accent'],
@@ -406,8 +440,8 @@ function deriveDshTokens(modeColors, dark, accent) {
     '--dsw-alias-state-idle-primary': v['--bt-ink-3'],
     '--dsw-alias-state-success-primary': SUCCESS_COLOR,
     '--dsw-alias-state-warn-primary': v['--bt-warn'],
-    '--dsw-specific-sidebar-fill': modeColors.sidebar,
-    '--dsw-specific-input-major': modeColors.card,
+    '--dsw-specific-sidebar-fill': surfaces.sidebar,
+    '--dsw-specific-input-major': surfaces.card,
   })
 }
 
@@ -417,8 +451,40 @@ const isValidThemeColors = mode => Boolean(
   && THEME_HEX.test(mode.user) && THEME_HEX.test(mode.userText) && THEME_HEX.test(mode.accent),
 )
 
-function buildFullThemeSnapshotState(currentMode, preference, hostState) {
-  if (!hostState || typeof hostState !== 'object') {
+const shallowEqual = (a, b) => {
+  if (a === b) return true
+  if (!a || !b) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (const k of ka) {
+    if (!Object.hasOwn(b, k) || !Object.is(a[k], b[k])) return false
+  }
+  return true
+}
+
+const themeDefEqual = (a, b) => (
+  a === b || (Boolean(a && b) && a.id === b.id && a.colorScheme === b.colorScheme && shallowEqual(a.tokens, b.tokens))
+)
+
+const themesEqual = (a, b) => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (!themeDefEqual(a[i], b[i])) return false
+  }
+  return true
+}
+
+const themeSnapshotEqual = (a, b) => Boolean(a && b)
+  && a.preference === b.preference
+  && shallowEqual(a.fontSizes, b.fontSizes)
+  && shallowEqual(a.fontFamilies, b.fontFamilies)
+  && themeDefEqual(a.active, b.active)
+  && themesEqual(a.themes, b.themes)
+
+function buildFullThemeSnapshotState(currentMode, preference, prefs, safe) {
+  if (!prefs || typeof prefs !== 'object') {
     return {
       preference,
       fontSizes: DEFAULT_FONT_SIZES,
@@ -428,35 +494,37 @@ function buildFullThemeSnapshotState(currentMode, preference, hostState) {
     }
   }
   const dark = currentMode === 'dark'
-  const appearance = readAppearance(hostState.appearance)
+  const appearance = readAppearance(prefs.appearance)
+  const shownBg = effectiveBackground(appearance, undefined, safe)
+  const paintedBg = shownBg && (shownBg.kind === 'color' || shownBg.kind === 'gradient') ? shownBg : null
   // Preserve case so `darkAccent()` matches uppercase preset hexes in `INKS`.
-  const accent = typeof hostState.accent === 'string' && THEME_HEX.test(hostState.accent)
-    ? hostState.accent
+  const accent = typeof prefs.accent === 'string' && THEME_HEX.test(prefs.accent)
+    ? prefs.accent
     : undefined
-  const rawThemes = hostState.themes && typeof hostState.themes === 'object' ? hostState.themes : null
+  const themes = themesOf(prefs)
+  const wantedId = typeof prefs.theme === 'string' && Object.hasOwn(themes, prefs.theme) ? prefs.theme : 'deepseek'
   const list = []
   let active = null
-  const wantedId = typeof hostState.themeId === 'string' && hostState.themeId ? hostState.themeId : undefined
-  if (rawThemes) {
-    for (const [id, def] of Object.entries(rawThemes)) {
-      if (id === 'system' || !isValidThemeColors(def?.[currentMode])) continue
-      const entry = Object.freeze({
-        id,
-        colorScheme: currentMode,
-        tokens: deriveDshTokens(def[currentMode], dark, accentIn(def, currentMode, accent)),
-      })
-      list.push(entry)
-      if (id === wantedId) active = entry
-    }
-  }
-  if (!active && isValidThemeColors(hostState.theme?.[currentMode])) {
-    const id = wantedId && wantedId !== 'system' ? wantedId : 'deepseek'
-    active = Object.freeze({
+  for (const [id, def] of Object.entries(themes)) {
+    if (id === 'system' || !isValidThemeColors(def?.[currentMode])) continue
+    const entry = Object.freeze({
       id,
       colorScheme: currentMode,
-      tokens: deriveDshTokens(hostState.theme[currentMode], dark, accentIn(hostState.theme, currentMode, accent)),
+      tokens: deriveDshTokens(def[currentMode], dark, accentIn(def, currentMode, accent), paintedBg),
     })
-    if (!list.some(item => item.id === id)) list.push(active)
+    list.push(entry)
+    if (id === wantedId) active = entry
+  }
+  if (!active) {
+    const fallbackTheme = allThemes().deepseek
+    if (isValidThemeColors(fallbackTheme?.[currentMode])) {
+      active = Object.freeze({
+        id: 'deepseek',
+        colorScheme: currentMode,
+        tokens: deriveDshTokens(fallbackTheme[currentMode], dark, accentIn(fallbackTheme, currentMode, accent), paintedBg),
+      })
+      if (!list.some(item => item.id === 'deepseek')) list.push(active)
+    }
   }
   if (!active) active = list[0] ?? BUILTIN_THEME_DEFS[dark ? 1 : 0]
   return {
@@ -468,40 +536,60 @@ function buildFullThemeSnapshotState(currentMode, preference, hostState) {
   }
 }
 
-registerDesktopThemeProjector(buildFullThemeSnapshotState)
-
-function createThemeBridge(doc = undefined, onChange = null, appearanceSource = undefined) {
+function createThemeBridge(doc = undefined, onChange = null, hostPrefsSource = null) {
   const globalDoc = typeof document !== 'undefined' ? document : null
   const targetDoc = doc === undefined ? globalDoc : doc
-  const bus = appearanceSource !== undefined
-    ? appearanceSource
-    : (targetDoc === globalDoc ? { get: getDesktopTheme, subscribe: subscribeDesktopTheme } : null)
+  const prefsSource = hostPrefsSource && typeof hostPrefsSource.getSnapshot === 'function'
+    ? hostPrefsSource
+    : null
 
-  let currentMode = readDomMode(targetDoc)
-  let currentPreference = readDomPreference(targetDoc, currentMode)
-  let lastMode = currentMode
-  let lastPref = currentPreference
-  let lastHost = bus?.get?.() ?? null
+  const readState = () => {
+    const nextMode = readDomMode(targetDoc)
+    const nextPref = readDomPreference(targetDoc, nextMode)
+    const nextPrefs = prefsSource ? (prefsSource.getSnapshot() ?? null) : null
+    const nextReg = prefsSource ? themeRegistry.getSnapshot() : 0
+    const nextSafe = prefsSource ? safeAppearance() : false
+    return { nextMode, nextPref, nextPrefs, nextReg, nextSafe }
+  }
+
+  const initial = readState()
+  let currentMode = initial.nextMode
+  let currentPreference = initial.nextPref
+  let lastMode = initial.nextMode
+  let lastPref = initial.nextPref
+  let lastPrefs = initial.nextPrefs
+  let lastReg = initial.nextReg
+  let lastSafe = initial.nextSafe
   let revision = 0
   let disposed = false
-  const buildSnapshot = (state) => Object.freeze({ ...state, revision })
+  let dispatching = false
+  let pendingSync = false
+  const buildSnapshot = state => Object.freeze({ ...state, revision })
 
   // Keep a referentially stable snapshot between theme/appearance changes so React
   // `useSyncExternalStore` consumers (e.g. `() => ctx.theme.getTheme()`) do not loop.
-  let snapshot = buildSnapshot(buildFullThemeSnapshotState(currentMode, currentPreference, lastHost))
+  let snapshot = buildSnapshot(buildFullThemeSnapshotState(currentMode, currentPreference, lastPrefs, lastSafe))
   let notifiedRevision = revision
   const mode = createStaticObservable(currentMode)
 
   const refresh = () => {
-    const nextMode = readDomMode(targetDoc)
-    const nextPref = readDomPreference(targetDoc, nextMode)
-    const nextHost = bus?.get?.() ?? null
-    if (nextMode === lastMode && nextPref === lastPref && Object.is(nextHost, lastHost)) return false
+    const { nextMode, nextPref, nextPrefs, nextReg, nextSafe } = readState()
+    if (
+      nextMode === lastMode
+      && nextPref === lastPref
+      && Object.is(nextPrefs, lastPrefs)
+      && nextReg === lastReg
+      && nextSafe === lastSafe
+    ) {
+      return false
+    }
     lastMode = nextMode
     lastPref = nextPref
-    lastHost = nextHost
-    const nextState = buildFullThemeSnapshotState(nextMode, nextPref, nextHost)
-    if (desktopThemeSnapshotEqual(snapshot, nextState)) return false
+    lastPrefs = nextPrefs
+    lastReg = nextReg
+    lastSafe = nextSafe
+    const nextState = buildFullThemeSnapshotState(nextMode, nextPref, nextPrefs, nextSafe)
+    if (themeSnapshotEqual(snapshot, nextState)) return false
     currentMode = nextMode
     currentPreference = nextPref
     revision += 1
@@ -511,16 +599,29 @@ function createThemeBridge(doc = undefined, onChange = null, appearanceSource = 
 
   const sync = () => {
     if (disposed) return
-    refresh()
-    // Capture the batch state before notifying mode listeners so a re-entrant DOM
-    // mutation + eager getTheme() read cannot consume this batch's revision or skip
-    // the next observer delivery.
-    const batchMode = currentMode
-    const batchSnapshot = snapshot
-    mode.set(batchMode)
-    if (disposed || notifiedRevision >= batchSnapshot.revision) return
-    notifiedRevision = batchSnapshot.revision
-    onChange?.(batchSnapshot)
+    if (dispatching) {
+      pendingSync = true
+      return
+    }
+    dispatching = true
+    try {
+      do {
+        pendingSync = false
+        refresh()
+        // Capture the batch state before notifying listeners so a re-entrant DOM
+        // mutation, hostPrefs update, or eager getTheme() read cannot consume this
+        // batch's revision, reorder deliveries, or skip the follow-up update.
+        const batchMode = currentMode
+        const batchSnapshot = snapshot
+        mode.set(batchMode)
+        if (!disposed && notifiedRevision < batchSnapshot.revision) {
+          notifiedRevision = batchSnapshot.revision
+          onChange?.(batchSnapshot)
+        }
+      } while (pendingSync && !disposed)
+    } finally {
+      dispatching = false
+    }
   }
 
   const getTheme = () => {
@@ -529,13 +630,15 @@ function createThemeBridge(doc = undefined, onChange = null, appearanceSource = 
   }
 
   let observer = observeThemeDocument(targetDoc, sync)
-  let unsubscribeBus = bus?.subscribe ? bus.subscribe(sync) : null
+  let unsubscribePrefs = prefsSource?.subscribe ? prefsSource.subscribe(sync) : null
+  let unsubscribeRegistry = prefsSource ? themeRegistry.subscribe(sync) : null
+  let unsubscribeSafe = prefsSource ? onSafeAppearance(sync) : null
 
   const hasObserver = observer !== null
   // Without MutationObserver DOM mutations have no sync() push path, so keep polling
   // getters consistent lazily without invoking subscriber callbacks during a getter read.
   // Reactive DOM subscribe / theme/change notifications still require MutationObserver;
-  // host appearance bus updates continue to push through sync().
+  // hostPrefs, registry, and safe-appearance updates continue to push through sync().
   const modeService = hasObserver
     ? mode
     : {
@@ -555,11 +658,17 @@ function createThemeBridge(doc = undefined, onChange = null, appearanceSource = 
     },
     dispose() {
       disposed = true
-      unsubscribeBus?.()
-      unsubscribeBus = null
+      unsubscribePrefs?.()
+      unsubscribePrefs = null
+      unsubscribeRegistry?.()
+      unsubscribeRegistry = null
+      unsubscribeSafe?.()
+      unsubscribeSafe = null
       observer?.disconnect()
       observer = null
-      mode.dispose()
+      // Silently align mode's stored value with currentMode so eager getTheme() reads
+      // followed by dispose() before MutationObserver fires keep all getters consistent.
+      mode.dispose(currentMode)
     },
   }
 }
@@ -1074,9 +1183,10 @@ export function createDshClientLoader({
         runIsolated(`event:${String(event)}`, listener, ...args)
       }
     }
+    const hostPrefsSource = runtime?.get?.('hostPrefs') ?? ctx.get?.('hostPrefs') ?? null
     const themeBridge = createThemeBridge(undefined, (snapshot) => {
       emit('theme/change', snapshot)
-    })
+    }, hostPrefsSource)
     ctx.effect(() => () => themeBridge.dispose())
 
     const localServices = new Map([

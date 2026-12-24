@@ -221,11 +221,16 @@ export function createDshSessionServices({ shown, sessions, status, roster, fetc
   }))
   const sessionStatus = projectSnapshot([status], readOnlyStatus, (a, b) => deepEqual([...a], [...b]))
   const pendingInteractions = projectSnapshot([status], readOnlyPendingInteractions, (a, b) => deepEqual([...a], [...b]))
+  const hostPrefs = {
+    getSnapshot: () => roster.getSnapshot()?.prefs ?? null,
+    subscribe: listener => roster.subscribe(listener),
+  }
 
   return {
     uiSession: { adapter: { current }, sessionStatus, pendingInteractions },
     sessions: { list },
     workspaces: { list: workspaceList },
+    hostPrefs,
     refreshWorkspaces,
   }
 }

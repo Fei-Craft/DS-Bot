@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { getAppLocale } from './locale.js'
-import { buildDesktopThemeSnapshot, desktopThemeSnapshotEqual, getDesktopTheme, getDesktopThemeProjectorVersion, observeThemeDocument, readDomMode, readDomPreference, subscribeDesktopTheme } from './desktop-theme-bus.js'
 import { reloadWindowSafely } from './retryable-lazy.js'
 
 export const TOOL_VIEW_SLOT = 'tool.call.toolview'
@@ -131,63 +130,25 @@ export function bindInjectedObject(injected) {
 const NOOP_SUBSCRIBE = () => () => {}
 const ZERO_SNAPSHOT = () => 0
 
+const EMPTY_OBJ = Object.freeze({})
+const DEFAULT_THEMES = Object.freeze(['light', 'dark'].map(id => Object.freeze({ id, colorScheme: id })))
+const mkTheme = id => Object.freeze({ active: Object.freeze({ id, colorScheme: id, tokens: EMPTY_OBJ }), preference: id, fontSizes: EMPTY_OBJ, fontFamilies: EMPTY_OBJ, themes: DEFAULT_THEMES, revision: 0 })
+const LIGHT_THEME = mkTheme('light')
+const DARK_THEME = mkTheme('dark')
 const useDefaultResource = () => undefined
 const themeListeners = new Set()
 let themeObserver = null
-let unsubscribeThemeBus = null
-let defaultThemeSnap = null
-let lastDefaultMode = ''
-let lastDefaultPref = ''
-let lastDefaultHost = undefined
-let lastDefaultProjector = -1
-const readDefaultTheme = () => {
-  const doc = typeof document !== 'undefined' ? document : null
-  const nextMode = readDomMode(doc)
-  const nextPref = readDomPreference(doc, nextMode)
-  const nextHost = getDesktopTheme()
-  const nextProjector = getDesktopThemeProjectorVersion()
-  if (
-    defaultThemeSnap
-    && nextMode === lastDefaultMode
-    && nextPref === lastDefaultPref
-    && nextProjector === lastDefaultProjector
-    && Object.is(nextHost, lastDefaultHost)
-  ) {
-    return defaultThemeSnap
-  }
-  lastDefaultMode = nextMode
-  lastDefaultPref = nextPref
-  lastDefaultHost = nextHost
-  lastDefaultProjector = nextProjector
-  const nextState = buildDesktopThemeSnapshot(nextMode, nextPref, nextHost)
-  if (defaultThemeSnap && desktopThemeSnapshotEqual(defaultThemeSnap, nextState)) return defaultThemeSnap
-  defaultThemeSnap = Object.freeze({ ...nextState, revision: defaultThemeSnap ? defaultThemeSnap.revision + 1 : 0 })
-  return defaultThemeSnap
-}
-const notifyDefaultTheme = () => {
-  const prev = defaultThemeSnap
-  if (readDefaultTheme() === prev) return
-  for (const fn of Array.from(themeListeners)) {
-    if (!themeListeners.has(fn)) continue
-    try { fn() } catch { /* ignore */ }
-  }
-}
 const defaultUseTheme = makeSourceHook({
-  getSnapshot: readDefaultTheme,
+  getSnapshot: () => (typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') ? DARK_THEME : LIGHT_THEME),
   subscribe(cb) {
     themeListeners.add(cb)
-    if (!unsubscribeThemeBus) unsubscribeThemeBus = subscribeDesktopTheme(notifyDefaultTheme)
-    if (!themeObserver && typeof document !== 'undefined') {
-      themeObserver = observeThemeDocument(document, notifyDefaultTheme)
+    if (!themeObserver && typeof document !== 'undefined' && document.body && typeof MutationObserver === 'function') {
+      themeObserver = new MutationObserver(() => { for (const fn of themeListeners) { try { fn() } catch { /* ignore */ } } })
+      themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
     }
     return () => {
       themeListeners.delete(cb)
-      if (!themeListeners.size) {
-        themeObserver?.disconnect()
-        themeObserver = null
-        unsubscribeThemeBus?.()
-        unsubscribeThemeBus = null
-      }
+      if (!themeListeners.size && themeObserver) { themeObserver.disconnect(); themeObserver = null }
     }
   },
 })
