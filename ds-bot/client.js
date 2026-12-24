@@ -114,7 +114,9 @@ var init_zh = __esm({
       "X query output exceeded the maximum size limit.": "X 查询返回内容超出大小上限。",
       "Code mode": "代码模式",
       "Code mode: {mode}": "代码模式：{mode}",
-      "Follow the profile setting (off unless enabled).": "跟随配置默认设置（未启用时关闭）。",
+      "Follow the profile setting (Layered by default).": "跟随配置默认设置（默认分层并发）。",
+      Layered: "分层并发",
+      "Batch core tools in run_code; discover MCP on demand.": "高频工具在 run_code 中并行编排；长尾 MCP 按需发现。",
       "Call each tool directly.": "直接逐个调用工具。",
       Hybrid: "混合",
       "Direct tools plus run_code; MCP tools run inside scripts.": "常用工具直调与 run_code 并存；MCP 工具在脚本中运行。",
@@ -130,6 +132,9 @@ var init_zh = __esm({
       "Script failed": "脚本执行失败",
       "Script finished": "脚本已完成",
       "Waiting for script…": "正在等待脚本…",
+      "Searched tools": "已检索工具",
+      "Searched tools: {query}": "已检索工具：{query}",
+      "Couldn't search tools": "无法检索工具",
       "Starting": "正在启动",
       "Ended": "已结束",
       "View {name}’s group activity": "查看 {name} 的群活动",
@@ -4425,7 +4430,9 @@ var init_ja = __esm({
       "X query output exceeded the maximum size limit.": "X の検索結果が最大サイズを超えました。",
       "Code mode": "コードモード",
       "Code mode: {mode}": "コードモード：{mode}",
-      "Follow the profile setting (off unless enabled).": "プロファイル設定に従います（有効化されない限りオフ）。",
+      "Follow the profile setting (Layered by default).": "プロファイル設定に従います（デフォルトはレイヤー）。",
+      Layered: "レイヤー",
+      "Batch core tools in run_code; discover MCP on demand.": "主要ツールは run_code で並列実行し、MCP はオンデマンドで検索します。",
       "Call each tool directly.": "各ツールを直接呼び出します。",
       Hybrid: "ハイブリッド",
       "Direct tools plus run_code; MCP tools run inside scripts.": "直接ツールと run_code を併用し、MCP ツールはスクリプト内で実行します。",
@@ -4441,6 +4448,9 @@ var init_ja = __esm({
       "Script failed": "スクリプトが失敗しました",
       "Script finished": "スクリプトが完了しました",
       "Waiting for script…": "スクリプトを待機中…",
+      "Searched tools": "ツールを検索しました",
+      "Searched tools: {query}": "ツールを検索しました：{query}",
+      "Couldn't search tools": "ツールを検索できませんでした",
       "Starting": "開始中",
       "Ended": "終了",
       "View {name}’s group activity": "{name} のグループ活動を表示",
@@ -9136,7 +9146,9 @@ var init_ko = __esm({
       "X query output exceeded the maximum size limit.": "X 검색 결과가 최대 크기 제한을 초과했습니다.",
       "Code mode": "코드 모드",
       "Code mode: {mode}": "코드 모드: {mode}",
-      "Follow the profile setting (off unless enabled).": "프로필 설정을 따릅니다(활성화하지 않으면 끔).",
+      "Follow the profile setting (Layered by default).": "프로필 설정을 따릅니다(기본값: 계층형).",
+      Layered: "계층형",
+      "Batch core tools in run_code; discover MCP on demand.": "핵심 도구는 run_code로 일괄 실행하고 MCP는 필요 시 검색합니다.",
       "Call each tool directly.": "각 도구를 직접 호출합니다.",
       Hybrid: "하이브리드",
       "Direct tools plus run_code; MCP tools run inside scripts.": "직접 도구와 run_code를 함께 사용하며 MCP 도구는 스크립트 안에서 실행됩니다.",
@@ -9152,6 +9164,9 @@ var init_ko = __esm({
       "Script failed": "스크립트 실패",
       "Script finished": "스크립트 완료",
       "Waiting for script…": "스크립트 대기 중…",
+      "Searched tools": "도구를 검색했습니다",
+      "Searched tools: {query}": "도구 검색: {query}",
+      "Couldn't search tools": "도구를 검색하지 못했습니다",
       "Starting": "시작 중",
       "Ended": "종료됨",
       "View {name}’s group activity": "{name}의 그룹 활동 보기",
@@ -13892,7 +13907,9 @@ var init_es = __esm({
       "X query output exceeded the maximum size limit.": "La salida de la consulta de X superó el límite máximo de tamaño.",
       "Code mode": "Modo código",
       "Code mode: {mode}": "Modo código: {mode}",
-      "Follow the profile setting (off unless enabled).": "Sigue la configuración del perfil (desactivado salvo que se active).",
+      "Follow the profile setting (Layered by default).": "Sigue la configuración del perfil (Por capas por defecto).",
+      Layered: "Por capas",
+      "Batch core tools in run_code; discover MCP on demand.": "Agrupa herramientas base en run_code; descubre MCP bajo demanda.",
       "Call each tool directly.": "Llama a cada herramienta directamente.",
       Hybrid: "Híbrido",
       "Direct tools plus run_code; MCP tools run inside scripts.": "Herramientas directas más run_code; las herramientas MCP se ejecutan dentro de scripts.",
@@ -13908,6 +13925,9 @@ var init_es = __esm({
       "Script failed": "El script falló",
       "Script finished": "Script finalizado",
       "Waiting for script…": "Esperando al script…",
+      "Searched tools": "Herramientas buscadas",
+      "Searched tools: {query}": "Herramientas buscadas: {query}",
+      "Couldn't search tools": "No se pudieron buscar herramientas",
       "Starting": "Iniciando",
       "Ended": "Terminado",
       "View {name}’s group activity": "Ver la actividad de grupo de {name}",
@@ -18648,7 +18668,9 @@ var init_fr = __esm({
       "X query output exceeded the maximum size limit.": "La réponse de la requête X a dépassé la taille maximale autorisée.",
       "Code mode": "Mode code",
       "Code mode: {mode}": "Mode code : {mode}",
-      "Follow the profile setting (off unless enabled).": "Suit le réglage du profil (désactivé sauf activation).",
+      "Follow the profile setting (Layered by default).": "Suit le réglage du profil (Par couches par défaut).",
+      Layered: "Par couches",
+      "Batch core tools in run_code; discover MCP on demand.": "Regroupe les outils clés dans run_code ; découvre MCP à la demande.",
       "Call each tool directly.": "Appelle chaque outil directement.",
       Hybrid: "Hybride",
       "Direct tools plus run_code; MCP tools run inside scripts.": "Outils directs plus run_code ; les outils MCP s’exécutent dans les scripts.",
@@ -18664,6 +18686,9 @@ var init_fr = __esm({
       "Script failed": "Échec du script",
       "Script finished": "Script terminé",
       "Waiting for script…": "En attente du script…",
+      "Searched tools": "Outils recherchés",
+      "Searched tools: {query}": "Outils recherchés : {query}",
+      "Couldn't search tools": "Impossible de rechercher les outils",
       "Starting": "Démarrage",
       "Ended": "Terminé",
       "View {name}’s group activity": "Voir l’activité de groupe de {name}",
@@ -23359,7 +23384,9 @@ var init_de = __esm({
       "X query output exceeded the maximum size limit.": "Die Ausgabe der X-Abfrage hat das Größenlimit überschritten.",
       "Code mode": "Code-Modus",
       "Code mode: {mode}": "Code-Modus: {mode}",
-      "Follow the profile setting (off unless enabled).": "Folgt der Profileinstellung (aus, sofern nicht aktiviert).",
+      "Follow the profile setting (Layered by default).": "Folgt der Profileinstellung (standardmäßig Gestuft).",
+      Layered: "Gestuft",
+      "Batch core tools in run_code; discover MCP on demand.": "Kerntools gebündelt in run_code; MCP bei Bedarf ermitteln.",
       "Call each tool directly.": "Ruft jedes Tool direkt auf.",
       Hybrid: "Hybrid",
       "Direct tools plus run_code; MCP tools run inside scripts.": "Direkte Tools plus run_code; MCP-Tools laufen in Skripten.",
@@ -23375,6 +23402,9 @@ var init_de = __esm({
       "Script failed": "Skript fehlgeschlagen",
       "Script finished": "Skript abgeschlossen",
       "Waiting for script…": "Warte auf Skript…",
+      "Searched tools": "Tools durchsucht",
+      "Searched tools: {query}": "Tools durchsucht: {query}",
+      "Couldn't search tools": "Tools konnten nicht durchsucht werden",
       "Starting": "Wird gestartet",
       "Ended": "Beendet",
       "View {name}’s group activity": "Gruppenaktivität von {name} ansehen",
@@ -45042,7 +45072,7 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name{font-size:12px;line-height:16px;font-weight:500;margin-left:42px}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
-.bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-claim-file{color:var(--bt-danger)}
@@ -46783,6 +46813,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (hover:none){
   .bt-msg{position:relative}
   .bt-msg-line{position:static}
+  /* The empty assistant hover strip is only a hover corridor; touch has none. */
+  .bt-astack>.bt-utime:empty{display:none}
   .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
   .bt-tools::after{display:none}
   /* 36px touch pill plus the 4px gap. The next message moves down instead of sitting under the open toolbar. */
@@ -46883,7 +46915,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble .bt-md,.bt-ububble a{color:inherit!important}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
-.bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-utime{margin-top:-4px;min-width:32px;min-height:14px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
@@ -73065,13 +73097,14 @@ var AGENT_PRESET_CSS = `
 var import_react47 = require("react");
 var import_react_dom9 = require("react-dom");
 init_i18n();
-var VALID_MODES = /* @__PURE__ */ new Set(["off", "hybrid", "script", "code-only"]);
+var VALID_MODES = /* @__PURE__ */ new Set(["off", "layered", "hybrid", "script", "code-only"]);
 var CODE_MODE_OPTIONS = Object.freeze([
-  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (off unless enabled)." }),
-  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." }),
+  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (Layered by default)." }),
+  Object.freeze({ id: "layered", label: "Layered", desc: "Batch core tools in run_code; discover MCP on demand." }),
   Object.freeze({ id: "hybrid", label: "Hybrid", desc: "Direct tools plus run_code; MCP tools run inside scripts." }),
   Object.freeze({ id: "script", label: "Script", desc: "Orchestrate tools via run_code; interactive tools stay direct." }),
-  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." })
+  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." }),
+  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." })
 ]);
 var normalizeCodeMode = (value) => VALID_MODES.has(value) ? value : null;
 var optionOf = (value) => {
@@ -80566,7 +80599,7 @@ function peekEarlierPage(sessionId) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
@@ -80738,7 +80771,6 @@ function compactSessionRows(rows2, { classic = false, roster = null, sessionId =
     if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
       changed = true;
       const groupTime = Number.isFinite(row.time) ? row.time : next.time;
-      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true };
       out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
     }
   }
@@ -81556,6 +81588,11 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
         const res = contentText(call2.content);
         const entryKey2 = `${call2.callId ?? item.key ?? idx}:${itemCalls}`;
         switch (tool) {
+          case "tool_search": {
+            const q2 = arg("query");
+            preview = q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools");
+            break;
+          }
           case "wait_for_script":
             homogeneous = false;
             preview = arg("action") === "kill" ? t("Stopped script") : arg("action") === "status" ? t("Checked script status") : t("Script finished");
@@ -82186,8 +82223,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
           row: { ...reply, time },
           sessionId,
           roster,
-          actions,
-          showTime: true
+          actions
         });
       }
       if (reply.kind === "goal" || reply.kind !== void 0) {
@@ -83033,7 +83069,6 @@ function CopyButton({ text }) {
     (0, import_react66.createElement)("button", { type: "button", className: "bt-tool", "aria-label": label, onClick: copy2 }, copied ? (0, import_react66.createElement)(CheckIcon) : (0, import_react66.createElement)(CopyIcon))
   );
 }
-var clock4 = (time) => typeof time === "number" ? clockTime(time) : void 0;
 var viaOf2 = (source, roster) => {
   const rpcId = source?.rpcId;
   if (typeof rpcId !== "string") return void 0;
@@ -83076,7 +83111,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     attachments.length > 0 ? (0, import_react66.createElement)(Attachments, { attachments, renderMessageImages }) : null,
     text !== "" || rest.length > 0 ? (0, import_react66.createElement)(
       "div",
-      { className: "bt-ubody", title: clock4(data.time), "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
+      { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
       control ? (0, import_react66.createElement)("div", { className: "bt-fold-body" }, body) : body,
       control,
       rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react66.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
@@ -83097,7 +83132,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage: loadIm
     null,
     (0, import_react66.createElement)(
       "div",
-      { className: "bt-uhost", title: clock4(data.time), "data-folded": folded || void 0, onClick },
+      { className: "bt-uhost", "data-folded": folded || void 0, onClick },
       control ? (0, import_react66.createElement)("div", { className: "bt-fold-body" }, content) : content,
       control
     ),
@@ -83124,7 +83159,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const text = prepared?.text ?? contentParts(data.content).text;
   const mentionRefs = useSessionMentions(sessionId, text.includes("@") ? data.seq : void 0);
   const steering = node.kind === "steering";
-  const sentAt = Number.isFinite(data.time) ? messageClock(data.time) : void 0;
+  const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
   const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
   const fullSecrets = (0, import_react66.useMemo)(() => detectSecrets(text), [text]);
@@ -83168,9 +83203,9 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     { ref: row, className: "bt-umsg", "data-steering": steering || void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
     (0, import_react66.createElement)(
       "div",
-      { className: "bt-ustack" },
+      { className: "bt-ustack", title: timeTitle },
       prepared === void 0 ? (0, import_react66.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react66.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
-      sentAt || via ? (0, import_react66.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react66.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
+      via ? (0, import_react66.createElement)("div", { className: "bt-utime" }, (0, import_react66.createElement)(ViaTag, { via })) : null
     ),
     text === "" ? null : (0, import_react66.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react66.createElement)(CopyButton, { text: copyText }))
   );
@@ -83261,8 +83296,8 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.tooltipTime === b2.tooltipTime && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
@@ -83288,6 +83323,9 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0;
       const last = index === cleaned.length - 1;
+      const textTime = mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex];
+      const perTextTime = mentionTimesByText?.[sourceIndex];
+      const bubbleTime = perTextTime !== void 0 && Number.isFinite(perTextTime) ? perTextTime : tooltipTime;
       return (0, import_react67.createElement)(Bubble, {
         key: index,
         text,
@@ -83305,7 +83343,8 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         fold,
         textInteractionSource,
         lang,
-        mentionTime: mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex],
+        time: Number.isFinite(bubbleTime) ? bubbleTime : void 0,
+        mentionTime: textTime,
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
@@ -83313,7 +83352,7 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         whole: last ? whole2 : void 0
       });
     }),
-    Number.isFinite(time) ? (0, import_react67.createElement)("div", { className: "bt-utime", title: clockLabel(time) }, messageClock(time)) : null
+    Number.isFinite(time) ? (0, import_react67.createElement)("div", { className: "bt-utime", title: clockLabel(time) }) : null
   );
 }, sameBubbles, "Bubbles");
 function FoldCodeCopy({ code, actions }) {
@@ -83342,8 +83381,8 @@ var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, i
   (0, import_react67.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react67.createElement)("code", null, codeHead)),
   (0, import_react67.createElement)(FoldCodeCopy, { code, actions })
 );
-var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, mentionTime, mentionRefs, textInteractionSource }) {
+var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
@@ -83393,7 +83432,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       lead,
       (0, import_react67.createElement)(
         "div",
-        { ref: bubble, className: "bt-bubble", "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
+        { ref: bubble, className: "bt-bubble", title: Number.isFinite(time) ? clockLabel(time) : void 0, "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
         control ? (0, import_react67.createElement)("div", { className: "bt-fold-body" }, area) : area,
         control
       ),
@@ -83781,6 +83820,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
         mentions,
         fold: FOLD_HUGE,
         time: speaker === void 0 ? data.time : void 0,
+        tooltipTime: data.time,
         mentionTime: data.time,
         mentionRefsByText: mentionRefs,
         textInteractionSource
@@ -83789,6 +83829,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   );
 }
 var activityParts = (line) => line.split("`").map((part, index) => index % 2 === 1 ? (0, import_react67.createElement)("code", { key: index }, part) : part);
+var eventText = (text) => (0, import_react67.createElement)("div", { className: "bt-event" }, text);
 function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
   if (whole2 && bots.length === 1) {
     return (0, import_react67.createElement)(
@@ -83814,15 +83855,14 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
       bot.name
     ));
   });
-  return (0, import_react67.createElement)("div", { className: "bt-event" }, parts);
+  return eventText(parts);
 }
 function SpeakerHead({ bot, time }) {
   return (0, import_react67.createElement)(
     "div",
-    { className: "bt-group-name" },
+    { className: "bt-group-name", title: Number.isFinite(time) ? clockLabel(time) : void 0 },
     (0, import_react67.createElement)("span", { className: "bt-lead" }, (0, import_react67.createElement)(BotMark, { bot, size: 22 })),
-    bot.name,
-    Number.isFinite(time) ? (0, import_react67.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null
+    bot.name
   );
 }
 var CHAIN_BREAK_SEL = ".bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card";
@@ -83908,17 +83948,16 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
     (0, import_react67.createElement)(
       "span",
-      { className: "bt-group-name", style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
+      { className: "bt-group-name", title: Number.isFinite(time) ? clockLabel(time) : void 0, style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
       flat ? lead : null,
       safeBot.name,
       room2?.admin === safeBot.id ? (0, import_react67.createElement)("span", { className: "bt-group-role" }, t("Admin")) : null,
-      Number.isFinite(time) ? (0, import_react67.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null,
       took ? (0, import_react67.createElement)("span", { className: "bt-group-took", title: t("Ran for {duration}", { duration: took }) }, took) : null
     ),
     filesOnly ? flat ? fileCards : (0, import_react67.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react67.createElement)(
       import_react67.Fragment,
       null,
-      (0, import_react67.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
+      (0, import_react67.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, tooltipTime: Number.isFinite(time) ? time : void 0, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
       fileCards
     ),
     changes === void 0 ? null : (0, import_react67.createElement)(ChangesCard, { changes, actions }),
@@ -83992,7 +84031,7 @@ function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, on
   if (cursor < text.length) nodes.push((0, import_react67.createElement)(import_react67.Fragment, { key: "t:end" }, text.slice(cursor)));
   return (0, import_react67.createElement)("div", { className: "bt-umasked", style: { whiteSpace: "pre-wrap" } }, nodes);
 }
-function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText, showTime = false }) {
+function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText }) {
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react67.useMemo)(() => detectSecrets(fullText), [fullText]);
@@ -84041,10 +84080,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
   const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
-  const hasMeta = row.via !== void 0 || showTime && Number.isFinite(row.time);
   return (0, import_react67.createElement)(
     "div",
-    { className: "bt-urow", ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
+    { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
     attachments,
     showBubble ? (0, import_react67.createElement)(
       "div",
@@ -84054,12 +84092,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       !hasRich && row.images ? (0, import_react67.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react67.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
-    hasMeta ? (0, import_react67.createElement)(
-      "div",
-      { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
-      row.via !== void 0 ? (0, import_react67.createElement)(ViaTag, { via: row.via }) : null,
-      Number.isFinite(row.time) ? messageClock(row.time) : null
-    ) : null
+    row.via !== void 0 ? (0, import_react67.createElement)("div", { className: "bt-utime" }, (0, import_react67.createElement)(ViaTag, { via: row.via })) : null
   );
 }
 function earlierClosedKey(botParts, sessionId, closedCards) {
@@ -84518,6 +84551,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         time: row.time,
         legacyRun: row.legacyRun
       }) : null;
+      const flatLayout = layoutOf(roster?.prefs) === "flat";
       const bubbles = (0, import_react67.createElement)(MemoBubbles, {
         key,
         texts: Array.isArray(row.texts) ? row.texts : [],
@@ -84532,12 +84566,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : void 0,
         fold: FOLD_HUGE,
+        time: flatLayout ? void 0 : row.time,
+        tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
         locale
       });
-      const speaker = showSpeaker && layoutOf(roster?.prefs) === "flat" ? roster?.byId?.[selfId] : void 0;
+      const speaker = showSpeaker && flatLayout ? roster?.byId?.[selfId] : void 0;
       const reply = speaker ? (0, import_react67.createElement)(import_react67.Fragment, { key }, (0, import_react67.createElement)(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles;
       return wrapBotReply ? wrapBotReply(reply, partSessionId, key) : reply;
     }
@@ -84588,7 +84624,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return null;
   }
 }
-function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock6 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock5 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
   const selfId = roster?.byId?.[sessionId]?.id;
   const hasUi = typeof useUi === "function" && useUi !== NOOP_UI;
   const visit = useUi((state) => state?.visits?.[sessionId]);
@@ -84670,8 +84706,8 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       }
     }
     botRunCacheRef.current = nextCache;
-    return compactChatRows(out, { clock: clock6, visit, separatorGapMs: SEPARATOR_GAP_MS });
-  }, [items, clock6, visit?.seen, visit?.entered]);
+    return compactChatRows(out, { clock: clock5, visit, separatorGapMs: SEPARATOR_GAP_MS });
+  }, [items, clock5, visit?.seen, visit?.entered]);
   const claimedPostKeys = (0, import_react67.useMemo)(() => {
     const claimed = /* @__PURE__ */ new Set();
     for (const row of rows2) {
@@ -84684,13 +84720,13 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     return claimed;
   }, [rows2, sessionId]);
   (0, import_react67.useEffect)(() => {
-    if (!clock6 || typeof actions?.noteTurnTime !== "function") return;
+    if (!clock5 || typeof actions?.noteTurnTime !== "function") return;
     rows2.forEach((row, index) => {
       if (row.kind !== "divider" && Number.isFinite(row.time)) {
         actions.noteTurnTime(sessionId, row.seq ?? `row:${index}`, "first", row.time);
       }
     });
-  }, [clock6, sessionId, rows2, actions]);
+  }, [clock5, sessionId, rows2, actions]);
   let before;
   let newShown = false;
   let prevBotRun = null;
@@ -84705,13 +84741,13 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       prevBotRun = null;
       return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })];
     }
-    const pause = clock6 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
+    const pause = clock5 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time;
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const rowClaimedKeys = row.sessionId !== void 0 && row.sessionId !== sessionId ? claimedPostKeys : void 0;
     const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale });
-    const showNew = clock6 && !newShown && unseenSince(visit, row.time);
+    const showNew = clock5 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];
     if (showNew) out.push((0, import_react67.createElement)(NewDivider, { key: `${key}:new` }));
@@ -84722,7 +84758,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
 }
 function ProfileUpdateCell({ node }) {
   const source = node?.data?.source;
-  return source?.kind === "bot" && source.role === "update" ? (0, import_react67.createElement)("div", { className: "bt-event" }, t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
+  return source?.kind === "bot" && source.role === "update" ? eventText(t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
 }
 function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTurnClock, useUi, actions }) {
   const roster = useRosterPick(useRoster, TRIGGER_ROSTER_FIELDS);
@@ -84810,9 +84846,9 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react67.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
-      if (source.role === "resume" || source.resumed === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
-      if (source.role === "retry" || source.retried === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
-      if (source.role === "continue") return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
+      if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
+      if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
+      if (source.role === "continue") return eventText(t("Went on after the failed turn"));
       const run2 = relayed ? commRunOf(
         order.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
@@ -84836,10 +84872,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
     if (source.kind === "schedule") {
       if (isScheduleChangeText(contentText(data.content))) return null;
       const prompts = reminderPrompts(contentText(data.content));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
+      return eventText(prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
     }
     if (source.kind === "user-question-reply" || source.kind === "goal") return null;
-    return (0, import_react67.createElement)("div", { className: "bt-event" }, contentText(data.content).slice(0, 80) || t("Update"));
+    return eventText(contentText(data.content).slice(0, 80) || t("Update"));
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
@@ -84999,6 +85035,7 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "request_secret":
       return null;
+    case "tool_search":
     case "capabilities":
       return { label: t("Preparing tools"), state: "working" };
     case "list_secrets":
@@ -85131,54 +85168,48 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
   const { text: arg, value: argValue } = toolArgs(call2);
   const self = roster.byId[sessionId];
   switch (tool) {
+    case "tool_search":
     case "wait_for_script": {
       const action = arg("action");
-      if (action === "kill") {
-        const label2 = done ? call2.isError ? t("Couldn't stop script") : t("Stopped script") : t("Stopping script…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      if (action === "status") {
-        const label2 = done ? call2.isError ? t("Couldn't check script") : t("Checked script status") : t("Checking script status…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      const label = done ? call2.isError ? t("Script failed") : t("Script finished") : t("Waiting for script…");
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, label);
+      const query = arg("query");
+      const [running, finished, failed] = tool === "tool_search" ? [t("Preparing tools"), query ? t("Searched tools: {query}", { query }) : t("Searched tools"), t("Couldn't search tools")] : action === "kill" ? [t("Stopping script…"), t("Stopped script"), t("Couldn't stop script")] : action === "status" ? [t("Checking script status…"), t("Checked script status"), t("Couldn't check script")] : [t("Waiting for script…"), t("Script finished"), t("Script failed")];
+      return eventText(!done ? running : call2.isError ? failed : finished);
     }
     case "message_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't message {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't message {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Messaged"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "delegate_work": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't delegate to {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }));
       const result = done ? contentText(call2.content) : "";
       const paused = /^Paused work\b/.test(result);
       return (0, import_react67.createElement)(EventLine, { prefix: paused ? t("Paused delegation to") : t("Delegated to"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "note_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't leave a note for {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Left a note for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "cancel_work": {
       const rawTarget = arg("target");
       const target = findBot2(rawTarget);
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't cancel work"));
+      if (done && call2.isError) return eventText(t("Couldn't cancel work"));
       if (target) return (0, import_react67.createElement)(EventLine, { prefix: t("Cancelled work for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
+      return eventText(rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
     }
     case "ask_back": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't ask back"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked caller for input"));
+      if (done && call2.isError) return eventText(t("Couldn't ask back"));
+      return eventText(t("Asked caller for input"));
     }
     case "answer_work": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't answer work"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Answered teammate"));
+      if (done && call2.isError) return eventText(t("Couldn't answer work"));
+      return eventText(t("Answered teammate"));
     }
     case "stop_bot": {
       const target = findBot2(arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't stop {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't stop {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Stopped"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "create_bot": {
@@ -88269,8 +88300,8 @@ var copy = (text) => navigator.clipboard === void 0 ? Promise.resolve(false) : n
 function whenText(time) {
   const date = new Date(time);
   const today = (/* @__PURE__ */ new Date()).toDateString() === date.toDateString();
-  const clock6 = date.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
-  return today ? clock6 : `${date.toLocaleDateString(dateLocale(), { month: "short", day: "numeric" })} ${clock6}`;
+  const clock5 = date.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
+  return today ? clock5 : `${date.toLocaleDateString(dateLocale(), { month: "short", day: "numeric" })} ${clock5}`;
 }
 function entrySummary(entry) {
   if (entry.source === "turn") {
@@ -96357,7 +96388,7 @@ var expiryOf = (challenge) => {
   }
   return null;
 };
-var clock5 = (ms) => {
+var clock4 = (ms) => {
   const total = Math.max(0, Math.ceil(ms / 1e3));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 };
@@ -96555,7 +96586,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       (0, import_react89.createElement)(
         "div",
         { key: "wait", className: "bt-note", role: "status" },
-        expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock5(expiresAt - now3) })}`
+        expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock4(expiresAt - now3) })}`
       )
     ];
   }
