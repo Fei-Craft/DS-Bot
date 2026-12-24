@@ -509,6 +509,10 @@ jobs:
       - name: Run unit tests (Windows shard ${{ matrix.shard }}/6)
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
+          # test-windows runs ~100+ files per shard at --test-concurrency=2 inside a 25m
+          # job timeout; raise the per-batch cap above the 10m default while leaving
+          # headroom for setup, the allowlisted batch, and retries.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1080000'
         run: |
           # Split Windows unit tests across 6 balanced parallel shards while keeping
           # --test-concurrency=2 per shard to avoid Windows file-lock contention.
