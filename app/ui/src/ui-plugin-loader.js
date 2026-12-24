@@ -52,6 +52,12 @@ function descriptorSignature(desc, epoch) {
     theme: desc.theme ?? null,
     pages: desc.pages ?? [],
     inject: desc.inject ?? [],
+    dshInject: desc.dshInject ?? [],
+    // dshExternal is the DSH web shell's webpack externals list (host-provided module
+    // table). DS Bot's bridge has no provider for those names — only dshInject and
+    // the platform seeds resolve in require() — so an external-only change cannot
+    // change behavior. Excluded from the signature so it does not invalidate and
+    // re-materialize the whole plugin for no effect.
     gateStatus: desc.gateStatus ?? null,
     consentRequired: desc.consentRequired === true,
     consentDrifted: desc.consentDrifted === true,
@@ -61,7 +67,7 @@ function descriptorSignature(desc, epoch) {
   })
 }
 
-function registerDescriptor(runtime, desc, epoch, importer, dshLoader) {
+function registerDescriptor(runtime, desc, epoch, importer, dshLoader, descriptorChanged = false) {
   const base = {
     id: desc.id,
     name: desc.name || desc.id,
@@ -76,6 +82,8 @@ function registerDescriptor(runtime, desc, epoch, importer, dshLoader) {
     ...(desc.killed ? { killed: true } : {}),
     pages: Array.isArray(desc.pages) ? desc.pages : [],
     inject: Array.isArray(desc.inject) ? desc.inject : [],
+    ...(Array.isArray(desc.dshInject) ? { dshInject: desc.dshInject } : {}),
+    ...(Array.isArray(desc.dshExternal) ? { dshExternal: desc.dshExternal } : {}),
   }
 
   if (typeof desc.error === 'string' && desc.error.trim() !== '') {
@@ -91,7 +99,7 @@ function registerDescriptor(runtime, desc, epoch, importer, dshLoader) {
       kind: 'dsh-client',
       load: async ({ bust, attempt }) => {
         const bridge = dshLoader ?? await loadDshBridge()
-        if (epoch > 0 || attempt > 0) {
+        if (epoch > 0 || attempt > 0 || descriptorChanged) {
           bridge.invalidateDshClientPlugin?.(desc.packageName || desc.id)
           bridge.invalidate?.(desc.packageName || desc.id)
         }
@@ -210,7 +218,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
           try { prev.dispose() } catch { /* ignore */ }
           mounted.delete(desc.id)
         }
-        const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader)
+        const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader, Boolean(prev))
         mounted.set(desc.id, { sig, dispose })
       }
       for (const [id, entry] of Array.from(mounted.entries())) {
