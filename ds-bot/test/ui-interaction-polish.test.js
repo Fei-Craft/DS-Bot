@@ -446,6 +446,73 @@ test('HoverTip stays open when pointer bridges onto tooltip via pointermove, per
   tree = render(Single, {})
   tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
   assert.equal(tip?.props['data-leaving'], '', 'pointerdown immediately dismisses an open tooltip')
+  await wait(120)
+
+  // Focus-visible arriving after mouseleave cancels the pending 65ms close timer.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  wrap().props.onMouseLeave({ clientX: 50, clientY: 50 })
+  await wait(20)
+  wrap().props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
+  await wait(80)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'focus-visible cancels pending hover close timer')
+  wrap().props.onBlur()
+  await wait(120)
+
+  // Leaving trigger directly onto the 6px gap or tooltip without any follow-up pointermove stays open.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  wrap().props.onMouseLeave({ clientX: 212, clientY: 197 })
+  await wait(90)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'resting pointer in 6px gap on mouseleave keeps tooltip open without pointermove')
+})
+
+test('HoverTip in warm group stays open if mouseleave lands on tooltip before pointermove effect attaches', async () => {
+  const { mod, h, render } = loadBundle()
+  const group = mod.createHoverGroup()
+
+  function Pair() {
+    return h('div', null,
+      h(mod.HoverTip, { label: 'React', group, openDelay: 15 }, h('button', { type: 'button' }, 'R')),
+      h(mod.HoverTip, { label: 'Reply', group, openDelay: 15 }, h('button', { type: 'button' }, 'P')),
+    )
+  }
+
+  let tree = render(Pair, {})
+  const wraps = () => findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))
+  wraps()[0].props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 124, top: 200, bottom: 224, width: 24, height: 24 }) }
+  wraps()[1].props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 224, top: 200, bottom: 224, width: 24, height: 24 }) }
+
+  // Open sibling 1 briefly to obtain its stable tipRef, then yield back to sibling 0 (keeping group warm).
+  wraps()[1].props.onMouseEnter()
+  await wait(30)
+  tree = render(Pair, {})
+  const tip1Ref = findAll(tree, n => n.props?.role === 'tooltip')[0].props.ref
+  tip1Ref.current = null
+  wraps()[0].props.onMouseEnter()
+  tree = render(Pair, {})
+
+  // Enter sibling 1 (opens synchronously in warm group) and leave onto its tooltip BEFORE render/useEffect runs
+  // (tip1Ref.current is still null during onMouseLeave because the portal has not committed yet).
+  wraps()[1].props.onMouseEnter()
+  wraps()[1].props.onMouseLeave({ clientX: 212, clientY: 182 })
+  // Simulate React attaching the portal ref on commit right before running useEffect.
+  tip1Ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  tree = render(Pair, {})
+  const tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip, 'warm sibling tooltip opens immediately')
+  await wait(90)
+  tree = render(Pair, {})
+  const stillOpen = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(stillOpen && stillOpen.props['data-leaving'] === undefined, 'warm tooltip stays open when leave coordinates land on tip before effect attaches')
 })
 
 test('measureTipPlace flips below near top viewport edge and clamps wide tooltips using rendered width', () => {

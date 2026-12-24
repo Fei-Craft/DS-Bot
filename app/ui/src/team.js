@@ -3,7 +3,9 @@
 // live feed (`openFeed`), Electron bridge (`dsBotApp`), Classic Agent adapter
 // (`classic-adapter.js`), and right-panel workspace tabs.
 import { useRef, useSyncExternalStore } from 'react'
+import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
 import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
@@ -781,14 +783,7 @@ export function createTeam({ onPluginsChange } = {}) {
       openFiles: () => openWorkspaceTab('files'),
       canOpenTerminal: () => !roster.getSnapshot().readOnly,
       newTerminal: () => openWorkspaceTab('terminal', prev => ({ ...prev, terminalNonce: ++terminalNonceSeq })),
-      watchAgentTerminals: (sessionId, a) => {
-        let off = () => {}
-        let dead = false
-        import('../../../ds-bot/src/client/agent-terminals.js').then(({ watchAgentTerminals }) => {
-          if (!dead) off = watchAgentTerminals(slots, sessionId, error => a.reportError?.(error, 'right-sidebar'))
-        }).catch(() => {})
-        return () => { dead = true; off() }
-      },
+      watchAgentTerminals: (sessionId, a) => watchAgentTerminals(slots, sessionId, error => a.reportError?.(error, 'right-sidebar')),
       canReferenceChat: () => true,
       referenceChat: (sessionId, insertion) => chat.emit('reference-chat', { sessionId, insertion }),
       speech: () => (roster.getSnapshot().speech === true ? speechClient : undefined),
@@ -1326,28 +1321,20 @@ export function createTeam({ onPluginsChange } = {}) {
       }
     })
     const stopFeed = feed.start()
-    let stopApprovalNotices = () => {}
-    if (typeof globalThis.window?.dsBotApp?.notify !== 'function') {
-      const since = Date.now()
-      import('../../../ds-bot/src/client/approval-notices.js').then(({ noticeApprovals }) => {
-        if (stopped) return
-        stopApprovalNotices = noticeApprovals({
-          work,
-          roster,
-          since,
-          shownSession: () => shown.getSnapshot(),
-          chatCovered: () => {
-            const snap = ui.getSnapshot()
-            return Boolean(snap.settings || snap.memory || isCovered(snap))
-          },
-          openSession: (id) => {
-            actions.closeSettings()
-            actions.closeMemory()
-            actions.openSession(id)
-          },
-        })
-      }).catch(() => {})
-    }
+    const stopApprovalNotices = noticeApprovals({
+      work,
+      roster,
+      shownSession: () => shown.getSnapshot(),
+      chatCovered: () => {
+        const snap = ui.getSnapshot()
+        return Boolean(snap.settings || snap.memory || isCovered(snap))
+      },
+      openSession: (id) => {
+        actions.closeSettings()
+        actions.closeMemory()
+        actions.openSession(id)
+      },
+    })
     const stopBrowsers = browserCtrl.start()
     const blockingQuestionKey = (entry) => {
       const token = entry?.callId !== undefined && entry?.callId !== null && entry?.callId !== ''

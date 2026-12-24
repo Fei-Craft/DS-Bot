@@ -230,34 +230,44 @@ test('message hover tools follow the pointer across their geometry without steal
     }
 
     // Flat layout & narrow viewport (<=640px): when a HoverTip inside .bt-tools is open
-    // (data-tip-open) while the pointer has moved outside .bt-msg onto the portaled tooltip,
-    // .bt-msg must keep z-index:2 so the next message's .bt-bubble does not cover the toolbar.
+    // (data-tip-open) while the pointer has moved onto a flipped-below pointer-events:none
+    // tooltip overlapping the next message (#tall, giving #tall :hover at z-index:2),
+    // #previous must stay elevated at z-index:3 so its toolbar remains clickable.
     for (const [mode, layout, width] of [['flat', 'flat', 1100], ['narrow', 'bubble', 600]]) {
       const checkTab = await browser.newPage({ viewport: { width, height: 1000 } })
       try {
         await checkTab.setContent(page(layout, { width: '1' }))
-        await moveAway(checkTab)
-        const state = await checkTab.evaluate(() => {
-          const prev = document.querySelector('#previous')
+        await checkTab.evaluate(() => {
           const btn = document.querySelector('#previous-reply')
           const wrap = document.createElement('span')
           wrap.className = 'bt-tip-wrap'
           wrap.setAttribute('data-tip-open', '')
           btn.parentNode.insertBefore(wrap, btn)
           wrap.appendChild(btn)
+        })
+        const tallBox = await checkTab.locator('#tall').boundingBox()
+        await checkTab.mouse.move(tallBox.x + tallBox.width / 2, tallBox.y + tallBox.height / 2)
+        const state = await checkTab.evaluate(() => {
+          const prev = document.querySelector('#previous')
+          const next = document.querySelector('#tall')
+          const btn = document.querySelector('#previous-reply')
           const rect = btn.getBoundingClientRect()
           const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
           return {
             hovered: prev.matches(':hover'),
+            nextHovered: next.matches(':hover'),
             zIndex: getComputedStyle(prev).zIndex,
+            nextZIndex: getComputedStyle(next).zIndex,
             toolsVisible: getComputedStyle(prev.querySelector('.bt-tools')).visibility,
             hitId: hit?.id || hit?.className || hit?.tagName,
           }
         })
         assert.equal(state.hovered, false, `${mode}: pointer is away from #previous`)
-        assert.equal(state.zIndex, '2', `${mode}: .bt-msg stays elevated at z-index:2 while HoverTip is open`)
+        assert.equal(state.nextHovered, true, `${mode}: next sibling #tall is actively hovered`)
+        assert.equal(state.nextZIndex, '2', `${mode}: hovered next sibling #tall is at z-index:2`)
+        assert.equal(state.zIndex, '3', `${mode}: .bt-msg stays elevated at z-index:3 while HoverTip is open`)
         assert.equal(state.toolsVisible, 'visible', `${mode}: .bt-tools remains visible while HoverTip is open`)
-        assert.equal(state.hitId, 'previous-reply', `${mode}: toolbar button remains clickable above the next message`)
+        assert.equal(state.hitId, 'previous-reply', `${mode}: toolbar button remains clickable above hovered next message`)
       } finally {
         await checkTab.close()
       }

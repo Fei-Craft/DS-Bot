@@ -46124,7 +46124,8 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 /* Flat layout and touch both hang the toolbar below a position:relative message.
    The next message is position:relative too, so it paints over that toolbar and
    takes the tap. The active message stays above its neighbors. */
-.bt-msg:hover,.bt-msg:focus-within,.bt-msg:has(>.bt-msg-line>.bt-tools[data-open]),.bt-msg:has(>.bt-msg-line>.bt-tools .bt-tip-wrap[data-tip-open]){z-index:2}
+.bt-msg:hover,.bt-msg:focus-within,.bt-msg:has(>.bt-msg-line>.bt-tools[data-open]){z-index:2}
+.bt-msg:has(>.bt-msg-line>.bt-tools .bt-tip-wrap[data-tip-open]){z-index:3}
 .bt-tool{width:24px;height:24px;border:0;padding:0;border-radius:6px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-tool:hover,.bt-tool[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-tool:active{background:var(--bt-active)}
@@ -50469,6 +50470,7 @@ var ISLAND_CSS = `
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
+body[data-bt-effects=reduced] .bt-live-wave i{animation:none}
 `;
 
 // src/client/ui/layers.js
@@ -51148,25 +51150,31 @@ function HoverTip({
     }
   }, [place, tick, label, side2]);
   const closeNow = (reason) => hover.closeNow(reason, { cool: false });
+  const inRect = (x, y, r) => Boolean(r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  const overTip = (x, y, tipSide) => {
+    const p = rect(tipRef);
+    const t2 = rect(wrap3);
+    if (!p) return false;
+    if (inRect(x, y, p)) return true;
+    if (!t2) return false;
+    const [a, b2] = tipSide === "top" ? [p, t2] : [t2, p];
+    return x >= Math.min(p.left, t2.left) && x <= Math.max(p.right, t2.right) && y >= a.bottom && y <= b2.top;
+  };
   useEscape(() => closeNow("escape"), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
   (0, import_react19.useEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
     const hide = () => closeNow("dismiss");
-    const inRect = (x, y, r) => r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     const onMove = (e) => {
       const x = e?.clientX;
       const y = e?.clientY;
       if (typeof x !== "number" || typeof y !== "number") return;
-      const p = rect(tipRef);
-      const t2 = rect(wrap3);
       const s = ptr.current;
-      const [a, b2] = place.side === "top" ? [p, t2] : [t2, p];
-      if (inRect(x, y, p) || p && t2 && x >= Math.min(p.left, t2.left) && x <= Math.max(p.right, t2.right) && y >= a.bottom && y <= b2.top) {
+      if (overTip(x, y, place.side)) {
         s.over = true;
         hover.cancelClose();
       } else if (s.over) {
         s.over = false;
-        if (!inRect(x, y, t2)) scheduleHoverClose();
+        if (!inRect(x, y, rect(wrap3))) scheduleHoverClose();
       }
     };
     const onLeave = () => {
@@ -51174,6 +51182,11 @@ function HoverTip({
       ptr.current.over = false;
       scheduleHoverClose();
     };
+    if (ptr.current.xy) {
+      const [x, y] = ptr.current.xy;
+      ptr.current.xy = null;
+      onMove({ clientX: x, clientY: y });
+    }
     const listeners6 = [
       [window, "scroll", hide, true],
       [window, "pointerdown", hide, true],
@@ -51211,16 +51224,31 @@ function HoverTip({
     "data-tip-open": open ? "" : void 0,
     onMouseEnter: () => {
       ptr.current.over = false;
+      ptr.current.xy = null;
       hover.scheduleOpen(false);
     },
-    onMouseLeave: () => {
+    onMouseLeave: (event) => {
+      const x = event?.clientX;
+      const y = event?.clientY;
+      if (typeof x === "number" && typeof y === "number") {
+        if (place && overTip(x, y, place.side)) {
+          ptr.current.over = true;
+          hover.cancelClose();
+          return;
+        }
+        ptr.current.xy = [x, y];
+      }
       if (!ptr.current.over) scheduleHoverClose();
     },
     onMouseDown: () => closeNow("press"),
     onFocus: (event) => {
       if (event?.target?.matches?.(":focus-visible")) {
-        if (hover.isOpen()) ptr.current.reason = "focus";
-        else hover.openNow("focus");
+        if (hover.isOpen()) {
+          ptr.current.reason = "focus";
+          hover.cancelClose();
+        } else {
+          hover.openNow("focus");
+        }
       }
     },
     onBlur: () => closeNow("blur")
@@ -118727,7 +118755,7 @@ function watchReply(read, watch2, consume) {
   };
 }
 function writeVoiceLevel(el, val) {
-  el?.style.setProperty("--bt-level", String(reducedMotion() ? 0 : val));
+  el?.style.setProperty("--bt-level", String(reducedEffects() ? 0 : val));
 }
 var WAVE_BARS = [0.45, 0.9, 1, 0.78, 0.5];
 var useNullHook = () => null;

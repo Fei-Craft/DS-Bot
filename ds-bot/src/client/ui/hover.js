@@ -262,33 +262,44 @@ export function HoverTip({
   }, [place, tick, label, side])
 
   const closeNow = (reason) => hover.closeNow(reason, { cool: false })
+  const inRect = (x, y, r) => Boolean(r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+  const overTip = (x, y, tipSide) => {
+    const p = rect(tipRef)
+    const t = rect(wrap)
+    if (!p) return false
+    if (inRect(x, y, p)) return true
+    if (!t) return false
+    const [a, b] = tipSide === 'top' ? [p, t] : [t, p]
+    return x >= Math.min(p.left, t.left) && x <= Math.max(p.right, t.right) && y >= a.bottom && y <= b.top
+  }
 
   useEscape(() => closeNow('escape'), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
 
   useEffect(() => {
     if (place === null || typeof window === 'undefined') return undefined
     const hide = () => closeNow('dismiss')
-    const inRect = (x, y, r) => r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
     const onMove = (e) => {
       const x = e?.clientX
       const y = e?.clientY
       if (typeof x !== 'number' || typeof y !== 'number') return
-      const p = rect(tipRef)
-      const t = rect(wrap)
       const s = ptr.current
-      const [a, b] = place.side === 'top' ? [p, t] : [t, p]
-      if (inRect(x, y, p) || (p && t && x >= Math.min(p.left, t.left) && x <= Math.max(p.right, t.right) && y >= a.bottom && y <= b.top)) {
+      if (overTip(x, y, place.side)) {
         s.over = true
         hover.cancelClose()
       } else if (s.over) {
         s.over = false
-        if (!inRect(x, y, t)) scheduleHoverClose()
+        if (!inRect(x, y, rect(wrap))) scheduleHoverClose()
       }
     }
     const onLeave = () => {
       if (!ptr.current.over) return
       ptr.current.over = false
       scheduleHoverClose()
+    }
+    if (ptr.current.xy) {
+      const [x, y] = ptr.current.xy
+      ptr.current.xy = null
+      onMove({ clientX: x, clientY: y })
     }
     const listeners = [
       [window, 'scroll', hide, true],
@@ -336,16 +347,31 @@ export function HoverTip({
     'data-tip-open': open ? '' : undefined,
     onMouseEnter: () => {
       ptr.current.over = false
+      ptr.current.xy = null
       hover.scheduleOpen(false)
     },
-    onMouseLeave: () => {
+    onMouseLeave: (event) => {
+      const x = event?.clientX
+      const y = event?.clientY
+      if (typeof x === 'number' && typeof y === 'number') {
+        if (place && overTip(x, y, place.side)) {
+          ptr.current.over = true
+          hover.cancelClose()
+          return
+        }
+        ptr.current.xy = [x, y]
+      }
       if (!ptr.current.over) scheduleHoverClose()
     },
     onMouseDown: () => closeNow('press'),
     onFocus: (event) => {
       if (event?.target?.matches?.(':focus-visible')) {
-        if (hover.isOpen()) ptr.current.reason = 'focus'
-        else hover.openNow('focus')
+        if (hover.isOpen()) {
+          ptr.current.reason = 'focus'
+          hover.cancelClose()
+        } else {
+          hover.openNow('focus')
+        }
       }
     },
     onBlur: () => closeNow('blur'),

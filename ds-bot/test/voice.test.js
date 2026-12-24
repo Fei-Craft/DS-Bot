@@ -169,7 +169,13 @@ test('writeVoiceLevel clamps --bt-level to 0 when data-bt-effects=off is active'
   assert.deepEqual(env.levelWrites, ['0'])
 })
 
-test('writeVoiceLevel writes live level under normal motion and clamps to 0 when reduced motion toggles on', () => {
+test('writeVoiceLevel clamps --bt-level to 0 when data-bt-effects=reduced is active', () => {
+  const env = createVoiceLevelEnv({ effects: 'reduced' })
+  env.write(0.75)
+  assert.deepEqual(env.levelWrites, ['0'])
+})
+
+test('writeVoiceLevel writes live level under normal motion and clamps to 0 when reduced motion or reduced effects toggles on', () => {
   const env = createVoiceLevelEnv({ osReduced: false, effects: 'full' })
   env.write(0.64)
   assert.deepEqual(env.levelWrites, ['0.64'])
@@ -179,11 +185,15 @@ test('writeVoiceLevel writes live level under normal motion and clamps to 0 when
   assert.deepEqual(env.levelWrites, ['0.64', '0'])
 
   env.setOsReduced(false)
+  env.setEffects('reduced')
+  env.write(0.6)
+  assert.deepEqual(env.levelWrites, ['0.64', '0', '0'])
+
   env.setEffects('off')
   env.write(0.5)
-  assert.deepEqual(env.levelWrites, ['0.64', '0', '0'])
+  assert.deepEqual(env.levelWrites, ['0.64', '0', '0', '0'])
 
   env.setEffects('full')
   env.write(0.42)
-  assert.deepEqual(env.levelWrites, ['0.64', '0', '0', '0.42'])
+  assert.deepEqual(env.levelWrites, ['0.64', '0', '0', '0', '0.42'])
 })

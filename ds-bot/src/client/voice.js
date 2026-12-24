@@ -4,7 +4,7 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { CloseIcon, MicIcon, MicOffIcon, MonitorIcon, StopIcon } from './icons.js'
 import { Shimmer } from './cells.js'
-import { reducedMotion } from './motion.js'
+import { reducedEffects } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { Segmented } from './ui/controls.js'
 import { HoverTip } from './ui/hover.js'
@@ -65,7 +65,7 @@ export function watchReply(read, watch, consume) {
 }
 
 export function writeVoiceLevel(el, val) {
-  el?.style.setProperty('--bt-level', String(reducedMotion() ? 0 : val))
+  el?.style.setProperty('--bt-level', String(reducedEffects() ? 0 : val))
 }
 
 const WAVE_BARS = [0.45, 0.9, 1, 0.78, 0.5]

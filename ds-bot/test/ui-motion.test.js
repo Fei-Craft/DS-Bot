@@ -225,14 +225,77 @@ test('botOwnCss preserves effects tokens, backdrop relief and off-tier rules whi
   assert.doesNotMatch(own, /\[class\^="bt-"\]/)
 })
 
-test('targeted reduced-motion rules cover settings spinner and active retry dots', () => {
-  const settingsShellSrc = readFileSync(join(PLUGIN, 'src/client/settings-shell.js'), 'utf8')
-  const appCss = readFileSync(join(PLUGIN, '../app/ui/src/app.css'), 'utf8')
+test('targeted reduced-motion rules override base animations in cascade order', () => {
+  const findMediaRuleIndex = (css, rulePattern) => {
+    const mediaRe = /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{/g
+    let match
+    while ((match = mediaRe.exec(css)) !== null) {
+      let depth = 1
+      let i = match.index + match[0].length
+      while (i < css.length && depth > 0) {
+        if (css[i] === '{') depth++
+        else if (css[i] === '}') depth--
+        i++
+      }
+      const block = css.slice(match.index, i)
+      const inner = rulePattern.exec(block)
+      if (inner) return match.index + inner.index
+    }
+    return -1
+  }
+  const assertRuleAfter = (css, basePattern, overrideIndex, label) => {
+    const baseMatch = basePattern.exec(css)
+    assert.ok(baseMatch, `${label}: base animation rule must exist`)
+    assert.ok(overrideIndex >= 0, `${label}: reduced-motion override rule must exist`)
+    assert.ok(
+      overrideIndex > baseMatch.index,
+      `${label}: override rule (index ${overrideIndex}) must appear after base rule (index ${baseMatch.index})`,
+    )
+  }
 
-  assert.match(settingsShellSrc, /@media \(prefers-reduced-motion:reduce\)\{\.bt-spin\{animation-duration:2s;animation-timing-function:steps\(8\)\}\}/)
-  assert.match(appCss, /@media \(prefers-reduced-motion:reduce\)\{[^\n]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot\{animation:none\}\}/)
-  assert.match(appCss, /body\[data-bt-effects=off\] :is\([^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot\)\{animation:none\}/)
-  assert.match(appCss, /body\[data-bt-effects=reduced\] \.dsb-retry-row\[data-active\] \.dsb-retry-dot\{animation:none\}/)
+  const settingsShellSrc = readFileSync(join(PLUGIN, 'src/client/settings-shell.js'), 'utf8')
+  assertRuleAfter(
+    settingsShellSrc,
+    /\.bt-spin\{[^}]*animation:/,
+    findMediaRuleIndex(settingsShellSrc, /\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
+    'settings-shell .bt-spin @media',
+  )
+
+  const appCss = readFileSync(join(PLUGIN, '../app/ui/src/app.css'), 'utf8')
+  const retryBase = /\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\{[^}]*animation:/
+  assertRuleAfter(
+    appCss,
+    retryBase,
+    findMediaRuleIndex(appCss, /\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\{animation:\s*none\}/),
+    'app.css .dsb-retry-dot @media',
+  )
+  assertRuleAfter(
+    appCss,
+    retryBase,
+    appCss.search(/body\[data-bt-effects=off\]\s+:is\([^)]*\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\)\{animation:\s*none\}/),
+    'app.css .dsb-retry-dot effects=off',
+  )
+  assertRuleAfter(
+    appCss,
+    retryBase,
+    appCss.search(/body\[data-bt-effects=reduced\]\s+\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\{animation:\s*none\}/),
+    'app.css .dsb-retry-dot effects=reduced',
+  )
+
+  const islandSrc = readFileSync(join(PLUGIN, 'src/client/ui/island.js'), 'utf8')
+  const waveBase = /:where\(\.bt-live-wave\[data-phase=speaking\]\s+i\)\{[^}]*animation:/
+  assertRuleAfter(
+    islandSrc,
+    waveBase,
+    findMediaRuleIndex(islandSrc, /\.bt-live-wave\s+i\)\{animation:\s*none\}/),
+    'island.js .bt-live-wave i @media',
+  )
+  assertRuleAfter(
+    islandSrc,
+    waveBase,
+    islandSrc.search(/body\[data-bt-effects=reduced\]\s+\.bt-live-wave\s+i\{animation:\s*none\}/),
+    'island.js .bt-live-wave i effects=reduced',
+  )
 })
 
 test('Traditional Chinese phrase mapping translates 界面动效 and its tier labels', () => {
