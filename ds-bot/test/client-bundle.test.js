@@ -133,13 +133,14 @@ test('client.js excludes non-English locale dictionaries while remaining readabl
   // Distinctive non-English translations that exist only in locale dictionaries (zh, ja, ko, es, fr, de).
   const forbiddenLocaleMarkers = [
     ['zh', '团队至少要有一个主 Bot'],
-    ['ja', 'チームには少なくとも 1 体のメイン Bot が必要です'],
-    ['ko', '팀에는 최소 1명의 메인 Bot이 필요합니다'],
+    ['ja', 'チームには少なくとも 1 つのメイン Bot が必要です'],
+    ['ko', '팀에는 최소 하나의 메인 Bot이 필요합니다'],
     ['es', 'El equipo necesita al menos un Bot principal'],
     ['fr', 'L’équipe a besoin d’au moins un Bot principal'],
-    ['de', 'Das Team braucht mindestens einen Haupt-Bot'],
+    ['de', 'Das Team benötigt mindestens einen Haupt-Bot'],
   ]
   for (const [loc, marker] of forbiddenLocaleMarkers) {
+    assert.ok(committedLocale(loc).includes(marker), `${loc} probe marker must exist in assets/locales/${localeAssetFile(loc)}`)
     assert.equal(source.includes(marker), false, `client.js must not eagerly bundle ${loc} locale dictionary`)
   }
 })
