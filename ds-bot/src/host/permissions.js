@@ -440,7 +440,12 @@ export function install(rt) {
   // Whether a model answers this Session's approval requests. A Session the user made stricter
   // by hand still asks the user, also for work nobody asked for.
   const reviewedByModel = (bot, room, sessionId) => presetFor(bot, room, sessionId) === 'review'
-    && ((room?.permission ?? bot?.permission) === 'review' || presets() === undefined || bot?.pace?.held?.[sessionId] !== undefined)
+    && ((room?.permission ?? bot?.permission) === 'review' || presets() === undefined || heldNow(bot, sessionId))
+  // On what `syncOwnWork` set, and not on something the user changed it to since.
+  const heldNow = (bot, sessionId) => {
+    const session = ctx.get?.('agents')?.get?.(sessionId)?.session
+    return bot?.pace?.held?.[sessionId] !== undefined && session !== undefined && sandboxModeOf(session) === 'workspace-write'
+  }
 
   function hasOpenTurn(session) {
     const agents = ctx.get?.('agents')

@@ -29388,8 +29388,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time|You are back)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
-    promptOf = (entry) => /^\[(?:Your own time|You are back)/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · nobody asked for anything|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · nobody asked for anything|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());

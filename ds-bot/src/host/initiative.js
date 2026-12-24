@@ -86,8 +86,9 @@ export function initiativeRoutes(rt) {
         const bot = rt.botOf(typeof body.botId === 'string' ? body.botId : '')
         if (bot === undefined) throw Object.assign(new Error('Choose a Bot first'), { code: 'bot/invalid' })
         // `at` is the return the user saw: one the Bot set since stays.
-        if (bot.pace?.next !== undefined && (body.at === undefined || bot.pace.next.at === body.at)) {
-          delete bot.pace.next
+        const set = rt.returnOf(bot)
+        if (set !== undefined && (body.at === undefined || set.at === body.at)) {
+          rt.dropReturn(bot)
           await rt.save()
         }
         return {}
@@ -156,10 +157,12 @@ export function install(rt) {
   function dropEnded(bot, id) {
     const begun = bot.pace?.begun
     if (begun === undefined) return false
-    const running = [id, ...(bot.segments ?? []).map(part => part.sessionId)].map(part => rt.runningJobs?.(part))
+    const parts = [...new Set([id, ...(bot.segments ?? []).map(part => part.sessionId)])]
+    const running = parts.map(part => rt.runningJobs?.(part))
     if (running.includes(undefined)) return false
-    const inbox = ctx.get?.('agents')?.get?.(id)?.inbox
-    const left = new Set([...running.flat().map(job => job.id), ...[...inbox?.nextStep ?? [], ...inbox?.nextTurn ?? []].map(commandOf)])
+    // A part that is over still has what came in there until the new one has taken it over.
+    const waiting = parts.map(part => ctx.get?.('agents')?.get?.(part)?.inbox).flatMap(inbox => [...inbox?.nextStep ?? [], ...inbox?.nextTurn ?? []])
+    const left = new Set([...running.flat().map(job => job.id), ...waiting.map(commandOf)])
     const kept = begun.filter(jobId => left.has(jobId))
     if (kept.length === begun.length) return false
     if (kept.length > 0) bot.pace.begun = kept
@@ -201,8 +204,13 @@ export function install(rt) {
       })
     }
     const ours = source.kind === SOURCE_KIND
-    // It can come in together with something else, which then gives the turn its exchange.
-    if (ours && source.exchangeId !== undefined && source.exchangeId === bot.pace?.turn?.exchangeId) bot.pace.turn.taken = true
+    // It can come in together with something else, which then gives the turn its exchange. Cut
+    // off in the middle, that goes on under the same exchange. Cut off before its first step, it
+    // comes in again, after a turn that only hands the chat over.
+    const started = bot.pace?.turn
+    if (ours && started !== undefined && (source.exchangeId === started.exchangeId || (source.resume === true && started.taken === true))) {
+      started.taken = opening.took = true
+    }
     if (!opening.open || (ours && (source.silent === true || NOTICES.has(source.role)))) return
     // A turn that a restart cut off, or that moved to a new part of the chat, goes on as what
     // it was by then. Its first message no longer tells: the user may have joined since.
@@ -271,6 +279,7 @@ export function install(rt) {
     // What a restart cut off is put back on the next start.
     if (hostStopped) return
     const nextRuns = noRetry === true && rt.live?.get(id)?.turn !== undefined
+    const took = !nextRuns && openings.get(id)?.took === true
     if (!nextRuns) openings.delete(id)
     let changed = false
     // A turn that moves to a new part of the chat goes on there.
@@ -286,7 +295,7 @@ export function install(rt) {
     }
     // The exchange stays the same when it is tried again or moves to a new part (`handoffSource`).
     const turn = bot.pace?.turn
-    if (turn !== undefined && (info?.exchangeId === turn.exchangeId || (turn.taken === true && rt.isSwitchingPart?.(id) !== true))) {
+    if (turn !== undefined && (info?.exchangeId === turn.exchangeId || (took && rt.isSwitchingPart?.(id) !== true))) {
       delete bot.pace.turn
       changed = true
     }
@@ -333,8 +342,15 @@ export function install(rt) {
     return OWN_TIME
   }
 
-  // Turns not sent yet. Only one that was sent can be lost.
+  // Turns not sent yet. Only one that was sent can be lost, and only these can be called off.
   const preparing = new Set()
+
+  // The return a Bot has set, also while it is being woken for it.
+  const returnOf = bot => bot.pace?.next ?? (preparing.has(bot.pace?.turn) ? bot.pace.turn.back : undefined)
+  function dropReturn(bot) {
+    if (bot.pace.next === undefined) delete bot.pace.turn
+    else delete bot.pace.next
+  }
 
   async function start(bot, kind) {
     const pace = bot.pace
@@ -371,6 +387,10 @@ export function install(rt) {
           shouldEnqueue: () => {
             busy = rt.live?.get(rt.chatOf(bot.id))?.turn !== undefined
             delivered = !busy && wanted()
+            if (delivered) {
+              preparing.delete(turn)
+              turn.at = Date.now()
+            }
             return delivered
           },
         })
@@ -467,7 +487,7 @@ export function install(rt) {
       const bot = ownChatOf(id)
       if (bot === undefined) refuse('You can only come back to your own chat with the user.')
       const pace = bot.pace ??= {}
-      const before = pace.next
+      const before = returnOf(bot)
       // Set while the user's work was on: what nobody asked for neither moves it nor calls it off.
       if (before !== undefined && before.own !== true && ownCall(exec)) {
         refuse(`Not changed: your return at ${clock(before.at)} is for what the user asked for (${before.for}). Go on with this then too.`)
@@ -476,7 +496,7 @@ export function install(rt) {
       const wanted = Number(args.in_minutes)
       if (!Number.isFinite(wanted) || wanted < 0) refuse('Say in how many minutes, 1 or more, or 0 to call the return off.')
       if (wanted === 0) {
-        delete pace.next
+        if (before !== undefined) dropReturn(bot)
         await rt.save()
         return before === undefined ? 'You had no return set.' : `Called off the return at ${clock(before.at)} (${before.for}).`
       }
@@ -496,6 +516,7 @@ export function install(rt) {
       const imOrigin = rt.captureImOrigin?.(id)
       // The exchange it is set in: that stays the same when the chat moves on in the middle.
       const by = rt.live?.get(id)?.info?.exchangeId
+      if (before !== undefined) dropReturn(bot)
       pace.next = {
         at, for: about, setAt: now,
         ...(typeof by === 'string' ? { by } : {}),
@@ -528,5 +549,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, ownCall, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, ownCall, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

@@ -2935,6 +2935,9 @@ export function install(rt) {
     if (error) return { error }
     const denied = writeDenied(scope, caller.bot.id)
     if (denied) return { error: denied }
+    if ((scope.kind !== 'bot' || scope.botId !== caller.bot.id) && rt.ownCall?.(exec)) {
+      return { error: 'The user has not asked for this, so what the team and other Bots remember stays as it is. Keep it in your own memory, or suggest it to the user.' }
+    }
     const actor = { id: caller.bot.id, name: caller.bot.name, session: caller.sessionId }
     return { caller, scope, actor, label: labelOf(scope, caller.bot.id) }
   }

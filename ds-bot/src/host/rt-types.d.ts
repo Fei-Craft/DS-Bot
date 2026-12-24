@@ -534,6 +534,8 @@ export interface HostRuntime {
   dropOrphanCapabilities: any
   /** @owner src/host/capabilities.js */
   dropPack: any
+  /** @owner src/host/initiative.js */
+  dropReturn: any
   /** @owner src/host/room-reports.js */
   dropRoomReport: any
   /** @owner src/host/groups.js */
@@ -1608,6 +1610,8 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/initiative.js */
+  returnOf: any
   /** @owner src/host/permissions.js */
   reviewedByModel: any
   /** @owner src/host/events/index.js */

@@ -1399,7 +1399,7 @@ export function install(rt) {
       }
       // What nobody asked for calls off only what it handed on itself.
       if (rt.ownCall?.(exec)) {
-        matches = matches.filter(item => rt.tellsOfOwnWork?.({ workId: item.id }, {}))
+        matches = matches.filter(item => item.work.from === sender.id && rt.tellsOfOwnWork?.({ workId: item.id }, {}))
         if (matches.length === 0) return 'Not cancelled: this was handed on for what the user asked for. Ask them with ask_user first.'
       }
       const cancelledRefs = []

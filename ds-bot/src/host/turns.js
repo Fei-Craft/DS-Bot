@@ -4057,8 +4057,9 @@ export function install(rt) {
             userTurn,
             own,
             worked,
-            failed: failure !== undefined,
-            stoppedByUser: reasonKind === 'aborted',
+            failed: failure !== undefined || reasonKind === 'aborted',
+            // DSH also cuts turns off by itself, as when the account is signed out.
+            stoppedByUser: reasonKind === 'aborted' && (cancelCause === 'user' || reason.reason?.reason === 'ds-bot/stopped'),
             hostStopped: reasonKind === 'interrupted' || (reasonKind === 'aborted' && cancelCause === 'disposed'),
           })
           if (failure !== undefined && typeof failure.requestId === 'string' && failure.requestId !== ''
