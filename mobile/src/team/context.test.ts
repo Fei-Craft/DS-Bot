@@ -505,7 +505,7 @@ test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on 
   assert.equal(draftAttachmentsOf(chatA).length, 0)
   assert.equal(hostOutboxAttachmentCount('host-a'), 0)
   assert.equal(fileA.cleaned, true)
-  assert.equal(outboxFileA.cleaned, true)
+  assert.equal(outboxFileA.cleaned, false, 'in-flight outbox local file stays intact on host switch so failed bubble can retry')
   assert.equal(hasChatDrafts(chatA), false)
 
   // Complete the async abort RPCs; only now should close:host-a fire, with zero rejected RPCs.

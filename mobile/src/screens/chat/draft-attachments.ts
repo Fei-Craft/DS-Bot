@@ -28,6 +28,8 @@ export interface DraftAttachment {
   item: PickedAttachment
   status: 'queued' | 'uploading' | 'ready' | 'error'
   progress: number
+  pool?: AttachmentQuotaPool
+  stagedBytes?: number
   stagedId?: string
   uploadId?: string
   error?: string
@@ -91,6 +93,7 @@ const entries = new Map<string, AttachmentChatEntry>()
 // the send is discarded, or the host is cleared.
 const inflightOutbox = new Map<DraftAttachment, InflightOutboxEntry>()
 const listeners = new Map<string, Set<() => void>>()
+const clearAllListeners = new Set<() => void>()
 let pendingQueue: QueuedUpload[] = []
 let activeUploads = 0
 
@@ -110,6 +113,14 @@ function stagedBytesOf(item: PickedAttachment, canChunkUpload: boolean): number 
   const bytes = safeSize(item.size)
   if (quotaPoolOf(item, canChunkUpload) === 'disk') return bytes
   return item.kind === 'image' ? Math.ceil(bytes / 3) * 4 : bytes
+}
+
+function attachmentPoolOf(attachment: DraftAttachment, fallbackCanChunkUpload: boolean): AttachmentQuotaPool {
+  return attachment.pool ?? quotaPoolOf(attachment.item, fallbackCanChunkUpload)
+}
+
+function attachmentStagedBytesOf(attachment: DraftAttachment, fallbackCanChunkUpload: boolean): number {
+  return attachment.stagedBytes ?? stagedBytesOf(attachment.item, fallbackCanChunkUpload)
 }
 
 function quotaForPool(pool: AttachmentQuotaPool): number {
@@ -154,15 +165,20 @@ function abortAndCleanup(
   attachment: DraftAttachment,
   call?: AttachmentCall,
   abortFn: AttachmentAbortFn = abortStagedAttachment,
+  cleanupLocal = true,
 ): Promise<void> {
   attachment.handle.abort?.abort()
   const uploadId = attachment.handle.uploadId ?? attachment.uploadId
   const stagedId = attachment.handle.stagedId ?? attachment.stagedId
   attachment.handle.uploadId = undefined
   attachment.handle.stagedId = undefined
+  attachment.handle.promise = undefined
   attachment.uploadId = undefined
   attachment.stagedId = undefined
-  attachment.item.cleanup?.()
+  attachment.promise = undefined
+  attachment.pool = undefined
+  attachment.stagedBytes = undefined
+  if (cleanupLocal) attachment.item.cleanup?.()
   if ((uploadId || stagedId) && call !== undefined) {
     return Promise.resolve(abortFn(call, { uploadId, id: stagedId })).catch(() => {})
   }
@@ -234,7 +250,7 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
   const evicted: DraftAttachment[] = []
   const kept: DraftAttachment[] = []
   for (const attachment of chatEntry.attachments) {
-    if (quotaPoolOf(attachment.item, chatEntry.transport.canChunkUpload) === pool) evicted.push(attachment)
+    if (attachmentPoolOf(attachment, chatEntry.transport.canChunkUpload) === pool) evicted.push(attachment)
     else kept.push(attachment)
   }
   if (evicted.length === 0) return
@@ -286,8 +302,8 @@ function totalHostDraftBytesByPool(hostId: string, pool: AttachmentQuotaPool): n
   for (const entry of entries.values()) {
     if (entry.hostId !== hostId) continue
     for (const attachment of entry.attachments) {
-      if (quotaPoolOf(attachment.item, entry.transport.canChunkUpload) === pool) {
-        total += stagedBytesOf(attachment.item, entry.transport.canChunkUpload)
+      if (attachmentPoolOf(attachment, entry.transport.canChunkUpload) === pool) {
+        total += attachmentStagedBytesOf(attachment, entry.transport.canChunkUpload)
       }
     }
   }
@@ -345,8 +361,8 @@ function evictOldestInactiveForHostBytes(
     for (const [key, entry] of entries.entries()) {
       if (key === activeChatKey || entry.hostId !== hostId) continue
       const hasPoolBytes = entry.attachments.some(attachment => (
-        quotaPoolOf(attachment.item, entry.transport.canChunkUpload) === pool
-        && stagedBytesOf(attachment.item, entry.transport.canChunkUpload) > 0
+        attachmentPoolOf(attachment, entry.transport.canChunkUpload) === pool
+        && attachmentStagedBytesOf(attachment, entry.transport.canChunkUpload) > 0
       ))
       if (!hasPoolBytes) continue
       victim = key
@@ -376,6 +392,8 @@ function pumpUploads(): void {
     const transport = chatEntry.transport
     const uploadFn = transport.uploadFn ?? uploadAttachment
     const abortFn = transport.abortFn ?? abortStagedAttachment
+    const pool = quotaPoolOf(entry.item, transport.canChunkUpload)
+    const stagedBytes = stagedBytesOf(entry.item, transport.canChunkUpload)
     const abort = new AbortController()
     abort.signal.addEventListener('abort', releaseSlot, { once: true })
     const handle = entry.handle
@@ -396,7 +414,15 @@ function pumpUploads(): void {
       },
     })
     handle.promise = promise
-    patchAttachment(job.chatKey, job.id, { status: 'uploading', progress: 0.02, abort, promise, error: undefined })
+    patchAttachment(job.chatKey, job.id, {
+      status: 'uploading',
+      progress: 0.02,
+      pool,
+      stagedBytes,
+      abort,
+      promise,
+      error: undefined,
+    })
 
     void promise.then((staged) => {
       handle.uploadId = undefined
@@ -441,19 +467,26 @@ export function trackOutboxAttachments(
   const hostId = hostIdOfChatKey(chatKey)
   for (const attachment of attachments) {
     const prev = inflightOutbox.get(attachment)
-    const canChunkUpload = transport?.canChunkUpload ?? (prev !== undefined ? prev.pool === 'disk' : true)
+    const fallbackCanChunk = transport?.canChunkUpload ?? (prev !== undefined ? prev.pool === 'disk' : true)
+    const pool = attachment.pool ?? prev?.pool ?? quotaPoolOf(attachment.item, fallbackCanChunk)
+    const stagedBytes = attachment.stagedBytes ?? prev?.stagedBytes ?? stagedBytesOf(attachment.item, fallbackCanChunk)
+    attachment.pool = pool
+    attachment.stagedBytes = stagedBytes
     inflightOutbox.set(attachment, {
       hostId,
       kind: attachment.item.kind,
-      pool: prev !== undefined && transport?.canChunkUpload === undefined
-        ? prev.pool
-        : quotaPoolOf(attachment.item, canChunkUpload),
-      stagedBytes: prev !== undefined && transport?.canChunkUpload === undefined
-        ? prev.stagedBytes
-        : stagedBytesOf(attachment.item, canChunkUpload),
+      pool,
+      stagedBytes,
       call: transport?.call ?? prev?.call,
       abortFn: transport?.abortFn ?? prev?.abortFn,
     })
+  }
+}
+
+export function onClearAllDraftAttachments(listener: () => void): () => void {
+  clearAllListeners.add(listener)
+  return () => {
+    clearAllListeners.delete(listener)
   }
 }
 
@@ -567,8 +600,8 @@ export function enqueueDraftAttachments(
       0,
     )
     const activeBytes = currentList.reduce((sum, entry) => (
-      quotaPoolOf(entry.item, currentCanChunk) === pool
-        ? sum + stagedBytesOf(entry.item, currentCanChunk)
+      attachmentPoolOf(entry, currentCanChunk) === pool
+        ? sum + attachmentStagedBytesOf(entry, currentCanChunk)
         : sum
     ), 0)
     const outboxBytes = totalHostOutboxBytesByPool(hostId, pool)
@@ -602,7 +635,14 @@ export function enqueueDraftAttachments(
   }
   for (const kind of ['file', 'image'] as const) {
     for (const item of candidatesByKind[kind]) {
-      accepted.push({ item, status: 'queued', progress: 0, handle: {} })
+      accepted.push({
+        item,
+        status: 'queued',
+        progress: 0,
+        pool: quotaPoolOf(item, options.canChunkUpload),
+        stagedBytes: stagedBytesOf(item, options.canChunkUpload),
+        handle: {},
+      })
     }
   }
 
@@ -652,7 +692,14 @@ export function retryDraftAttachment(chatKey: string, id: string, transport?: At
   const target = chatEntry.attachments.find(entry => entry.item.id === id)
   if (target === undefined || target.status !== 'error') return
   if (transport !== undefined) chatEntry.transport = transport
-  patchAttachment(chatKey, id, { status: 'queued', progress: 0, error: undefined })
+  const canChunkUpload = chatEntry.transport.canChunkUpload
+  patchAttachment(chatKey, id, {
+    status: 'queued',
+    progress: 0,
+    error: undefined,
+    pool: quotaPoolOf(target.item, canChunkUpload),
+    stagedBytes: stagedBytesOf(target.item, canChunkUpload),
+  })
   pendingQueue.push({ chatKey, id })
   queueMicrotask(pumpUploads)
 }
@@ -668,11 +715,15 @@ export function takeDraftAttachments(chatKey: string): DraftAttachment[] {
   entries.delete(chatKey)
   removeQueued(chatKey)
   for (const attachment of taken) {
+    const pool = attachmentPoolOf(attachment, chatEntry.transport.canChunkUpload)
+    const stagedBytes = attachmentStagedBytesOf(attachment, chatEntry.transport.canChunkUpload)
+    attachment.pool = pool
+    attachment.stagedBytes = stagedBytes
     inflightOutbox.set(attachment, {
       hostId: chatEntry.hostId,
       kind: attachment.item.kind,
-      pool: quotaPoolOf(attachment.item, chatEntry.transport.canChunkUpload),
-      stagedBytes: stagedBytesOf(attachment.item, chatEntry.transport.canChunkUpload),
+      pool,
+      stagedBytes,
       call: chatEntry.transport.call,
       abortFn: chatEntry.transport.abortFn,
     })
@@ -693,7 +744,10 @@ export function clearHostDraftAttachments(
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
     if (info.hostId !== hostId) continue
     inflightOutbox.delete(attachment)
-    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn))
+    // Keep the local cached file alive for in-flight outbox entries on host switch so the
+    // failed outbox bubble in Chat.tsx can be retried after switching back; Chat.tsx runs
+    // `item.cleanup?.()` when the outbox row eventually settles, is discarded, or on sign-out.
+    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn, false))
   }
   return awaitBounded(aborts, timeoutMs)
 }
@@ -708,7 +762,10 @@ export function clearAllDraftAttachments(
   }
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
     inflightOutbox.delete(attachment)
-    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn))
+    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn, true))
+  }
+  for (const listener of [...clearAllListeners]) {
+    try { listener() } catch {}
   }
   return awaitBounded(aborts, timeoutMs)
 }

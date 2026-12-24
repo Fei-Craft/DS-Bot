@@ -12,6 +12,7 @@ import {
   hostAttachmentBytes,
   hostAttachmentCount,
   hostOutboxAttachmentCount,
+  onClearAllDraftAttachments,
   releaseOutboxAttachments,
   removeDraftAttachment,
   retryDraftAttachment,
@@ -533,10 +534,15 @@ test('clearHostDraftAttachments and clearAllDraftAttachments abort and clean up 
   assert.equal(hostOutboxAttachmentCount(hostA), 1)
   assert.equal(hostOutboxAttachmentCount(hostB), 1)
 
-  // Clear host A: must abort staged-out-a, run itemA.cleanup(), and wait for the abort RPC to settle.
+  // Clear host A: must abort staged-out-a, clear stagedId/promise, wait for abort RPC,
+  // and defer itemA.cleanup() so the failed outbox row in Chat.tsx remains retryable.
   let clearADone = false
   const clearAPromise = clearHostDraftAttachments(hostA, undefined, 2000).then(() => { clearADone = true })
-  assert.equal(itemA.cleaned, true)
+  assert.equal(itemA.cleaned, false, 'host switch must keep local cached file intact for outbox retry')
+  assert.equal(takenA[0].handle.stagedId, undefined)
+  assert.equal(takenA[0].stagedId, undefined)
+  assert.equal(takenA[0].handle.promise, undefined)
+  assert.equal(takenA[0].promise, undefined)
   assert.equal(itemB.cleaned, false)
   assert.equal(hostOutboxAttachmentCount(hostA), 0)
   assert.equal(hostOutboxAttachmentCount(hostB), 1)
@@ -548,9 +554,89 @@ test('clearHostDraftAttachments and clearAllDraftAttachments abort and clean up 
   assert.equal(clearADone, true)
   assert.equal(events.includes('done:A:stage-upload-abort'), true)
 
-  // Clear all: must abort and clean up host B's inflightOutbox entry too.
-  await clearAllDraftAttachments()
+  // Clear all (sign-out): must abort and clean up host B's inflightOutbox entry and notify listeners.
+  let clearAllNotified = 0
+  const unsubClearAll = onClearAllDraftAttachments(() => { clearAllNotified += 1 })
+  try {
+    await clearAllDraftAttachments()
+  } finally {
+    unsubClearAll()
+  }
+  assert.equal(clearAllNotified, 1)
   assert.equal(itemB.cleaned, true)
   assert.equal(hostOutboxAttachmentCount(hostB), 0)
   assert.equal(events.some(e => e.includes('staged-out-b')), true)
+})
+
+test('updating transport.canChunkUpload does not reclassify already-staged legacy memory attachments to disk', async () => {
+  await clearAllDraftAttachments()
+  const { uploads, aborted, baseOptions } = createHarness()
+  const legacyOptions = { ...baseOptions, canChunkUpload: false }
+  const chunkOptions = { ...baseOptions, canChunkUpload: true }
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const IMG_BYTES = Math.round(2.8 * 1024 * 1024) // ~3.73 MiB base64 in host RAM; > 256 KiB chunk threshold
+
+  // 1. Legacy host (canChunkUpload: false): stage 17 x 2.8 MB images in Chat A (~63.5 MB RAM).
+  const legacyImages = Array.from({ length: 17 }, (_, i) => makeItem(`leg-img-${i}`, {
+    kind: 'image',
+    name: `leg-${i}.jpg`,
+    mediaType: 'image/jpeg',
+    size: IMG_BYTES,
+  }))
+  assert.equal(enqueueDraftAttachments(chatA, legacyImages, legacyOptions).error, null)
+  await flush()
+  // Complete first two uploads so they have stagedIds; rest remain queued/ready in memory pool.
+  uploads[0].resolve({ id: 'staged-leg-0', kind: 'image', size: IMG_BYTES })
+  uploads[1].resolve({ id: 'staged-leg-1', kind: 'image', size: IMG_BYTES })
+  await flush()
+
+  const expectedLegacyMemBytes = 17 * Math.ceil(IMG_BYTES / 3) * 4
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), expectedLegacyMemBytes)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+
+  // 2. Host upgrades and reconnects with canChunkUpload: true.
+  // Enqueue a 1 MiB chunked file in Chat A (overwrites chatA's transport.canChunkUpload to true).
+  const chunkFile = makeItem('chunk-file-1', { kind: 'file', size: 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [chunkFile], chunkOptions).error, null)
+
+  // Existing legacy images MUST keep their 'memory' pool snapshot; only the new file is in 'disk'.
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), expectedLegacyMemBytes)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
+
+  // 3. Chat B stages 10 x 256 KiB files (2.5 MiB in 'memory' 1-RTT pool).
+  // Total memory (~63.5 + 2.5 = ~66 MiB) exceeds 64 MiB -> Chat A's legacy memory images must be
+  // evicted cleanly while Chat A's 1 MiB disk file stays intact.
+  const smallFilesB = Array.from({ length: 10 }, (_, i) => makeItem(`small-b-${i}`, {
+    kind: 'file',
+    size: 256 * 1024,
+  }))
+  const resB = enqueueDraftAttachments(chatB, smallFilesB, chunkOptions)
+  assert.equal(resB.error, null)
+  assert.equal(legacyImages.every(img => img.cleaned), true)
+  assert.equal(aborted.some(a => a.id === 'staged-leg-0'), true)
+  assert.equal(aborted.some(a => a.id === 'staged-leg-1'), true)
+  assert.equal(draftAttachmentsOf(chatA).length, 1)
+  assert.equal(draftAttachmentsOf(chatA)[0].item.id, 'chunk-file-1')
+  assert.equal(chunkFile.cleaned, false)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), 10 * 256 * 1024)
+
+  // 4. Outbox tracking also preserves an attachment's memory snapshot even if transport.canChunkUpload is now true.
+  const chatC = `${hostA}:bot:c`
+  const legOutboxImg = makeItem('leg-out-1', {
+    kind: 'image',
+    name: 'leg-out.jpg',
+    mediaType: 'image/jpeg',
+    size: IMG_BYTES,
+  })
+  assert.equal(enqueueDraftAttachments(chatC, [legOutboxImg], legacyOptions).error, null)
+  const taken = takeDraftAttachments(chatC)
+  trackOutboxAttachments(chatC, taken, { call: baseOptions.call, canChunkUpload: true })
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), 10 * 256 * 1024 + Math.ceil(IMG_BYTES / 3) * 4)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
+
+  releaseOutboxAttachments(taken)
+  await clearAllDraftAttachments()
 })

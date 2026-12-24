@@ -32,7 +32,7 @@ import { DraftProvider, draftsForChat, keepDrafts, viewDraftKey, type Drafts } f
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
-import { releaseOutboxAttachments, trackOutboxAttachments } from './chat/draft-attachments.ts'
+import { onClearAllDraftAttachments, releaseOutboxAttachments, trackOutboxAttachments } from './chat/draft-attachments.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -159,6 +159,17 @@ function cleanupSettled(prev: Outgoing[], next: Outgoing[]) {
     }
   }
 }
+
+onClearAllDraftAttachments(() => {
+  if (outbox.size === 0) return
+  const cleared = [...outbox.values()].flat()
+  outbox.clear()
+  for (const entry of cleared) {
+    releaseOutboxAttachments(entry.attachments)
+    for (const att of entry.attachments) att.item.cleanup?.()
+  }
+  for (const listener of outboxListeners) listener()
+})
 
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
@@ -745,6 +756,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         for (const att of entry.attachments) {
           att.stagedId = undefined
           att.promise = undefined
+          att.pool = undefined
+          att.stagedBytes = undefined
           if (att.handle !== undefined) {
             att.handle.stagedId = undefined
             att.handle.promise = undefined
