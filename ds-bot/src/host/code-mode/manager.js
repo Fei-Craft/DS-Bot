@@ -205,7 +205,7 @@ export class ScriptRunManager {
   }
 
   snapshotRunning(run, { yieldedBy } = {}) {
-    const blocks = run.ledger ? run.ledger.drainBufferedBlocks() : []
+    const blocks = run.ledger ? run.ledger.drainBufferedBlocks({ running: true }) : []
     const logPath = run.ledger?.hasLog ? run.ledger.logPath : null
     return {
       status: 'running',
