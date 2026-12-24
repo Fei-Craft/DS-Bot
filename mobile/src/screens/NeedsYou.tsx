@@ -540,7 +540,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     setDismissAllError(null)
     refresh?.()
   }
+  const scopeRef = useRef(`${tab}:${activeWho}`)
   useEffect(() => {
+    scopeRef.current = `${tab}:${activeWho}`
     setDismissAllError(null)
   }, [tab, activeWho])
   const activeBlockedTokens = useMemo(
@@ -574,6 +576,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
         onSettled()
       })
       .catch((failure: unknown) => {
+        if (scopeRef.current !== actionScope) return
         setDismissAllError({
           message: failure instanceof Error ? failure.message : String(failure),
           targets: targetTokens,

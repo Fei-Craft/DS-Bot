@@ -123,12 +123,14 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
           delete bot.blocked
           dismissed.push(botId)
         }
-        if (dismissed.length > 0 && state.inbox) {
-          const removed = new Set(dismissed)
-          const items = state.inbox.items.filter(item => !(item.kind === 'blocked' && typeof item.botId === 'string' && removed.has(item.botId)))
-          state.inbox = { ...state.inbox, items, count: items.length }
+        if (dismissed.length > 0) {
+          if (state.inbox) {
+            const removed = new Set(dismissed)
+            const items = state.inbox.items.filter(item => !(item.kind === 'blocked' && typeof item.botId === 'string' && removed.has(item.botId)))
+            state.inbox = { ...state.inbox, items, count: items.length }
+          }
+          touch()
         }
-        touch()
         return { dismissed }
       }
       case 'resume-room-pause': {

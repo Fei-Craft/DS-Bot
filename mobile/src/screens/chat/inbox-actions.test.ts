@@ -673,6 +673,21 @@ test('NeedsYou bulk Dismiss all guards double-tap and clears error on settlement
     // Replace with newer blocked items (different `at`): error is dropped and does not reappear.
     const headerNewItems = getFixHeader(screen.render(makeTeam(300, 400)))
     assert.equal(findNodes(headerNewItems, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
+
+    // In-flight failure after switching source filter must not write a stale error that appears on switch-back.
+    const dismissAllBtn3 = findNodes(headerNewItems, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.ok(dismissAllBtn3)
+    dismissAllBtn3.props.onPress()
+    await Promise.resolve()
+    const alphaPill2 = findNodes(screen.render(makeTeam(300, 400)), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Alpha').length > 0)[0]
+    alphaPill2.props.onPress()
+    screen.render(makeTeam(300, 400))
+    rejectBulk!(new Error('Stale in-flight failure'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const allPill2 = findNodes(screen.render(makeTeam(300, 400)), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'All').length > 0)[0]
+    allPill2.props.onPress()
+    const headerSwitchedBack = getFixHeader(screen.render(makeTeam(300, 400)))
+    assert.equal(findNodes(headerSwitchedBack, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
   } finally {
     screen.unmount()
   }
