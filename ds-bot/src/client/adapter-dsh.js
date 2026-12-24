@@ -88,6 +88,9 @@ export function syncDshNode(root) {
   if (!root) return
   if (isElement(root)) stampOne(root)
   if (typeof root.querySelectorAll !== 'function') return
+  // A leaf element has no descendants to match; skip the scan for the many
+  // leaf nodes streaming chat appends.
+  if (root.firstElementChild == null) return
   const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR)
   for (const el of matched) stampOne(el)
 }
@@ -95,6 +98,7 @@ export function syncDshNode(root) {
 function touchesTailNode(node) {
   if (!isElement(node)) return false
   if (node.matches?.(TAIL_NODE_SELECTOR)) return true
+  if (node.firstElementChild == null) return false
   return Boolean(node.querySelector?.(TAIL_DESCENDANT_SELECTOR))
 }
 

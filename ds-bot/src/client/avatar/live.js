@@ -324,6 +324,32 @@ export function flatTransform(frame) {
   return `translate(${x.toFixed(2)}%,${y.toFixed(2)}%) rotate(${roll.toFixed(2)}deg) scale(${sx.toFixed(4)},${sy.toFixed(4)})`
 }
 
+// How far each drawn channel has to move before the canvas is repainted. Idle
+// breathing and sway are far smaller than a pixel on the usual marks; repainting
+// every animation frame for them, with every decal facet re-pathed, is what makes
+// an idle mark expensive. The steps are still well under a device pixel on the
+// largest marks, and intentional moves (hops, leans, gazes, spins) cross them
+// every frame at 60 fps.
+const POSE_STEPS = { x: 0.25, y: 0.25, yaw: 0.4, pitch: 0.4, roll: 0.4, sq: 0.006, scale: 0.004, gx: 0.02, gy: 0.02, pupil: 0.01 }
+const q = (value, step) => Math.round(value / step)
+function poseKey(mark) {
+  const { frame, face } = mark.engine
+  let key = ''
+  for (const name of mark.flat ? ['x', 'y', 'yaw', 'roll', 'sq', 'scale'] : Object.keys(POSE_STEPS)) {
+    key += `${name}:${q(frame[name], POSE_STEPS[name])};`
+  }
+  key += `lid:${q(frame.closed[0], 0.015)}:${q(frame.closed[1] ?? 0, 0.015)};`
+  if (mark.flat) return key
+  key += `face:${face.name}:${q(face.mix, 0.02)}:${face.mix >= 1 ? 1 : 0};`
+  const accent = frame.accent
+  if (accent) {
+    // A running flourish (thinking dots, a dozing z) can be kept at 15 fps; the two
+    // one-shots burst quickly and keep every frame.
+    const step = accent.kind === 'dots' || accent.kind === 'z' ? 1 / 15 : 1 / 60
+    key += `${accent.kind}:${Math.floor(accent.t / step)}`
+  }
+  return key
+}
 export class LiveMark {
   // host: the mark's element. `look` { shape, color }, `def` its shape (characters.js).
   // `canvas: false` keeps the flat art and moves it as a whole (an uploaded photo).
@@ -338,6 +364,7 @@ export class LiveMark {
     this.tickedAt = 0
     this.rig = undefined
     this.inkEpoch = -1
+    this.drawnKey = ''
     this.wantsCanvas = canvas
     // Listening first: the window's rest is counted afresh when the first mark comes up.
     watch()
@@ -477,7 +504,7 @@ export class LiveMark {
     }
     this.tickedAt = time
     const moving = this.engine.tick(elapsed)
-    if (moving || this.dirty) this.draw()
+    if (this.dirty || poseKey(this) !== this.drawnKey) this.draw()
     return moving ? 0 : this.engine.wakeIn()
   }
 
@@ -509,6 +536,7 @@ export class LiveMark {
 
   draw() {
     this.dirty = false
+    this.drawnKey = poseKey(this)
     if (this.flat) { this.flat.style.transform = flatTransform(this.engine.frame); return }
     if (!this.rig || !this.ctx) return
     const ctx = this.ctx

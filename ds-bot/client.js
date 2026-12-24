@@ -28262,15 +28262,15 @@ function literalSpans(text) {
         const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
         while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
         if (k >= lineEnd2) return -1;
-        const q2 = value.charCodeAt(k);
-        if (q2 === 41) return k + 1;
-        if (hadSpace && (q2 === 34 || q2 === 39)) {
+        const q3 = value.charCodeAt(k);
+        if (q3 === 41) return k + 1;
+        if (hadSpace && (q3 === 34 || q3 === 39)) {
           k += 1;
-          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+          while (k < lineEnd2 && value.charCodeAt(k) !== q3) {
             if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
             else k += 1;
           }
-          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+          if (k >= lineEnd2 || value.charCodeAt(k) !== q3) return -1;
           k += 1;
           while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
           return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
@@ -28287,15 +28287,15 @@ function literalSpans(text) {
         if (c === 32 || c === 9) {
           while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
           if (k >= lineEnd2) return -1;
-          const q2 = value.charCodeAt(k);
-          if (q2 === 41 && pDepth === 1) return k + 1;
-          if (q2 === 34 || q2 === 39) {
+          const q3 = value.charCodeAt(k);
+          if (q3 === 41 && pDepth === 1) return k + 1;
+          if (q3 === 34 || q3 === 39) {
             k += 1;
-            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+            while (k < lineEnd2 && value.charCodeAt(k) !== q3) {
               if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
               else k += 1;
             }
-            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+            if (k >= lineEnd2 || value.charCodeAt(k) !== q3) return -1;
             k += 1;
             while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
             return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
@@ -28373,9 +28373,9 @@ function literalSpans(text) {
         if (c === 93 && bracketStack.length > 0) {
           const open = bracketStack.pop();
           if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
-            let q2 = contentEnd - 1;
-            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
-            lastCloseParen = q2 >= i ? q2 : -1;
+            let q3 = contentEnd - 1;
+            while (q3 >= i && value.charCodeAt(q3) !== 41) q3 -= 1;
+            lastCloseParen = q3 >= i ? q3 : -1;
           }
           const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
           if (linkEnd !== -1) {
@@ -35158,17 +35158,17 @@ var sphere = (c, r) => (p) => len(sub(p, c)) - r;
 function ellipsoid(c, radii, turn) {
   const m = turn ? tr(rz(turn)) : null;
   return (p) => {
-    let q2 = sub(p, c);
-    if (m) q2 = mul(m, q2);
-    const k0 = len([q2[0] / radii[0], q2[1] / radii[1], q2[2] / radii[2]]);
-    const k1 = len([q2[0] / radii[0] ** 2, q2[1] / radii[1] ** 2, q2[2] / radii[2] ** 2]);
+    let q3 = sub(p, c);
+    if (m) q3 = mul(m, q3);
+    const k0 = len([q3[0] / radii[0], q3[1] / radii[1], q3[2] / radii[2]]);
+    const k1 = len([q3[0] / radii[0] ** 2, q3[1] / radii[1] ** 2, q3[2] / radii[2] ** 2]);
     return k1 === 0 ? -Math.min(...radii) : k0 * (k0 - 1) / k1;
   };
 }
 function roundBox(c, half, r) {
   return (p) => {
-    const q2 = sub(p, c).map((v, i) => Math.abs(v) - (half[i] - r));
-    return len(q2.map((v) => Math.max(v, 0))) + Math.min(Math.max(...q2), 0) - r;
+    const q3 = sub(p, c).map((v, i) => Math.abs(v) - (half[i] - r));
+    return len(q3.map((v) => Math.max(v, 0))) + Math.min(Math.max(...q3), 0) - r;
   };
 }
 function capsule2(a, b2, r) {
@@ -35200,8 +35200,8 @@ function roundCone(a, b2, r1, r2) {
   };
 }
 var torus = (c, R, r) => (p) => {
-  const q2 = sub(p, c);
-  return Math.hypot(Math.hypot(q2[0], q2[1]) - R, q2[2]) - r;
+  const q3 = sub(p, c);
+  return Math.hypot(Math.hypot(q3[0], q3[1]) - R, q3[2]) - r;
 };
 var extrude = (profile, depth, round2) => (p) => {
   const d = profile(p[0], p[1]);
@@ -35744,11 +35744,11 @@ function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell 
   const triangles = [];
   const quad = (a, b2, c, d, flip) => {
     if (a < 0 || b2 < 0 || c < 0 || d < 0) return;
-    const [q0, q1, q22, q3] = flip ? [a, d, c, b2] : [a, b2, c, d];
+    const [q0, q1, q22, q32] = flip ? [a, d, c, b2] : [a, b2, c, d];
     const d02 = dist2(positions, q0, q22);
-    const d13 = dist2(positions, q1, q3);
-    if (d02 <= d13) triangles.push(q0, q1, q22, q0, q22, q3);
-    else triangles.push(q0, q1, q3, q1, q22, q3);
+    const d13 = dist2(positions, q1, q32);
+    if (d02 <= d13) triangles.push(q0, q1, q22, q0, q22, q32);
+    else triangles.push(q0, q1, q32, q1, q22, q32);
   };
   for (let k = 1; k < nz - 1; k += 1) {
     for (let j = 1; j < ny - 1; j += 1) {
@@ -35794,25 +35794,25 @@ function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell 
   const count = positions.length / 3;
   const pos = new Float32Array(count * 3);
   const nrm = new Float32Array(count * 3);
-  const q2 = [0, 0, 0];
+  const q3 = [0, 0, 0];
   const e = cell * 0.05;
   const grad = (out) => {
-    const x = q2[0], y = q2[1], z2 = q2[2];
-    q2[0] = x + e;
-    const gx1 = sdf(q2);
-    q2[0] = x - e;
-    const gx0 = sdf(q2);
-    q2[0] = x;
-    q2[1] = y + e;
-    const gy1 = sdf(q2);
-    q2[1] = y - e;
-    const gy0 = sdf(q2);
-    q2[1] = y;
-    q2[2] = z2 + e;
-    const gz1 = sdf(q2);
-    q2[2] = z2 - e;
-    const gz0 = sdf(q2);
-    q2[2] = z2;
+    const x = q3[0], y = q3[1], z2 = q3[2];
+    q3[0] = x + e;
+    const gx1 = sdf(q3);
+    q3[0] = x - e;
+    const gx0 = sdf(q3);
+    q3[0] = x;
+    q3[1] = y + e;
+    const gy1 = sdf(q3);
+    q3[1] = y - e;
+    const gy0 = sdf(q3);
+    q3[1] = y;
+    q3[2] = z2 + e;
+    const gz1 = sdf(q3);
+    q3[2] = z2 - e;
+    const gz0 = sdf(q3);
+    q3[2] = z2;
     out[0] = gx1 - gx0;
     out[1] = gy1 - gy0;
     out[2] = gz1 - gz0;
@@ -35827,21 +35827,21 @@ function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell 
       yield;
       since = clock2();
     }
-    q2[0] = positions[v * 3];
-    q2[1] = positions[v * 3 + 1];
-    q2[2] = positions[v * 3 + 2];
+    q3[0] = positions[v * 3];
+    q3[1] = positions[v * 3 + 1];
+    q3[2] = positions[v * 3 + 2];
     for (let step = 0; step < 2; step += 1) {
-      const d = sdf(q2);
+      const d = sdf(q3);
       if (Math.abs(d) > cell) break;
       grad(g);
-      q2[0] -= g[0] * d;
-      q2[1] -= g[1] * d;
-      q2[2] -= g[2] * d;
+      q3[0] -= g[0] * d;
+      q3[1] -= g[1] * d;
+      q3[2] -= g[2] * d;
     }
     grad(g);
-    pos[v * 3] = q2[0];
-    pos[v * 3 + 1] = q2[1];
-    pos[v * 3 + 2] = q2[2];
+    pos[v * 3] = q3[0];
+    pos[v * 3 + 1] = q3[1];
+    pos[v * 3 + 2] = q3[2];
     nrm[v * 3] = g[0];
     nrm[v * 3 + 1] = g[1];
     nrm[v * 3 + 2] = g[2];
@@ -35883,14 +35883,14 @@ function* edgeSteps(mesh) {
     }
     for (let k = 0; k < 3; k += 1) {
       const p = tri[t2 + k];
-      const q2 = tri[t2 + (k + 1) % 3];
-      const key = p < q2 ? p * vertexCount + q2 : q2 * vertexCount + p;
+      const q3 = tri[t2 + (k + 1) % 3];
+      const key = p < q3 ? p * vertexCount + q3 : q3 * vertexCount + p;
       let id = ids.get(key);
       if (id === void 0) {
         id = a.length;
         ids.set(key, id);
         a.push(p);
-        b2.push(q2);
+        b2.push(q3);
       }
       of[t2 + k] = id;
     }
@@ -36083,7 +36083,7 @@ function* freeSteps(outline2, decals) {
         }
       }
       if (hits.length === 0) continue;
-      const order = [...Array(hits.length / 2).keys()].sort((p, q2) => hits[p * 2] - hits[q2 * 2]);
+      const order = [...Array(hits.length / 2).keys()].sort((p, q3) => hits[p * 2] - hits[q3 * 2]);
       let winding = 0;
       for (let k = 0; k < order.length; k += 1) {
         const before = winding;
@@ -36319,14 +36319,14 @@ function surfaceFrame(sdf, p) {
 }
 function normalAt(sdf, p) {
   const e = 1e-3;
-  const q2 = [p[0], p[1], p[2]];
+  const q3 = [p[0], p[1], p[2]];
   const g = [0, 0, 0];
   for (let axis = 0; axis < 3; axis += 1) {
-    q2[axis] = p[axis] + e;
-    const a = sdf(q2);
-    q2[axis] = p[axis] - e;
-    const b2 = sdf(q2);
-    q2[axis] = p[axis];
+    q3[axis] = p[axis] + e;
+    const a = sdf(q3);
+    q3[axis] = p[axis] - e;
+    const b2 = sdf(q3);
+    q3[axis] = p[axis];
     g[axis] = a - b2;
   }
   const l = Math.hypot(g[0], g[1], g[2]) || 1;
@@ -36348,7 +36348,6 @@ function smoothLoop(ctx, pts) {
 function polygon(ctx, pts, from = 0, to = pts.length) {
   ctx.moveTo(pts[from], pts[from + 1]);
   for (let i = from + 2; i < to; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
-  ctx.closePath();
 }
 function* decalPolys(paint) {
   for (let k = 0, from = 0; k < paint.count; k += 1) {
@@ -37031,6 +37030,24 @@ function flatTransform(frame3) {
   const { x, y, roll, sx, sy } = flatPose(frame3);
   return `translate(${x.toFixed(2)}%,${y.toFixed(2)}%) rotate(${roll.toFixed(2)}deg) scale(${sx.toFixed(4)},${sy.toFixed(4)})`;
 }
+var POSE_STEPS = { x: 0.25, y: 0.25, yaw: 0.4, pitch: 0.4, roll: 0.4, sq: 6e-3, scale: 4e-3, gx: 0.02, gy: 0.02, pupil: 0.01 };
+var q = (value, step) => Math.round(value / step);
+function poseKey(mark2) {
+  const { frame: frame3, face } = mark2.engine;
+  let key = "";
+  for (const name of mark2.flat ? ["x", "y", "yaw", "roll", "sq", "scale"] : Object.keys(POSE_STEPS)) {
+    key += `${name}:${q(frame3[name], POSE_STEPS[name])};`;
+  }
+  key += `lid:${q(frame3.closed[0], 0.015)}:${q(frame3.closed[1] ?? 0, 0.015)};`;
+  if (mark2.flat) return key;
+  key += `face:${face.name}:${q(face.mix, 0.02)}:${face.mix >= 1 ? 1 : 0};`;
+  const accent = frame3.accent;
+  if (accent) {
+    const step = accent.kind === "dots" || accent.kind === "z" ? 1 / 15 : 1 / 60;
+    key += `${accent.kind}:${Math.floor(accent.t / step)}`;
+  }
+  return key;
+}
 var LiveMark = class {
   // host: the mark's element. `look` { shape, color }, `def` its shape (characters.js).
   // `canvas: false` keeps the flat art and moves it as a whole (an uploaded photo).
@@ -37045,6 +37062,7 @@ var LiveMark = class {
     this.tickedAt = 0;
     this.rig = void 0;
     this.inkEpoch = -1;
+    this.drawnKey = "";
     this.wantsCanvas = canvas;
     watch();
     this.engine = new Avatar({ seed, size, live: live2, state: "idle", ...motionSettings() });
@@ -37178,7 +37196,7 @@ var LiveMark = class {
     }
     this.tickedAt = time;
     const moving = this.engine.tick(elapsed);
-    if (moving || this.dirty) this.draw();
+    if (this.dirty || poseKey(this) !== this.drawnKey) this.draw();
     return moving ? 0 : this.engine.wakeIn();
   }
   // The clock skipped this mark (hidden, or out of view); start its time again.
@@ -37209,6 +37227,7 @@ var LiveMark = class {
   }
   draw() {
     this.dirty = false;
+    this.drawnKey = poseKey(this);
     if (this.flat) {
       this.flat.style.transform = flatTransform(this.engine.frame);
       return;
@@ -51176,12 +51195,14 @@ function syncDshNode(root) {
   if (!root) return;
   if (isElement(root)) stampOne(root);
   if (typeof root.querySelectorAll !== "function") return;
+  if (root.firstElementChild == null) return;
   const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
   for (const el of matched) stampOne(el);
 }
 function touchesTailNode(node) {
   if (!isElement(node)) return false;
   if (node.matches?.(TAIL_NODE_SELECTOR)) return true;
+  if (node.firstElementChild == null) return false;
   return Boolean(node.querySelector?.(TAIL_DESCENDANT_SELECTOR));
 }
 var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
@@ -56000,7 +56021,7 @@ function le(e, n) {
     console.log(e + " time: " + (Date.now() - t2) + "ms");
   }
 }
-function q(e, n) {
+function q2(e, n) {
   return n();
 }
 var at2 = 0;
@@ -56968,7 +56989,7 @@ function ir(e) {
 }
 var xn = /* @__PURE__ */ new WeakMap();
 function Oe(e, n = {}) {
-  return In(e, q, n), e;
+  return In(e, q2, n), e;
 }
 function _n(e, n, t2) {
   let r = n;
@@ -57267,7 +57288,7 @@ function Ce(e) {
     t2.setNode(i, { rank: "same" }), r.reduce((s, a) => (t2.setEdge(s, a, { style: "invis" }), a));
   }), t2;
 }
-var qo = { time: le, notime: q }, kr = { graphlib: ie, version: ue, layout: Oe, debug: Ce, util: { time: le, notime: q } }, $o = kr;
+var qo = { time: le, notime: q2 }, kr = { graphlib: ie, version: ue, layout: Oe, debug: Ce, util: { time: le, notime: q2 } }, $o = kr;
 
 // src/deep-view/core/formula.js
 var FUNCTIONS = {
@@ -88805,10 +88826,10 @@ function UsageQuotasCard() {
   const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute);
   if (!agents || agents.length === 0) return null;
   const visible = agents.filter((item) => {
-    const q2 = quotas[item.route];
+    const q3 = quotas[item.route];
     if (loadingByRoute[item.route]) return true;
-    if (!q2) return true;
-    return !(q2.status === "unsupported" && (q2.unsupportedReason === "not-signed-in" || q2.unsupportedReason === "api-key"));
+    if (!q3) return true;
+    return !(q3.status === "unsupported" && (q3.unsupportedReason === "not-signed-in" || q3.unsupportedReason === "api-key"));
   });
   if (visible.length === 0) return null;
   const anyLoading = visible.some((item) => loadingByRoute[item.route] === true);
@@ -96924,8 +96945,8 @@ function pluginKindLabel(kind) {
 }
 function pluginMatches(plugin, query, category) {
   if (category !== "all" && plugin.category !== category && plugin.slot !== category) return false;
-  const q2 = query.trim().toLowerCase();
-  if (!q2) return true;
+  const q3 = query.trim().toLowerCase();
+  if (!q3) return true;
   const haystack = [
     plugin.id,
     plugin.name,
@@ -96936,7 +96957,7 @@ function pluginMatches(plugin, query, category) {
     plugin.author,
     ...plugin.tags ?? []
   ].filter(Boolean).join(" ").toLowerCase();
-  return haystack.includes(q2);
+  return haystack.includes(q3);
 }
 function parseKeyValueLines(text) {
   const out = {};
@@ -105830,7 +105851,7 @@ function Skeleton3() {
   );
 }
 var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? { kind: "model", key: id.slice("model:".length) } : id.startsWith("owner:") ? { kind: "owner", key: id.slice("owner:".length) } : null;
-function UsagePage({ roster, actions, focusId }) {
+function UsagePage({ roster, actions, focusId, active = true }) {
   const [view, setView] = (0, import_react105.useState)(null);
   const [error, setError] = (0, import_react105.useState)("");
   const [rangeId, setRangeId] = (0, import_react105.useState)("7d");
@@ -105940,6 +105961,7 @@ function UsagePage({ roster, actions, focusId }) {
     flushModelColors();
   };
   (0, import_react105.useEffect)(() => {
+    if (!active) return;
     let stopped = false;
     let timer3;
     const schedule = (ms) => {
@@ -105971,7 +105993,7 @@ function UsagePage({ roster, actions, focusId }) {
       clearTimeout(timer3);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
     };
-  }, []);
+  }, [active]);
   const today = view?.now.slice(0, 10);
   const range = rangeId === "custom" && span ? { ...spanRange(span.from, span.to), ends: span.to >= today } : RANGES.find((item) => item.id === rangeId);
   const shaped = (0, import_react105.useMemo)(() => {
@@ -107952,7 +107974,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         "div",
         { key: "usage", className: "bt-settings-scroll bt-settings-usage", "data-off": shown === "usage" ? void 0 : "", "aria-hidden": shown === "usage" ? void 0 : true, inert: shown !== "usage" },
         shown === "usage" ? errorLine : null,
-        (0, import_react106.createElement)(PageBoundary, { reset: shown }, (0, import_react106.createElement)(UsagePage, { roster, actions, focusId: usageFocus }))
+        (0, import_react106.createElement)(PageBoundary, { reset: shown }, (0, import_react106.createElement)(UsagePage, { roster, actions, focusId: usageFocus, active: shown === "usage" }))
       ) : null
     ),
     (0, import_react106.createElement)("button", { type: "button", className: "bt-settings-close", "aria-label": t("Close settings"), onClick: close }, (0, import_react106.createElement)(CloseIcon)),
@@ -115264,10 +115286,10 @@ function probeApproval(work, botId, sessionId, subagentSessionId = null) {
   return foregroundApprovalsOf(work?.approvals, botId, sessionId, subagentSessionId).length > 0;
 }
 function probeClassicPlan(list, sessionId) {
-  return Array.isArray(list) && list.some((q2) => q2?.sessionId === sessionId && q2?.kind === "plan-review");
+  return Array.isArray(list) && list.some((q3) => q3?.sessionId === sessionId && q3?.kind === "plan-review");
 }
 function probeClassicQuestion(list, sessionId) {
-  return Array.isArray(list) && list.some((q2) => q2?.sessionId === sessionId && q2?.kind !== "plan-review");
+  return Array.isArray(list) && list.some((q3) => q3?.sessionId === sessionId && q3?.kind !== "plan-review");
 }
 function probeLearning(roster, sessionId, includeSettled = true) {
   const bot = roster?.byId?.[sessionId];
