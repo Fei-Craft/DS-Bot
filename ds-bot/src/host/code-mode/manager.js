@@ -205,7 +205,7 @@ export class ScriptRunManager {
   }
 
   snapshotRunning(run, { yieldedBy } = {}) {
-    const blocks = run.ledger ? run.ledger.drainBufferedBlocks() : []
+    const blocks = run.ledger ? run.ledger.drainBufferedBlocks({ running: true }) : []
     const logPath = run.ledger?.hasLog ? run.ledger.logPath : null
     return {
       status: 'running',
@@ -324,7 +324,8 @@ export class ScriptRunManager {
       }
       if (run.activeWaiters === 0 && !run.disposed) {
         try {
-          this.onNotify?.({ sessionId, toolCallId, message })
+          // The text the ledger took: secrets are masked in it, and an object is JSON.
+          this.onNotify?.({ sessionId, toolCallId, message: admitted?.entry?.text ?? message })
         } catch {
           // Isolate notification callback errors from script execution.
         }
