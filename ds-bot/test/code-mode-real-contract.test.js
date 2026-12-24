@@ -47,7 +47,8 @@ function collectDefinedRealToolNames() {
   ]
   for (const dir of scanDirs) {
     for (const file of walkFiles(dir)) {
-      const src = readFileSync(file, 'utf8')
+      // A tool that only a comment still names is not registered.
+      const src = readFileSync(file, 'utf8').replace(/^\s*(?:\/\/|\/\*|\*).*$/gm, '')
       for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*['"]([a-z0-9_-]+)['"]/g)) {
         names.add(m[1])
       }
