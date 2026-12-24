@@ -15,7 +15,7 @@ import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { messagePopupRoot } from './popup-ownership.js'
-import { clockLabel, clockTime, messageClock } from './text.js'
+import { clockLabel, clockTime, messageClock, stripLiveVoiceHeader } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
 import { HoverTip } from './ui/hover.js'
@@ -74,7 +74,7 @@ export function contentParts(content) {
     else rest.push(block)
   }
   // Joined as the group host joins them, so a mention never spans two blocks here only.
-  return { text: texts.join('\n'), attachments, rest }
+  return { text: stripLiveVoiceHeader(texts.join('\n')), attachments, rest }
 }
 
 // The contents as DSH's own user row prepares them for its content factory: its text
@@ -90,7 +90,7 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else extraBlocks.push(block)
   }
   return {
-    text: texts.join(''),
+    text: stripLiveVoiceHeader(texts.join('')),
     attachments,
     extraBlocks,
     facts: {

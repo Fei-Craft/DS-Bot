@@ -20,17 +20,19 @@ const react = {
   useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
   createContext: value => ({ Provider: 'Provider', value }), useContext: context => context.value,
 }
-const load = (text) => {
+const load = (text, extraGlobals = {}) => {
   const module = { exports: {} }
   runInNewContext(text, {
     module, exports: module.exports,
     window: { innerWidth: 1280, matchMedia: () => ({ matches: false }) },
     requestAnimationFrame: () => 0, cancelAnimationFrame() {}, setTimeout, clearTimeout, Promise,
     require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : new Proxy({}, { get: (_, key) => key })),
+    ...extraGlobals,
   })
   return module.exports
 }
-const shell = load(await bundle("export * from './src/client/settings-shell.js'"))
+const shellBundle = await bundle("export * from './src/client/settings-shell.js'")
+const shell = load(shellBundle)
 const { SettingsDialog } = load(await bundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'"))
 
 const walk = (node, match, out = []) => {
@@ -1020,4 +1022,136 @@ test('notifications and developer-tools survive 0.2.2 Bot->Agent mode switch and
   assert.ok(r030.entries.has('settings.general.group.display.item:developer-tools'), '0.3.0 late declaration mounts developer-tools')
   assert.equal(r030.entries.has('settings.general.item:notifications'), false, '0.3.0 host without legacy slot does not mount duplicate')
   r030.installed.dispose()
+})
+
+test('sidebar.toggle.badge registers at a free positive fallback priority and never breaks activation (#4537)', () => {
+  // Priority-aware single-slot rig matching DSH's runtime contract:
+  // duplicate priority throws; lowest numeric priority renders.
+  function makePriorityRig({ preRegisterDsh = false, throwOnBadgeRegister = false } = {}) {
+    const declared = new Map([
+      ['sidebar.settings', { kind: 'single' }],
+      ['sidebar.toggle.badge', { kind: 'single' }],
+    ])
+    const rows = new Map()
+    const waits = new Set()
+    const activate = (wait) => {
+      if (wait.stopped || wait.active || !declared.has(wait.name)) return
+      wait.active = true
+      const off = wait.setup()
+      wait.off = typeof off === 'function' ? off : () => {}
+    }
+    const slots = {
+      register(options, component) {
+        const { name, priority = 0 } = options
+        if (!declared.has(name)) throw new Error(`undeclared slot: ${name}`)
+        if (name === 'sidebar.toggle.badge' && throwOnBadgeRegister) {
+          throw new Error('single slot "sidebar.toggle.badge" already occupied')
+        }
+        const list = rows.get(name) ?? []
+        if (declared.get(name)?.kind === 'single') {
+          const dup = list.find(entry => (entry.options.priority ?? 0) === priority)
+          if (dup) {
+            throw new Error(`single slot "${name}" already has a registration at priority ${priority} — register at a different priority to shadow it (lowest renders)`)
+          }
+        }
+        const row = { options: { ...options, priority }, component }
+        list.push(row)
+        rows.set(name, list)
+        return () => {
+          const cur = rows.get(name)
+          if (!cur) return
+          const idx = cur.indexOf(row)
+          if (idx !== -1) cur.splice(idx, 1)
+        }
+      },
+      spec: name => declared.get(name),
+      entries: name => [...(rows.get(name) ?? [])],
+      getVersion: () => 0,
+      subscribe: () => () => {},
+      inject(name, setup) {
+        const wait = { name, setup }
+        waits.add(wait)
+        activate(wait)
+        return () => { wait.stopped = true; wait.off?.(); waits.delete(wait) }
+      },
+    }
+    const dshBadge = () => 'dsh-badge'
+    if (preRegisterDsh) {
+      slots.register({ name: 'sidebar.settings' }, () => null)
+      slots.register({ name: 'sidebar.toggle.badge' }, dshBadge)
+    }
+    const desktopUpdate = {
+      subscribe: () => () => {},
+      status: () => Promise.resolve({ phase: 'idle' }),
+      open: () => Promise.resolve(),
+    }
+    const desktopShell = load(shellBundle, {
+      dshDesktop: { protocolVersion: 1, updates: desktopUpdate },
+      console: { warn() {} },
+    })
+    const ctx = {
+      slots,
+      get: () => undefined,
+      inject: () => ({ dispose() {} }),
+      effect: (fn) => { const off = fn(); return { dispose: off } },
+    }
+    const ui = desktopShell.snapshotStore({ settings: null })
+    const actions = { openSettings: () => {}, closeSettings: () => {} }
+    return {
+      slots,
+      dshBadge,
+      DesktopUpdateBadge: desktopShell.DesktopUpdateBadge,
+      install: () => desktopShell.installSettingsShell(ctx, {
+        face: () => ({}), actions, ui, held: { set: () => {} },
+      }),
+      lowestBadge() {
+        return slots.entries('sidebar.toggle.badge')
+          .slice()
+          .sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))[0]
+      },
+    }
+  }
+
+  // Case 1: DSH 0.3.0-rc.2 already registered sidebar.toggle.badge at priority 0.
+  const preOccupied = makePriorityRig({ preRegisterDsh: true })
+  const inst1 = preOccupied.install()
+  assert.equal(preOccupied.slots.entries('sidebar.toggle.badge').length, 2)
+  assert.equal(preOccupied.lowestBadge().component, preOccupied.dshBadge, 'DSH built-in priority 0 keeps precedence')
+  const botEntry1 = preOccupied.slots.entries('sidebar.toggle.badge').find(e => e.component === preOccupied.DesktopUpdateBadge)
+  assert.ok(botEntry1 && botEntry1.options.priority >= 100, 'DS Bot uses positive fallback priority')
+  inst1.dispose()
+  assert.equal(preOccupied.slots.entries('sidebar.toggle.badge').length, 1)
+
+  // Case 2: DS Bot activates first, then DSH built-in registers at priority 0 (reverse order).
+  const reverseOrder = makePriorityRig({ preRegisterDsh: false })
+  const inst2 = reverseOrder.install()
+  assert.equal(reverseOrder.lowestBadge().component, reverseOrder.DesktopUpdateBadge, 'DS Bot renders when sole occupant')
+  assert.doesNotThrow(() => {
+    reverseOrder.slots.register({ name: 'sidebar.toggle.badge' }, reverseOrder.dshBadge)
+  })
+  assert.equal(reverseOrder.lowestBadge().component, reverseOrder.dshBadge, 'DSH priority 0 takes precedence without colliding')
+  inst2.dispose()
+  assert.equal(reverseOrder.slots.entries('sidebar.toggle.badge').length, 1)
+
+  // Case 3: Another plugin already holds priority 100 -> DS Bot picks a higher free priority.
+  const occupied100 = makePriorityRig({ preRegisterDsh: false })
+  occupied100.slots.register({ name: 'sidebar.toggle.badge', priority: 100 }, () => 'other')
+  const inst3 = occupied100.install()
+  const botEntry3 = occupied100.slots.entries('sidebar.toggle.badge').find(e => e.component === occupied100.DesktopUpdateBadge)
+  assert.equal(botEntry3.options.priority, 101)
+  inst3.dispose()
+
+  // Case 4: Host throws unconditionally on badge collision -> caught, activation succeeds.
+  const hardFail = makePriorityRig({ throwOnBadgeRegister: true })
+  const inst4 = hardFail.install()
+  assert.equal(hardFail.slots.entries('sidebar.toggle.badge').length, 0)
+  inst4.dispose()
+
+  // Case 5: slots.entries throws or returns non-array -> guard still catches cleanly.
+  const brokenEntries = makePriorityRig({ preRegisterDsh: false })
+  brokenEntries.slots.entries = () => { throw new Error('entries unavailable') }
+  assert.doesNotThrow(() => {
+    const inst5 = brokenEntries.install()
+    inst5.dispose()
+  })
 })
