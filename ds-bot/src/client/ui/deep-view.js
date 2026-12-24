@@ -10,7 +10,8 @@ import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon, WarnIcon } from '../ic
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
 import { ESCAPE_PRIORITY, settingsOwnsKeyboard, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
-export { DeepViewFileRows, DeepViewRow, IntoTranscript } from './deep-view-row.js'
+export { DeepViewRow, IntoTranscript } from './deep-view-row.js'
+export { DeepViewFileRows } from './file-rows.js'
 
 const inlineConfirmStore = (() => {
   let count = 0
