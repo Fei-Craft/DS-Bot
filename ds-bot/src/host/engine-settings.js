@@ -1196,7 +1196,7 @@ export function install(rt) {
           if (bundleName && installApp === 'restart-required') {
             // Persist restart-required disable mask BEFORE gating enablement so a rejected
             // gate (killed / consent-drifted / unverifiable) never leaves v1 tools unmasked.
-            await rt.plugins?.syncExternalBundleToggle?.(bundleName, false, res).catch((error) => {
+            await rt.plugins?.syncExternalBundleToggle?.(bundleName, false, res, { staleCodeRestart: true }).catch((error) => {
               rt.warn?.('ds-bot: mask after restart-required bundle install failed: %s', error)
             })
           }
@@ -1300,8 +1300,11 @@ export function install(rt) {
           }
           return res
         }
-        if (bundleName && app === 'restart-required') {
-          await rt.plugins?.syncExternalBundleToggle?.(bundleName, enableAfterInstall, res, { beforeTools }).catch((error) => {
+        if (bundleName && (app === 'restart-required' || (!enableAfterInstall && app === 'applied'))) {
+          await rt.plugins?.syncExternalBundleToggle?.(bundleName, enableAfterInstall, res, {
+            beforeTools,
+            ...(app === 'restart-required' ? { staleCodeRestart: true } : {}),
+          }).catch((error) => {
             rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
           })
         }

@@ -2637,10 +2637,11 @@ test('R10-P1-2: multi-row plugins-toggle-plugin preserves enabled sibling entrie
   await h.rt.load()
   await h.rt.reconcilePlugins()
 
-  // 1. Disabling ONLY entryA while sibling entryB stays enabled must NOT mask the whole bundle.
+  // 1. Disabling ONLY entryA while sibling entryB stays enabled reports pendingRestart
+  // without over-masking healthy sibling entryB's tools.
   const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
   assert.equal(disA.ok, true)
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'disabling one row with an enabled sibling must not mark whole bundle pendingRestart')
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'disabling non-HMR entryA must surface pendingRestart')
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'sibling entry tools must not be masked')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'multi_tool_b'), false)
 
@@ -2971,7 +2972,7 @@ test('R12-P1-1 & R12-P2-2: final sibling applied disable masks lingering restart
   // 1. Disable entryA with restart-required while entryB stays enabled (records pending entryA).
   const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
   assert.equal(disA.ok, true)
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
 
   // 2. Disable final sibling entryB with `applied`: must detect lingering pending entryA
   // and immediately apply whole-bundle restart-required mask.
@@ -3217,7 +3218,7 @@ test('R15-P1 & R15-P2: bundle-level applied disable masks lingering pendingResta
   // 1. Disable non-HMR entryA with restart-required while HMR entryB stays enabled.
   const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
   assert.equal(disA.ok, true)
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
 
   // 2. Disable bundle at bundle level via Engine Settings (returns `applied` because only HMR entryB unloads):
   // must detect lingering pending entryA and apply restart-required mask immediately.
@@ -4212,4 +4213,141 @@ test('R23-P1-2: standalone loader plugin disabled and re-enabled with restart-re
   await h2.rt.reconcilePlugins()
   assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined, 'stale standalone knownTools must clear after host restart when enabled and clean')
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r23_standalone_tool'), false, 'standalone loader tool must be unmasked after host restart')
+})
+
+test('R24-P1-1: Engine Settings live re-enable preserves restart-pending update and reinstall masks until real host restart', async (t) => {
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-r24-p1-1-home-')
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r24-p1-1-pkg-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r24-update-stale-pkg'
+  const calls = []
+  const makePm = (enabled = true) => {
+    const pm = makePluginManager([makeBundle(pkg, dir, enabled)], calls, {
+      disableApplication: 'restart-required',
+      enableApplication: 'applied',
+      updateBundle: (name, version, map) => {
+        writeFileSync(join(dir, 'index.js'), 'export const rev = 2\n')
+        const b = map.get(name)
+        if (b) b.version = version || '2.0.0'
+        return {
+          result: { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: name, registries: [] },
+        }
+      },
+    })
+    return pm
+  }
+
+  // Host process #1: updatePlugin triggers restart-required pre-disable + update.
+  const pm1 = makePm(true)
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      bundleTools: { [pkg]: ['r24_v1_tool'] },
+    }),
+    services: { pluginManager: pm1 },
+  })
+  await h1.rt.load()
+  await h1.rt.reconcilePlugins()
+  const upd = await h1.call('plugins-update', { id: `dsh:${pkg}`, version: '2.0.0' })
+  assert.equal(upd.ok, true)
+  assert.equal(h1.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r24_v1_tool'), true, 'v1 tool must be masked after restart-required update')
+
+  // Subsequent Engine Settings live enable (returns applied!) must NOT clear v1 mask or pendingRestart.
+  const engEnable = await h1.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(engEnable.ok, true)
+  assert.equal(h1.rt.plugins.summaryView().pendingRestart, true, 'Engine Settings live enable must keep pendingRestart for stale v1 code')
+  assert.deepEqual(h1.rt.state.plugins.knownTools[pkg], ['r24_v1_tool'])
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r24_v1_tool'), true, 'v1 tool must remain masked after Engine Settings live enable')
+
+  // Toggling off then back on via Engine Settings must also keep v1 mask and update causality.
+  assert.equal((await h1.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })).ok, true)
+  assert.equal((await h1.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })).ok, true)
+  assert.equal(h1.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'r24_v1_tool'), true, 'v1 tool must remain masked across disable/enable before real restart')
+  await h1.stop()
+
+  // Fresh host process #2 (new PluginManager instance = real host restart): v2 is now loaded cleanly -> unmasks!
+  const pm2 = makePm(true)
+  pm2._bundles.get(pkg).version = '2.0.0'
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: pm2 },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+  assert.equal(h2.rt.plugins.summaryView().pendingRestart, false, 'real host restart must clear pendingRestart')
+  assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined, 'real host restart must clear stale v1 knownTools')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'r24_v1_tool'), false)
+})
+
+test('R24-P1-2 & P2: per-entry explicit tool masking on restart-required disable, clean re-enable cleanup, and disabled reinstall mask', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r24-p1-2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r24-multi-entry-pkg'
+  const entryA = 'entry:r24-a'
+  const entryB = 'entry:r24-b'
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a`, tools: ['r24_entry_a_tool'] },
+      { entryId: entryB, moduleName: `${pkg}/b`, tools: ['r24_entry_b_tool'] },
+    ],
+  }
+  const pm = makePluginManager([bundle], [], {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+    installBundle: (_spec, opts, map) => {
+      const b = map.get(pkg) ?? bundle
+      b.enabled = Boolean(opts.enabled)
+      map.set(pkg, b)
+      return { changed: true, application: 'applied', bundle: pkg, registries: [] }
+    },
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA], tools: ['r24_entry_a_tool'] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB], tools: ['r24_entry_b_tool'] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r24_entry_a_tool', 'r24_entry_b_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // 1. Disabling non-HMR entryA while entryB stays enabled surfaces pendingRestart and exact-masks
+  // entryA's explicit tool WITHOUT over-masking healthy sibling entryB's tool.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'disabled non-HMR entryA must report pendingRestart')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r24_entry_a_tool'), true, 'entryA explicit tool must be masked immediately')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r24_entry_b_tool'), false, 'healthy sibling entryB tool must remain unmasked')
+
+  // 2. R24-P2-1: Re-enabling entryA with restart-required clears stale pending entry & mask so a later
+  // applied bundle disable does not unnecessarily mask the bundle.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 're-enabling never-unloaded entryA clears pending entry')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r24_entry_a_tool'), false)
+
+  // 3. R24-P2-2: Disable entryA again (restart-required), then reinstall disabled (enabled:false, applied):
+  // Engine Settings plugins-install must sync pendingRestartEntries and persist the bundle mask.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  rowStates[entryB] = false
+  const instDisabled = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: false })
+  assert.equal(instDisabled.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r24_entry_a_tool'), true, 'disabled reinstall with pending non-HMR entry must persist mask')
 })
