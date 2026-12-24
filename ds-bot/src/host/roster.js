@@ -2616,7 +2616,13 @@ export function install(rt) {
           capabilities: rawCapabilities.filter(hasCapability),
           packs: rawPacks.filter(hasCapability),
         }
-        if (!sectionExists) delete bot.sectionId
+        if (stillThere.sectionId !== undefined && !sectionExists) {
+          delete bot.sectionId
+          // Drop section-local pinOrder along with an orphan sectionId so it does not leak into ungrouped.
+          delete bot.pinOrder
+        } else if (!sectionExists) {
+          delete bot.sectionId
+        }
         if (stillThere.private === true) bot.private = true
         else delete bot.private
         if (typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' && stillThere.sessionId !== stillThere.id) {

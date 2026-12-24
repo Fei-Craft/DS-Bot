@@ -2473,3 +2473,66 @@ test('restoringBots protects newly restored active memory before state.bots is w
   assert.equal(host.rt.restoringBots.has('helper'), false, 'restoringBots must be cleared after restoreBot completes')
   assert.equal(existsSync(join(memDir, 'MEMORY.md')), true, 'restored active memory must remain intact')
 })
+
+test('restoreBot drops section-local pinOrder when sectionId was deleted, while preserving ungrouped pinOrder', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    sections: [{ id: 'sec-ops', name: 'Ops' }],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      grouped: { id: 'grouped', name: 'Grouped', role: '', instructions: '', capabilities: [], packs: [], sectionId: 'sec-ops', pinned: true, pinOrder: 3 },
+      ungrouped: { id: 'ungrouped', name: 'Ungrouped', role: '', instructions: '', capabilities: [], packs: [], pinned: true, pinOrder: 2 },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('grouped')
+  await host.rt.deleteBot('ungrouped')
+
+  // Remove the section while `grouped` is in the recycle bin.
+  host.rt.state.sections = []
+  await host.rt.save({ required: true })
+
+  await host.rt.restoreBot('grouped')
+  await host.rt.restoreBot('ungrouped')
+
+  assert.equal(host.rt.state.bots.grouped.sectionId, undefined, 'deleted sectionId must be removed')
+  assert.equal(host.rt.state.bots.grouped.pinOrder, undefined, 'section-local pinOrder must be cleared when sectionId was deleted')
+  assert.equal(host.rt.state.bots.grouped.pinned, true)
+  assert.equal(host.rt.state.bots.ungrouped.sectionId, undefined)
+  assert.equal(host.rt.state.bots.ungrouped.pinOrder, 2, 'ungrouped pinOrder must be preserved on restore')
+})
+
+test('store load migrates inline segment.note entries inside state.deletedBots out of state.json', async (t) => {
+  const inlineNote = 'Handover note for a deleted Bot segment that should migrate out of state.json'
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'writer',
+        name: 'Writer',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now(),
+        sessionId: 'writer-part-2',
+        sessionIds: ['writer-part-1', 'writer-part-2'],
+        segments: [{ sessionId: 'writer-part-1', note: inlineNote }],
+      },
+    ],
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+
+  const seg = host.rt.state.deletedBots[0]?.segments?.[0]
+  assert.equal(seg?.note, undefined, 'inline segment.note on deletedBots should be migrated out of state')
+  assert.equal(seg?.hasNote, true, 'migrated deletedBots segment should be marked hasNote: true')
+  assert.equal(host.rt.readSegmentNote?.(seg), inlineNote, 'migrated segment note should be readable from segment-notes store')
+})
+

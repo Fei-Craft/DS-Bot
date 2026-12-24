@@ -347,6 +347,14 @@ export function install(rt) {
         pushList(task?.segments)
       }
     }
+    for (const bot of Array.isArray(state.deletedBots) ? state.deletedBots : []) {
+      if (bot === null || typeof bot !== 'object') continue
+      pushList(bot.segments)
+      for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
+        pushList(task?.inheritedSegments)
+        pushList(task?.segments)
+      }
+    }
     for (const room of Object.values(state.rooms ?? {})) {
       if (room === null || typeof room !== 'object') continue
       pushList(room.parts)
