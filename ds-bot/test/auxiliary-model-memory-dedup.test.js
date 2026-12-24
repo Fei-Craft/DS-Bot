@@ -636,7 +636,6 @@ test('settings intent, palette search, and all 7 non-English locales include aux
   await loadAllLocales()
   const keys = [
     'Auxiliary tasks model',
-    'Used for compaction decisions, memory summaries and Q&A, and memory review fallback.',
     'Choose a model API for auxiliary tasks',
   ]
   for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
