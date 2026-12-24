@@ -46783,6 +46783,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (hover:none){
   .bt-msg{position:relative}
   .bt-msg-line{position:static}
+  /* The empty assistant hover strip is only a hover corridor; touch has none. */
+  .bt-astack>.bt-utime:empty{display:none}
   .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
   .bt-tools::after{display:none}
   /* 36px touch pill plus the 4px gap. The next message moves down instead of sitting under the open toolbar. */
@@ -80695,7 +80697,6 @@ function compactSessionRows(rows2, { classic = false, roster = null, sessionId =
     if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
       changed = true;
       const groupTime = Number.isFinite(row.time) ? row.time : next.time;
-      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true };
       out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
     }
   }
@@ -82143,8 +82144,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
           row: { ...reply, time },
           sessionId,
           roster,
-          actions,
-          showTime: true
+          actions
         });
       }
       if (reply.kind === "goal" || reply.kind !== void 0) {
@@ -83244,6 +83244,8 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0;
       const last = index === cleaned.length - 1;
+      const textTime = mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex];
+      const bubbleTime = Number.isFinite(textTime) ? textTime : tooltipTime;
       return (0, import_react67.createElement)(Bubble, {
         key: index,
         text,
@@ -83261,8 +83263,8 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         fold,
         textInteractionSource,
         lang,
-        time: Number.isFinite(tooltipTime) ? tooltipTime : void 0,
-        mentionTime: mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex],
+        time: Number.isFinite(bubbleTime) ? bubbleTime : void 0,
+        mentionTime: textTime,
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,

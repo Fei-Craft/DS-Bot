@@ -1969,6 +1969,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (hover:none){
   .bt-msg{position:relative}
   .bt-msg-line{position:static}
+  /* The empty assistant hover strip is only a hover corridor; touch has none. */
+  .bt-astack>.bt-utime:empty{display:none}
   .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
   .bt-tools::after{display:none}
   /* 36px touch pill plus the 4px gap. The next message moves down instead of sitting under the open toolbar. */

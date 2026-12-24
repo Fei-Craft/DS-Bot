@@ -681,7 +681,6 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
           sessionId,
           roster,
           actions,
-          showTime: true,
         })
       }
       if (reply.kind === 'goal' || reply.kind !== undefined) {

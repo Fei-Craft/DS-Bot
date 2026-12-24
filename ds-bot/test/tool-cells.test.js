@@ -216,6 +216,20 @@ test('a group reply hides its clock, carries the exact time as a title, and stil
   assert.deepEqual(tooks.map(node => node.props.title), ['Ran for 1m 8s', 'Ran for 2s'])
 })
 
+test('a Bot\'s stacked group replies keep each bubble\'s own hover time', () => {
+  const first = at(0, 14, 5)
+  const second = at(0, 14, 6)
+  const replies = [
+    { botId: 'writer', text: 'First message.', time: first, duration: 1000 },
+    { botId: 'writer', text: 'Second message.', time: second, duration: 2000 },
+  ]
+  const out = show(call('group_relay', 'direct', { content: { replies } }), { sessionId: 'room' })
+  const bubbles = findAll(out, node => node.props?.className === 'bt-bubble')
+  assert.deepEqual(bubbles.map(node => node.props.title), [`Today ${clockOf(first)}`, `Today ${clockOf(second)}`])
+  const names = findAll(out, node => node.props?.className === 'bt-group-name')
+  assert.deepEqual(names.map(node => node.props.title), [`Today ${clockOf(second)}`])
+})
+
 // A user text sent while a relay runs joins the round's replies; its exact time
 // rides the row as a title instead of a visible clock.
 test('a user message inside a group relay hides its clock and carries it as a title', () => {

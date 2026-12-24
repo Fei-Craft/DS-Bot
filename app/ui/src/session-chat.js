@@ -1353,11 +1353,7 @@ const AssistantRow = memo(function AssistantRow({
     imageNodes ? h('div', {
       className: 'bt-astack dsb-asst-img-stack',
       title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
-    },
-      imageNodes,
-      !flat && !row.streaming && Number.isFinite(row.time)
-        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) })
-        : null) : null)
+    }, imageNodes) : null)
 })
 
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
