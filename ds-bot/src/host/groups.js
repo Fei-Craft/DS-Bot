@@ -326,6 +326,9 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const prompts = reminderPrompts(textOf(content))
         const text = prompts.length > 0 ? prompts.join('\n') : textOf(content)
         lines.push({ who: 'User', schedule: true, text, ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
+      } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true) {
+        const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
+        lines.push({ who: source.sourceName ?? 'Event', event: true, text, ...(files.length > 0 ? { files } : {}), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) continue
         const raw = textOf(content).replace(POST_HEADER, '')
@@ -873,6 +876,20 @@ export function install(rt) {
         rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
         sayUnsaved(room, error)
       })
+      if (record.kind === undefined) {
+        void rt.eventsOnRoomSignal?.({
+          type: 'message',
+          roomId: room.id,
+          record: {
+            seq: record.seq,
+            from: record.botId ?? (record.eventSource === true ? 'event' : 'user'),
+            fromName: record.who,
+            text: record.text,
+            ...(record.watchId ? { watchId: record.watchId } : {}),
+            ...(record.causalChain ? { causalChain: record.causalChain } : {}),
+          },
+        })
+      }
     }
     return drawLine(room, record)
   }
@@ -884,6 +901,22 @@ export function install(rt) {
     const time = record.time
     if (record.kind === undefined) {
       const mentions = record.mentionRefs === undefined ? {} : { mentionRefs: record.mentionRefs }
+      if (record.eventSource === true) {
+        return {
+          kind: 'event',
+          role: 'event',
+          text: record.text,
+          time,
+          ...(record.eventId ? { eventId: record.eventId } : {}),
+          ...(record.watchId ? { watchId: record.watchId } : {}),
+          ...(record.sourceKind ? { sourceKind: record.sourceKind } : {}),
+          ...(record.sourceName ? { sourceName: record.sourceName } : {}),
+          ...(record.trust ? { trust: record.trust } : {}),
+          ...(record.eventType ? { eventType: record.eventType } : {}),
+          ...(record.title ? { title: record.title } : {}),
+          ...(record.summary ? { summary: record.summary } : {}),
+        }
+      }
       if (record.botId === undefined) {
         const requestId = typeof record.rpcId === 'string' && record.rpcId.trim() !== '' ? record.rpcId.trim() : undefined
         return {
@@ -7379,6 +7412,7 @@ export function install(rt) {
     const done = new Promise((resolve) => {
       let timer
       let grace
+      let claimTouched = false
       const onAbort = () => finish(null)
       const finish = (value) => {
         if (doneSettled) return
@@ -7395,8 +7429,15 @@ export function install(rt) {
         resolve(value)
       }
       const touch = () => {
+        if (doneSettled) return
         clearTimeout(timer)
         timer = setTimeout(() => finish({ missed: true }), ROOM_REPLY_TIMEOUT_MS)
+      }
+      const touchOnClaim = () => {
+        if (doneSettled || claimTouched) return false
+        claimTouched = true
+        touch()
+        return true
       }
       const touchWorkGrace = (tool) => {
         if (!INSTANT_WORK_TOOLS.has(tool)) grace ??= setTimeout(() => finish({ working: true }), ROOM_WORK_GRACE_MS)
@@ -7432,7 +7473,7 @@ export function install(rt) {
             onTurn(turnNumber)
           }
         },
-        touch, touchWorkGrace, work, say: onStepSay,
+        touch, touchOnClaim, touchWorkGrace, work, say: onStepSay,
         approval: () => finish({ approval: true }),
       })
       signal.addEventListener('abort', onAbort, { once: true })
@@ -8850,6 +8891,13 @@ export function install(rt) {
       return at([], 'visible')
     }
 
+    // Watch event delivered to a group: never treat as a user message, never parse
+    // untrusted `@Name` mentions in event body, and wake only the group admin (or first
+    // member if no admin) so one coordinator triages the event safely.
+    if (opener.eventSource === true) {
+      return at(admin ? [admin] : (everyone.length > 0 ? [everyone[0]] : []), 'invite')
+    }
+
     // User message -> `invite`.
     const mentions = mentionsIn(opener.text ?? '', everyone, opener.references)
     const invite = resolveUserInvite({ members: everyone, adminId: room.admin, mode: room.mode, mentions })
@@ -9401,7 +9449,7 @@ export function install(rt) {
     }
     const startSeq = Math.min(room.seq + 1, ...posts.map(post => post.logged).filter(seq => typeof seq === 'number'))
     const event = item => item.failed || item.resumed || item.stopped || item.done || item.resumedPause || pendingResumedRoomWorks.has(item.exchangeId) || item.goal === 'nudge' || item.goal === 'resume'
-    const userPost = post => post.botId === undefined && post.kickoff !== true && !event(post)
+    const userPost = post => post.botId === undefined && post.kickoff !== true && post.eventSource !== true && !event(post)
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
 
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
@@ -9414,11 +9462,21 @@ export function install(rt) {
         return
       }
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
+      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : (post.eventSource === true ? (post.sourceName ?? 'Event') : 'User')
       const presented = presentedFiles(post.presented)
       say(room, {
         who,
         ...(post.botId ? { botId: post.botId } : {}),
+        ...(post.eventSource === true ? { eventSource: true } : {}),
+        ...(post.eventId ? { eventId: post.eventId } : {}),
+        ...(post.watchId ? { watchId: post.watchId } : {}),
+        ...(post.sourceKind ? { sourceKind: post.sourceKind } : {}),
+        ...(post.sourceName ? { sourceName: post.sourceName } : {}),
+        ...(post.trust ? { trust: post.trust } : {}),
+        ...(post.eventType ? { eventType: post.eventType } : {}),
+        ...(post.title ? { title: post.title } : {}),
+        ...(post.summary ? { summary: post.summary } : {}),
+        ...(post.causalChain ? { causalChain: post.causalChain } : {}),
         ...(post.botId && post.exchangeId ? { exchangeId: post.exchangeId } : {}),
         ...(post.route ? { route: post.route } : {}),
         text,
@@ -9654,6 +9712,7 @@ export function install(rt) {
       const relayParentId = kind === 'call' && poster !== undefined ? (post.parentWorkId ?? post.parentBatchKey) : undefined
       if (speakers.length > 0) {
         const postNote = post.kickoff ? 'the group was just created'
+          : post.eventSource === true ? 'a Watch event arrived in the group'
           : post.goal === 'draft' ? 'the user wants to set a goal for this group'
           : post.goal === 'nudge' ? 'goal check'
           : post.goal === 'resume' ? 'the user resumed the goal'
@@ -14294,7 +14353,7 @@ export function install(rt) {
         return
       }
       const opens = message => message.role === 'user'
-        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal')))
+        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal' || (message.source.role === 'event' && message.source.silent !== true && message.source.deferred !== true))))
       const latest = [...options.messages].reverse()
         .find(message => message.role === 'assistant' || message.role === 'tool' || opens(message))
       if (latest?.role !== 'user') {
