@@ -11,6 +11,47 @@ export const MAX_TIMER_DELAY_MS = 86_400_000
 export const MAX_TIMERS = 256
 export const IMAGE_DATA_PLACEHOLDER = '[image data omitted; pass this image block to image() to view it]'
 
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const ALLOWED_SLOT_TARGETS = new Set([
+  'payload',
+  'value',
+  'content',
+  'input',
+  'inputs',
+  'returnValue',
+  'message',
+  'storeOps',
+])
+
+function defineOwnDataProp(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
+function isSafeSlotContainer(value) {
+  if (value === null || typeof value !== 'object') return false
+  if (value === Object.prototype || value === Array.prototype || value === Function.prototype) return false
+  if (Array.isArray(value)) return true
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function isValidArrayIndex(seg, arr) {
+  return typeof seg === 'number' && Number.isInteger(seg) && seg >= 0 && seg < arr.length
+}
+
+function hasForbiddenSegment(path) {
+  for (let i = 0; i < path.length; i++) {
+    const seg = path[i]
+    if (typeof seg === 'string' && FORBIDDEN_PROTO_KEYS.has(seg)) return true
+  }
+  return false
+}
+
 function isPlainImageBlock(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && value.type === 'image'
 }
@@ -37,17 +78,23 @@ export function omitImageData(value) {
 
     for (const key of Object.keys(node)) {
       const val = node[key]
+      let nextVal
       if (imageBlock && key === 'data' && typeof val === 'string') {
-        out[key] = IMAGE_DATA_PLACEHOLDER
+        nextVal = IMAGE_DATA_PLACEHOLDER
       } else if (imageBlock && key === 'source' && val !== null && typeof val === 'object' && !Array.isArray(val)) {
         const src = {}
         for (const sk of Object.keys(val)) {
-          src[sk] = sk === 'data' && typeof val[sk] === 'string' ? IMAGE_DATA_PLACEHOLDER : walk(val[sk])
+          defineOwnDataProp(
+            src,
+            sk,
+            sk === 'data' && typeof val[sk] === 'string' ? IMAGE_DATA_PLACEHOLDER : walk(val[sk]),
+          )
         }
-        out[key] = src
+        nextVal = src
       } else {
-        out[key] = walk(val)
+        nextVal = walk(val)
       }
+      defineOwnDataProp(out, key, nextVal)
     }
     return out
   }
@@ -68,7 +115,7 @@ function serializeValue(value, slotBytes, slots, buffers) {
     if (type === 'number') return Number.isFinite(node) ? node : null
 
     if (type === 'string') {
-      if (slotBytes !== null && node.length * 3 >= slotBytes) {
+      if (slotBytes !== null && node.length * 3 >= slotBytes && !hasForbiddenSegment(path)) {
         const bytes = Buffer.byteLength(node, 'utf8')
         if (bytes >= slotBytes) {
           const buf = Buffer.from(node, 'utf8')
@@ -153,6 +200,9 @@ export function restoreStringSlots(skeleton, slots, buffers) {
   let root = skeleton
   for (let i = 0; i < slots.length; i++) {
     const slot = slots[i]
+    if (slot === null || typeof slot !== 'object') {
+      throw new TypeError(`Invalid slot entry at index ${i}`)
+    }
     const str = buffers[i].toString('utf8')
     const path = slot.path
     if (!Array.isArray(path) || path.length === 0) {
@@ -163,28 +213,41 @@ export function restoreStringSlots(skeleton, slots, buffers) {
     let cursor = root
     for (let j = 0; j < path.length - 1; j++) {
       const seg = path[j]
-      if (cursor === null || typeof cursor !== 'object') {
-        throw new TypeError(`Invalid slot path at segment ${j}: parent is not an object`)
+      if (!isSafeSlotContainer(cursor)) {
+        throw new TypeError(`Invalid slot path at segment ${j}: parent is not a safe container`)
       }
-      if (!Array.isArray(cursor) && !Object.hasOwn(cursor, seg)) {
-        throw new TypeError(`Invalid slot path: missing own property "${String(seg)}"`)
+      if (Array.isArray(cursor)) {
+        if (!isValidArrayIndex(seg, cursor)) {
+          throw new TypeError(`Invalid slot path at segment ${j}: invalid array index "${String(seg)}"`)
+        }
+      } else {
+        if (typeof seg !== 'string' || FORBIDDEN_PROTO_KEYS.has(seg)) {
+          throw new TypeError(`Invalid slot path at segment ${j}: forbidden property "${String(seg)}"`)
+        }
+        if (!Object.hasOwn(cursor, seg)) {
+          throw new TypeError(`Invalid slot path: missing own property "${String(seg)}"`)
+        }
       }
       cursor = cursor[seg]
     }
 
-    if (cursor === null || typeof cursor !== 'object') {
-      throw new TypeError('Invalid slot path: target container is not an object')
+    if (!isSafeSlotContainer(cursor)) {
+      throw new TypeError('Invalid slot path: target container is not a safe container')
     }
     const leaf = path[path.length - 1]
     if (Array.isArray(cursor)) {
+      if (!isValidArrayIndex(leaf, cursor)) {
+        throw new TypeError(`Invalid slot path: invalid array index "${String(leaf)}"`)
+      }
       cursor[leaf] = str
     } else {
-      Object.defineProperty(cursor, leaf, {
-        value: str,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      })
+      if (typeof leaf !== 'string' || FORBIDDEN_PROTO_KEYS.has(leaf)) {
+        throw new TypeError(`Invalid slot path: forbidden property "${String(leaf)}"`)
+      }
+      if (!Object.hasOwn(cursor, leaf)) {
+        throw new TypeError(`Invalid slot path: missing own property "${String(leaf)}"`)
+      }
+      defineOwnDataProp(cursor, leaf, str)
     }
   }
 
@@ -228,7 +291,17 @@ function validateSlots(rawSlots, maxSlotsBytes) {
 }
 
 function resolveSlotTarget(header) {
-  if (typeof header.slotTarget === 'string' && header.slotTarget.length > 0) return header.slotTarget
+  if (header.slotTarget !== undefined) {
+    if (
+      typeof header.slotTarget !== 'string' ||
+      !ALLOWED_SLOT_TARGETS.has(header.slotTarget) ||
+      FORBIDDEN_PROTO_KEYS.has(header.slotTarget) ||
+      !Object.hasOwn(header, header.slotTarget)
+    ) {
+      throw new TypeError(`Invalid slotTarget "${String(header.slotTarget)}"`)
+    }
+    return header.slotTarget
+  }
   if (Object.hasOwn(header, 'payload')) return 'payload'
   if (Object.hasOwn(header, 'value')) return 'value'
   if (Object.hasOwn(header, 'content')) return 'content'
@@ -308,9 +381,10 @@ export function createFrameReader({
 
     if (slots.length > 0) {
       const targetKey = resolveSlotTarget(header)
-      if (targetKey !== null) {
-        header[targetKey] = restoreStringSlots(header[targetKey], slots, slotBuffers)
+      if (targetKey === null) {
+        throw new TypeError('Frame with slots is missing a valid slot target field')
       }
+      defineOwnDataProp(header, targetKey, restoreStringSlots(header[targetKey], slots, slotBuffers))
     }
     if (typeof onFrame === 'function') onFrame(header)
   }
