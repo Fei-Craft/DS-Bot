@@ -1,6 +1,6 @@
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
 
-const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script'])
+const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script', 'tool_search'])
 const MAX_NOTE_CHARS = 500
 const BOILERPLATE_LINE_RE = /^\[Script (?:completed|cancelled|running)\b.*\]$/
 const EMPTY_OUTPUT_RE = /^\(script completed with no output\)$/i
@@ -326,6 +326,10 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
         const waitResult = resultByCallId.get(block.id)
         const note = extractWaitNote(waitResult)
         if (note !== '') notes.push({ type: 'text', text: note })
+        continue
+      }
+
+      if (block.name === 'tool_search') {
         continue
       }
 
