@@ -60,6 +60,7 @@
 // POST /api/web_search is an Ollama-shaped search API for the searchApis config.
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
+import { GUARD_RECEIPT_PREFIX } from '../src/shared/tool-guard-copy.js'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -293,6 +294,14 @@ function decideCalls(body) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
+    // A guarded tool answers the first call with a receipt instead of acting. Confirm it
+    // once with the exact call and the receipt it issued, so a scripted run actually
+    // executes the action; a stale or invalid answer carries no receipt to send back.
+    if (used !== undefined && resultText.startsWith(GUARD_RECEIPT_PREFIX)
+      && (used.input === undefined || used.input.confirm === undefined)) {
+      const gateReceipt = /confirm: "(receipt-[0-9a-f]+)"/.exec(resultText)
+      if (gateReceipt !== null) return [tool(used.name, { ...used.input, confirm: gateReceipt[1] })]
+    }
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
     if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, tools, messages, used.input.query, resultText))]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).

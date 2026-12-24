@@ -190,3 +190,31 @@ test('查能力 reports the skills of the last full catalog with the later chang
   assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
   assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
 })
+
+// A guarded tool answers the first call with a receipt, not with the action. The scripted
+// commands must confirm it once with the same tool so a bench run actually executes.
+test('a guarded tool receipt is confirmed once, then its result is reported', async (t) => {
+  const url = await startMock(t)
+  const tools = ['delete_group']
+  const messages = [{ role: 'user', content: '调用 delete_group {"group":"Ops"}' }]
+  const first = await call(url, messages, tools)
+  assert.deepEqual(first.tools.map(used => used.name), ['delete_group'])
+  assert.deepEqual(first.tools[0].input, { group: 'Ops' })
+  const receipt = 'This will do more than it looks like it does.\n\n- deletes the group chat "Ops"\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123456789abcdef".\nIt is good for this one call and this exact state of the group.'
+  messages.push(
+    { role: 'assistant', content: first.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: used.input })) },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: first.tools[0].id, content: receipt }] },
+  )
+  const second = await call(url, messages, tools)
+  assert.equal(second.tools.length, 1, 'the mock re-sends the confirmed call once')
+  assert.equal(second.tools[0].name, 'delete_group')
+  assert.deepEqual(second.tools[0].input, { group: 'Ops', confirm: 'receipt-0123456789abcdef' })
+  // The confirmed call's own result is reported normally and is not confirmed again.
+  messages.push(
+    { role: 'assistant', content: second.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: used.input })) },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: second.tools[0].id, content: 'Deleted "Ops". Its history is archived.' }] },
+  )
+  const done = await call(url, messages, tools)
+  assert.equal(done.tools.length, 0)
+  assert.match(done.text, /办好了：Deleted "Ops"/)
+})
