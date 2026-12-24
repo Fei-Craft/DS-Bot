@@ -301,6 +301,9 @@ export class QuotaFailoverPool {
     // Different key IDs (e.g. missing/replaced quota-fingerprint.key) cannot prove
     // an account switch: fail closed and keep existing cooldowns and owner intact.
     if (active !== undefined && active.accountFingerprint !== null && !fingerprintsComparable(active.accountFingerprint, fp)) {
+      // Fail closed on the cooldown, but advance currentAccounts so a real swap
+      // under the new keyId is comparable once the cooldown expires.
+      this.currentAccounts.set(route, fp)
       return {
         changed: expired,
         switched: false,
@@ -313,6 +316,7 @@ export class QuotaFailoverPool {
       }
     }
     if (previousAccount !== undefined && !fingerprintsComparable(previousAccount, fp)) {
+      this.currentAccounts.set(route, fp)
       return {
         changed: expired,
         switched: false,
@@ -426,7 +430,12 @@ export class QuotaFailoverPool {
       }
       byAccount[key] = serialize(entry)
     }
-    return { byRoute, byAccount }
+    const currentAccounts = {}
+    for (const [route, fp] of this.currentAccounts) {
+      const clean = normalizeFingerprint(fp)
+      if (typeof route === 'string' && route !== '' && clean !== null) currentAccounts[route] = clean
+    }
+    return { byRoute, byAccount, currentAccounts }
   }
 
   importState(saved) {
@@ -477,6 +486,16 @@ export class QuotaFailoverPool {
         this.history.set(entry.route, { lastExhaustedAt: entry.exhaustedAt, consecutiveExhaustions: entry.consecutiveExhaustions })
         if (entry.accountFingerprint !== null) {
           this.accountCooldowns.set(accountCooldownKey(entry.route, entry.accountFingerprint), entry)
+        }
+      }
+    }
+    // Restore persisted last-seen account fingerprints on cold start. Keep existing
+    // in-memory entries so onAdopted still compares against this host's previousAccount.
+    if (saved.currentAccounts !== null && typeof saved.currentAccounts === 'object' && !Array.isArray(saved.currentAccounts)) {
+      for (const [route, raw] of Object.entries(saved.currentAccounts)) {
+        const fp = normalizeFingerprint(raw)
+        if (typeof route === 'string' && route !== '' && fp !== null && !this.currentAccounts.has(route)) {
+          this.currentAccounts.set(route, fp)
         }
       }
     }

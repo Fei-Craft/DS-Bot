@@ -2320,8 +2320,11 @@ export function install(rt) {
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
     const quotaFailure = failure.code === 'LOCAL_AGENT_QUOTA'
     // A route change can end the old worker before its queued quota error arrives.
+    // Suppression must compare fingerprints on the route that actually served the
+    // attempt (e.g. failover sibling route), while bot.blocked.provider below keeps
+    // the route selected by the Session.
     const account = provider && (quotaFailure || (quotaAttempt && failure.code === 'LOCAL_AGENT_EXIT'))
-      ? rt.localAgentQuotaBlockMeta?.(provider, quotaAttempt)
+      ? rt.localAgentQuotaBlockMeta?.(quotaAttempt?.route ?? provider, quotaAttempt)
       : undefined
     if (account === null) {
       onSuppressedQuota?.()

@@ -412,7 +412,9 @@ export function install(rt, {
   const writeQuotaCooldownsToStore = () => {
     if (disposed || readOnlyNow()) return
     const exported = quotaFailover.exportState()
-    const hasEntries = Object.keys(exported.byRoute).length > 0 || Object.keys(exported.byAccount).length > 0
+    const hasEntries = Object.keys(exported.byRoute).length > 0
+      || Object.keys(exported.byAccount).length > 0
+      || Object.keys(exported.currentAccounts ?? {}).length > 0
     if (hasEntries) store().quotaCooldowns = exported
     else delete store().quotaCooldowns
   }
@@ -475,8 +477,11 @@ export function install(rt, {
   const reconcileRouteQuotaAccount = (route, { persist = true, deferRecycle = false } = {}) => {
     if (disposed || readOnlyNow() || typeof route !== 'string' || route === '') return null
     const fp = readAccountFingerprint(route)
+    const previousInPool = quotaFailover.currentAccounts.get(route)
     const synced = quotaFailover.syncAccount(route, fp)
-    let dirty = synced.changed
+    // Persist last-seen account fingerprint updates (once per account change) so a
+    // healthy route's A->B swap while stopped is still visible after restart.
+    let dirty = synced.changed || (fp !== null && previousInPool !== fp)
     let lifted = []
     if (synced.switched) {
       if (!pendingRouteRecycle.has(route)) pendingRouteRecycle.set(route, null)
@@ -535,6 +540,11 @@ export function install(rt, {
         routes.add(bot.blocked.provider)
       }
     }
+    // Routes holding persisted CLI session records must also be reconciled before
+    // reuse, even when they currently have no cooldown or block (restart swap case).
+    for (const record of Object.values(store().sessions ?? {})) {
+      if (typeof record?.route === 'string' && record.route !== '') routes.add(record.route)
+    }
     for (const r of routes) reconcileRouteQuotaAccount(r)
   }
   const hydrateQuotaCooldowns = () => {
@@ -558,7 +568,16 @@ export function install(rt, {
         if (!fingerprintsComparable(blocked.accountFingerprint, attempt.accountFingerprint)) return false
         if (blocked.accountFingerprint !== attempt.accountFingerprint) return false
       }
-      return !localAgentQuotaBlockMeta(blocked.provider, attempt)?.cooldownUntil
+      const seenGen = attempt.generations?.[blocked.provider] ?? attempt.generation
+      if (seenGen !== undefined && quotaFailover.generationOf(blocked.provider) !== seenGen
+        && quotaFailover.isCoolingDown(blocked.provider, { quotaView: quotaProbes.peek(blocked.provider) })) {
+        return false
+      }
+      const meta = localAgentQuotaBlockMeta(blocked.provider, attempt)
+      // localAgentQuotaBlockMeta returns null on cross-account/key mismatch (fail
+      // closed), never treat that null as "no cooldown".
+      if (meta === null) return false
+      return !meta.cooldownUntil
     }
     const blockedBase = baseRouteOf(blocked.provider)
     const attemptBase = baseRouteOf(attempt.route)
@@ -720,6 +739,9 @@ export function install(rt, {
         if (cleared || lifted.length > 0) {
           writeQuotaCooldownsToStore()
           void rt.save?.().catch(() => {})
+          for (const bot of lifted) {
+            void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting of %s not sent again: %s', bot.name, error))
+          }
         }
       }
     },

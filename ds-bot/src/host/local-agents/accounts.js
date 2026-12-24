@@ -1,8 +1,13 @@
 // The account center: per-CLI AccountAdapter definitions and the AccountManager
 // that runs official login processes, tracks their state machines, and keeps
-// every account's writes under a per-account mutex. It never sees a token: the
-// official CLI owns the credential store, and only sanitized challenge metadata
-// (URL, user code, expiry) crosses back into DS Bot.
+// every account's writes under a per-account mutex. The official CLI owns the
+// credential store and login flow. For per-account quota attribution only, the
+// fingerprint reader inspects local credential metadata in-process and derives a
+// salted HMAC-SHA256 fingerprint from non-secret identity claims (account id,
+// subject, user_id, or OS keyring account metadata, with explicit route env API
+// keys for key-authenticated routes); rotating Claude refresh tokens are never
+// used as identity. Plaintext tokens are never logged, exported, or persisted —
+// only the keyed HMAC digest (with a truncated key id) crosses into state.json.
 import { execFileSync } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { chmodSync, linkSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -346,6 +351,18 @@ function antigravityFiles(spec, home) {
   }).sort((a, b) => b.time - a.time)
 }
 
+// Non-profile file fallback order aligned with probeSignIn once the OS keyring
+// has no usable identity: the CLI token file first, then legacy acp_token.json
+// (never mtime-mixed so a newer legacy file cannot shadow the active CLI login).
+function antigravityGlobalFallbackPaths(home) {
+  return [
+    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
+  ].filter((path) => {
+    try { return statSync(path).isFile() } catch { return false }
+  })
+}
+
 // Matches `cleanEnv` + `probeGrokAuth`: isolated profiles use `profileDir/auth.json`;
 // non-profiles honor `GROK_HOME` (which strips `GROK_AUTH_PATH` in `cleanEnv`), then
 // absolute `GROK_AUTH_PATH`, then `~/.grok/auth.json`.
@@ -541,10 +558,10 @@ export function readRouteAccountFingerprint(spec, {
           if (refresh) return hashFingerprint('grok', 'refresh|' + refresh)
           continue
         }
-        const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub ?? entry?.email ?? entry?.username)
+        // Claude OAuth refresh tokens rotate on ordinary refresh and are never
+        // an account identity: without a stable non-secret id, fail closed (null).
+        const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub)
         if (subject) return hashFingerprint(prefix, 'account|' + subject)
-        const refresh = nonEmptyString(entry?.refreshToken ?? entry?.refresh_token)
-        if (refresh) return hashFingerprint(prefix, 'refresh|' + refresh)
       }
     }
     return null
@@ -581,16 +598,16 @@ export function readRouteAccountFingerprint(spec, {
       ?? idPayload?.sub
       ?? accessPayload?.sub,
     )
-    const iss = nonEmptyString(idPayload?.iss ?? accessPayload?.iss)
     const email = nonEmptyString(
       idPayload?.email
       ?? idPayload?.preferred_username
       ?? accessPayload?.email
       ?? accessPayload?.preferred_username,
     )?.toLowerCase() ?? null
-    if (accountId !== null || userId !== null || email !== null) {
-      return hashFingerprint('codex', `oauth|iss=${iss ?? ''}|sub=${userId ?? ''}|acct=${accountId ?? ''}|email=${email ?? ''}`)
+    if (accountId !== null || userId !== null) {
+      return hashFingerprint('codex', `oauth|acct=${accountId ?? ''}|sub=${userId ?? ''}`)
     }
+    if (email !== null) return hashFingerprint('codex', `oauth-email|${email}`)
     const apiKey = nonEmptyString(data?.OPENAI_API_KEY)
     if (apiKey !== null) return hashFingerprint('codex', `apikey|${apiKey}`)
     const refreshToken = nonEmptyString(data?.tokens?.refresh_token ?? data?.refresh_token)
@@ -598,29 +615,41 @@ export function readRouteAccountFingerprint(spec, {
     return null
   }
   if (spec.id === 'antigravity') {
-    for (const { path } of antigravityFiles(spec, home)) {
-      const data = readJsonSilent(path)
-      if (data === null || typeof data !== 'object' || Array.isArray(data)) continue
+    // Hash only the stable subject (`sub`/`account_id`) when present, without
+    // mutable email or an optional iss claim that may appear on later refreshes.
+    const agyMaterial = (data) => {
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
       const jwtPayload = decodeJwtPayload(data.id_token ?? data.token?.id_token)
         ?? decodeJwtPayload(data.access_token ?? data.token?.access_token)
-      const email = nonEmptyString(data.id_token_email ?? data.email ?? data.token?.email ?? jwtPayload?.email)?.toLowerCase() ?? null
       const sub = nonEmptyString(data.sub ?? data.account_id ?? jwtPayload?.sub)
-      const iss = nonEmptyString(jwtPayload?.iss)
-      if (sub !== null || email !== null) {
-        return hashFingerprint('agy', `oauth|iss=${iss ?? ''}|sub=${sub ?? ''}|email=${email ?? ''}`)
-      }
+      if (sub !== null) return `account|sub=${sub}`
+      const email = nonEmptyString(data.id_token_email ?? data.email ?? data.token?.email ?? jwtPayload?.email)?.toLowerCase() ?? null
+      if (email !== null) return `email|${email}`
       const refreshToken = nonEmptyString(data.refresh_token ?? data.token?.refresh_token)
-      if (refreshToken !== null) return hashFingerprint('agy', `refresh|${refreshToken}`)
+      return refreshToken !== null ? `refresh|${refreshToken}` : null
     }
-    // Isolated profiles are strictly file-only; global accounts on macOS/Windows
-    // may store credentials in the OS keyring with no token file on disk.
-    if (spec.profile !== true) {
-      const meta = typeof readKeyringMeta === 'function'
+    if (spec.profile === true) {
+      for (const { path } of antigravityFiles(spec, home)) {
+        const material = agyMaterial(readJsonSilent(path))
+        if (material !== null) return hashFingerprint('agy', material)
+      }
+      return null
+    }
+    // Non-profile global route matches probeSignIn order: OS keyring/Credential
+    // Manager first, then the CLI token file, then legacy acp_token.json; each
+    // layer is consulted only when no earlier layer yields a usable identity.
+    let meta = null
+    try {
+      meta = typeof readKeyringMeta === 'function'
         ? readKeyringMeta(spec, { platform, env })
         : readAntigravityKeyringMeta({ platform, env })
-      if (typeof meta === 'string' && meta.trim() !== '') {
-        return hashFingerprint('agy', meta.trim())
-      }
+    } catch { meta = null }
+    if (typeof meta === 'string' && meta.trim() !== '') {
+      return hashFingerprint('agy', meta.trim())
+    }
+    for (const path of antigravityGlobalFallbackPaths(home)) {
+      const material = agyMaterial(readJsonSilent(path))
+      if (material !== null) return hashFingerprint('agy', material)
     }
     return null
   }
@@ -647,7 +676,10 @@ export function readFileAccountIdentity(spec, { home = homedir(), platform = pro
     }
   }
   if (spec.id === 'antigravity') {
-    for (const { path } of antigravityFiles(spec, home)) {
+    const paths = spec.profile === true
+      ? antigravityFiles(spec, home).map(entry => entry.path)
+      : antigravityGlobalFallbackPaths(home)
+    for (const path of paths) {
       const data = readJsonSilent(path)
       if (data === null || typeof data !== 'object') continue
       const direct = sanitizeIdentityValue(data.id_token_email ?? data.email ?? data.token?.email)

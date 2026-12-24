@@ -70,6 +70,7 @@ function makeTestHost({
   quotaBehavior = () => 'ok',
   profiles = [],
   bots = {},
+  readKeyringMeta = () => null,
 } = {}) {
   const listeners = new Map()
   const adoptedListeners = new Set()
@@ -152,6 +153,7 @@ function makeTestHost({
     probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
     probeSignIn: async () => true,
     refreshSearchDirs: async () => {},
+    readKeyringMeta,
   })
 
   // Replace spawnEngine on the registered adapter with a deterministic in-process fake CLI.
@@ -637,7 +639,7 @@ async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly,
     rmSync(root, { recursive: true, force: true })
   })
   await host.rt.localAgentsEndpoint('local-agents', {})
-  return { ...host, bot, change, home, userHome, codexHome, state: host.rt.state.localAgents }
+  return { ...host, get saveCount() { return host.saveCount }, bot, change, home, userHome, codexHome, state: host.rt.state.localAgents }
 }
 
 test('R2 refresh retains the base and profile cooldowns and the archived account', async t => {
@@ -787,19 +789,24 @@ test('R2 the last rollback write is cleared only after route shutdown', async t 
   assert.equal(state.sessions.s, undefined)
 })
 
-test('R2 newest readable Antigravity identity wins over legacy files', async t => {
+test('R2 Antigravity CLI token file beats legacy files with legacy fallback when unreadable', async t => {
   const { rt, userHome } = await quotaHost(t)
   const route = 'local-antigravity'
   writeAgyToken(userHome, { sub: 'old' })
   const before = rt.localAgentQuotaBlockMeta(route).accountFingerprint
   const folder = join(userHome, '.gemini', 'antigravity-acp')
   mkdirSync(folder, { recursive: true })
-  const newer = join(folder, 'acp_token.json')
-  writeFileSync(newer, JSON.stringify({ sub: 'new' }))
-  utimesSync(newer, 2_000_000_000, 2_000_000_000)
-  assert.notEqual(rt.localAgentQuotaBlockMeta(route).accountFingerprint, before)
-  writeFileSync(newer, '{')
-  assert.equal(rt.localAgentQuotaBlockMeta(route).accountFingerprint, before)
+  const legacy = join(folder, 'acp_token.json')
+  writeFileSync(legacy, JSON.stringify({ sub: 'legacy' }))
+  utimesSync(legacy, 2_000_000_000, 2_000_000_000)
+  assert.equal(rt.localAgentQuotaBlockMeta(route).accountFingerprint, before,
+    'legacy acp_token.json must not override the primary CLI token file even with a newer mtime')
+  const cliFile = join(userHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+  writeFileSync(cliFile, '{')
+  const legacyFp = rt.localAgentQuotaBlockMeta(route).accountFingerprint
+  assert.ok(legacyFp && legacyFp !== before, 'when CLI token file is unreadable it falls back to legacy acp_token.json')
+  writeFileSync(legacy, '{')
+  assert.equal(rt.localAgentQuotaBlockMeta(route), undefined, 'when all files are corrupt fingerprint fails closed to null and meta is undefined')
 })
 
 for (const [id, variable, dir, filename, identity] of [
@@ -1064,7 +1071,8 @@ test('R3 hydrateQuotaCooldowns clears in-memory cooldowns, accountCooldowns, and
   change('first')
   rt.reconcileLocalAgentQuota(primary)
   assert.equal(rt.localAgentQuotaBlockMeta(primary)?.cooldownUntil, undefined, 'archived accountCooldowns and history for account first must be cleared after adopting empty quotaCooldowns')
-  assert.equal(state.quotaCooldowns, undefined, 'reconcile after empty adoption must not write stale cooldowns back to store')
+  assert.deepEqual(state.quotaCooldowns?.byRoute ?? {}, {}, 'reconcile after empty adoption must not write stale route cooldowns back to store')
+  assert.deepEqual(state.quotaCooldowns?.byAccount ?? {}, {}, 'reconcile after empty adoption must not write stale account cooldowns back to store')
 })
 
 test('R4 [8] missing, damaged, or legacy quota-fingerprint.key fails closed and rebuilds atomically on writer host', async (t) => {
@@ -1204,7 +1212,7 @@ test('R4 [10][11] Grok honors GROK_AUTH_PATH precedence, prefers user_id over re
   assert.notEqual(fpOf({ id: 'grok-cli' }, { GROK_AUTH_PATH: selected }), fpSelected)
 })
 
-test('R4 [12][17] Antigravity follows symlinked token files, prefers files over OS keyring metadata, and isolates profiles', async (t) => {
+test('R4 [12][17] Antigravity follows symlinked token files, prioritizes OS keyring for global routes, and isolates profiles', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dsb-quota-r4-agy-'))
   const home = join(root, 'host')
   const userHome = join(root, 'user')
@@ -1261,12 +1269,17 @@ test('R4 [12][17] Antigravity follows symlinked token files, prefers files over 
   assert.equal(fpProfile, null)
   assert.equal(keyringCalls, 4)
 
-  // [17] Symlinked token file is followed for both fingerprint and identity, winning over OS keyring metadata.
+  // [17] Global routes prefer OS keyring metadata over residual/symlinked token files; when keyring is absent, symlinked token file is still followed.
   writeFileSync(realToken, JSON.stringify({ sub: 'agy-sym-1', id_token_email: 'sym@example.test' }))
   symlinkSync(realToken, join(userHome, '.gemini', 'antigravity-acp', 'acp_token.json'))
+  const fpKeyringStill = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
+  assert.equal(fpKeyringStill, fpOtherAcct, 'non-profile global route uses OS keyring identity ahead of legacy token files')
+  assert.ok(keyringCalls > 4)
+  keyringValue = null
+  const callsAtFallback = keyringCalls
   const fpSym = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
   assert.ok(fpSym && fpSym !== fpA && fpSym !== fpB)
-  assert.equal(keyringCalls, 4)
+  assert.equal(keyringCalls, callsAtFallback + 1)
   assert.equal(readFileAccountIdentity({ id: 'antigravity' }, { home: userHome, env: {} }).accountLabel, 'sym@example.test')
 })
 
@@ -1442,4 +1455,330 @@ test('R4 [18] suppressed late quota/exit failure on kickoff turn still holds kic
   } finally {
     rt.localAgentQuotaBlockMeta = origQuotaMeta
   }
+})
+
+// ---------------------------------------------------------------------------
+// Batch 16 R2 (#3834 review): Devin 2xP1 + P2 and Margo 5xmedium + 1xlow.
+// ---------------------------------------------------------------------------
+
+test('R2-B16 [F1] Claude refreshToken rotation alone never changes fingerprint or marks switched', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-b16-claude-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'host')
+  const claudeDir = join(root, 'claude')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(claudeDir, { recursive: true })
+  const writeCred = (refreshToken, extra = {}) => writeFileSync(join(claudeDir, '.credentials.json'), JSON.stringify({
+    claudeAiOauth: { accessToken: 'at-' + refreshToken, refreshToken, expiresAt: Date.now() + 3600_000, ...extra },
+  }))
+  const opts = { home: root, env: { CLAUDE_CONFIG_DIR: claudeDir }, stateDir: home }
+
+  // Real Claude OAuth shape has no accountUuid/email: must fail closed to null, never hash refreshToken.
+  writeCred('refresh-1')
+  assert.equal(readRouteAccountFingerprint({ id: 'claude-code' }, opts), null,
+    'Claude credentials without a stable non-secret id must return null rather than a rotating refreshToken fingerprint')
+
+  // Even when a stable identifier is present, rotating refreshToken alone keeps the same fingerprint.
+  writeCred('refresh-1', { accountUuid: 'stable-uuid-1' })
+  const withId1 = readRouteAccountFingerprint({ id: 'claude-code' }, opts)
+  writeCred('refresh-2', { accountUuid: 'stable-uuid-1' })
+  const withId2 = readRouteAccountFingerprint({ id: 'claude-code' }, opts)
+  assert.ok(withId1 && withId1 === withId2)
+
+  // Pool sync with null (unknown) never reports switched or lifts cooldown.
+  const pool = new QuotaFailoverPool()
+  pool.syncAccount('local-claude-code', withId1)
+  pool.markExhausted('local-claude-code', { accountFingerprint: withId1, error: { message: 'Usage limit reached. Resets in 20m.' } })
+  assert.equal(pool.syncAccount('local-claude-code', null).switched, false)
+})
+
+test('R2-B16 [F2] restart after healthy account switch clears persisted CLI sessions, same-account restart keeps them', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-b16-restart-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'bot-home')
+  const userHome = join(root, 'user-home')
+  const codexHome = join(userHome, '.codex')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(userHome, { recursive: true })
+  const primary = 'local-codex-cli'
+  const secretA = 'acct-restart-secret-alpha-123'
+  const secretB = 'acct-restart-secret-beta-456'
+  writeCodexAuth(codexHome, { accountId: secretA, sub: 'sub-restart-a', email: 'restart-a@example.com' })
+
+  const boot = async () => {
+    const effects = []
+    const listeners = new Map()
+    const ctx = {
+      logger: { warn() {}, info() {} },
+      on(event, fn) {
+        const list = listeners.get(event) ?? []
+        list.push(fn)
+        listeners.set(event, list)
+        return () => {}
+      },
+      get(name) { return name === 'llm' ? ctx.llm : undefined },
+      effect(fn) {
+        const dispose = fn()
+        if (typeof dispose === 'function') effects.push(dispose)
+      },
+      llm: { listProviders: () => [], registerAdapter() { return () => {} } },
+    }
+    const rt = {
+      ctx, home, statePath: join(home, 'state.json'), config: {}, teamTools: [], warn() {},
+      noteFailure() {}, switchJobs: () => [], userAnswered() {}, holdKickoffAgain() {},
+      releaseKickoff: async () => false, catalog: async () => {},
+    }
+    installStore(rt)
+    await rt.load()
+    rt.botOf = id => rt.state.bots[id]
+    installTurns(rt)
+    installLocalAgents(rt, {
+      now: () => Date.now(),
+      userHome,
+      env: { ...process.env, CODEX_HOME: codexHome, HOME: userHome },
+      findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+      probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+      probeSignIn: async () => true,
+      refreshSearchDirs: async () => {},
+    })
+    await rt.load()
+    return {
+      rt,
+      dispose: async () => {
+        await rt.save()
+        for (const fn of effects) await fn?.()
+      },
+    }
+  }
+
+  // Boot 1: healthy account A is seen; fingerprint persisted in sanitized form alongside A's session record.
+  const b1 = await boot()
+  b1.rt.reconcileLocalAgentQuota(primary)
+  const savedCa = b1.rt.state.localAgents.quotaCooldowns?.currentAccounts?.[primary]
+  assert.ok(typeof savedCa === 'string' && savedCa.length > 0, 'healthy route currentAccounts fingerprint must be persisted in state')
+  b1.rt.state.localAgents.sessions.sA = { route: primary, cliSessionId: 'cli-thread-belonging-to-A' }
+  await b1.rt.save()
+  const rawDisk1 = readFileSync(join(home, 'state.json'), 'utf8')
+  assert.equal(rawDisk1.includes(secretA), false, 'state.json never stores plaintext account_id')
+  assert.equal(rawDisk1.includes('restart-a@example.com'), false, 'state.json never stores plaintext email')
+  await b1.dispose()
+
+  // External swap to Account B while host is stopped.
+  writeCodexAuth(codexHome, { accountId: secretB, sub: 'sub-restart-b', email: 'restart-b@example.com' })
+  const b2 = await boot()
+  // Give the post-load hydrate and async closeRoute + clearRouteSessions chain time to settle.
+  for (let i = 0; i < 100 && b2.rt.state.localAgents.sessions.sA !== undefined; i += 1) {
+    b2.rt.reconcileLocalAgentQuota()
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal(b2.rt.state.localAgents.sessions.sA, undefined,
+    'restart into account B must clear persisted session records written under account A')
+  await b2.rt.save()
+  b2.rt.state.localAgents.sessions.sB = { route: primary, cliSessionId: 'cli-thread-belonging-to-B' }
+  await b2.rt.save()
+  await b2.dispose()
+
+  // Boot 3: restart WITHOUT changing account must NOT wipe B's own persisted session records.
+  const b3 = await boot()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  b3.rt.reconcileLocalAgentQuota(primary)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.ok(b3.rt.state.localAgents.sessions.sB, 'same-account restart must preserve persisted session records')
+  await b3.dispose()
+})
+
+test('R2-B16 [F4] Codex and Antigravity primary fingerprint ignores email/preferred_username/iss churn when stable id present', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-b16-f4-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'host')
+  const codexDir = join(root, 'codex')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(codexDir, { recursive: true })
+  const writeCodexCustom = ({ email, iss }) => writeFileSync(join(codexDir, 'auth.json'), JSON.stringify({
+    tokens: {
+      account_id: 'acct-stable-99',
+      access_token: makeJwt({ sub: 'sub-stable-1', exp: 1_900_000_000 }),
+      refresh_token: 'rt-rotating-' + (email ?? 'none'),
+      id_token: makeJwt({
+        ...(iss !== undefined ? { iss } : {}),
+        sub: 'sub-stable-1',
+        ...(email !== undefined ? { email } : {}),
+        exp: 1_900_000_000,
+        'https://api.openai.com/auth': { chatgpt_account_id: 'acct-stable-99', chatgpt_user_id: 'sub-stable-1' },
+      }),
+    },
+  }))
+  const cOpts = { home: root, env: { CODEX_HOME: codexDir }, stateDir: home }
+  writeCodexCustom({ email: 'first@example.com', iss: 'https://auth.openai.com' })
+  const c1 = readRouteAccountFingerprint({ id: 'codex-cli' }, cOpts)
+  writeCodexCustom({ email: undefined, iss: undefined })
+  const c2 = readRouteAccountFingerprint({ id: 'codex-cli' }, cOpts)
+  writeCodexCustom({ email: 'renamed@example.com', iss: 'https://auth.openai.com' })
+  const c3 = readRouteAccountFingerprint({ id: 'codex-cli' }, cOpts)
+  assert.ok(c1)
+  assert.equal(c2, c1, 'dropping email and iss on refresh must not change Codex fingerprint')
+  assert.equal(c3, c1, 'changing email and restoring iss must not change Codex fingerprint')
+
+  const agyHome = join(root, 'agy-user')
+  mkdirSync(join(agyHome, '.gemini', 'antigravity-cli'), { recursive: true })
+  const writeAgy = data => writeFileSync(join(agyHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify(data))
+  const aOpts = { home: agyHome, env: {}, stateDir: home, platform: 'linux', readKeyringMeta: () => null }
+  writeAgy({ sub: 'agy-sub-stable', id_token_email: 'agy-old@example.com', refresh_token: 'agy-rt-1' })
+  const a1 = readRouteAccountFingerprint({ id: 'antigravity' }, aOpts)
+  writeAgy({ sub: 'agy-sub-stable', id_token_email: 'agy-new@example.com', refresh_token: 'agy-rt-2', id_token: makeJwt({ iss: 'https://accounts.google.com', email: 'agy-new@example.com' }) })
+  const a2 = readRouteAccountFingerprint({ id: 'antigravity' }, aOpts)
+  assert.ok(a1)
+  assert.equal(a2, a1, 'Antigravity email change and newly present iss must not change fingerprint when sub is unchanged')
+})
+
+test('R2-B16 [F5] non-profile Antigravity fingerprint follows keyring then CLI file then legacy token file', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-b16-f5-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'host')
+  const userHome = join(root, 'user')
+  const cliDir = join(userHome, '.gemini', 'antigravity-cli')
+  const legacyDir = join(userHome, '.gemini', 'antigravity-acp')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(cliDir, { recursive: true })
+  mkdirSync(legacyDir, { recursive: true })
+  const cliPath = join(cliDir, 'antigravity-oauth-token')
+  const legacyPath = join(legacyDir, 'acp_token.json')
+
+  let keyring = 'keyring|darwin|acct=antigravity|cdat=100'
+  let keyringCalls = 0
+  const opts = { home: userHome, env: {}, stateDir: home, platform: 'darwin', readKeyringMeta: () => { keyringCalls += 1; return keyring } }
+
+  writeFileSync(cliPath, JSON.stringify({ sub: 'cli-sub-1', id_token_email: 'cli@example.com' }))
+  writeFileSync(legacyPath, JSON.stringify({ sub: 'legacy-sub-1', id_token_email: 'legacy@example.com' }))
+
+  // Keyring B present while stale file for account A remains: keyring identity wins.
+  const fpKeyringOnly = (() => {
+    const emptyHome = join(root, 'empty-user')
+    mkdirSync(emptyHome, { recursive: true })
+    return readRouteAccountFingerprint({ id: 'antigravity' }, { ...opts, home: emptyHome })
+  })()
+  const withResidue1 = readRouteAccountFingerprint({ id: 'antigravity' }, opts)
+  assert.equal(withResidue1, fpKeyringOnly, 'OS keyring identity must win over residual CLI token files')
+  keyring = 'keyring|darwin|acct=antigravity|cdat=200'
+  const withResidue2 = readRouteAccountFingerprint({ id: 'antigravity' }, opts)
+  assert.notEqual(withResidue2, withResidue1, 'keyring account change must change fingerprint even with stale files on disk')
+
+  // Keyring unavailable: CLI token file wins over legacy acp_token.json even when legacy mtime is newer.
+  keyring = null
+  const fpCli = readRouteAccountFingerprint({ id: 'antigravity' }, opts)
+  utimesSync(legacyPath, new Date('2035-01-01'), new Date('2035-01-01'))
+  assert.equal(readRouteAccountFingerprint({ id: 'antigravity' }, opts), fpCli, 'CLI token file beats legacy acp_token.json regardless of mtime')
+
+  // Legacy acp_token.json is only a fallback when the CLI token file yields no identity.
+  writeFileSync(cliPath, '{not json')
+  const fpLegacy = readRouteAccountFingerprint({ id: 'antigravity' }, opts)
+  assert.ok(fpLegacy && fpLegacy !== fpCli, 'corrupt CLI token file falls back to legacy acp_token.json')
+
+  // Profile routes stay file-only and never call keyring.
+  const profDir = join(root, 'prof')
+  mkdirSync(join(profDir, '.gemini'), { recursive: true })
+  const callsBeforeProf = keyringCalls
+  readRouteAccountFingerprint({ id: 'antigravity', profile: true, profileDir: profDir }, opts)
+  assert.equal(keyringCalls, callsBeforeProf)
+})
+
+test('R2-B16 [F6] keyMismatch keeps cooldown fail-closed but updates currentAccounts for later swaps', () => {
+  let clock = 1_000_000
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const route = 'local-codex-cli'
+  const fpOldA = 'codex:k:aaaaaaaaaaaa:1111'
+  const fpNewB = 'codex:k:bbbbbbbbbbbb:2222'
+  const fpNewC = 'codex:k:bbbbbbbbbbbb:3333'
+
+  pool.syncAccount(route, fpOldA)
+  pool.markExhausted(route, { accountFingerprint: fpOldA, error: { message: 'Usage limit reached. Resets in 20m.' } })
+  const mismatch = pool.syncAccount(route, fpNewB)
+  assert.equal(mismatch.switched, false)
+  assert.equal(mismatch.keyMismatch, true)
+  assert.ok(mismatch.activeCooldown, 'key rotation must not clear an active cooldown')
+  assert.equal(pool.currentAccounts.get(route), fpNewB, 'currentAccounts advances to new keyId even on keyMismatch')
+
+  // Cooldown expires: a real swap under the new keyId is now comparable and detected as switched.
+  clock += 30 * 60_000
+  const afterExpire = pool.syncAccount(route, fpNewC)
+  assert.equal(afterExpire.switched, true, 'after cooldown expiry a new-key account swap triggers switched')
+  assert.equal(afterExpire.accountFingerprint, fpNewC)
+
+  // Healthy route with no active cooldown: keyMismatch updates currentAccounts immediately.
+  const pool2 = new QuotaFailoverPool({ now: () => clock })
+  pool2.syncAccount(route, fpOldA)
+  assert.equal(pool2.syncAccount(route, fpNewB).keyMismatch, true)
+  assert.equal(pool2.currentAccounts.get(route), fpNewB)
+  assert.equal(pool2.syncAccount(route, fpNewC).switched, true)
+})
+
+test('R2-B16 [F7] canLiftLocalAgentQuotaBlock treats null meta as fail-closed for late old-account success', async t => {
+  const host = await quotaHost(t)
+  const { rt, adapter, bot, change } = host
+  change('acctA')
+  rt.reconcileLocalAgentQuota(primary)
+  const fpA = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  change('acctB')
+  rt.reconcileLocalAgentQuota(primary)
+  const fpB = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  assert.ok(fpA && fpB && fpA !== fpB)
+
+  // Pool currently cooling under B; Bot still carries A's block card; a late turn from A reports success.
+  adapter.deps.onQuotaExhausted(primary, { error: quotaError, accountFingerprint: fpB })
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, accountFingerprint: fpA, sessionId: 's', cooldownUntil: Date.now() + 600_000 }
+  const attemptA = { route: primary, accountFingerprint: fpA, generations: {} }
+  assert.equal(rt.localAgentQuotaBlockMeta(primary, attemptA), null, 'sanity: meta fails closed to null on cross-account attempt')
+  assert.equal(rt.canLiftLocalAgentQuotaBlock(bot.blocked, attemptA), false, 'late success from A must never lift a block while meta is null')
+
+  // Positive control: same account, no cooldown, matching fingerprint still lifts a stale card.
+  adapter.deps.onQuotaHealthy(primary, { accountFingerprint: fpB })
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, accountFingerprint: fpB, sessionId: 's' }
+  assert.equal(rt.canLiftLocalAgentQuotaBlock(bot.blocked, { route: primary, accountFingerprint: fpB, generations: {} }), true)
+})
+
+test('R2-B16 [F8] turns.js quota block suppression checks quotaAttempt.route while bot.blocked.provider keeps session route', async t => {
+  const backup = 'local-codex-cli@work'
+  const host = await quotaHost(t, { profile: true })
+  const { rt, bot, change } = host
+  const workDir = rt.state.localAgents.profiles.find(p => p.id === 'work').configDir
+
+  // Turn selected primary on the Session, but is actually served by sibling @work.
+  host.emitTurnEvent('s', primary, { type: 'turn/start', data: { turn: 1 } })
+  const fpWork1 = rt.localAgentQuotaBlockMeta(backup).accountFingerprint
+  const entry = rt.liveOf('s')
+  entry.quotaAttempt = { route: backup, accountFingerprint: fpWork1, generations: {} }
+
+  // Mid-turn external account swap on the serving sibling route @work.
+  writeCodexAuth(workDir, { accountId: 'work-account-new', sub: 'work-account-new' })
+  const seenMetaRoutes = []
+  const origMeta = rt.localAgentQuotaBlockMeta
+  rt.localAgentQuotaBlockMeta = (route, attempt) => { seenMetaRoutes.push(route); return origMeta(route, attempt) }
+  try {
+    host.emitTurnEvent('s', primary, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_EXIT', message: 'worker recycled after account switch' } } } })
+  } finally {
+    rt.localAgentQuotaBlockMeta = origMeta
+  }
+  assert.deepEqual(seenMetaRoutes, [backup], 'suppression lookup targets quotaAttempt.route rather than Session provider')
+  assert.equal(bot.blocked, undefined, 'recycled serving route exit must not block the Bot under a different Session route')
+
+  // Positive control: quota failure on serving route that did NOT change account blocks with provider = Session route.
+  change('sibling', backup)
+  host.emitTurnEvent('s', primary, { type: 'turn/start', data: { turn: 2 } })
+  const freshEntry = rt.liveOf('s')
+  freshEntry.quotaAttempt = { route: backup, accountFingerprint: rt.localAgentQuotaBlockMeta(backup).accountFingerprint, generations: {} }
+  host.emitTurnEvent('s', primary, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_QUOTA', message: 'Usage limit reached' } } } })
+  assert.equal(bot.blocked?.code, 'LOCAL_AGENT_QUOTA')
+  assert.equal(bot.blocked?.provider, primary, 'bot.blocked.provider still records the Session selected route')
+})
+
+test('R2-B16 [F9] onQuotaHealthy release of LOCAL_AGENT_QUOTA block also calls rt.releaseKickoff', async t => {
+  const host = await quotaHost(t)
+  const { rt, adapter, bot } = host
+  const fp = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, accountFingerprint: fp, sessionId: 's' }
+  const released = []
+  rt.releaseKickoff = async (target) => { released.push(target.id); return true }
+  adapter.deps.onQuotaHealthy(primary, { accountFingerprint: fp })
+  assert.equal(bot.blocked, undefined)
+  assert.deepEqual(released, ['b'], 'lifting a quota block via onQuotaHealthy must release held kickoff')
 })
