@@ -483,6 +483,62 @@ test('a receipt on a clean part is pinned to the first visible turn even after h
   }
 })
 
+test('a job settling between the turn snapshot and registry read uses fresh outcome evidence', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const w = begin(db, 'racing-job', 'job-session')
+  db.workers.change(w, ['running'], { candidate: done, answerOnly: true })
+  const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+  const events = [
+    { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+    { type: 'job/registered', data: { jobId: 'j' } }, end,
+  ]
+  const session = { id: w.sessionId, snapshotEvents: () => events.slice() }
+  runtime(ctx, db, {
+    onAdopted: index => { index() },
+    runningJobs() {
+      if (events.at(-1) === end) events.push({ type: 'job/settled', data: { jobId: 'j', status: 'completed', exitCode: 0 } })
+      return []
+    },
+  })
+  ctx.emit('session/event', session, end)
+  await settle(() => db.workers.get(w.id).report)
+  assert.equal(db.workers.get(w.id).status, 'completed')
+  assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+})
+
+for (const stop of [false, true]) test(`an unavailable jobs registry cannot hold a Worker slot forever (stop=${stop})`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const w = begin(db, 'unavailable', 'jobs-sid')
+  const events = [
+    { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ]
+  let available = true
+  const rt = runtime(ctx, db, {
+    runningJobs: () => available ? [{ id: 'still-running' }] : undefined,
+    resolveAgent: async () => ({ cancel() {}, whenIdle: async () => {} }),
+    stopSessionJobs: async () => {},
+    readSessionEvidence: async () => ({ status: 'ok', events }),
+  })
+  await rt.recoverWorkers()
+  if (stop) await rt.stopWorker(bot.id, w.id)
+  const tick = async () => { t.mock.timers.tick(5000); await new Promise(resolve => setImmediate(resolve)) }
+  for (let i = 0; i < 5; i++) await tick()
+  assert.equal(db.workers.get(w.id).status, stop ? 'stopping' : 'running', 'no deadlines on known live jobs')
+  available = false
+  await tick()
+  assert.equal(db.workers.hasPending(bot.id), true, 'a temporary outage is not a terminal outcome')
+  for (let i = 0; i < 4; i++) await tick()
+  assert.equal(db.workers.get(w.id).status, 'needs_verification')
+  assert.equal(db.workers.hasPending(bot.id), false)
+  assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+})
+
 test('a deferred Worker stop settles on the last job event without waiting for the polling timer', async () => {
   const db = openCoordinationDb({ path: ':memory:' })
   const ctx = new Context()
@@ -1236,6 +1292,46 @@ test('accept once; stale completions and a failed publication must not lose or d
     assert.equal(db.workers.settle(current, done, assert.fail), undefined)
     assert.equal(db.workers.get(current.id).status, 'stopped')
   } finally {
+    db.close()
+  }
+})
+
+for (const status of ['stopped', 'needs_verification']) test(`a fresh session gets the original brief as history after ${status}, never abandoned edits`, async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-brief-'))
+  const ctx = new Context()
+  let db = openCoordinationDb({ home: dir.path })
+  try {
+    const attachment = { type: 'file', attachment: { name: 'source.txt', id: 'source' } }
+    const { worker } = db.workers.accept({
+      ...brief, input: ['Original goal', 'Project context', 'Deliverable'], attachments: [attachment],
+    }, 'initial')
+    const running = db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'prior' })
+    db.workers.amend(running, 'discarded instruction', 'old')
+    db.workers.settle(running, { status, summary: 'Interrupted' }, () => {})
+    db.close()
+    db = openCoordinationDb({ home: dir.path })
+    const dispatched = []
+    const rt = runtime(ctx, db, {
+      resolveModel: async ref => ref, createSession: async () => 'fresh',
+      withSessionLease: (_id, fn) => fn(), hideBotUnusedTools() {}, refreshToolScopeForSession() {},
+      applyPermission: async () => {}, selectSessionModel: async () => {},
+      resolveAgent: async sid => ({ followup: message => dispatched.push({ sid, message }) }),
+    })
+    await rt.recoverWorkers()
+    assert.equal(dispatched.length, 0)
+    rt.sendWorker(bot.id, worker.id, 'Only verify the receipt', 'check', db.workers.get(worker.id).revision)
+    await delay(0)
+    assert.equal(dispatched.length, 1)
+    const { sid, message } = dispatched[0]
+    assert.equal(sid, 'fresh')
+    const text = message.content[0].text
+    assert.match(text, /historical.*Original goal.*Project context.*Deliverable/is)
+    assert.match(text, /Do not repeat earlier actions without explicit authorization/)
+    assert.match(text, /Only verify the receipt$/)
+    assert.doesNotMatch(text, /discarded instruction/)
+    assert.deepEqual(message.content.slice(1), [attachment])
+  } finally {
+    await ctx.fiber.dispose()
     db.close()
   }
 })

@@ -99,6 +99,7 @@ export function workerJournal(db, transaction) {
   function accept(brief, key) {
     return once(key, () => put({
       ...brief, id: `ws_${randomUUID()}`, runId: randomUUID(), status: 'queued',
+      original: { input: brief.input, attachments: brief.attachments },
       createdAt: Date.now(), revision: 1, runCount: 1,
     }))
   }
@@ -141,7 +142,7 @@ export function workerJournal(db, transaction) {
     })
   }
   function advance(w) {
-    const { edits, report, candidate, finishedAt, resultTurn, resultSessionId, ...current } = w
+    const { edits, report, candidate, finishedAt, resultTurn, resultSessionId, restoreBrief, ...current } = w
     if (w.batchClosed) current.delivery = 'direct'
     let input = edits
     if (w.status === 'needs_verification' || w.status === 'stopped') {
@@ -149,6 +150,7 @@ export function workerJournal(db, transaction) {
       // Keep the old log inspectable, but never resume it as executable context.
       if (w.sessionId) current.previousSessions = [...w.previousSessions ?? [], w.sessionId]
       delete current.sessionId
+      current.restoreBrief = true
       input = [
         'The prior execution ended with an unknown outcome. Check existing effects first. Do not repeat earlier actions without explicit authorization.',
         edits.at(-1),
@@ -204,6 +206,7 @@ export function workerJournal(db, transaction) {
       }
       delete w.candidate
       delete w.attachments
+      delete w.restoreBrief
       w.finishedAt = Date.now()
       delete w.input
       if (!waitingWorker(report) || report.failedJobs) retainUnapplied(w)
@@ -218,7 +221,8 @@ export function workerJournal(db, transaction) {
           publish(w, siblings.reverse())
         }
       } else if (w.roomId) {
-        db.prepare('INSERT INTO worker_room_receipts VALUES (?,?,?)').run(w.runId, w.id, JSON.stringify(w))
+        const { original, ...receipt } = w
+        db.prepare('INSERT INTO worker_room_receipts VALUES (?,?,?)').run(w.runId, w.id, JSON.stringify(receipt))
       } else {
         publish(w)
       }
