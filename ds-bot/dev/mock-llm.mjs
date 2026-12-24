@@ -208,7 +208,8 @@ function decideCalls(body) {
   // Exercise the real Router and Worker scopes, including the negative tool boundary.
   if (tools.has('worker_send') && userText.includes('A Worker needs your decision.') && userText.includes('Which quarter should I use?')) {
     const id = userText.match(/"worker_id":"(ws_[\w-]+)"/)?.[1]
-    return [tool('worker_send', { worker_id: id, message: 'worker-fixture approved-quarter Q3' })]
+    const revision = Number(userText.match(/"revision":(\d+)/)?.[1])
+    return [tool('worker_send', { worker_id: id, expected_revision: revision, message: 'worker-fixture approved-quarter Q3' })]
   }
   if (tools.has('worker_batch') && userText.includes('Synthesize one concise answer for the user from these Worker receipts.')) {
     const count = userText.match(/"worker_id":"ws_/g)?.length ?? 0

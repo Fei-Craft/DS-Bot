@@ -94,9 +94,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return sharedPool
   }
 
+  // A peer request changes which tools this turn may use, not the executor
+  // installed on the underlying DM or group member Session.
+  const routerSession = id => rt.isRouterPrimarySession?.(id, { includePeerTurns: true })
   const effectiveModeFor = id => {
     if (!rt.isBotSession(id)) return 'off'
-    if (rt.isRouterPrimarySession?.(id) || rt.workerOwners?.has(id)) return 'off'
+    if (routerSession(id) || rt.workerOwners?.has(id)) return 'off'
     const self = rt.selfOf?.(id)
     const bot = self === undefined ? undefined : rt.botOf?.(self)
     if (bot !== undefined && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) return 'off'
@@ -168,7 +171,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         const selected = scopeCtx.tools.selectExecutor(key)
         // A PTC root refuses direct tool calls and its synthesized run_code
         // cannot be restricted. Override only the Router's own Agent scope.
-        if (!rt.isRouterPrimarySession?.(id) || !hasPtcExecutorSection(selected?.sections)) return
+        if (!routerSession(id) || !hasPtcExecutorSection(selected?.sections)) return
       } else {
         scopeCtx.tools.getAll(key)
         return
@@ -370,7 +373,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (mode === 'off') {
       if (held === undefined) {
         disposeSessionManager(id)
-        if (rt.isRouterPrimarySession?.(id) && agent.ctx && fallbackKeys.get(id)?.agent !== agent) {
+        if (routerSession(id) && agent.ctx && fallbackKeys.get(id)?.agent !== agent) {
           return restoreNative(id, agent, scopeOf(agent.ctx))
         }
         return undefined

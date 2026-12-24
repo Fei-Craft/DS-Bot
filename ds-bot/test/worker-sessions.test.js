@@ -231,6 +231,46 @@ test('history pages preserve active, waiting and blocked work without leaking be
   }
 })
 
+test('a peer request changes turn permissions without changing Router session ownership', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const rt = runtime(ctx, undefined, {
+    live: new Map(), groupOwners: new Map([['member', { botId: bot.id, roomId: 'room' }]]),
+  })
+  for (const id of ['dm', 'member']) {
+    for (const role of ['user', 'request', 'user']) {
+      rt.live.set(id, { info: { role } })
+      assert.equal(rt.isRouterPrimarySession(id, { includePeerTurns: true }), true)
+      assert.equal(rt.workerToolAllowed(id, 'worker_start'), role === 'user')
+    }
+  }
+})
+
+test('a late Router decision cannot restart a Worker stopped while the answer was being generated', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const w = begin(db, 'needs-decision', 'ask')
+    const waiting = db.workers.settle(w, { status: 'blocked', askRouter: true, summary: 'Which branch?' }, () => {})
+    const rt = runtime(ctx, db)
+    const send = rt.teamTools.find(t => t.name === 'worker_send')
+    const stopped = await rt.stopWorker(bot.id, w.id)
+    const stoppedRun = db.workers.get(w.id).runId
+    const answer = expected_revision => send.execute({ worker_id: w.id, expected_revision, message: 'Try main' },
+      { agent: { id: 'dm' }, callId: 'answer' })
+    await assert.rejects(answer(waiting.revision), /Worker changed/)
+    await assert.rejects(answer(undefined), /revision/)
+    assert.equal(db.workers.get(w.id).status, 'stopped')
+    assert.equal(db.workers.get(w.id).runId, stoppedRun)
+    assert.equal(db.workers.get(w.id).runCount, 1)
+    assert.ok(stopped.revision > waiting.revision)
+    assert.equal(JSON.parse(await answer(stopped.revision)).status, 'queued')
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a Worker decision wakes the Router once only after turn end; a late direct answer stays silent at the newest turn', async () => {
   const db = openCoordinationDb({ path: ':memory:' })
   const ctx = new Context()

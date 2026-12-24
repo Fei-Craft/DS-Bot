@@ -56,10 +56,11 @@ export function install(rt) {
   const posting = new Set()
   const journal = () => rt.coordDb?.workers
   const roomIdOf = id => rt.groupOwners?.get(id)?.roomId
-  const router = id => {
+  const router = (id, { includePeerTurns = false } = {}) => {
     const group = rt.groupOwners?.get(id)
     const botId = group?.botId ?? rt.chatOwners.get(id)
     if (!botId || rt.taskOwners.has(id) || rt.botOf(botId)?.workMode !== 'router') return false
+    if (includePeerTurns) return true
     // A peer request has its own tracked return path. It must never settle that
     // caller's work with a dispatch acknowledgement or leak its result to the DM.
     const info = rt.live?.get(id)?.info
@@ -185,7 +186,7 @@ export function install(rt) {
     const key = `worker:${batch ? w.batchId : w.runId}${waitingWorker(w) ? ':question' : ''}`
     const wake = !!batch || w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
     const origin = w.imOrigin && (!batch || batch.every(item => sameImOrigin(item.imOrigin, w.imOrigin))) ? w.imOrigin : undefined
-    const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send only from the authorized brief or known facts. If unclear, ask the user. Do not grant permissions or send secrets.'
+    const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send with expected_revision from this request, only from the authorized brief or known facts. If the revision changed, discard this decision. If unclear, ask the user. Do not grant permissions or send secrets.'
       : wake ? 'Synthesize one concise answer for the user from these Worker receipts. Preserve uncertainty. Do not dispatch more work.'
       : w.delivery === 'silent' ? 'Silent Worker receipt. No response requested.' : 'Worker result already shown to the user.'
     db.receiveMessage({
@@ -521,7 +522,11 @@ export function install(rt) {
     // Waiting runs already own a receipt. The stop is a new event, not
     // another completion of that run. Also repair pre-fix stranded stops.
     const waiting = waitingWorker(work) || (work.status === 'stopping' && waitingWorker(work.report))
-    const w = journal().change(work, [work.status], { status: 'stopping', ...(waiting ? { runId: randomUUID() } : {}) })
+    // Invalidate replies already being generated for the pre-stop revision.
+    const w = journal().change(work, [work.status], {
+      status: 'stopping', revision: work.status === 'stopping' ? work.revision : work.revision + 1,
+      ...(waiting ? { runId: randomUUID() } : {}),
+    })
     if (!w) throw new Error('Worker changed; check its status first')
     changed(w)
     try {
@@ -638,7 +643,7 @@ export function install(rt) {
       changed(workers[0])
       schedule()
     }
-    return workers.map(w => ({ worker_id: w.id, title: w.title, status: w.status }))
+    return workers.map(w => ({ worker_id: w.id, title: w.title, status: w.status, revision: w.revision }))
   })
   tool('worker_list', 'List pending and recent Workers in this conversation. Only fetch earlier pages when needed.', {
     before: { type: 'string', description: 'Use the last worker_id marked has_older to fetch earlier results.' },
@@ -651,9 +656,11 @@ export function install(rt) {
   })
   tool('worker_send', 'Revise a running task at its next safe boundary or continue a settled one.', {
     worker_id: workerId, message: required('Correction, answer or follow-up'),
+    expected_revision: { type: 'integer', required: true, description: 'Revision from the question or latest Worker state. Never retry a stale answer against a newer revision.' },
   }, (bot, args, exec, key) => {
+    if (!Number.isSafeInteger(args.expected_revision)) throw new Error('Provide the Worker revision from its question or worker_list')
     const roomId = roomIdOf(exec.agent.id)
-    return sendWorker(bot.id, args.worker_id, args.message, key, undefined, rt.captureImOrigin?.(exec.agent.id, roomId), roomId)
+    return sendWorker(bot.id, args.worker_id, args.message, key, args.expected_revision, rt.captureImOrigin?.(exec.agent.id, roomId), roomId)
   })
   tool('worker_stop', 'Stop only the named Worker.', { worker_id: workerId }, (bot, args, exec) => stopWorker(bot.id, args.worker_id, roomIdOf(exec.agent.id)))
   tool('worker_inspect', 'Read the full result and host-observed tool outcomes on demand.', { worker_id: workerId }, (bot, args, exec) => {

@@ -677,6 +677,29 @@ test('manual /new-part keeps an in-flight Worker and delivers to the new private
   assert.equal(notes[0].payload.foregroundGeneration, rt.botOf('w1').foregroundNoteGeneration)
 })
 
+test('a pending CLI model switch cannot land after a concurrent switch to Router', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const cli = 'local-codex-cli/default'
+  rt.resolveModel = async () => cli
+  rt.isLocalAgentRef = model => model === cli
+  rt.resolveEffort = async () => { entered.resolve(); await resume.promise; return 'high' }
+  const switching = rt.updateBot('w1', { model: cli, changeEngine: true, effort: 'high' })
+  await entered.promise
+  try {
+    await rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  } finally {
+    resume.resolve()
+  }
+  await assert.rejects(switching, /Router/)
+  assert.equal(rt.botOf('w1').workMode, 'router')
+  assert.notEqual(rt.botOf('w1').model, cli)
+})
+
 test('work mode changes preflight private and member sessions before moving either', async t => {
   const state = structuredClone(TEAM_WITH_ROOM_PARTS)
   state.bots.w1.workMode = 'router'

@@ -181,7 +181,11 @@ test('a Router under a real PTC root can call Worker tools natively without chan
   t.after(() => scope.dispose())
   const ptc = ctx.tools.selectExecutor(agent)
   const names = async () => (await ctx.systemPrompt.assemble({ agent, scope: agent })).tools.map(t => t.name)
-  const rt = { isBotSession: () => true, isRouterPrimarySession: id => id === agent.id, onSaved: () => () => {} }
+  let peerTurn = false
+  const rt = {
+    isBotSession: () => true, onSaved: () => () => {},
+    isRouterPrimarySession: (id, options) => id === agent.id && (!peerTurn || options?.includePeerTurns),
+  }
   await ctx.plugin({
     inject: codeMode.inject,
     apply(child) { installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({}) }) },
@@ -203,12 +207,17 @@ test('a Router under a real PTC root can call Worker tools natively without chan
   assert.equal(ctx.tools.selectExecutor(undefined), ptc)
   const result = await ctx.tools.execute({ calls: [call('worker_list')], agent, signal: new AbortController().signal })
   assert.equal(content(result), 'listed')
+  peerTurn = true
+  await rt.scopeCodeMode(agent)
+  assert.equal(rt.codeModeFor(agent.id), 'off')
+  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
   const replacement = { id: agent.id, session: agent.session }
   const nextScope = createScope(ctx, replacement)
   replacement.ctx = nextScope.ctx
   t.after(() => nextScope.dispose())
   await rt.scopeCodeMode(replacement)
   assert.ok(ctx.tools.selectExecutor(replacement) instanceof NativeToolExecutor)
+  peerTurn = false
   rt.isRouterPrimarySession = () => false
   await rt.scopeCodeMode(replacement)
   assert.ok(ctx.tools.selectExecutor(replacement) instanceof CodeModeExecutor)

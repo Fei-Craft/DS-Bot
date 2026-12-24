@@ -1009,9 +1009,12 @@ export function install(rt) {
       : patch.model === null || patch.model === '' ? null
       : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
     const workerModel = patch.workerModel ? await checkLookup(() => rt.resolveModel(patch.workerModel, lookupScope)) : undefined
-    if ((patch.workMode ?? bot.workMode) === 'router' && rt.isLocalAgentRef?.(modelRef ?? bot.model ?? bot.appliedModel)) {
-      throw new Error('Choose a model for the Router and use the local agent as its Worker')
+    const checkRouterModel = () => {
+      if ((patch.workMode ?? bot.workMode) === 'router' && rt.isLocalAgentRef?.(modelRef ?? bot.model ?? bot.appliedModel)) {
+        throw new Error('Choose a model for the Router and use the local agent as its Worker')
+      }
     }
+    checkRouterModel()
     // What a Bot runs on changes only from its settings, after the user confirmed: every
     // conversation of the Bot starts a new part for it. A Bot without a model runs on the
     // one it last ran on, and one that never ran runs on DS Bot's models.
@@ -1070,6 +1073,9 @@ export function install(rt) {
         if (liveBot(id) !== bot) throw new Error('Unknown Bot')
         checkAccess()
         checkName()
+        // A model lookup can start before a concurrent mode switch and
+        // return after it. Recheck before applying any prepared changes.
+        checkRouterModel()
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
