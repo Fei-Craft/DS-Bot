@@ -1896,7 +1896,6 @@ export function install(rt) {
 
   Object.assign(rt, {
     eventsBackwards,
-    ...(typeof rt.partsOfTask === 'function' ? {} : { partsOfTask: fallbackPartsOfTask }),
     overviewOwnChat,
     browseOwnChat,
     searchOwnChat,
