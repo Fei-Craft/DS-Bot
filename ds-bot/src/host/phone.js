@@ -45,7 +45,7 @@ import {
   validateSshTarget,
 } from './phone-transports.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
-import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
   DEFAULT_CLOUD_AUTH_ISSUER,
   canSendCloudTokenToRelay,
@@ -70,7 +70,7 @@ const PUSH_TEXT_MAX_BYTES = 600
 const PUSH_NAME_MAX_BYTES = 120
 const PUSH_HOST_MAX_BYTES = 80
 export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
-export { BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
+export { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
 
 async function fetchIssuerTrustedRelays(authIssuer, { fetchFn = fetch, cache, now = () => Date.now() } = {}) {
   const key = `trusted:${authIssuer}`
@@ -224,20 +224,30 @@ async function postUnifiedPush(endpoint, bodyText, urgency, signal, allowLoopbac
   })
 }
 
-export function remoteAccessError(device, endpoint) {
+// Standalone DS Bot Desktop App runs its own isolated DSH_HOME (`DS_BOT_APP=1` /
+// `config.ownWindow`), so its Classic DSH Agent mode belongs to DS Bot itself rather
+// than an external host DSH installation. In plugin mode (embedded inside standalone
+// DSH), paired browsers stay isolated from Classic DSH Agents.
+export function isDesktopAppHost(rt, env = process.env) {
+  return rt?.config?.ownWindow === true || env?.DS_BOT_APP === '1'
+}
+
+export function remoteAccessError(device, endpoint, { allowBrowserAgents = false } = {}) {
   if (device === undefined) return { code: 'bot/refused', message: 'This device is not paired', details: {} }
   // Pairing, Session logs and external API tokens had their own messages before the
   // classification moved into shared/remote-endpoints.js; browsers keep seeing them.
   if (endpoint.startsWith('phone-') || endpoint.startsWith('session-') || endpoint.startsWith('api-')) return computerOnlyError(endpoint)
-  if (device.kind !== 'phone' && !BROWSER_ALLOWED.has(endpoint)) {
+  if (device.kind !== 'phone' && (!BROWSER_ALLOWED.has(endpoint) || (!allowBrowserAgents && BROWSER_AGENT_ENDPOINTS.has(endpoint)))) {
     return { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
   }
   return computerOnlyError(endpoint) ?? unclassifiedRemoteError(endpoint)
 }
 
-// A browser may not open DSH Agent chats, so it may not send to them, read their
-// media, answer their approvals/cards, or observe their sessions in state/feed.
+// Paired browsers may never target unadopted standalone DSH sessions; in plugin mode
+// (non-desktop-app hosts), they are also isolated from Classic DSH Agent chats, media,
+// approvals/cards, and state/feed events.
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
+const BROWSER_PLUGIN_HIDDEN_CAPABILITIES = new Set(['agents', 'stop-agent'])
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
 const REMOTE_LOCAL_FIELDS = [
@@ -269,6 +279,7 @@ export const STATE_VIEW_ENDPOINTS = new Set([
 ])
 const BROWSER_SESSION_ENDPOINTS = new Set([
   'send',
+  'stop-agent',
   'image',
   'file-download',
   'markdown-image',
@@ -364,23 +375,30 @@ function collectStateRoomIds(state) {
   return ids
 }
 
-function isBrowserApprovalAllowed(entry, { isAgent, isAllowedTeamSession, isKnownBot }) {
+function isBrowserApprovalAllowed(entry, { allowBrowserAgents = false, isAgent, isAllowedTeamSession, isKnownBot }) {
   if (!entry || typeof entry !== 'object') return false
   const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
-  if (botId === '') return false
-  if (isKnownBot !== undefined && isKnownBot(botId) !== true) return false
-
   const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : ''
   const ownerSessionId = typeof entry.ownerSessionId === 'string' ? entry.ownerSessionId.trim() : ''
+  const effectiveSessionId = ownerSessionId !== '' ? ownerSessionId : sessionId
 
-  // Any explicitly identified Classic DSH Agent session on either field is always denied.
+  if (botId === '') {
+    if (!allowBrowserAgents) return false
+    // Standalone DS Bot Desktop App: allow approvals belonging to a registered DS Bot
+    // Classic DSH Agent (or a subagent whose ownerSessionId is a registered Agent session),
+    // while continuing to refuse unadopted standalone DSH sessions.
+    return effectiveSessionId !== '' && isAgent(effectiveSessionId)
+  }
+
+  if (isKnownBot !== undefined && isKnownBot(botId) !== true) return false
+
+  // A Bot-attributed approval must never target a Classic DSH Agent session.
   if ((sessionId !== '' && isAgent(sessionId)) || (ownerSessionId !== '' && isAgent(ownerSessionId))) {
     return false
   }
 
   // Bot subagent approvals run in a child `sessionId` not directly indexed in team maps,
   // while `ownerSessionId` names the owning team parent session (approvals.js:ownerAt).
-  const effectiveSessionId = ownerSessionId !== '' ? ownerSessionId : sessionId
   if (effectiveSessionId !== '' && isAllowedTeamSession !== undefined && isAllowedTeamSession(effectiveSessionId) !== true) {
     return false
   }
@@ -401,7 +419,7 @@ function omitKeys(record, predicate) {
   return { changed, value: changed ? out : record }
 }
 
-export function remoteState(state, { browser = false, isAgentSession, isAgentId, isTeamSession, isKnownBot, isKnownRoom } = {}) {
+export function remoteState(state, { browser = false, allowBrowserAgents = false, isAgentSession, isAgentId, isTeamSession, isKnownBot, isKnownRoom } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
   const ensureCopy = () => {
@@ -438,7 +456,7 @@ export function remoteState(state, { browser = false, isAgentSession, isAgentId,
         }
       }
     }
-    if (next.agents.length > 0) {
+    if (!allowBrowserAgents && next.agents.length > 0) {
       ensureCopy()
       next.agents = []
     }
@@ -446,7 +464,7 @@ export function remoteState(state, { browser = false, isAgentSession, isAgentId,
   const isAgent = browser
     ? (id) => typeof id === 'string' && id !== '' && (agentSessionIds.has(id) || isAgentSession?.(id) === true)
     : () => false
-  const isBlockedAgentKey = browser
+  const isRegisteredAgentKey = browser
     ? (id) => typeof id === 'string' && id !== '' && (
         agentSessionIds.has(id) || isAgentSession?.(id) === true
         || agentIds.has(id) || isAgentId?.(id) === true
@@ -477,17 +495,26 @@ export function remoteState(state, { browser = false, isAgentSession, isAgentId,
         : (stateRoomIds !== undefined ? (id) => stateRoomIds.has(id) : undefined))
     : undefined
   const omitForBrowser = browser
-    ? (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true)
+    ? (allowBrowserAgents
+        ? (id) => !isAgent(id) && isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true
+        : (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true))
     : () => false
   const hasTeamOwnership = isKnownTeamBot !== undefined || isKnownTeamRoom !== undefined || isAllowedTeamSession !== undefined
   if (browser && isPlainObject(next.activity)) {
     const filteredActivity = omitKeys(next.activity, (key) => (
-      isBlockedAgentKey(key)
-      || (hasTeamOwnership && !(
-        isKnownTeamBot?.(key) === true
-        || isKnownTeamRoom?.(key) === true
-        || isAllowedTeamSession?.(key) === true
-      ))
+      allowBrowserAgents
+        ? (hasTeamOwnership && !(
+            isRegisteredAgentKey(key)
+            || isKnownTeamBot?.(key) === true
+            || isKnownTeamRoom?.(key) === true
+            || isAllowedTeamSession?.(key) === true
+          ))
+        : (isRegisteredAgentKey(key)
+            || (hasTeamOwnership && !(
+              isKnownTeamBot?.(key) === true
+              || isKnownTeamRoom?.(key) === true
+              || isAllowedTeamSession?.(key) === true
+            )))
     ))
     if (filteredActivity.changed) {
       ensureCopy()
@@ -508,7 +535,7 @@ export function remoteState(state, { browser = false, isAgentSession, isAgentId,
     const ensureWorkCopy = () => {
       if (work === next.work) work = { ...next.work }
     }
-    if (browser && work.agents && typeof work.agents === 'object' && Object.keys(work.agents).length > 0) {
+    if (browser && !allowBrowserAgents && work.agents && typeof work.agents === 'object' && Object.keys(work.agents).length > 0) {
       ensureWorkCopy()
       work.agents = {}
     }
@@ -526,6 +553,7 @@ export function remoteState(state, { browser = false, isAgentSession, isAgentId,
       const approvals = []
       for (const entry of work.approvals) {
         if (browser && !isBrowserApprovalAllowed(entry, {
+          allowBrowserAgents,
           isAgent,
           isAllowedTeamSession,
           isKnownBot: isKnownTeamBot,
@@ -742,22 +770,35 @@ export function install(rt, {
       ? registry?.list().find(entry => entry.deviceId === deviceId)
       : undefined
   )
-  const isAgentTarget = (raw) => {
+  const allowBrowserAgents = () => isDesktopAppHost(rt)
+  const isAgentSession = (raw) => {
     if (typeof raw !== 'string') return false
     const trimmed = raw.trim()
     if (trimmed === '') return false
     if (rt.agentOf?.(raw) !== undefined || (trimmed !== raw && rt.agentOf?.(trimmed) !== undefined)) return true
-    if (rt.agentById?.(raw) !== undefined || (trimmed !== raw && rt.agentById?.(trimmed) !== undefined)) return true
     const agents = rt.state?.agents
-    if (agents && typeof agents === 'object') {
+    if (isPlainObject(agents)) {
       for (const agent of Object.values(agents)) {
         if (!agent || typeof agent !== 'object') continue
-        if (agent.id === raw || agent.id === trimmed) return true
         if (Array.isArray(agent.sessions) && (agent.sessions.includes(raw) || (trimmed !== raw && agent.sessions.includes(trimmed)))) return true
       }
     }
     return false
   }
+  const isAgentId = (raw) => {
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '') return false
+    if (rt.agentById?.(raw) !== undefined || (trimmed !== raw && rt.agentById?.(trimmed) !== undefined)) return true
+    const agents = rt.state?.agents
+    if (!isPlainObject(agents)) return false
+    if (Object.hasOwn(agents, raw) || (trimmed !== raw && Object.hasOwn(agents, trimmed))) return true
+    for (const agent of Object.values(agents)) {
+      if (agent && typeof agent === 'object' && (agent.id === raw || agent.id === trimmed)) return true
+    }
+    return false
+  }
+  const isAgentTarget = (raw) => isAgentSession(raw) || isAgentId(raw)
   const hasTeamOwnershipIndex = () => typeof rt.botOf === 'function' && typeof rt.roomOf === 'function'
   const isTeamChatTarget = (raw) => {
     const id = typeof raw === 'string' ? raw.trim() : ''
@@ -788,28 +829,22 @@ export function install(rt, {
     const id = typeof raw === 'string' ? raw.trim() : ''
     return id !== '' && !isAgentTarget(raw) && rt.roomOf?.(id) !== undefined
   }
-  const isAgentId = (raw) => {
-    if (typeof raw !== 'string') return false
-    const trimmed = raw.trim()
-    if (trimmed === '') return false
-    return rt.agentById?.(raw) !== undefined
-      || (trimmed !== raw && rt.agentById?.(trimmed) !== undefined)
-      || rt.state?.agents?.[raw] !== undefined
-      || (trimmed !== raw && rt.state?.agents?.[trimmed] !== undefined)
-  }
-  const isNonTeamSession = (raw) => {
-    if (isAgentTarget(raw)) return true
+  const isBrowserAllowedSession = (raw) => isTeamSession(raw) || (allowBrowserAgents() && isAgentSession(raw))
+  const isBrowserAllowedChatTarget = (raw) => isTeamChatTarget(raw) || (allowBrowserAgents() && isAgentSession(raw))
+  const isBrowserDeniedSession = (raw) => {
+    if (!allowBrowserAgents() && isAgentTarget(raw)) return true
     if (!hasTeamOwnershipIndex()) return false
-    return !isTeamSession(raw)
+    return !isBrowserAllowedSession(raw)
   }
-  const isNonTeamChatTarget = (raw) => {
-    if (isAgentTarget(raw)) return true
+  const isBrowserDeniedChatTarget = (raw) => {
+    if (!allowBrowserAgents() && isAgentTarget(raw)) return true
     if (!hasTeamOwnershipIndex()) return false
-    return !isTeamChatTarget(raw)
+    return !isBrowserAllowedChatTarget(raw)
   }
   const remoteStateOpts = (browser) => ({
     browser,
-    isAgentSession: isAgentTarget,
+    allowBrowserAgents: browser && allowBrowserAgents(),
+    isAgentSession,
     isAgentId,
     ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot, isKnownRoom } : {}),
   })
@@ -818,6 +853,7 @@ export function install(rt, {
   // Returning `undefined` causes `HostTunnelController.emit` to skip that tunnel completely
   // without encoding or transmitting any frame.
   const browserFeedPayload = (event, payload) => {
+    const agentsAllowed = allowBrowserAgents()
     if (event === 'live') return remoteState(payload, remoteStateOpts(true))
     if (event === 'hello' || event === 'revision') return payload
     if (event === 'room') {
@@ -827,23 +863,27 @@ export function install(rt, {
       return payload
     }
     if (event === 'send-confirmed') {
-      if (isNonTeamChatTarget(payload?.sessionId)) return undefined
-      if (typeof payload?.chatId === 'string' && payload.chatId.trim() !== '' && isAgentTarget(payload.chatId)) return undefined
+      if (isBrowserDeniedChatTarget(payload?.sessionId)) return undefined
+      if (typeof payload?.chatId === 'string' && payload.chatId.trim() !== '') {
+        if (!agentsAllowed && isAgentTarget(payload.chatId)) return undefined
+        if (hasTeamOwnershipIndex() && !isBrowserAllowedChatTarget(payload.chatId) && !(agentsAllowed && isAgentId(payload.chatId))) return undefined
+      }
       return payload
     }
     if (event === 'stream' || event === 'message') {
       if (!payload || typeof payload !== 'object') return undefined
-      if (isAgentTarget(payload.sessionId)
+      if (!agentsAllowed && (isAgentTarget(payload.sessionId)
         || isAgentTarget(payload.ownerSessionId)
         || isAgentTarget(payload.chatId)
         || isAgentTarget(payload.botId)
-        || isAgentTarget(payload.agentId)) {
+        || isAgentTarget(payload.agentId))) {
         return undefined
       }
       if (hasTeamOwnershipIndex()) {
         const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
-        if (sid === '' || !isTeamSession(sid)) return undefined
+        if (sid === '' || !isBrowserAllowedSession(sid)) return undefined
         if (typeof payload.botId === 'string' && payload.botId.trim() !== '' && !isKnownBot(payload.botId)) return undefined
+        if (typeof payload.agentId === 'string' && payload.agentId.trim() !== '' && !(agentsAllowed && isAgentId(payload.agentId))) return undefined
       } else if (event === 'stream') {
         const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
         if (sid === '') return undefined
@@ -852,11 +892,11 @@ export function install(rt, {
     }
     if (event === 'notice') {
       if (!payload || typeof payload !== 'object') return undefined
-      if (isAgentTarget(payload.sessionId)
+      if (!agentsAllowed && (isAgentTarget(payload.sessionId)
         || isAgentTarget(payload.ownerSessionId)
         || isAgentTarget(payload.chatId)
         || isAgentTarget(payload.botId)
-        || isAgentTarget(payload.agentId)) {
+        || isAgentTarget(payload.agentId))) {
         return undefined
       }
       if (hasTeamOwnershipIndex()) {
@@ -865,21 +905,24 @@ export function install(rt, {
         const chatId = typeof payload.chatId === 'string' ? payload.chatId.trim() : ''
         const botId = typeof payload.botId === 'string' ? payload.botId.trim() : ''
         const roomId = typeof payload.roomId === 'string' ? payload.roomId.trim() : ''
+        const agentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : ''
         if (botId !== '' && !isKnownBot(botId)) return undefined
         if (roomId !== '' && rt.roomOf?.(roomId) === undefined) return undefined
+        if (agentId !== '' && !(agentsAllowed && isAgentId(agentId))) return undefined
         if (ownerSid !== '') {
-          if (!isTeamSession(ownerSid)) return undefined
+          if (!isBrowserAllowedSession(ownerSid)) return undefined
         } else if (sid !== '') {
-          if (!isTeamSession(sid)) {
-            // Bot subagent approval notices carry the subagent child `sessionId` plus `botId`;
-            // admit only when a matching browser-allowed approval exists for that Bot.
+          if (!isBrowserAllowedSession(sid)) {
+            // Subagent approval notices carry the subagent child `sessionId`; admit only
+            // when a matching browser-allowed approval exists for that Bot (or for a
+            // registered Classic DSH Agent on a standalone desktop app host).
             const matchesAllowedSubagentApproval = payload.kind === 'approval'
-              && botId !== ''
               && (rt.approvalsView?.() ?? []).some(entry => (
                 entry?.sessionId === sid
-                && entry?.botId === botId
+                && (botId === '' ? (entry?.botId === undefined && agentsAllowed) : entry?.botId === botId)
                 && isBrowserApprovalAllowed(entry, {
-                  isAgent: isAgentTarget,
+                  allowBrowserAgents: agentsAllowed,
+                  isAgent: isAgentSession,
                   isAllowedTeamSession: isTeamSession,
                   isKnownBot,
                 })
@@ -887,25 +930,25 @@ export function install(rt, {
             if (!matchesAllowedSubagentApproval) return undefined
           }
         } else if (chatId !== '') {
-          if (!isTeamSession(chatId)) return undefined
-        } else if (botId === '' && roomId === '') {
+          if (!isBrowserAllowedSession(chatId)) return undefined
+        } else if (botId === '' && roomId === '' && !(agentsAllowed && agentId !== '' && isAgentId(agentId))) {
           return undefined
         }
       }
       return payload
     }
     if (payload && typeof payload === 'object') {
-      if (isAgentTarget(payload.sessionId)
+      if (!agentsAllowed && (isAgentTarget(payload.sessionId)
         || isAgentTarget(payload.ownerSessionId)
         || isAgentTarget(payload.chatId)
         || isAgentTarget(payload.botId)
-        || isAgentTarget(payload.agentId)) {
+        || isAgentTarget(payload.agentId))) {
         return undefined
       }
       if (hasTeamOwnershipIndex()) {
         const effectiveSid = [payload.ownerSessionId, payload.sessionId, payload.chatId]
           .find(val => typeof val === 'string' && val.trim() !== '')
-        if (effectiveSid !== undefined && !isTeamSession(effectiveSid)) return undefined
+        if (effectiveSid !== undefined && !isBrowserAllowedSession(effectiveSid)) return undefined
       }
     }
     return payload
@@ -1270,7 +1313,7 @@ export function install(rt, {
         : (typeof payload?.id === 'string' ? payload.id : '')
       if (cardId !== '') {
         for (const [sid, card] of Object.entries(rt.state?.questions ?? {})) {
-          if (card?.id === cardId && isNonTeamSession(sid)) return true
+          if (card?.id === cardId && isBrowserDeniedSession(sid)) return true
         }
       }
     }
@@ -1280,7 +1323,7 @@ export function install(rt, {
         : (typeof payload?.id === 'string' ? payload.id : '')
       if (cardId !== '') {
         for (const [sid, card] of Object.entries(rt.state?.views ?? {})) {
-          if (card?.id === cardId && isNonTeamSession(sid)) return true
+          if (card?.id === cardId && isBrowserDeniedSession(sid)) return true
         }
       }
     }
@@ -1293,7 +1336,8 @@ export function install(rt, {
     const entry = rt.approvalById?.(id) ?? rt.approvalsView?.()?.find(item => item.id === id)
     if (entry === undefined) return false
     return !isBrowserApprovalAllowed(entry, {
-      isAgent: isAgentTarget,
+      allowBrowserAgents: allowBrowserAgents(),
+      isAgent: isAgentSession,
       ...(hasTeamOwnershipIndex() ? { isAllowedTeamSession: isTeamSession, isKnownBot } : {}),
     })
   }
@@ -1311,35 +1355,36 @@ export function install(rt, {
         : { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
     }
     if (device.kind !== 'phone') {
+      const agentsAllowed = allowBrowserAgents()
       if (hasInvalidTargetShape(endpoint, payload)
-        || payloadTargetsAgent(payload)
+        || (!agentsAllowed && payloadTargetsAgent(payload))
         || agentApprovalDenied(endpoint, payload)
         || agentCardDenied(endpoint, payload)) {
         return BROWSER_DENIED
       }
-      // Browsers may only operate on DS Bot or Group sessions — never on Classic DSH
-      // Agent sessions, Classic subagent sessions, or unadopted standalone DSH sessions.
+      // Browsers may never target unadopted standalone DSH sessions; in plugin mode
+      // they are also restricted from Classic DSH Agent sessions and Classic subagents.
       if (BROWSER_SESSION_ENDPOINTS.has(endpoint) && hasTeamOwnershipIndex()) {
         if (typeof payload?.sessionId === 'string' && payload.sessionId.trim() !== '') {
           const allowed = endpoint === 'send'
-            ? isTeamChatTarget(payload.sessionId)
-            : isTeamSession(payload.sessionId)
+            ? isBrowserAllowedChatTarget(payload.sessionId)
+            : isBrowserAllowedSession(payload.sessionId)
           if (!allowed) return BROWSER_DENIED
         }
         if (typeof payload?.ownerSessionId === 'string' && payload.ownerSessionId.trim() !== ''
-          && !isTeamSession(payload.ownerSessionId)) {
+          && !isBrowserAllowedSession(payload.ownerSessionId)) {
           return BROWSER_DENIED
         }
         if (endpoint === 'file-text'
           && typeof payload?.file?.sessionId === 'string'
           && payload.file.sessionId.trim() !== ''
-          && !isTeamSession(payload.file.sessionId)) {
+          && !isBrowserAllowedSession(payload.file.sessionId)) {
           return BROWSER_DENIED
         }
         if (endpoint === 'file-text'
           && typeof payload?.file?.ownerSessionId === 'string'
           && payload.file.ownerSessionId.trim() !== ''
-          && !isTeamSession(payload.file.ownerSessionId)) {
+          && !isBrowserAllowedSession(payload.file.ownerSessionId)) {
           return BROWSER_DENIED
         }
       }
@@ -1348,9 +1393,10 @@ export function install(rt, {
   }
   const callBot = async (params, signal, deviceId, { binary, supportsBinary = false } = {}) => {
     const endpoint = String(params?.endpoint ?? '')
+    const agentsAllowed = allowBrowserAgents()
     // Fail closed if the calling device is missing, unknown, or was revoked.
     let device = lookupDevice(deviceId)
-    const remoteDenied = remoteAccessError(device, endpoint)
+    const remoteDenied = remoteAccessError(device, endpoint, { allowBrowserAgents: agentsAllowed })
     if (remoteDenied !== undefined) return { ok: false, error: remoteDenied }
     try {
       await rt.load?.()
@@ -1367,7 +1413,7 @@ export function install(rt, {
     // Re-check device membership after awaiting load() so a revocation during the
     // async yield cannot proceed with a stale device snapshot.
     device = lookupDevice(deviceId)
-    const recheckDenied = remoteAccessError(device, endpoint)
+    const recheckDenied = remoteAccessError(device, endpoint, { allowBrowserAgents: allowBrowserAgents() })
     if (recheckDenied !== undefined) return { ok: false, error: recheckDenied }
     const agentDenied = agentAccessError(device, endpoint, params?.payload)
     if (agentDenied !== undefined) return { ok: false, error: agentDenied }
@@ -1406,15 +1452,23 @@ export function install(rt, {
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
-        : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+        : browser && !allowBrowserAgents() && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.capabilities)
           ? {
               ...answer,
               value: {
                 ...answer.value,
-                notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                capabilities: answer.value.capabilities.filter(cap => !BROWSER_PLUGIN_HIDDEN_CAPABILITIES.has(cap)),
               },
             }
-          : answer
+          : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+            ? {
+                ...answer,
+                value: {
+                  ...answer.value,
+                  notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                },
+              }
+            : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined
