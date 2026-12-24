@@ -1138,8 +1138,8 @@ export function install(rt) {
           ? await rt.plugins.enableDshPluginGated(id, { allowReservedCua: true, deferUnmask: true })
           : await pm.setPluginEnabled(id, body.enabled)
         const app = res?.application ?? res?.outcome
-        if (body.enabled && app === 'applied') {
-          if (!usePreEnableGate && ownerPkg) {
+        if (body.enabled && (app === 'applied' || app === 'restart-required')) {
+          if (app === 'applied' && !usePreEnableGate && ownerPkg) {
             await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
               rt.warn?.('ds-bot: capture tools after plugin toggle failed: %s', error)
             })
@@ -1149,7 +1149,7 @@ export function install(rt) {
             rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
           })
           const synced = await rt.plugins?.syncExternalPluginToggle?.(id, true, res, {
-            beforeTools,
+            beforeTools: app === 'applied' ? beforeTools : null,
             ownerPkg,
             enforcementGenBefore: genBefore,
           }).catch((error) => {

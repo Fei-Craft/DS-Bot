@@ -4581,3 +4581,118 @@ test('R26-P1-3: active slot-bound multi-entry bundle enforces per-entry restart-
   assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r26slot_a_run'), false)
 })
+
+test('R27-P1-1: escalating from per-entry disable to bundle-wide disable or removal migrates per-entry masks into knownTools', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r27-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r27-escalate-pkg'
+  const entryA = 'entry:r27-a'
+  const entryB = 'entry:r27-b'
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a`, tools: ['r27_secret_a'] },
+      { entryId: entryB, moduleName: `${pkg}/b`, tools: ['r27_secret_b'] },
+    ],
+  }
+  const pm = makePluginManager([bundle], [], {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA], tools: ['r27_secret_a'] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB], tools: ['r27_secret_b'] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: Boolean(enabled) }
+  }
+  // Note: bundleTools[pkg] is intentionally empty (bundle was enabled before DS Bot started).
+  const h = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // 1. Disable entryA only -> masked via pendingRestartEntryMasks.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r27_secret_a'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r27_secret_b'), false)
+
+  // 2. Escalate to bundle-wide disable -> must migrate per-entry mask + bundle.rows tools into knownTools!
+  rowStates[entryB] = false
+  assert.equal((await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })).ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r27_secret_a'), true, 'bundle-wide disable must not drop per-entry mask')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r27_secret_b'), true, 'bundle-wide disable must also mask remaining row explicit tools')
+  assert.ok(h.rt.state.plugins.knownTools[pkg]?.includes('r27_secret_a'))
+})
+
+test('R27-P1-2: syncExternalPluginToggle refuses to clear per-entry masks when post-reconcile disables or blocks the bundle', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r27-p1-2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r27-inactive-slot-multi-pkg'
+  const id = `dsh:${pkg}`
+  const entryA = 'entry:r27-slot-a'
+  const entryB = 'entry:r27-slot-b'
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a`, tools: ['r27_inact_a'] },
+      { entryId: entryB, moduleName: `${pkg}/b`, tools: ['r27_inact_b'] },
+    ],
+  }
+  const pm = makePluginManager([bundle], [], {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA], tools: ['r27_inact_a'] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB], tools: ['r27_inact_b'] },
+  ]
+  pm.setPluginEnabled = async (entryId, enabled) => {
+    if (entryId in rowStates) {
+      rowStates[entryId] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    if (!enabled) {
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: entryId, enabled: false }
+    }
+    return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: entryId, enabled: true }
+  }
+  // Browser slot is on builtin:bot-browser, so `pkg` is an INACTIVE slot bundle!
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: 'builtin:bot-browser' },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'R27 Inactive Slot Multi',
+          kind: 'dsh',
+          slot: 'browser',
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  // Start with bundle enabled in host, disable entryA (restart-required) while entryB enabled -> masks r27_inact_a.
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })).ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r27_inact_a'), true)
+
+  // Now toggle entryA ON (restart-required): post-toggle reconcile disables the inactive slot bundle,
+  // so syncExternalPluginToggle MUST NOT clear entryA's mask or unmask r27_inact_a!
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })).ok, true)
+  assert.equal(pm._bundles.get(pkg).enabled, false, 'inactive slot bundle must be disabled by reconcile')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r27_inact_a'), true, 'per-entry mask must stay enforced when reconcile disables inactive slot bundle')
+})

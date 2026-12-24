@@ -3701,17 +3701,50 @@ function oversizedConsentMessage(hashError) {
       ...Object.values(store.custom),
       ...Object.values(store.snapshots),
     ].filter(entry => entry?.kind === 'dsh' && bundleMatchesCatalog(bundleName, entry))
+    const liveBundle = cachedBundles.get(bundleName) ?? null
+    const rowPrefixes = []
+    const rowTools = []
+    if (Array.isArray(liveBundle?.rows)) {
+      for (const row of liveBundle.rows) {
+        if (!row || typeof row !== 'object') continue
+        if (Array.isArray(row.toolPrefixes)) rowPrefixes.push(...row.toolPrefixes)
+        if (Array.isArray(row.prefixes)) rowPrefixes.push(...row.prefixes)
+        for (const field of [row.tools, row.toolNames, row.exposedTools]) {
+          if (!Array.isArray(field)) continue
+          for (const item of field) {
+            const name = typeof item === 'string' ? item.trim() : (typeof item?.name === 'string' ? item.name.trim() : '')
+            if (name && !isBuiltinOrSharedHostToolName(name)) rowTools.push(name)
+          }
+        }
+      }
+    }
+    const pendingEntryPrefixes = []
+    const pendingEntryTools = []
+    const entryMasks = pendingRestartEntryMasksMapFor().get(bundleName)
+    if (entryMasks) {
+      for (const surface of entryMasks.values()) {
+        if (Array.isArray(surface?.prefixes)) pendingEntryPrefixes.push(...surface.prefixes)
+        if (Array.isArray(surface?.tools)) {
+          for (const name of surface.tools) {
+            const clean = typeof name === 'string' ? name.trim() : ''
+            if (clean) pendingEntryTools.push(clean)
+          }
+        }
+      }
+    }
     const prefixes = cleanPrefixes([
       ...extraPrefixes,
       ...entries.flatMap(entry => Array.isArray(entry.toolPrefixes) ? entry.toolPrefixes : []),
       ...(findRetiredSlotBundle(bundleName)?.toolPrefixes ?? []),
       ...nativeIdsForPackage(bundleName).flatMap(id => nativePlugins.get(id)?.toolPrefixes ?? []),
+      ...rowPrefixes,
+      ...pendingEntryPrefixes,
     ])
     const captured = Array.isArray(store.bundleTools[bundleName])
       ? store.bundleTools[bundleName].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
       : []
-    const metaOwned = extractOwnedToolsFromHostMetadata(bundleName, cachedBundles.get(bundleName) ?? null)
-    const tools = [...new Set([...captured, ...metaOwned])]
+    const metaOwned = extractOwnedToolsFromHostMetadata(bundleName, liveBundle)
+    const tools = [...new Set([...captured, ...metaOwned, ...rowTools, ...pendingEntryTools])]
     return { prefixes, tools }
   }
 
@@ -8806,7 +8839,6 @@ function oversizedConsentMessage(hashError) {
       if (app === 'restart-required') {
         enforcementDisabled.delete(cleanPkg)
         pendingRestartEntriesMapFor().delete(cleanPkg)
-        pendingRestartEntryMasksMapFor().delete(cleanPkg)
         delete store.trustedOfficialBundles[cleanPkg]
         recordRestartRequiredDisableMaskState(cleanPkg, {
           action: 'remove',
@@ -9076,7 +9108,6 @@ function oversizedConsentMessage(hashError) {
           const effectiveBundleWide = app === 'restart-required' && bundleWide !== false
           if (effectiveBundleWide) {
             pendingRestartEntriesMapFor().delete(cleanPkg)
-            pendingRestartEntryMasksMapFor().delete(cleanPkg)
           }
           recordRestartRequiredDisableMaskState(cleanPkg, {
             action: staleCodeRestart ? 'install' : 'disable',
@@ -9189,9 +9220,18 @@ function oversizedConsentMessage(hashError) {
       }
 
       if (enabled === true) {
+        const standaloneLiveEnabled = !current && targetLiveRow?.enabled === true
+        const isBlocked = hasBlockedRuntimeStatus(resolvedPkg)
+        const enforcementVerified = enforcementGenBefore === null
+          || (enforcementPassGeneration > enforcementGenBefore
+            && (verifiedCleanBundlesInLastPass.has(resolvedPkg) || standaloneLiveEnabled === true))
+        const canClearEntryMask = !staleCodeRestartSetFor(pm).has(resolvedPkg)
+          && (current?.enabled === true || standaloneLiveEnabled === true)
+          && !isBlocked
+          && enforcementVerified
         if (app === 'applied') {
           let entryMaskRemoved = false
-          if (!staleCodeRestartSetFor(pm).has(resolvedPkg)) {
+          if (canClearEntryMask) {
             if (pendingEntries) {
               pendingEntries.delete(cleanEntryId)
               if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
@@ -9214,7 +9254,7 @@ function oversizedConsentMessage(hashError) {
           const synced = await syncExternalBundleToggle(resolvedPkg, true, res, {
             beforeTools,
             enforcementGenBefore,
-            standaloneLiveEnabled: !current && targetLiveRow?.enabled === true,
+            standaloneLiveEnabled,
           })
           if (entryMaskRemoved && !synced.maskCleared && !synced.discoveredChanged) rt.reapplyToolMasks?.()
           return {
@@ -9224,7 +9264,7 @@ function oversizedConsentMessage(hashError) {
         }
         if (app === 'restart-required') {
           let entryMaskRemoved = false
-          if (!staleCodeRestartSetFor(pm).has(resolvedPkg)) {
+          if (canClearEntryMask) {
             if (pendingEntries?.delete(cleanEntryId)) {
               if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
             }

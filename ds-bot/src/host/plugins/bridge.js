@@ -491,8 +491,8 @@ export function installPluginManagerBridge(rt, api) {
             ? await rt.plugins.enableDshPluginGated(rawTarget, { row: entry, deferUnmask: true })
             : await pluginManager.setPluginEnabled(rawTarget, args.enabled)
           const resApp = res?.application ?? res?.outcome
-          if (args.enabled && resApp === 'applied') {
-            if (!usePreEnableGate && ownerPkg) {
+          if (args.enabled && (resApp === 'applied' || resApp === 'restart-required')) {
+            if (resApp === 'applied' && !usePreEnableGate && ownerPkg) {
               await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
                 rt.warn?.('ds-bot: capture tools after set_plugin failed: %s', error)
               })
@@ -502,7 +502,7 @@ export function installPluginManagerBridge(rt, api) {
               rt.warn?.('ds-bot: reconcile after set_plugin failed: %s', error)
             })
             const synced = await rt.plugins?.syncExternalPluginToggle?.(rawTarget, true, res, {
-              beforeTools,
+              beforeTools: resApp === 'applied' ? beforeTools : null,
               ownerPkg,
               enforcementGenBefore: genBefore,
             }).catch((error) => {
