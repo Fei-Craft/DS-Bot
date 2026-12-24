@@ -1471,7 +1471,7 @@ test('a return can be called off or replaced until the Bot is awake for it, not 
     let written
     host.ctx.sessions.flush = () => new Promise((resolve) => { written = resolve })
     await goOn()
-    const { message } = host.started('come-back')[0]
+    const { message } = await host.until(() => written !== undefined && host.started('come-back')[0], 'the Bot awake')
     await cancel(at)
     assert.equal(host.bot().pace.turn?.exchangeId, message.source.exchangeId)
     assert.equal((await host.shown()).comeBack, undefined)
@@ -1719,8 +1719,16 @@ test('a Bot the user never wrote to also looks less often the longer it is left 
 
 test('a turn that could not start is given back, not lost', async (t) => {
   const host = await start(t, { refuse: true, bot: { permission: 'danger-full-access' } })
+  const { deliver } = host.rt
+  const tries = []
+  host.rt.deliver = (options) => {
+    const { turn, owed } = host.bot().pace
+    tries.push([turn?.kind, owed])
+    return deliver(options)
+  }
   host.worked()
-  await host.until(() => host.bot().pace.turn !== undefined, 'a first try')
+  await host.until(() => tries.length > 0, 'a first try')
+  assert.deepEqual(tries[0], ['own-time', undefined])
   await host.until(() => host.bot().pace.owed === true && host.bot().pace.turn === undefined, 'the turn given back')
   assert.deepEqual(host.presets, [], 'nothing ran, so nothing is held')
 })
