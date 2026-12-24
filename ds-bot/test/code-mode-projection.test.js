@@ -358,6 +358,8 @@ test('only what Code Mode adds after the output is left out, not lines of the sc
     assert.equal(noteOf(name, `${status}\n[Script completed · 0.1 s · 0 calls · no log]`), `${label} ${status}`)
     assert.equal(noteOf(name, `[Script completed early]\nrow\n${steered}`), `${label} [Script completed early]\nrow`)
     assert.equal(noteOf(name, steered), undefined)
+    // The log has what did not fit.
+    assert.equal(noteOf(name, '{"rows":[]}\n[Script completed · 0.1 s · 0 calls · structured output compacted (/rows) · log: /tmp/a [1]/c1.log]'), `${label} {"rows":[]}\n[log: /tmp/a [1]/c1.log]`)
   }
 })
 

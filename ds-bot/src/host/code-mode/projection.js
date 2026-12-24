@@ -51,8 +51,14 @@ function textBlocksOf(content) {
 // Everything the script handed over, whole: the output is delivered once, so what is left out here
 // is gone for the Bot. The output cap of the script has bounded it already.
 function scriptNote(resultMessage, label) {
-  const text = textBlocksOf(resultMessage?.content).join('\n').replace(TRAILER_RE, '').trim()
-  return text === '' || EMPTY_OUTPUT_RE.test(text) ? '' : `${resultMessage.isError ? '[Script error]' : label} ${text}`
+  // What did not fit is in the log, and the line that is left out may be the only one to say where.
+  let log = ''
+  const text = textBlocksOf(resultMessage?.content).join('\n').replace(TRAILER_RE, (trailer) => {
+    log = / · (log: .*\])$/m.exec(trailer)?.[1] ?? ''
+    return ''
+  }).trim()
+  if (text === '' || EMPTY_OUTPUT_RE.test(text)) return ''
+  return `${resultMessage.isError ? '[Script error]' : label} ${text}${log && `\n[${log}`}`
 }
 
 // An assistant message cannot hold an image, so the images a script showed follow the tool
