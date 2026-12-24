@@ -363,19 +363,15 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         return true
       }
       case 'dismiss-question': {
-        const sid = sessionOf(String(body.sessionId ?? ''))
-        const question = state.questions?.[sid]
-        const expectedId = typeof body.questionId === 'string' && body.questionId !== '' ? body.questionId : undefined
-        let changed = false
-        if (question !== undefined && (expectedId === undefined || question.id === expectedId)) {
-          delete state.questions![sid]
-          changed = true
+        const sid = String(body.sessionId ?? '')
+        if (state.questions?.[sid] !== undefined) {
+          delete state.questions[sid]
+          if (state.inbox) {
+            const items = state.inbox.items.filter(item => !(item.kind === 'question' && item.sessionId === sid))
+            state.inbox = { ...state.inbox, items, count: items.length }
+          }
+          touch()
         }
-        if (changed && state.inbox) {
-          const items = state.inbox.items.filter(item => !(item.kind === 'question' && item.sessionId === sid))
-          state.inbox = { ...state.inbox, items, count: items.length }
-        }
-        if (changed) touch()
         return true
       }
       case 'approval-answer': {

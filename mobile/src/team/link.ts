@@ -301,6 +301,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // so a stale reply cannot clear read-only before a fresh full state arrives.
           readOnly.current = true
           rebuild()
+          if (clientRef.current === client) {
+            setTeam(prev => (prev === null || prev.readOnly ? prev : { ...prev, readOnly: t(READ_ONLY_COPY) }))
+            pollRef.current()
+          }
         }
         throw writeFailure
       } finally {
@@ -317,7 +321,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (guessed && OPTIMISTIC.has(endpoint) && clientRef.current === client) {
         if (confirmed.current !== null) {
           const baseline = confirmed.current
-          setTeam(prev => fillPhotos(withWrites(baseline, writes.current), prev))
+          setTeam(prev => {
+            const snapped = fillPhotos(withWrites(baseline, writes.current), prev)
+            return readOnly.current && !snapped.readOnly ? { ...snapped, readOnly: t(READ_ONLY_COPY) } : snapped
+          })
         }
         requireFull()
         pollRef.current()
@@ -908,13 +915,19 @@ export function errorText(error: unknown): string {
 
 export const offline = () => Object.assign(new Error(t('Not connected to the computer yet.')), { code: 'link/offline' })
 
+const READ_ONLY_COPY = 'This window is read-only. Close the other DS Bot window to make changes here.'
+
 // Host errors arrive in the plugin's English; screens show error.message as is.
 function localized(failure: unknown): unknown {
   // The link dropping mid-call is the same state as being offline.
   if ((failure as { code?: unknown })?.code === 'TRANSPORT_CLOSED') return offline()
-  if ((failure as { code?: unknown })?.code === 'bot/read-only' && failure instanceof Error) {
-    failure.message = t('This window is read-only. Close the other DS Bot window to make changes here.')
-    return failure
+  const code = (failure as { code?: unknown })?.code
+  if (code === 'bot/read-only' || code === 'READ_ONLY') {
+    if (failure instanceof Error) {
+      failure.message = t(READ_ONLY_COPY)
+      return failure
+    }
+    return Object.assign(new Error(t(READ_ONLY_COPY)), { code })
   }
   if (failure instanceof Error) failure.message = t(failure.message)
   return failure

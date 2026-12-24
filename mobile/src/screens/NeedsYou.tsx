@@ -237,12 +237,11 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
-  const runAction = (fn: () => Promise<unknown>) => {
+  const runAction = (fn: () => Promise<unknown>, settledToken?: string) => {
     if (busyRef.current || isRowBusy || readOnly) return
     if (beginRowAction !== undefined && !beginRowAction()) return
     const actionKey = row.key
     const actionAt = row.at
-    const settledToken = row.kind === 'blocked' ? `${actionKey}:${actionAt}` : undefined
     busyRef.current = true
     setBusy(true)
     setError(null)
@@ -414,7 +413,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
           secondary={canDismiss ? {
             label: t('Dismiss'),
             disabled: actionDisabled,
-            onPress: () => runAction(() => call('dismiss-blocked', dismissPayload)),
+            onPress: () => runAction(() => call('dismiss-blocked', dismissPayload), `${row.key}:${row.at}`),
           } : undefined}
           disabled={actionDisabled}
           error={visibleError}
@@ -566,7 +565,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
   }
   const onSettled = (settledToken?: string) => {
     if (mountedRef.current && settledToken !== undefined) {
-      setDismissAllError(current => (current !== null && current.targets.includes(settledToken) ? null : current))
+      setDismissAllError(current => {
+        if (current === null || !current.targets.includes(settledToken)) return current
+        const remaining = current.targets.filter(token => token !== settledToken)
+        return remaining.length > 0 ? { ...current, targets: remaining } : null
+      })
     }
     refresh?.()
   }

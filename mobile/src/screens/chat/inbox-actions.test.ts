@@ -847,10 +847,23 @@ test('NeedsYou enforces mutual exclusion between Dismiss all and single-card act
       'settling an unrelated room-paused item must not clear dismissAllError',
     )
     roomBody.unmount()
+
+    // Settling b1 via Retry (resume) must not clear dismissAllError for the failed batch.
+    const b1RetryAfterErr = findNodes(expandShallow(b1Body.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Retry').length > 0)[0]
+    b1RetryAfterErr.props.onPress()
+    await Promise.resolve()
+    releaseRpc!()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const { list: listAfterRetry, fix: fixAfterRetry } = getFixSection(screen.render())
+    assert.equal(
+      findNodes(listAfterRetry.props.renderSectionHeader({ section: fixAfterRetry }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]?.props?.children,
+      'Timeout',
+      'settling one target via Retry must not clear dismissAllError for remaining failed targets',
+    )
     b1Body.unmount()
 
     // 2. While single-card Dismiss is in flight, Dismiss all is disabled and a remounted ItemBody stays busy.
-    const b1FreshEl = findNodes(listAfterRoom.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b1FreshEl = findNodes(listAfterRetry.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
     const b1Fresh = mountFunctionNode(b1FreshEl)
     const b1Dismiss = findNodes(expandShallow(b1Fresh.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
     const callsBeforeSingle = calls.length
@@ -878,6 +891,29 @@ test('NeedsYou enforces mutual exclusion between Dismiss all and single-card act
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(haptics.length, hapticsBefore, 'unmounted ItemBody does not trigger success haptics on resolve')
 
+    // After b1 single-card Dismiss settles, b2 is still unresolved so dismissAllError remains visible; settling b2 clears it.
+    const { list: listAfterB1Dismiss, fix: fixAfterB1Dismiss } = getFixSection(screen.render())
+    assert.equal(
+      findNodes(listAfterB1Dismiss.props.renderSectionHeader({ section: fixAfterB1Dismiss }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]?.props?.children,
+      'Timeout',
+      'settling only b1 via Dismiss keeps dismissAllError visible for remaining target b2',
+    )
+    const b2Row = fixAfterB1Dismiss.data.find((r: any) => r.botId === 'b2')
+    const b2El = findNodes(listAfterB1Dismiss.props.renderItem({ item: b2Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b2Body = mountFunctionNode(b2El)
+    const b2Dismiss = findNodes(expandShallow(b2Body.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    b2Dismiss.props.onPress()
+    await Promise.resolve()
+    releaseRpc!()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    b2Body.unmount()
+    const { list: listAfterB2Dismiss, fix: fixAfterB2Dismiss } = getFixSection(screen.render())
+    assert.equal(
+      findNodes(listAfterB2Dismiss.props.renderSectionHeader({ section: fixAfterB2Dismiss }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length,
+      0,
+      'settling the last failed target clears dismissAllError',
+    )
+
     // 3. When team.readOnly is set, Dismiss all and single-card Retry/Dismiss are disabled.
     const { list: listRo, fix: fixRo } = getFixSection(screen.render({ ...team, readOnly: 'Open in another window' }))
     const headerRo = listRo.props.renderSectionHeader({ section: fixRo })
@@ -899,9 +935,12 @@ test('ShellB NeedsSheet wires onViewBrowser and ApprovalBody keeps Reject / Allo
   const shellB = read('../../nav/ShellB.tsx')
   const needsSheetSlice = shellB.slice(
     shellB.indexOf('function NeedsSheet'),
-    shellB.indexOf('function NeedsSheet') + 900,
+    shellB.indexOf('function NeedsSheet') + 1200,
   )
-  assert.match(needsSheetSlice, /onViewBrowser=\{bot => navigation\.push\('BotBrowser', \{ bot \}\)\}/)
+  assert.match(needsSheetSlice, /pushingBrowserRef/)
+  assert.match(needsSheetSlice, /topRoute\?\.name === 'BotBrowser'/)
+  assert.match(needsSheetSlice, /navigation\.push\('BotBrowser', \{ bot \}\)/)
+  assert.match(needsSheetSlice, /onViewBrowser=\{onViewBrowser\}/)
 
   const pendingCards = read('./pending-cards.tsx')
   const approvalBody = pendingCards.slice(

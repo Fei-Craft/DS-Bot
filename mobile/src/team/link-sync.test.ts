@@ -2086,12 +2086,18 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
 
-test('useTeamLink maps bot/read-only errors to a short localized message without host path or pid', async (t) => {
+test('useTeamLink maps bot/read-only errors to a short localized message without host path or pid and refreshes readOnly immediately', async (t) => {
+  let stateCalls = 0
+  let readOnlyNow = false
   const h = mountUseTeamLink({
     async onStateCall() {
-      return { revision: 1, bots: [] }
+      stateCalls += 1
+      return readOnlyNow
+        ? { revision: 1, bots: [], readOnly: 'Opened in another window' }
+        : { revision: 1, bots: [] }
     },
     async onCallBotState() {
+      readOnlyNow = true
       throw Object.assign(
         new Error('The Bot team in /Users/<user>/team is open in another dsh (pid 4821 on host).'),
         { code: 'bot/read-only' },
@@ -2101,6 +2107,8 @@ test('useTeamLink maps bot/read-only errors to a short localized message without
   t.after(h.cleanup)
   h.render()
   await new Promise(resolve => setTimeout(resolve, 20))
+  const callsBefore = stateCalls
+  assert.equal(h.render().team?.readOnly, undefined)
 
   await assert.rejects(
     h.render().call('dismiss-blocked', { botId: 'b1', at: 100 }),
@@ -2111,4 +2119,8 @@ test('useTeamLink maps bot/read-only errors to a short localized message without
       return true
     },
   )
+  assert.ok(h.render().team?.readOnly, 'team.readOnly becomes truthy immediately after bot/read-only refusal')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(stateCalls > callsBefore, 'bot/read-only refusal immediately triggers a fresh state poll')
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
 })

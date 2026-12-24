@@ -105,14 +105,13 @@ test('demo handles dismiss-blocked and dismiss-question without throwing', async
   assert.equal(before.bots.find(bot => bot.id === 'b-designer')!.blocked, undefined)
   assert.ok((render().team as unknown as typeof before).revision > revisionBefore)
 
-  // dismiss-question with mismatched questionId is a no-op and does not bump revision.
+  // dismiss-question removes the pending question for the exact sessionId and bumps revision once.
   const revBeforeQ = (render().team as unknown as typeof before).revision
-  assert.equal(await render().call('dismiss-question', { sessionId: 's-researcher', questionId: 'wrong-id' }), true)
-  assert.ok(before.questions?.['s-researcher'])
+  const qId = (before.questions?.['s-researcher'] as { id?: string } | undefined)?.id
+  assert.equal(await render().call('dismiss-question', { sessionId: 'b-researcher', questionId: qId }), true)
+  assert.ok(before.questions?.['s-researcher'], 'non-session key does not match state.questions directly')
   assert.equal((render().team as unknown as typeof before).revision, revBeforeQ)
 
-  // dismiss-question removes the pending question for the session and bumps revision once.
-  const qId = (before.questions?.['s-researcher'] as { id?: string } | undefined)?.id
   assert.equal(await render().call('dismiss-question', { sessionId: 's-researcher', questionId: qId }), true)
   assert.equal(before.questions?.['s-researcher'], undefined)
   const revAfterQ = (render().team as unknown as typeof before).revision
