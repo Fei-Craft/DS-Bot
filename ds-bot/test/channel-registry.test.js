@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { apply } from '../index.js'
 import { INLINE_CHANNEL_ROUTES, PREFIX_CHANNEL_ROUTES } from '../src/host/channel.js'
 import { createChannelRegistry } from '../src/host/channel-registry.js'
+import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../src/shared/session-corruption.js'
 import { fakeContext } from './fake-ctx.js'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
@@ -578,3 +579,74 @@ test('migrated set-prefs preserves pre-refresh modelRequests accounting across c
   assert.equal(rt.state.prefs.defaultBotModel, 'p/fast')
 })
 
+test('remote channelFailure errors short-circuit before corrupt-session remapping while uncaught corrupt errors still remap', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-registry-remote-channel-failure-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    rooms: {
+      r1: {
+        id: 'r1',
+        name: 'Bot session is corrupt',
+        named: true,
+        members: ['m1'],
+        admins: ['m1'],
+        createdAt: 1,
+        goal: { id: 'g1', status: 'drafting', brief: 'Investigate', createdAt: 1 },
+      },
+    },
+  }))
+  const { ctx, rt } = openRuntime(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Real goal-control route whose room name contains "is corrupt": remote caller must
+  // receive the original bot/refused message rather than a bogus bot/session-corrupt remap.
+  const goalRes = await rt.channelCall('goal-control', { roomId: 'r1', goalId: 'g1', action: 'pause' }, undefined, true)
+  assert.deepEqual(goalRes, {
+    ok: false,
+    error: {
+      code: 'bot/refused',
+      message: 'The goal of "Bot session is corrupt" is drafting; pause needs it to be active.',
+      details: {},
+    },
+  })
+
+  // Structured channelFailure carrying details (e.g. unconfirmedSendFailure turnErrorCode)
+  // must preserve its code, message, and details even when the message matches corrupt regexes,
+  // while non-channelFailure corrupt-session exceptions still remap to REMOTE_CORRUPT_SESSION_MESSAGE.
+  rt.registerChannelRoutes('remote-corrupt-order-test', {
+    'test-channel-fail-corrupt-text': {
+      readOnly: true,
+      handler: () => {
+        throw Object.assign(new Error('Session log is corrupt before turn could save'), {
+          code: 'bot/error',
+          details: { turnErrorCode: 'SESSION_DATA_CORRUPT' },
+          channelFailure: true,
+        })
+      },
+    },
+    'test-uncaught-corrupt-error': {
+      readOnly: true,
+      handler: () => {
+        throw new Error('Session log is corrupt')
+      },
+    },
+  })
+
+  assert.deepEqual(await rt.channelCall('test-channel-fail-corrupt-text', {}, undefined, true), {
+    ok: false,
+    error: {
+      code: 'bot/error',
+      message: 'Session log is corrupt before turn could save',
+      details: { turnErrorCode: 'SESSION_DATA_CORRUPT' },
+    },
+  })
+
+  assert.deepEqual(await rt.channelCall('test-uncaught-corrupt-error', {}, undefined, true), {
+    ok: false,
+    error: {
+      code: 'bot/session-corrupt',
+      message: REMOTE_CORRUPT_SESSION_MESSAGE,
+      details: {},
+    },
+  })
+})

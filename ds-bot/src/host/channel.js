@@ -1290,11 +1290,11 @@ export function install(rt) {
           return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
       }
     } catch (error) {
-      if (remote && (error?.corruptSession !== undefined || error?.code === 'bot/session-corrupt' || rt.isCorruptSessionError?.(error))) {
-        return fail(REMOTE_CORRUPT_SESSION_MESSAGE, 'bot/session-corrupt', {})
-      }
       if (error?.channelFailure === true) {
         return fail(error.message ?? String(error), error.code ?? 'bot/error', error.details && typeof error.details === 'object' ? error.details : {})
+      }
+      if (remote && (error?.corruptSession !== undefined || error?.code === 'bot/session-corrupt' || rt.isCorruptSessionError?.(error))) {
+        return fail(REMOTE_CORRUPT_SESSION_MESSAGE, 'bot/session-corrupt', {})
       }
       const code = errorCode(error)
       const observationAborted = isSessionObservationAbort(error)
