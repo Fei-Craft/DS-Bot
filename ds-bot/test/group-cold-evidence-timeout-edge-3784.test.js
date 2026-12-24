@@ -679,9 +679,10 @@ test('new persisted pending ledger work during a recovery triggers a tail rechec
   await h.rt.ledger.written(book)
 
   await first
-  assert.ok(
-    (h.observationCounts.get(h.roomSid) ?? 0) >= 2,
-    'the tail recheck must run after the first recovery pass completes',
+  assert.equal(
+    h.observationCounts.get(h.roomSid) ?? 0,
+    1,
+    'a mid-pass row already evaluated in pass 1 must not trigger a redundant synchronous cold room re-read',
   )
   // The first pass may have scheduled a delayed retry. A later retry must not be
   // required to dispatch the line appended while that pass was in flight.
@@ -1116,55 +1117,64 @@ test('when allowRerun becomes false during a non-read gap, coalesced callers awa
   )
 })
 
-test('first-pass budget timeout does not start a second 20s tail rerun even when new pending work arrives (#3784)', async (t) => {
-  const h = makeHarness(t)
-  await h.rt.load()
-  const { room, book } = installColdRoom(h)
-  await queuePendingUserMessage(h.rt, book, {
-    seq: 1,
-    text: '首轮超时的消息 1',
-    rpcId: 'rpc-no-double-budget-1',
-    messageId: 'msg-no-double-budget-1',
-  })
-  h.observationPlans.set(h.roomSid, { delayMs: 5000, source: 'prepared' })
-  const timeoutCalls = scaleHistoryAbortTimeout(t, 120)
+test('budget timeout without new work exits on one pass, while timeout with new work reruns with a fresh budget (#3784)', async (t) => {
+  // (a) Timeout with neither new live agent nor new pending work must not spin extra passes.
+  {
+    const h = makeHarness(t)
+    await h.rt.load()
+    const { room, book } = installColdRoom(h)
+    await queuePendingUserMessage(h.rt, book, {
+      seq: 1,
+      text: '首轮超时且无新工作的消息 1',
+      rpcId: 'rpc-no-spin-1',
+      messageId: 'msg-no-spin-1',
+    })
+    h.observationPlans.set(h.roomSid, { delayMs: 5000, source: 'prepared' })
+    const timeoutCalls = scaleHistoryAbortTimeout(t, 120)
+    const startedAt = Date.now()
+    const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+    const elapsed = Date.now() - startedAt
+    assert.equal(opened, 0, 'timed-out recovery without new work must return 0 and defer to background retry')
+    assert.equal(h.observationCounts.get(h.roomSid), 1, 'timeout without new work must not start another synchronous pass')
+    assert.ok(elapsed < 1000, `must exit within one budget instead of stacking budgets (took ${elapsed}ms)`)
+    assert.ok(timeoutCalls.includes(HISTORY_TIMEOUT_MS), 'must allocate HISTORY_TIMEOUT_MS budget via AbortSignal.timeout')
+  }
 
-  const startedAt = Date.now()
-  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
-  await waitFor(
-    () => (h.observationCounts.get(h.roomSid) ?? 0) === 1,
-    1000,
-    'first pass cold read to start',
-  )
-
-  // Append a new persisted pending line while the first pass is about to time out.
-  h.rt.ledger.append(book, {
-    seq: 2,
-    who: 'User',
-    text: '超时期间新落盘的消息 2',
-    rpcId: 'rpc-no-double-budget-2',
-    messageId: 'msg-no-double-budget-2',
-    dispatch: 'pending',
-    time: Date.now(),
-  })
-  await h.rt.ledger.written(book)
-  const coalesced = h.rt.recoverPendingRoomLedgerDispatches(room.id)
-
-  const [opened, coalescedOpened] = await Promise.all([first, coalesced])
-  const elapsed = Date.now() - startedAt
-
-  assert.equal(opened, 0, 'timed-out recovery must return 0 and defer to background retry')
-  assert.equal(coalescedOpened, 0, 'coalesced caller must resolve with the same deferred result')
-  assert.equal(
-    h.observationCounts.get(h.roomSid),
-    1,
-    'aborted recovery must not start a second synchronous cold read pass',
-  )
-  assert.ok(elapsed < 1000, `aborted recovery must exit within one budget instead of stacking a second budget (took ${elapsed}ms)`)
-  assert.ok(
-    timeoutCalls.includes(HISTORY_TIMEOUT_MS),
-    'recovery entry must allocate its shared HISTORY_TIMEOUT_MS budget via AbortSignal.timeout',
-  )
+  // (b) Timeout with new persisted work merged during the timed-out pass must rerun with a fresh budget.
+  {
+    const h = makeHarness(t)
+    await h.rt.load()
+    const { room, book } = installColdRoom(h)
+    await queuePendingUserMessage(h.rt, book, {
+      seq: 1,
+      text: '首轮超时的消息 1',
+      rpcId: 'rpc-fresh-pass-1',
+      messageId: 'msg-fresh-pass-1',
+    })
+    h.observationPlans.set(h.roomSid, [
+      { delayMs: 5000, source: 'prepared' },
+      { delayMs: 5, source: 'prepared' },
+    ])
+    scaleHistoryAbortTimeout(t, 150)
+    const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+    await waitFor(() => (h.observationCounts.get(h.roomSid) ?? 0) === 1, 1000, 'first pass cold read to start')
+    h.rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '超时期间新落盘的消息 2',
+      rpcId: 'rpc-fresh-pass-2',
+      messageId: 'msg-fresh-pass-2',
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await h.rt.ledger.written(book)
+    const coalesced = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+    await Promise.all([first, coalesced])
+    assert.ok(
+      (h.observationCounts.get(h.roomSid) ?? 0) >= 2,
+      'timeout with new pending work must run a bounded tail pass with a fresh budget',
+    )
+  }
 })
 
 test('#3784 Margo-1: sessionPersistence EIO without observeSession never treats member receipts as persisted', async (t) => {
@@ -1343,5 +1353,254 @@ test('#3784 Margo-3: mid-pass pending row handled in final snapshot does not tri
     h.observationCounts.get(h.roomSid),
     1,
     'pending row already checked and dispatched in the final snapshot must not trigger a second cold room read pass',
+  )
+})
+
+test('P1 R2: live agent merged during a timed-out Pass 1 is not dropped and runs Pass 2 with fresh budget (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { admin, room } = installColdRoom(h)
+  const orphanText = '超时首轮之后由 live agent 补跑恢复的孤儿消息'
+  const orphanEvents = [{
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: { id: 'msg-live-p1', content: [{ type: 'text', text: orphanText }], source: { kind: 'user', rpcId: 'rpc-live-p1' } },
+  }]
+  // Pass 1 stalls on room cold read until budget aborts; Pass 2 returns fast from persistence.
+  h.observationPlans.set(h.roomSid, [
+    { delayMs: 5000, source: 'prepared' },
+    { delayMs: 0, source: 'prepared' },
+  ])
+  h.persistencePlans.set(h.roomSid, { events: orphanEvents })
+  scaleHistoryAbortTimeout(t, 150)
+
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(() => (h.observationCounts.get(h.roomSid) ?? 0) === 1, 1000, 'pass 1 cold read to start')
+
+  const liveRoomAgent = {
+    id: h.roomSid,
+    status: 'idle',
+    session: { id: h.roomSid, snapshotEvents: () => [...orphanEvents] },
+    inbox: { nextTurn: [], nextStep: [], remove: () => false },
+    followup: () => {},
+    whenIdle: async () => {},
+  }
+  const second = h.rt.recoverPendingRoomLedgerDispatches(room.id, liveRoomAgent)
+  const results = await Promise.all([first, second])
+
+  // Must have run Pass 2 synchronously with the merged live agent before resolving (not dropped to a later timer).
+  assert.ok(
+    results.some(n => n >= 1),
+    `live agent merged during timed-out Pass 1 must be recovered by Pass 2 with a fresh pass signal (got ${results})`,
+  )
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(orphanText)),
+    2000,
+    'delivery of the live agent native message from Pass 2',
+  )
+})
+
+test('P2 R2 (seq filter): superseded/dispatched/closed rows arriving mid-pass do not trigger redundant Pass 2 cold read (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '基线 seq 1',
+    rpcId: 'rpc-seqfilter-base',
+    messageId: 'msg-seqfilter-base',
+  })
+  h.eventsBySession.set(h.roomSid, [{
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: { content: [{ type: 'text', text: '基线 seq 1' }], source: { kind: 'user', rpcId: 'rpc-seqfilter-base' } },
+  }])
+  let injected = false
+  h.observationPlans.set(h.roomSid, {
+    wait: async () => {
+      if (injected) return
+      injected = true
+      // Arrive after baseline snapshot, then close/supersede before Pass 1 finishes.
+      h.rt.ledger.append(book, { seq: 2, who: 'User', text: '中途被取代 seq 2', rpcId: 'rpc-mid-sup', messageId: 'msg-mid-sup', dispatch: 'pending', time: Date.now() })
+      h.rt.ledger.append(book, { event: 'supersede', targetSeq: 2, time: Date.now() })
+      h.rt.ledger.append(book, { seq: 3, who: 'User', text: '中途已派发 seq 3', rpcId: 'rpc-mid-disp', messageId: 'msg-mid-disp', dispatch: 'pending', time: Date.now() })
+      h.rt.ledger.append(book, { event: 'dispatched', targetSeq: 3, all: true, time: Date.now() })
+      await h.rt.ledger.written(book)
+    },
+    source: 'prepared',
+  })
+
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(injected, true)
+  assert.equal(
+    h.observationCounts.get(h.roomSid),
+    1,
+    'persistedPendingRoomLedgerSeqs must exclude superseded and dispatched seqs so hasNewPending stays false',
+  )
+  assert.equal(h.delivered.some(item => String(item.text ?? '').includes('中途被取代 seq 2')), false)
+})
+
+test('P2 R2 (seenPendingSeqs): mid-pass row evaluated into held member receipts is not rechecked in a redundant Pass 2 (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const memberSid = room.sessions.b1
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '基线 seq 1',
+    rpcId: 'rpc-held-base',
+    messageId: 'msg-held-base',
+  })
+  let injected = false
+  // Make member session cold evidence unreadable so member check returns unknown -> held.size > 0.
+  h.observationPlans.set(memberSid, { delayMs: 0, error: new Error('member disk unreadable'), source: 'prepared' })
+  h.persistencePlans.set(memberSid, { readError: new Error('member persistence EIO') })
+  h.observationPlans.set(h.roomSid, {
+    wait: async () => {
+      if (injected) return
+      injected = true
+      h.rt.ledger.append(book, { seq: 2, who: 'User', text: '中途到达但成员证据 unknown 的行', rpcId: 'rpc-mid-held', messageId: 'msg-mid-held', dispatch: 'pending', time: Date.now() })
+      await h.rt.ledger.written(book)
+    },
+    source: 'prepared',
+  })
+
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(injected, true)
+  assert.equal(
+    h.observationCounts.get(h.roomSid),
+    1,
+    'a seq evaluated in Pass 1 (even into held/unknown member receipts) must be in seenPendingSeqs and not force synchronous Pass 2',
+  )
+})
+
+test('P2 R2 (non-read flush gap): caller arriving during sessions.flush coalesces onto in-flight recovery (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const memberSid = room.sessions.b1
+  const receiptEvent = {
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: {
+      content: [{ type: 'text', text: '已消费 seq 1' }],
+      source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [1], idempotencyKey: `room-ledger:${room.id}:1:b1` },
+    },
+  }
+  installLiveSession(h, memberSid, [receiptEvent])
+  h.persistencePlans.set(memberSid, { events: [receiptEvent] })
+  await queuePendingUserMessage(h.rt, book, { seq: 1, text: '已消费 seq 1', rpcId: 'rpc-flush-gap', messageId: 'msg-flush-gap' })
+
+  const flushGate = deferred()
+  const flushEntered = deferred()
+  let flushedOnce = false
+  const origFlush = h.ctx.sessions.flush
+  h.ctx.sessions.flush = async (session) => {
+    if (!flushedOnce && session?.id === memberSid) {
+      flushedOnce = true
+      flushEntered.resolve()
+      await flushGate.promise
+    }
+    return typeof origFlush === 'function' ? origFlush(session) : true
+  }
+
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await flushEntered.promise
+  const roomReadsAtFlush = h.observationCounts.get(h.roomSid) ?? 0
+  const coalesced = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  flushGate.resolve()
+  await Promise.all([first, coalesced])
+
+  assert.equal(flushedOnce, true, 'recovery must have entered sessions.flush non-read gap')
+  assert.equal(
+    h.observationCounts.get(h.roomSid),
+    roomReadsAtFlush,
+    'caller arriving during sessions.flush must coalesce onto in-flight cold scan rather than starting a duplicate room read',
+  )
+})
+
+test('P2 R2 (shared member semaphore): parallel room recoveries share the 4-permit member read cap (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  // Two independent rooms each spawn up to 4 member-read workers; without a shared semaphore up to 8 member reads overlap.
+  const seed = installColdRoom(h, { roomId: 'r3784-sem-seed', memberCount: 6, mode: 'everyone' }).room
+  const bots = {}
+  const mkRoom = (id, sid, tag) => {
+    const members = [0, 1, 2, 3, 4, 5].map(i => `b-${tag}-${i}`)
+    const sessions = Object.fromEntries(members.map((m, idx) => [m, `sem-${tag}-s${idx}`]))
+    for (const m of members) bots[m] = { id: m, name: m, role: 'Member', sessionId: `${m}-own` }
+    return { ...seed, id, sessionId: sid, members, sessions, admin: members[0], mode: 'everyone' }
+  }
+  const rA = mkRoom('r3784-sem-a', 'room-sid-sem-a', 'A')
+  const rB = mkRoom('r3784-sem-b', 'room-sid-sem-b', 'B')
+  h.rt.state.bots = bots
+  h.rt.state.mainBotId = rA.admin
+  h.rt.state.rooms = { [rA.id]: rA, [rB.id]: rB }
+  h.rt.indexSessions?.()
+  installLiveSession(h, rA.sessionId, [])
+  installLiveSession(h, rB.sessionId, [])
+
+  for (const r of [rA, rB]) {
+    await queuePendingUserMessage(h.rt, `group-${r.id}`, {
+      seq: 1,
+      text: '@all 并行房间成员冷读共享信号量',
+      rpcId: `rpc-sem-${r.id}`,
+      messageId: `msg-sem-${r.id}`,
+    })
+    for (const sid of Object.values(r.sessions)) {
+      h.observationPlans.set(sid, { delayMs: 60, source: 'prepared' })
+    }
+  }
+
+  await Promise.all([
+    h.rt.recoverPendingRoomLedgerDispatches(rA.id),
+    h.rt.recoverPendingRoomLedgerDispatches(rB.id),
+  ])
+  assert.ok(h.getMaxConcurrentObservations() >= 2, 'parallel recoveries should overlap some member reads')
+  assert.ok(h.getMaxConcurrentObservations() <= 4, `shared member read semaphore must cap concurrent member reads at 4 (got ${h.getMaxConcurrentObservations()})`)
+})
+
+test('Margo medium R2: native, extraRefSessions and member stages get independent budgets and retry reuses completed native scan (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const oldSid = 'room-3784-old-ref-starve'
+  const { admin, room, book } = installColdRoom(h, { parts: [{ sessionId: oldSid, endedAt: 1_733_000_000_000 }] })
+  const memberSid = room.sessions.b1
+  const text = '归档慢读不应拖垮成员预算且重试不重刷已完成的 native'
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text,
+    rpcId: 'rpc-stage-budget',
+    messageId: 'msg-stage-budget',
+    eventSession: oldSid,
+  })
+  // Pass 1: native succeeds (120ms), archived extraRef stalls (5000ms) and times out at 200ms stage budget.
+  // Pass 2: if native were re-read it would stall 5000ms and fail; cached native must be reused.
+  h.observationPlans.set(h.roomSid, [
+    { delayMs: 120, source: 'prepared' },
+    { delayMs: 5000, source: 'prepared' },
+  ])
+  h.observationPlans.set(oldSid, [
+    { delayMs: 5000, source: 'prepared' },
+    { delayMs: 0, source: 'prepared' },
+  ])
+  h.observationPlans.set(memberSid, { delayMs: 10, source: 'prepared' })
+  scaleHistoryAbortTimeout(t, 220)
+
+  const firstOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(firstOpened, 0, 'extraRef timeout in pass 1 must defer without partial dispatch')
+  assert.ok(h.abortedObservations.includes(oldSid), 'extraRef read must abort on its own stage budget')
+  assert.equal(h.observationCounts.get(h.roomSid), 1, 'pass 1 must complete one native scan')
+
+  const secondOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.ok(secondOpened >= 1, 'retry must complete and open dispatch once archived/member stages have fresh budgets')
+  assert.equal(h.observationCounts.get(h.roomSid), 1, 'completed native scan must be reused on retry rather than re-read after post-native timeout')
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(text)),
+    2000,
+    'delivery after retry with reused native scan and fresh stage budgets',
   )
 })
