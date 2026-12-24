@@ -11303,3 +11303,59 @@ test('delete_group lists and binds the full delete surface', async (t) => {
   assert.match(String(refused), /The group changed since you read the list/, 'a new queued post voids the receipt')
   assert.ok(rt.roomOf('r1'), 'the group still exists')
 })
+
+// A receipt presented to an attempt that is then refused must still be spent: otherwise
+// it can be replayed once the state becomes available again, against a view that was
+// never confirmed for that state.
+test('a receipt is consumed even when the precheck refuses the attempt', async (t) => {
+  const host = await start(t)
+  rt.live.set('gb', { turn: 1 })
+  t.after(() => rt.live.delete('gb'))
+  const seen = await host.tool('stop_bot', { bot: 'Writer' }, 'ga')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued for the running Writer')
+  rt.live.delete('gb')
+  await assert.rejects(host.tool('stop_bot', { bot: 'Writer', confirm: receipt }, 'ga'),
+    /Writer is not running right now, so there is nothing to stop\./, 'the refused attempt names the tool refusal')
+  rt.live.set('gb', { turn: 2 })
+  const replay = await host.tool('stop_bot', { bot: 'Writer', confirm: receipt }, 'ga')
+  assert.match(String(replay), /not valid for this call/, 'the receipt was spent by the refused attempt')
+})
+
+test('a receipt presented to another tool is invalid and stays valid for its own tool', async (t) => {
+  const host = await start(t)
+  rt.live.set('gb', { turn: 1 })
+  t.after(() => rt.live.delete('gb'))
+  const seen = await host.tool('stop_bot', { bot: 'Writer' }, 'ga')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  const crossed = await host.tool('delete_group', { group: 'Ops', confirm: receipt }, 'ga')
+  assert.match(String(crossed), /not valid for this call/, 'another tool does not accept the receipt')
+  assert.doesNotMatch(String(crossed), /group changed since you read the list/, 'it is invalid, not stale')
+  assert.ok(rt.roomOf('r1'), 'the group is still there')
+  const done = await host.tool('stop_bot', { bot: 'Writer', confirm: receipt }, 'ga')
+  assert.doesNotMatch(String(done), /not valid for this call/, 'the receipt still works for its own tool')
+  assert.match(String(done), /Stopped Writer/)
+})
+
+test('a same-tool receipt for another target is still stale and consumed', async (t) => {
+  const host = await start(t, {}, {}, {
+    r2: { id: 'r2', name: 'Docs', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'gd', b: 'ge' }, log: [], seq: 0, seen: {} },
+  })
+  const startGoalIn = async (group) => {
+    const result = await host.tool('group_goal', {
+      action: 'start', group, title: `Ship ${group}`, objective: 'o', acceptance: 'a',
+      stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+    }, 'a')
+    assert.match(String(result), /Started/)
+  }
+  await startGoalIn('Ops')
+  await startGoalIn('Docs')
+  const ops = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy' }, 'a')
+  const receipt = String(ops).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'stopping Ops yields a receipt')
+  const stale = await host.tool('group_goal', { action: 'stop', group: 'Docs', reason: 'tidy', confirm: receipt }, 'a')
+  assert.match(String(stale), /The group changed since you read the list/, 'the same tool on another target is stale')
+  const replay = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy', confirm: receipt }, 'a')
+  assert.match(String(replay), /not valid for this call/, 'the stale attempt consumed the receipt')
+})

@@ -456,9 +456,23 @@ export const guardTool = (rt, def) => {
     [GUARDED]: true,
     async execute(args, exec) {
       if (policy.when(args, def) !== true) return original.call(def, args, exec)
+      await rt.load?.()
+      const now = Date.now()
+      const receipts = receiptsOf(rt)
+      pruneExpired(receipts, now)
+      const given = typeof args?.confirm === 'string' ? args.confirm : undefined
+      const presented = given === undefined ? undefined : receipts.get(given)
+      // A receipt belongs to the tool that issued it. Presenting it to another tool is
+      // invalid rather than stale, and leaves it usable for its own tool.
+      if (presented !== undefined && presented.tool !== def.name) {
+        return `${GUARD_INVALID_PREFIX} It was issued for another tool. Ask that tool to show its list, or call this tool again without confirm.`
+      }
+      // A presented receipt is spent by the attempt itself, before any refusal is
+      // decided: a refused attempt must not leave a receipt that works once the state
+      // becomes available again. The `presented` copy taken above is still compared.
+      if (given !== undefined) receipts.delete(given)
       // Refuse before showing anything: the impact list is group state, and a caller
       // who cannot run this call must not be able to read it by asking for a receipt.
-      await rt.load?.()
       const denied = authorizeOf(rt, def.name, args, exec)
       if (denied !== undefined) {
         if (denied.throw !== undefined) throw new Error(denied.throw)
@@ -469,9 +483,6 @@ export const guardTool = (rt, def) => {
         if (typeof blocked === 'object' && blocked.throw !== undefined) throw new Error(blocked.throw)
         return blocked
       }
-      const now = Date.now()
-      const receipts = receiptsOf(rt)
-      pruneExpired(receipts, now)
       const { lines, facts } = impactOf(rt, def.name, args, exec)
       // The snapshot hashes the stable facts, not the display lines: who would be
       // stopped, which tool would do it, and what it is aimed at. Display detail that
@@ -479,24 +490,18 @@ export const guardTool = (rt, def) => {
       // deliberately excluded, or a receipt would expire under a caller who read it
       // correctly and merely took their time.
       const snapshot = hashImpact([def.name, impactScope(rt, def.name, args, exec), ...facts, targetOf(args)])
-      const given = typeof args?.confirm === 'string' ? args.confirm : undefined
       if (given === undefined) {
         // A receipt has to be unguessable: the impact list is public to anyone who can
         // call the tool, so a derived id could be computed instead of read.
         const receipt = `receipt-${randomBytes(16).toString('hex')}`
-        receipts.set(receipt, { snapshot, at: now })
+        receipts.set(receipt, { snapshot, at: now, tool: def.name })
         return receiptLine(receipt, lines)
       }
-      const entry = receipts.get(given)
-      // A receipt is spent by the attempt that presents it, whether or not the call
-      // then runs: a caller that retries must look again, so a refused call cannot be
-      // re-sent against a snapshot the caller was told was stale.
-      receipts.delete(given)
-      if (entry === undefined) {
+      if (presented === undefined) {
         return `${GUARD_INVALID_PREFIX} It was already used, or it was issued more than a few `
           + 'minutes ago. Call the tool again without confirm to see what it will do.'
       }
-      if (entry.snapshot !== snapshot) {
+      if (presented.snapshot !== snapshot) {
         // The room moved while the caller was reading. The list they saw is no longer
         // the list this call would act on, so the receipt does not transfer.
         return [
