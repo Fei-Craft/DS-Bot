@@ -215,7 +215,7 @@ test('ACP permission cwd follows host session/new and session/load, not rawInput
   assert.equal((await ask()).cwd, undefined)
 })
 
-test('ACP preserves session cwd across edit/delete/move/fetch/switch_mode while still clearing cwd on execute/other/unknown', async t => {
+test('ACP preserves session cwd across edit/read/search/think/fetch/switch_mode while clearing cwd on delete/move/execute/other/unknown', async t => {
   const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', command: process.execPath, args: [fixture('fake-acp.mjs')] }, { findExecutable: value => value })
   t.after(() => engine.close())
   let session = await engine.open('s', { cwd })
@@ -231,8 +231,8 @@ test('ACP preserves session cwd across edit/delete/move/fetch/switch_mode while 
     return event
   }
 
-  // Non-shell tool_call notices preserve session.cwd.
-  for (const kind of ['read', 'search', 'think', 'fetch', 'edit', 'delete', 'move', 'switch_mode']) {
+  // Non-shell, non-directory-mutating tool_call notices preserve session.cwd.
+  for (const kind of ['read', 'search', 'think', 'fetch', 'edit', 'switch_mode']) {
     engine.onNotice('session/update', {
       sessionId: session.acpSessionId,
       update: { sessionUpdate: 'tool_call', toolCallId: `notice-${kind}`, kind, status: 'completed' },
@@ -245,8 +245,6 @@ test('ACP preserves session cwd across edit/delete/move/fetch/switch_mode while 
   // session.cwd while keeping `changes` accurate.
   for (const [kind, expectChanges, rawInput] of [
     ['edit', true, { path: resolve(cwd, 'file.txt') }],
-    ['delete', true, { path: resolve(cwd, 'file.txt') }],
-    ['move', true, { from: resolve(cwd, 'file.txt'), to: resolve(cwd, 'moved.txt') }],
     ['fetch', false, { url: 'https://example.com' }],
     ['switch_mode', false, { mode: 'accept-edits' }],
   ]) {
@@ -255,6 +253,30 @@ test('ACP preserves session cwd across edit/delete/move/fetch/switch_mode while 
     assert.equal(perm.changes, expectChanges, `kind=${kind} must keep changes=${expectChanges}`)
     assert.equal((await ask()).cwd, cwd, `allowed permission kind=${kind} must preserve session.cwd`)
   }
+
+  // Directory-mutating `delete` and `move` fail closed and clear session.cwd (both notices and allowed permissions).
+  for (const [kind, rawInput] of [
+    ['delete', { path: resolve(cwd, 'file.txt') }],
+    ['move', { from: resolve(cwd, 'file.txt'), to: resolve(cwd, 'moved.txt') }],
+  ]) {
+    session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+    assert.equal((await ask()).cwd, cwd)
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: { sessionUpdate: 'tool_call', toolCallId: `notice-${kind}`, kind, status: 'completed', rawInput },
+    })
+    assert.equal((await session.next()).type, 'activity')
+    assert.equal((await ask()).cwd, undefined, `tool_call kind=${kind} must clear session.cwd`)
+
+    session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+    const perm = await ask({ kind, decision: 'allow', rawInput })
+    assert.equal(perm.cwd, cwd)
+    assert.equal(perm.changes, true, `kind=${kind} must keep changes=true`)
+    assert.equal((await ask()).cwd, undefined, `allowed permission kind=${kind} must clear session.cwd`)
+  }
+
+  session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+  assert.equal((await ask()).cwd, cwd)
 
   // Unrecognized keys (such as a forged `cwd`) on a file-op kind still fail closed
   // and clear session.cwd.

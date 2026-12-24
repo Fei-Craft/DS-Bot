@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dirname, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { externalActionHasExplicitAbsoluteTarget, externalAgentStructuredPayload, reviewApproval } from '../src/host/approval-review.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
@@ -710,28 +710,19 @@ test('Antigravity in_progress execute notice before pending/permission preserves
   await perm2Promise
 })
 
-test('move/delete targeting dot/parent segments or session cwd/ancestors clears session.cwd', () => {
+test('delete/move always clear session.cwd (and whitespace-padded edit paths fail closed), while explicit-absolute delete/move still pass preflight without cwd', () => {
   const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', kind: 'acp', command: process.execPath, args: [] })
-  const parentDir = dirname(workspaceDir)
 
-  // Safe child file move/delete still preserves cwd.
+  // All delete/move calls clear session.cwd, even for simple child paths, bare notices, or Windows \\?\ paths.
   for (const [id, update] of [
-    ['safe-del', { sessionUpdate: 'tool_call', toolCallId: 'd1', kind: 'delete', status: 'completed', rawInput: { path: 'temp.txt' } }],
-    ['safe-mov', { sessionUpdate: 'tool_call', toolCallId: 'm1', kind: 'move', status: 'completed', rawInput: { from: 'a.txt', to: 'b.txt' } }],
-  ]) {
-    const s = engine.sessionFor(id)
-    s.acpSessionId = `acp-${id}`
-    s.cwd = workspaceDir
-    engine.onNotice('session/update', { sessionId: `acp-${id}`, update })
-    assert.equal(s.cwd, workspaceDir, `${id} should preserve session.cwd`)
-  }
-
-  // Unsafe dot/parent/cwd/ancestor move/delete clears cwd.
-  for (const [id, update] of [
+    ['child-del', { sessionUpdate: 'tool_call', toolCallId: 'd1', kind: 'delete', status: 'completed', rawInput: { path: 'temp.txt' } }],
+    ['child-mov', { sessionUpdate: 'tool_call', toolCallId: 'm1', kind: 'move', status: 'completed', rawInput: { from: 'a.txt', to: 'b.txt' } }],
+    ['bare-del', { sessionUpdate: 'tool_call', toolCallId: 'd2', kind: 'delete', status: 'completed' }],
+    ['bare-mov', { sessionUpdate: 'tool_call', toolCallId: 'm2', kind: 'move', status: 'completed' }],
     ['dot-move', { sessionUpdate: 'tool_call', toolCallId: 'u1', kind: 'move', status: 'completed', rawInput: { from: '.', to: '../proj.bak' } }],
-    ['dotdot-del', { sessionUpdate: 'tool_call', toolCallId: 'u2', kind: 'delete', status: 'completed', rawInput: { path: '../sibling' } }],
-    ['abs-cwd-move', { sessionUpdate: 'tool_call', toolCallId: 'u3', kind: 'move', status: 'completed', rawInput: { from: workspaceDir, to: outsideAbsolutePath } }],
-    ['abs-ancestor-del', { sessionUpdate: 'tool_call', toolCallId: 'u4', kind: 'delete', status: 'completed', rawInput: { path: parentDir } }],
+    ['win-extended-del', { sessionUpdate: 'tool_call', toolCallId: 'u2', kind: 'delete', status: 'completed', rawInput: { path: '\\\\?\\C:\\work' } }],
+    ['edit-leading-space', { sessionUpdate: 'tool_call', toolCallId: 'e1', kind: 'edit', status: 'completed', rawInput: { Path: ' src/app.js', Target: 'a', Replacement: 'b' } }],
+    ['edit-trailing-space', { sessionUpdate: 'tool_call', toolCallId: 'e2', kind: 'edit', status: 'completed', rawInput: { Path: 'src/app.js ', Target: 'a', Replacement: 'b' } }],
   ]) {
     const s = engine.sessionFor(id)
     s.acpSessionId = `acp-${id}`
@@ -739,6 +730,175 @@ test('move/delete targeting dot/parent segments or session cwd/ancestors clears 
     engine.onNotice('session/update', { sessionId: `acp-${id}`, update })
     assert.equal(s.cwd, undefined, `${id} must fail closed and clear session.cwd`)
   }
+
+  // Explicit-absolute-target delete and move still pass preflight when cwd is undefined.
+  assert.equal(
+    externalActionHasExplicitAbsoluteTarget(
+      { action: 'Delete', request: { toolCallId: 'del-abs', kind: 'delete', rawInput: { path: outsideAbsolutePath } } },
+      process.platform,
+      'acp',
+    ),
+    true,
+  )
+  assert.equal(
+    externalActionHasExplicitAbsoluteTarget(
+      { action: 'Move', request: { toolCallId: 'mov-abs', kind: 'move', rawInput: { from: outsideAbsolutePath, to: outsideSecondPath } } },
+      process.platform,
+      'acp',
+    ),
+    true,
+  )
+})
+
+test('toolCalls LRU cache eviction invalidates session.cwd when an in_progress unsafe call is evicted', () => {
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', kind: 'acp', command: process.execPath, args: [] })
+
+  // 1. Evicting an in_progress execute call after 100+ safe non-terminal reads clears session.cwd immediately.
+  const s = engine.sessionFor('s-lru-unsafe')
+  s.acpSessionId = 'acp-lru-unsafe'
+  s.cwd = workspaceDir
+  engine.onNotice('session/update', {
+    sessionId: 'acp-lru-unsafe',
+    update: { sessionUpdate: 'tool_call', toolCallId: 'c-exec-oldest', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'cd /tmp' } },
+  })
+  assert.equal(s.cwd, workspaceDir)
+  for (let i = 0; i < 105; i++) {
+    engine.onNotice('session/update', {
+      sessionId: 'acp-lru-unsafe',
+      update: { sessionUpdate: 'tool_call', toolCallId: `c-read-${i}`, kind: 'read', status: 'in_progress', rawInput: { path: `file-${i}.txt` } },
+    })
+  }
+  assert.equal(s.toolCalls.has('c-exec-oldest'), false, 'oldest in_progress execute entry should have been evicted')
+  assert.equal(s.cwd, undefined, 'evicting an in_progress execute call must immediately clear session.cwd')
+
+  // 2. Evicting only safe in_progress read calls keeps session.cwd intact.
+  const sSafe = engine.sessionFor('s-lru-safe')
+  sSafe.acpSessionId = 'acp-lru-safe'
+  sSafe.cwd = workspaceDir
+  for (let i = 0; i < 105; i++) {
+    engine.onNotice('session/update', {
+      sessionId: 'acp-lru-safe',
+      update: { sessionUpdate: 'tool_call', toolCallId: `c-safe-read-${i}`, kind: 'read', status: 'in_progress', rawInput: { path: `file-${i}.txt` } },
+    })
+  }
+  assert.equal(sSafe.cwd, workspaceDir, 'evicting safe read calls must preserve session.cwd')
+})
+
+test('overlapping parallel pending execute permissions read live cwd: allowing 1st invalidates 2nd, denying 1st preserves 2nd', async t => {
+  const { adapter, rt, evidence } = setupBridge(t)
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', kind: 'acp', command: process.execPath, args: [] })
+
+  // Case A: allowing the 1st overlapping pending execute invalidates the 2nd queued permission.
+  const s1 = engine.sessionFor('s-overlap-allow')
+  s1.acpSessionId = 'acp-overlap-allow'
+  s1.cwd = workspaceDir
+
+  for (const [id, cmd] of [['c-cmd-1', 'cd /tmp && npm test'], ['c-cmd-2', 'rm -rf ./cache']]) {
+    engine.onNotice('session/update', {
+      sessionId: 'acp-overlap-allow',
+      update: { sessionUpdate: 'tool_call', toolCallId: id, kind: 'execute', status: 'pending', title: cmd, rawInput: { CommandLine: cmd } },
+    })
+  }
+  const p1Promise = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-overlap-allow',
+    toolCall: { toolCallId: 'c-cmd-1' },
+    options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  })
+  const p2Promise = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-overlap-allow',
+    toolCall: { toolCallId: 'c-cmd-2' },
+    options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  })
+
+  const perms1 = []
+  for (let i = 0; i < 6 && perms1.length < 2; i++) {
+    const ev = await s1.next()
+    if (ev.type === 'permission') perms1.push(ev)
+  }
+  assert.equal(perms1.length, 2)
+  const [perm1, perm2] = perms1
+
+  assert.equal(perm1.cwd, workspaceDir)
+  assert.equal(perm2.cwd, workspaceDir)
+
+  // Allow perm1: freezes perm1.cwd at workspaceDir and clears session.cwd.
+  perm1.reply('allow')
+  await p1Promise
+  assert.equal(perm1.cwd, workspaceDir, 'settled perm1.cwd stays frozen at its pre-reply value')
+  assert.equal(s1.cwd, undefined)
+
+  // perm2 now observes live session.cwd === undefined, so bridging and reviewing it fails closed with target-unknown.
+  assert.equal(perm2.cwd, undefined, 'queued perm2 must observe invalidated session.cwd after perm1 is allowed')
+  const { call: call2 } = await bridgePermission(adapter, perm2, 's-overlap-allow')
+  assert.ok(call2)
+  const bridgedEvidence2 = adapter.live.get('s-overlap-allow').pending.get(perm2.id).approvalEvidence
+  await rt.requestActionApproval(call2, bridgedEvidence2)
+  assert.equal(evidence.at(-1).cwd, undefined)
+  const reviewerA = directReviewer()
+  await assert.rejects(
+    reviewApproval(reviewerA, {
+      request: { toolName: 'approve_agent_action' },
+      owner: { sessionId: 's', ownerSessionId: 's' },
+      evidence: evidence.at(-1),
+      signal: new AbortController().signal,
+      onModel() {},
+    }),
+    err => err?.code === 'target-unknown',
+  )
+  assert.equal(reviewerA.inputs.length, 0)
+  perm2.reply('deny')
+  await p2Promise
+
+  // Case B: denying the 1st overlapping pending execute keeps workspaceDir for the 2nd.
+  const s2 = engine.sessionFor('s-overlap-deny')
+  s2.acpSessionId = 'acp-overlap-deny'
+  s2.cwd = workspaceDir
+
+  for (const [id, cmd] of [['c-deny-1', 'cd /tmp && npm test'], ['c-deny-2', 'rm -rf ./cache']]) {
+    engine.onNotice('session/update', {
+      sessionId: 'acp-overlap-deny',
+      update: { sessionUpdate: 'tool_call', toolCallId: id, kind: 'execute', status: 'pending', title: cmd, rawInput: { CommandLine: cmd } },
+    })
+  }
+  const d1Promise = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-overlap-deny',
+    toolCall: { toolCallId: 'c-deny-1' },
+    options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  })
+  const d2Promise = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-overlap-deny',
+    toolCall: { toolCallId: 'c-deny-2' },
+    options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  })
+
+  const perms2 = []
+  for (let i = 0; i < 6 && perms2.length < 2; i++) {
+    const ev = await s2.next()
+    if (ev.type === 'permission') perms2.push(ev)
+  }
+  assert.equal(perms2.length, 2)
+  const [denyPerm1, denyPerm2] = perms2
+
+  denyPerm1.reply('deny')
+  await d1Promise
+  assert.equal(s2.cwd, workspaceDir)
+  assert.equal(denyPerm2.cwd, workspaceDir, 'denying 1st overlapping execute must keep workspaceDir for 2nd')
+  const { call: callDeny2 } = await bridgePermission(adapter, denyPerm2, 's-overlap-deny')
+  assert.ok(callDeny2)
+  const bridgedDenyEvidence2 = adapter.live.get('s-overlap-deny').pending.get(denyPerm2.id).approvalEvidence
+  assert.equal(bridgedDenyEvidence2.cwd, workspaceDir)
+  const reviewerB = directReviewer()
+  const verdictB = await reviewApproval(reviewerB, {
+    request: { toolName: 'approve_agent_action' },
+    owner: { sessionId: 's', ownerSessionId: 's' },
+    evidence: bridgedDenyEvidence2,
+    signal: new AbortController().signal,
+    onModel() {},
+  })
+  assert.equal(verdictB.decision, 'allow')
+  assert.equal(reviewerB.inputs[0].action.cwd, workspaceDir)
+  denyPerm2.reply('deny')
+  await d2Promise
 })
 
 test('whitespace-only authoritative evidence fails closed and Windows ADS paths are rejected', () => {

@@ -947,7 +947,10 @@ export class AcpEngine {
             session.toolCalls.delete(id)
             session.toolCalls.set(id, call)
             if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
-              session.toolCalls.delete(session.toolCalls.keys().next().value)
+              const evictedKey = session.toolCalls.keys().next().value
+              const evicted = session.toolCalls.get(evictedKey)
+              session.toolCalls.delete(evictedKey)
+              if (evicted !== undefined && evicted.status !== 'pending') invalidateCwd(session, evicted)
             }
           }
         }
@@ -1137,7 +1140,13 @@ export class AcpEngine {
       const evidence = JSON.stringify(call)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
+        let settledCwd = false
+        let capturedCwd
         const reply = (optionId) => {
+          if (!settledCwd) {
+            capturedCwd = session.cwd
+            settledCwd = true
+          }
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
             if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))) {
@@ -1147,7 +1156,8 @@ export class AcpEngine {
           }
         }
         session.push({
-          type: 'permission', id, reply, cwd: session.cwd,
+          type: 'permission', id, reply,
+          get cwd() { return settledCwd ? capturedCwd : session.cwd },
           action,
           detail: detailText(call, action),
           evidence,
@@ -3645,7 +3655,7 @@ const callOf = (session, toolCall) => mergeCall(toolCall?.toolCallId === undefin
 const CHANGE_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
 const toolNameOf = call => String(call?.name ?? call?.toolName ?? call?._meta?.['cognition.ai/toolName'] ?? '').trim()
 const invalidateCwd = (session, call) => {
-  if (!isSafeCwdPreservingAcpCall(call, session.cwd)) session.cwd = undefined
+  if (!isSafeCwdPreservingAcpCall(call)) session.cwd = undefined
 }
 const VERBS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Run', think: 'Think', fetch: 'Fetch' }
 const inputOf = call => (call?.rawInput !== null && typeof call?.rawInput === 'object' ? call.rawInput : {})
