@@ -57,11 +57,15 @@ export function install(rt) {
   async function preparePreset(sessionId, name, restartCli) {
     const agent = await rt.resolveAgent(sessionId)
     if (restartCli && (typeof name === 'function' ? name() : name)) await rt.closeLocalAgentSession?.(sessionId, 'the permission mode changed')
-    return (wanted = typeof name === 'function' ? name() : name, clearPolicy = true) =>
-      (forgetHold(sessionId), writePreset(agent, sessionId, wanted, clearPolicy))
+    return (wanted = typeof name === 'function' ? name() : name, clearPolicy = true) => {
+      const written = writePreset(agent, sessionId, wanted, clearPolicy)
+      if (written) forgetHold(sessionId)
+      return written
+    }
   }
 
   // What is written for another reason replaces the hold: `syncOwnWork` looks at it anew.
+  // Where nothing was written, the hold is still what gives Full access back.
   function forgetHold(sessionId) {
     const pace = rt.botOf?.(rt.chatOwners?.get(sessionId))?.pace
     if (pace?.held?.[sessionId] === undefined) return

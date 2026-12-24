@@ -217,14 +217,21 @@ export function install(rt) {
     lastAt.set(botId, now)
     const pace = bot.pace ??= {}
     pace.userAt = now
-    const opening = openings.get(rt.chatOf(botId))
+    const id = rt.chatOf(botId)
+    const opening = openings.get(id)
     if (opening !== undefined) opening.user = true
+    if (pace.alone !== true && pace.turn === undefined) return
     delete pace.alone
-    if (pace.turn === undefined) return
-    pace.turn.joined = true
-    delete pace.turn.own
-    // It has come back, and the user knows: there is nothing left to give back.
-    if (!preparing.has(pace.turn)) delete pace.turn.back
+    if (pace.turn !== undefined) {
+      pace.turn.joined = true
+      delete pace.turn.own
+      // It has come back, and the user knows: there is nothing left to give back.
+      if (!preparing.has(pace.turn)) delete pace.turn.back
+    }
+    // Kept at once: a restart picks this turn up as the user's. A CLI has no next step to wait
+    // for, so it gets its permission back now.
+    save()
+    queueMicrotask(() => syncPermission(id))
   }
 
   // The user comes first: what they write into a turn nobody asked for, or into a return,

@@ -875,6 +875,56 @@ test('a turn of its own that came in together with something else is over with i
   assert.equal(host.bot().pace.turn, undefined)
 })
 
+test('Full access comes back also when the permission is changed meanwhile and that writes nothing', async (t) => {
+  for (const how of ['replaced by a newer change', 'refused']) {
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    assert.equal(host.modes.get('b'), 'workspace-write')
+    if (how === 'refused') {
+      const service = host.ctx.get('permissionPresets')
+      const { set } = service
+      service.set = () => { throw new Error('not now') }
+      await assert.rejects(host.rt.setPermission(host.bot(), 'danger-full-access'), /not now/)
+      service.set = set
+    } else {
+      const { resolveAgent } = host.rt
+      let release
+      const held = new Promise((resolve) => { release = resolve })
+      host.rt.resolveAgent = async (id) => {
+        host.rt.resolveAgent = resolveAgent
+        await held
+        return resolveAgent(id)
+      }
+      const older = host.rt.setPermission(host.bot(), 'danger-full-access')
+      await host.rt.setPermission(host.bot(), 'danger-full-access')
+      await host.step('b')
+      assert.equal(host.modes.get('b'), 'workspace-write', 'held anew')
+      release()
+      await older
+    }
+    assert.equal(host.permission(), 'review')
+    assert.equal(host.rt.reviewedByModel(host.bot(), undefined, 'b'), true, 'still reviewed by the model')
+    host.say('b', 'Tidied.', 'write'); host.end('b')
+    await delay(5)
+    assert.equal(host.modes.get('b'), 'danger-full-access', how)
+    assert.equal(host.bot().pace.held, undefined)
+  }
+})
+
+test('a turn the user joined is kept as theirs at once, and has their permission without another step', async (t) => {
+  for (const permission of ['danger-full-access', 'workspace-write']) {
+    const host = await start(t, { bot: { permission } })
+    await host.ownTurn()
+    await host.rt.save()
+    const saved = () => host.view().bots.b.pace
+    assert.deepEqual([saved().alone, saved().turn.joined], [true, undefined])
+    host.emit('b', 'user/message', { id: 'u1', ...host.userWrites('b', 'Do the tables too') })
+    await delay(5)
+    if (permission === 'danger-full-access') assert.equal(host.modes.get('b'), permission)
+    await host.until(() => saved().alone === undefined && saved().turn.joined === true, `it saved, on ${permission}`)
+  }
+})
+
 test('without presets to give Full access back by, work nobody asked for does not run on it', async (t) => {
   const host = await start(t, { bot: { permission: 'danger-full-access' } })
   const { get } = host.ctx
