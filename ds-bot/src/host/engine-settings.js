@@ -1085,7 +1085,6 @@ export function install(rt) {
         if (bundleName === '' || typeof body.enabled !== 'boolean') throw invalid('Bundle name and enabled flag are required')
         const usePreEnableGate = body.enabled
           && typeof rt.plugins?.enableDshBundleGated === 'function'
-          && !rt.plugins?.isSurfaceSuspended?.()
         const beforeTools = body.enabled && !usePreEnableGate ? rt.plugins?.snapshotHostToolNames?.() : null
         const res = usePreEnableGate
           ? await rt.plugins.enableDshBundleGated(bundleName, { allowReservedCua: true, deferUnmask: true })
@@ -1134,7 +1133,6 @@ export function install(rt) {
         const ownerPkg = await rt.plugins?.resolvePluginOwnerBundle?.(id).catch(() => null)
         const usePreEnableGate = body.enabled
           && typeof rt.plugins?.enableDshPluginGated === 'function'
-          && !rt.plugins?.isSurfaceSuspended?.()
         const beforeTools = body.enabled && !usePreEnableGate && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
         const res = usePreEnableGate
           ? await rt.plugins.enableDshPluginGated(id, { allowReservedCua: true, deferUnmask: true })
@@ -1186,7 +1184,6 @@ export function install(rt) {
         const usePreEnableGate = enableAfterInstall
           && typeof rt.plugins?.enableDshBundleGated === 'function'
           && typeof pm.setBundleEnabled === 'function'
-          && !rt.plugins?.isSurfaceSuspended?.()
         if (usePreEnableGate) {
           // Install disabled first so platform, integrity, kill-list, and consent checks
           // run BEFORE any installed plugin code can execute in the host process.
@@ -1196,22 +1193,33 @@ export function install(rt) {
             return res
           }
           const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+          if (bundleName && installApp === 'restart-required') {
+            // Persist restart-required disable mask BEFORE gating enablement so a rejected
+            // gate (killed / consent-drifted / unverifiable) never leaves v1 tools unmasked.
+            await rt.plugins?.syncExternalBundleToggle?.(bundleName, false, res).catch((error) => {
+              rt.warn?.('ds-bot: mask after restart-required bundle install failed: %s', error)
+            })
+          }
           if (!bundleName) {
             await rt.reconcilePlugins?.().catch((error) => {
               rt.warn?.('ds-bot: reconcile after unidentified bundle install failed: %s', error)
             })
             throw refused('Installed plugin could not be identified for security verification; left disabled.')
           }
-          const enableRes = await rt.plugins.enableDshBundleGated(bundleName, {
-            allowReservedCua: true,
-            deferUnmask: true,
-            grantFreshConsent: true,
-          })
+          let enableRes
+          try {
+            enableRes = await rt.plugins.enableDshBundleGated(bundleName, {
+              allowReservedCua: true,
+              deferUnmask: true,
+            })
+          } catch (gateError) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after rejected bundle install gate failed: %s', error)
+            })
+            throw gateError
+          }
           const enableApp = enableRes?.application ?? enableRes?.outcome
           if (installApp === 'restart-required') {
-            await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res).catch((error) => {
-              rt.warn?.('ds-bot: sync after restart-required bundle install failed: %s', error)
-            })
             await rt.reconcilePlugins?.().catch((error) => {
               rt.warn?.('ds-bot: reconcile after restart-required bundle install failed: %s', error)
             })
@@ -1283,8 +1291,8 @@ export function install(rt) {
           }
           return res
         }
-        if (bundleName && enableAfterInstall && app === 'restart-required') {
-          await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, { beforeTools }).catch((error) => {
+        if (bundleName && app === 'restart-required') {
+          await rt.plugins?.syncExternalBundleToggle?.(bundleName, enableAfterInstall, res, { beforeTools }).catch((error) => {
             rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
           })
         }

@@ -3484,3 +3484,214 @@ test('R16-P2-1: enforceBundleGateAlignment consent-governed branch preserves bun
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r16_bw_tool'), false)
 })
+
+test('R17-P1-1: engine-settings plugins-install persists restart-required masks on gate failure and when enabled=false', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r17-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r17-inst-mask-pkg'
+  const calls = []
+  let killActive = true
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+    installBundle: (_spec, opts, map) => {
+      calls.push(['installBundle', _spec, opts.enabled])
+      const b = map.get(pkg) ?? makeBundle(pkg, dir, false)
+      b.enabled = Boolean(opts.enabled)
+      map.set(pkg, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: pkg, registries: [] }
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r17_v1_tool'] },
+    }),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id: `dsh:${pkg}`, reason: 'killed v2' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+
+  // Case A: gated install (`enabled: true`) returns restart-required, then gate rejects (killed):
+  // v1 tool MUST still be masked immediately and pendingRestart must be true.
+  const resKilled = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: true })
+  assert.equal(resKilled.ok, false)
+  assert.equal(resKilled.error?.code, 'bot/refused')
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['r17_v1_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r17_v1_tool'), true)
+
+  // Case B: explicit `enabled: false` install returning restart-required on a clean bundle
+  // must ALSO persist restart-required mask for still-loaded v1 tools.
+  killActive = false
+  delete h.rt.state.plugins.knownTools[pkg]
+  await h.call('plugins-list', { refresh: true })
+  const resDisabled = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: false })
+  assert.equal(resDisabled.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['r17_v1_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r17_v1_tool'), true)
+})
+
+test('R17-P1-2: plugin_manager bridge set_plugin gates through enableDshPluginGated before calling setPluginEnabled', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r17-p1-2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r17-bridge-row-pkg'
+  const entryA = 'entry:r17-bridge-a'
+  const calls = []
+  let rowEnabled = false
+  const bundle = {
+    ...makeBundle(pkg, dir, false),
+    rows: [{ entryId: entryA, moduleName: `${pkg}/a` }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId: entryA, moduleName: `${pkg}/a`, enabled: rowEnabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id === entryA) rowEnabled = Boolean(enabled)
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({ managedBundles: { [pkg]: true } }),
+    services: {
+      pluginManager: pm,
+      approval: {},
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  // Baseline consent while enabled, then disable and tamper bytes on disk.
+  pm._bundles.get(pkg).enabled = true
+  rowEnabled = true
+  await h.rt.reconcilePlugins()
+  await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+
+  h.rt.isBotSession = () => true
+  h.rt.selfOf = () => 'bot-1'
+  h.rt.botOf = () => ({ id: 'bot-1', name: 'Bot 1' })
+  h.rt.requestActionApproval = async () => 'allowed-once'
+  const bridge = (h.ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'bridgeBotPluginManager')
+  assert.ok(bridge, 'bridgeBotPluginManager must be registered on tools/execute')
+  const callsBefore = calls.length
+  const out = await bridge(
+    {
+      name: 'plugin_manager',
+      callId: 'pm-r17-1',
+      arguments: { action: 'set_plugin', target: entryA, enabled: true },
+      agent: { id: 'sess-bot-1', session: { id: 'sess-bot-1' } },
+      signal: new AbortController().signal,
+    },
+    async () => ({ isError: false, value: JSON.stringify({ passthrough: true }) }),
+  )
+  const parsed = JSON.parse(out.value)
+  assert.equal(parsed.application, 'failed', 'bridge set_plugin must refuse tampered bundle before activating code')
+  assert.deepEqual(calls.slice(callsBefore), [], 'pm.setPluginEnabled(true) must never execute for a drifted bundle via bridge')
+})
+
+test('R17-P1-3: pluginDeniedRules exact masks do not block overlapping tools owned by an active DSH slot bundle', async (t) => {
+  const dirPrimary = tempDir(t, 'ds-bot-enforce-mask-r17-p1-3-pri-')
+  const dirAlias = tempDir(t, 'ds-bot-enforce-mask-r17-p1-3-ali-')
+  writeFileSync(join(dirPrimary, 'index.js'), 'export const rev = 1\n')
+  writeFileSync(join(dirAlias, 'index.js'), 'export const rev = 1\n')
+  const primaryPkg = 'dsh-r17-browser'
+  const aliasPkg = '@alias/dsh-r17-browser'
+  const calls = []
+  const pm = makePluginManager([
+    makeBundle(primaryPkg, dirPrimary, true),
+    makeBundle(aliasPkg, dirAlias, false),
+  ], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: `dsh:${primaryPkg}` },
+      snapshots: {
+        [`dsh:${primaryPkg}`]: {
+          id: `dsh:${primaryPkg}`,
+          name: 'Primary Browser',
+          kind: 'dsh',
+          slot: 'browser',
+          toolPrefixes: ['r17br_'],
+          install: { packageName: primaryPkg, spec: `link:${dirPrimary}` },
+        },
+        [`dsh:${aliasPkg}`]: {
+          id: `dsh:${aliasPkg}`,
+          name: 'Alias Browser',
+          kind: 'dsh',
+          slot: 'browser',
+          toolPrefixes: ['r17br_'],
+          install: { packageName: aliasPkg, spec: `link:${dirAlias}` },
+        },
+      },
+      bundleTools: {
+        [primaryPkg]: ['r17br_open'],
+        [aliasPkg]: ['r17br_open'],
+      },
+      knownTools: {
+        [aliasPkg]: ['r17br_open'],
+      },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(
+    h.rt.isPluginToolBlockedForBot('bot-1', 'r17br_open'),
+    false,
+    'active DSH slot bundle tool must not be blocked by an inactive/restart-pending sibling alias sharing the same tool name',
+  )
+})
+
+test('R17-P1-4: engine-settings enforces pre-enable security gate even when Classic surface suspends slots', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r17-p1-4-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r17-classic-killed-pkg'
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, false)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: `dsh:${pkg}`, reason: 'killed in classic mode' }],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+  assert.equal((await h.call('plugins-surface', { mode: 'agent' })).ok, true)
+
+  const callsBefore = calls.length
+  const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(res.ok, false, 'Engine Settings must still block killed bundles even when slots are suspended in Classic mode')
+  assert.equal(res.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBefore), [], 'pm.setBundleEnabled(true) must not execute killed bundle in Classic mode')
+})

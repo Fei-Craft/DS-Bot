@@ -4840,12 +4840,44 @@ function oversizedConsentMessage(hashError) {
       if (mountKey.startsWith('plugin:') && disabledPluginIds.has(mountKey.slice('plugin:'.length))) continue
       for (const toolName of mount.ownedTools) activeOwnedTools.add(toolName)
     }
+    const activeDshTools = new Set()
+    const collectActiveDshTools = (pkg, bundle) => {
+      const stored = store.bundleTools[pkg]
+      if (Array.isArray(stored)) {
+        for (const t of stored) {
+          const clean = typeof t === 'string' ? t.trim() : ''
+          if (clean) activeDshTools.add(clean)
+        }
+      }
+      if (bundle) {
+        for (const t of extractOwnedToolsFromHostMetadata(pkg, bundle)) {
+          activeDshTools.add(t)
+        }
+      }
+    }
+    for (const pkg of activeSlotPackages) {
+      collectActiveDshTools(pkg, cachedBundles.get(pkg) ?? null)
+    }
+    for (const [pkg, bundle] of cachedBundles.entries()) {
+      if (
+        !activeSlotPackages.has(pkg)
+        && !inactiveSlotPackages.has(pkg)
+        && bundle?.enabled === true
+        && isBundleResolvable(bundle)
+        && !pendingRestartPackages.has(pkg)
+        && !hasBlockedRuntimeStatus(pkg, catalogEntries)
+        && own(store.knownPrefixes, pkg) === undefined
+        && own(store.knownTools, pkg) === undefined
+      ) {
+        collectActiveDshTools(pkg, bundle)
+      }
+    }
     for (const pkg of inactiveSlotPackages) {
       const list = store.bundleTools[pkg]
       if (!Array.isArray(list)) continue
       for (const toolName of list) {
         const clean = typeof toolName === 'string' ? toolName.trim() : ''
-        if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+        if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean) && !activeDshTools.has(clean)) exact.add(clean)
       }
     }
 
@@ -4860,7 +4892,7 @@ function oversizedConsentMessage(hashError) {
       if (!activeSlotPackages.has(pkg) && Array.isArray(list)) {
         for (const toolName of list) {
           const clean = typeof toolName === 'string' ? toolName.trim() : ''
-          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean) && !activeDshTools.has(clean)) exact.add(clean)
         }
       }
     }
@@ -7896,7 +7928,7 @@ function oversizedConsentMessage(hashError) {
   // `schedule-enable`): enforces the offline kill-list (id/version and hash-only),
   // synchronous pre-enable kill guard, and consent gate (when governed) right before
   // calling `pm.setBundleEnabled(pkgName, true)`, wrapped in `withHostMutation`.
-  async function enableDshBundleGated(pkgName, { bundle: hintBundle = null, manage = false, allowReservedCua = false, deferUnmask = false, grantFreshConsent = false } = {}) {
+  async function enableDshBundleGated(pkgName, { bundle: hintBundle = null, manage = false, allowReservedCua = false, deferUnmask = false } = {}) {
     return withHostMutation(async () => {
       hostMutationTracksExternalEvents += 1
       try {
@@ -7955,13 +7987,7 @@ function oversizedConsentMessage(hashError) {
             throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
           }
           gate = await activationSecurityCheck(targetId, spec)
-          const allowFreshConsent = grantFreshConsent === true
-            && gate?.blocked?.status === 'consent-required'
-            && gate?.consentState === 'missing'
-            && Boolean(gate?.fingerprint)
-            && !gate?.inputs?.oversized
-            && !gate?.inputs?.hashError
-          if (gate?.blocked && !allowFreshConsent && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
+          if (gate?.blocked && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
             runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
             throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
           }
@@ -8020,20 +8046,11 @@ function oversizedConsentMessage(hashError) {
         if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
           const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
           if (gate && shouldRecordOwnership) {
-            if (grantFreshConsent === true && gate.consentState === 'missing' && gate.fingerprint) {
-              const storeForConsent = pluginStore()
-              storeForConsent.consent[targetId] = {
-                fingerprint: gate.fingerprint,
-                grantedAt: new Date().toISOString(),
-                packageName: gate.inputs?.packageName ?? cleanPkg,
-              }
-            } else {
-              recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
-            }
+            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
           }
           clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
           const store = pluginStore()
-          let storeMutated = Boolean(gate && shouldRecordOwnership && grantFreshConsent === true && gate.consentState === 'missing' && gate.fingerprint)
+          let storeMutated = false
           let shouldReapply = false
           if (res.application === 'restart-required') {
             enforcementDisabled.delete(cleanPkg)
@@ -8136,7 +8153,8 @@ function oversizedConsentMessage(hashError) {
 
         const catalogEntries = peekCatalog().entries
         const targetId = pkgName ? fallbackBundleKeyFor(pkgName, catalogEntries) : `dsh:${cleanEntryId}`
-        if (backingBundle && !isHostTrustedBundle(backingBundle) && isDsBotManagedBundle(backingBundle, catalogEntries)) {
+        if (backingBundle && !isHostTrustedBundle(backingBundle)) {
+          const consentGoverned = isDsBotManagedBundle(backingBundle, catalogEntries)
           const entry = findKnownEntry(targetId, catalogEntries) ?? findCatalogDshByPackage(pkgName, catalogEntries)
           const rawSpec = securitySpecForTarget(targetId)
           const rawSpecPkg = rawSpec ? specPackageOf(targetId, rawSpec) : null
@@ -8145,9 +8163,29 @@ function oversizedConsentMessage(hashError) {
             ? (rawSpec.activationKind === 'dsh' && !rawSpec.bundle ? { ...rawSpec, bundle: backingBundle } : rawSpec)
             : { activationKind: 'dsh', entry, bundle: backingBundle }
           const gate = await activationSecurityCheck(targetId, spec)
-          if (gate?.blocked) {
+          if (gate?.blocked && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
             runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
             throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
+          }
+          if (!consentGoverned && isOversizedHashError(gate?.inputs?.hashError)) {
+            const unbounded = await resolveSecurityInputsWithKillGuard(targetId, spec, {
+              allowOversized: true,
+              packageName: pkgName,
+              nativeId: spec?.descriptor?.id ?? findNativeForPackage(pkgName)?.id ?? null,
+            })
+            if (unbounded.inputs?.hashError) {
+              const errMsg = unverifiableMessage(unbounded.inputs.hashError, { shippedWithApp: unbounded.inputs.shippedWithApp === true })
+              runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+              throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+            }
+            const unboundedKill = unbounded.inputs ? killHitForInputs(targetId, unbounded.inputs) : null
+            if (unboundedKill) {
+              const errMsg = unboundedKill.reason
+                ? `Plugin disabled by the kill list: ${unboundedKill.reason}`
+                : 'Plugin disabled by the kill list.'
+              runtimeStatus.set(`plugin:${targetId}`, { status: 'killed', error: errMsg })
+              throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+            }
           }
         }
         const killIds = [...new Set([
@@ -8723,7 +8761,6 @@ function oversizedConsentMessage(hashError) {
     reconcileAll,
     enableDshBundleGated,
     enableDshPluginGated,
-    isSurfaceSuspended: () => slotsSuspended(),
     snapshotHostToolNames,
     snapshotBundleToolSurface,
     resolvePluginOwnerBundle,

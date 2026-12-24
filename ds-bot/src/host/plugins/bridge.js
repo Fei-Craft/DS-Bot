@@ -485,11 +485,14 @@ export function installPluginManagerBridge(rt, api) {
       }
       try {
         const result = await enqueueMutation(exec.signal, async () => {
-          const beforeTools = args.enabled && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
-          const res = await pluginManager.setPluginEnabled(rawTarget, args.enabled)
+          const usePreEnableGate = args.enabled && typeof rt.plugins?.enableDshPluginGated === 'function'
+          const beforeTools = args.enabled && !usePreEnableGate && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
+          const res = usePreEnableGate
+            ? await rt.plugins.enableDshPluginGated(rawTarget, { row: entry, deferUnmask: true })
+            : await pluginManager.setPluginEnabled(rawTarget, args.enabled)
           const resApp = res?.application ?? res?.outcome
           if (args.enabled && resApp === 'applied') {
-            if (ownerPkg) {
+            if (!usePreEnableGate && ownerPkg) {
               await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
                 rt.warn?.('ds-bot: capture tools after set_plugin failed: %s', error)
               })
