@@ -146,6 +146,7 @@ function filterVisibleTools(executor, tools) {
 
 function createProgramToolSet(ctx, input, { mode, filterTools }) {
   const tools = ctx.tools
+  let captured
   return {
     dispose() {},
     view(scope) {
@@ -165,6 +166,27 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
             .filter(tool => tools.executable(tool.name, scope) === tool)
             .map(tool => [tool.name, tool]),
         )
+      } else if (captured === undefined || admitted.size > 0) {
+        // `dsh-agent-loop` disposes `input.toolSet` when the step ends, after which
+        // `input.toolSet.view()` returns empty. Keep the latest live admission so a
+        // script that continues in the background can still resolve step-admitted tools.
+        captured = new Map(admitted)
+      } else if (captured.size > 0) {
+        // Use `tools.get()` so conditional tools already admitted by this step (such as
+        // `web_search` and `web_fetch`) survive dispose while unregistered, replaced, or
+        // restricted tools are dropped permanently from `captured`.
+        const lookup = typeof tools?.get === 'function'
+          ? name => tools.get(name, scope)
+          : typeof tools?.executable === 'function'
+            ? name => tools.executable(name, scope)
+            : undefined
+        if (lookup === undefined) return new Map()
+        const live = new Map()
+        for (const [name, tool] of captured) {
+          if (lookup(name) === tool) live.set(name, tool)
+        }
+        captured = live
+        admitted = live
       }
       let entries = [...admitted].filter(([toolName]) => !['run_code', 'wait_for_script', 'tool_search', 'browser_exec'].includes(toolName))
       if (mode === 'layered' || mode === 'hybrid' || mode === 'script') {
