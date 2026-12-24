@@ -1163,7 +1163,42 @@ export function install(rt) {
         if (spec === '' || spec.length > MAX_SPEC_LENGTH || /[\x00-\x1f\x7f]/.test(spec)) {
           throw invalid('A valid plugin package spec is required')
         }
-        return await pm.installBundle(spec, { enabled: body.enabled !== false })
+        const enableAfterInstall = body.enabled !== false
+        const beforeTools = enableAfterInstall ? rt.plugins?.snapshotHostToolNames?.() : null
+        const res = await pm.installBundle(spec, { enabled: enableAfterInstall })
+        const app = res?.application ?? res?.outcome
+        const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+        if (enableAfterInstall && app === 'applied') {
+          if (bundleName) {
+            await rt.plugins?.recordExternalBundleTools?.(bundleName, beforeTools).catch((error) => {
+              rt.warn?.('ds-bot: capture tools after bundle install failed: %s', error)
+            })
+          }
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle install failed: %s', error)
+          })
+          if (bundleName) {
+            const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, { beforeTools }).catch((error) => {
+              rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after bundle install failed: %s', error)
+              })
+            }
+          }
+          return res
+        }
+        if (bundleName && enableAfterInstall && app === 'restart-required') {
+          await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, { beforeTools }).catch((error) => {
+            rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
+          })
+        }
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after bundle install failed: %s', error)
+        })
+        return res
       }
       case 'plugins-remove': {
         writeCheck()

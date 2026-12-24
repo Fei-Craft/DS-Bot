@@ -8409,6 +8409,23 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
+  async function resolveInstalledBundleName(res, spec = '') {
+    const direct = typeof res?.bundle === 'string' && res.bundle.trim()
+      ? res.bundle.trim()
+      : (typeof res?.name === 'string' && res.name.trim() ? res.name.trim() : '')
+    if (direct) return direct
+    const cleanSpec = String(spec ?? '').trim()
+    const fromSpec = cleanSpec ? registrySpecPackageName(cleanSpec) : null
+    if (fromSpec) return fromSpec
+    if (cleanSpec) {
+      const refreshed = await refreshBundles()
+      for (const bundle of refreshed.values()) {
+        if (bundle?.source === cleanSpec && bundle?.name) return bundle.name
+      }
+    }
+    return ''
+  }
+
   async function syncExternalPluginToggle(entryId, enabled, res, { beforeTools = null, ownerPkg = null } = {}) {
     return withHostMutation(async () => {
       if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
@@ -8425,34 +8442,63 @@ function oversizedConsentMessage(hashError) {
       const livePlugins = typeof pm?.listPlugins === 'function'
         ? await Promise.resolve(pm.listPlugins()).catch(() => [])
         : []
-      const pluginEnabledById = new Map()
-      const otherRowIds = new Set()
-      if (Array.isArray(current?.rows)) {
-        for (const r of current.rows) {
-          const rId = typeof r?.entryId === 'string' && r.entryId.trim()
-            ? r.entryId.trim()
-            : (typeof r?.rowId === 'string' && r.rowId.trim() ? r.rowId.trim() : null)
-          if (!rId || rId === cleanEntryId) continue
-          otherRowIds.add(rId)
-          if (typeof r?.enabled === 'boolean') pluginEnabledById.set(rId, r.enabled)
-        }
-      }
+      const cleanStr = v => (typeof v === 'string' && v.trim() ? v.trim() : null)
+      const targetLiveRow = Array.isArray(livePlugins)
+        ? livePlugins.find(r => cleanStr(r?.entryId ?? r?.id) === cleanEntryId) ?? null
+        : null
+      const targetPatchId = cleanStr(targetLiveRow?.patchId)
+      const targetModuleName = cleanStr(targetLiveRow?.moduleName)
+      /** @type {Array<{ entryId: string | null, patchId: string | null, moduleName: string | null, enabled: boolean | undefined }>} */
+      const logicalRows = []
       if (Array.isArray(livePlugins)) {
         for (const r of livePlugins) {
-          const rId = typeof (r?.entryId ?? r?.id) === 'string' ? String(r.entryId ?? r.id).trim() : ''
-          if (!rId) continue
-          const rOwner = resolveOwnerBundleFromPluginRow(rId, r).pkgName
-          if (rOwner !== resolvedPkg) continue
-          if (typeof r?.enabled === 'boolean') pluginEnabledById.set(rId, r.enabled)
-          if (rId !== cleanEntryId) otherRowIds.add(rId)
+          const rEntryId = cleanStr(r?.entryId ?? r?.id)
+          if (!rEntryId) continue
+          if (resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName !== resolvedPkg) continue
+          logicalRows.push({
+            entryId: rEntryId,
+            patchId: cleanStr(r?.patchId),
+            moduleName: cleanStr(r?.moduleName),
+            enabled: typeof r?.enabled === 'boolean' ? r.enabled : undefined,
+          })
         }
       }
-      const hasEnabledSibling = [...otherRowIds].some((sibId) => {
-        const knownEnabled = pluginEnabledById.get(sibId)
-        if (typeof knownEnabled === 'boolean') return knownEnabled
+      if (Array.isArray(current?.rows)) {
+        for (const r of current.rows) {
+          const rEntryId = cleanStr(r?.entryId)
+          const rPatchId = cleanStr(r?.rowId ?? r?.patchId)
+          const rModuleName = cleanStr(r?.moduleName)
+          const matched = logicalRows.find(existing =>
+            (rEntryId && existing.entryId === rEntryId)
+            || (rPatchId && existing.patchId === rPatchId)
+            || (!rEntryId && !rPatchId && rModuleName && existing.moduleName === rModuleName)
+            || (rPatchId && !existing.patchId && rModuleName && existing.moduleName === rModuleName),
+          )
+          if (matched) {
+            if (!matched.patchId && rPatchId) matched.patchId = rPatchId
+            if (!matched.moduleName && rModuleName) matched.moduleName = rModuleName
+            if (matched.enabled === undefined && typeof r?.enabled === 'boolean') matched.enabled = r.enabled
+            continue
+          }
+          if (!rEntryId && !rPatchId && !rModuleName) continue
+          logicalRows.push({
+            entryId: rEntryId,
+            patchId: rPatchId,
+            moduleName: rModuleName,
+            enabled: typeof r?.enabled === 'boolean' ? r.enabled : undefined,
+          })
+        }
+      }
+      const isTargetRow = row => (row.entryId && row.entryId === cleanEntryId)
+        || (targetPatchId && row.patchId && row.patchId === targetPatchId)
+        || (!targetPatchId && targetModuleName && !row.entryId && row.moduleName === targetModuleName)
+        || (!targetLiveRow && row.patchId === cleanEntryId)
+      const siblingRows = logicalRows.filter(row => !isTargetRow(row))
+      const hasEnabledSibling = siblingRows.some((row) => {
+        if (typeof row.enabled === 'boolean') return row.enabled
         return current?.enabled === true
       })
-      const hasDisabledSibling = [...otherRowIds].some(sibId => pluginEnabledById.get(sibId) === false)
+      const hasDisabledSibling = siblingRows.some(row => row.enabled === false)
       const app = res?.application ?? res?.outcome
       const entriesMap = pendingRestartEntriesMapFor(pm)
       const pendingEntries = entriesMap.get(resolvedPkg)
@@ -8524,6 +8570,7 @@ function oversizedConsentMessage(hashError) {
     snapshotHostToolNames,
     snapshotBundleToolSurface,
     resolvePluginOwnerBundle,
+    resolveInstalledBundleName,
     recordExternalBundleTools,
     syncExternalBundleToggle,
     syncExternalPluginToggle,

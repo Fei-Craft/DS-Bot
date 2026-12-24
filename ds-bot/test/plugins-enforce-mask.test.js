@@ -2799,3 +2799,117 @@ test('R11-Devin: removed non-slot bundle sharing prefix with healthy catalog sib
   assert.equal(h2.rt.state.plugins.knownPrefixes[pkgA], undefined, 'removed bundle shared prefix must prune after host restart when only healthy sibling owns it')
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'shsib_run'), false)
 })
+
+test('R11-P1-1: Engine Settings plugins-install captures and masks killed unprefixed tools and clears stale masks on clean live reinstall', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r11-install-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'engine-install-mask-pkg'
+  const calls = []
+  const hostTools = [{ name: 'bash' }]
+  let killActive = true
+  const pm = makePluginManager([], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+    installBundle: (_spec, opts, map) => {
+      calls.push(['installBundle', _spec, opts.enabled])
+      const b = map.get(pkg) ?? makeBundle(pkg, dir, false)
+      b.enabled = Boolean(opts.enabled)
+      map.set(pkg, b)
+      if (opts.enabled && !hostTools.some(t => t.name === 'installed_unprefixed_tool')) {
+        hostTools.push({ name: 'installed_unprefixed_tool' })
+      }
+      return { changed: true, application: 'applied', bundle: pkg, registries: [] }
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({}),
+    services: {
+      pluginManager: pm,
+      tools: { definitions: () => hostTools.map(tool => ({ ...tool })) },
+    },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id: `dsh:${pkg}`, reason: 'revoked before install' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+
+  // Path A: Install kill-listed unprefixed bundle via Engine Settings (`enabled: true`).
+  // Must capture newly registered tool and mask it immediately when enforcement disables it.
+  const resKilled = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: true })
+  assert.equal(resKilled.ok, true)
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkg], ['installed_unprefixed_tool'])
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['installed_unprefixed_tool'])
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'installed_unprefixed_tool'), true)
+
+  // Path B: Lift kill list and reinstall clean via Engine Settings (`enabled: true`, `applied`).
+  // Must clear stale pendingRestartPackages and unmask cleanly.
+  killActive = false
+  await h.call('plugins-list', { refresh: true })
+  const resClean = await h.call('engine-plugins-install', { spec: `link:${dir}`, enabled: true })
+  assert.equal(resClean.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'clean live reinstall via Engine Settings must clear pendingRestart')
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 'clean live reinstall via Engine Settings must clear knownTools')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'installed_unprefixed_tool'), false)
+})
+
+test('R11-P1-2: syncExternalPluginToggle canonicalizes DSH 0.2.2+ rowId/patchId rows so disabling the sole entry applies restart-required masks', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r11-rowid-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'dsh022-rowid-pkg'
+  const entryId = 'e1'
+  const patchId = 'p1'
+  const calls = []
+  let entryEnabled = true
+  // DSH 0.2.2+ shape: bundle.rows uses { rowId, moduleName } (omitting entryId & enabled),
+  // while listPlugins() returns { entryId, patchId, moduleName, enabled }.
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [{ rowId: patchId, moduleName: `${pkg}/mod` }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId, patchId, moduleName: `${pkg}/mod`, enabled: entryEnabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    entryEnabled = Boolean(enabled)
+    // Bundle-level enabled stays true while the entry itself is toggled off with restart-required.
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['rowid_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'rowid_tool'), false)
+
+  const dis = await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })
+  assert.equal(dis.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'sole DSH 0.2.2+ rowId/patchId entry disabled with restart-required must mark pendingRestart')
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['rowid_tool'], 'sole DSH 0.2.2+ rowId/patchId entry disabled with restart-required must mask tools')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'rowid_tool'), true)
+
+  const en = await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })
+  assert.equal(en.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'rowid_tool'), false)
+})
