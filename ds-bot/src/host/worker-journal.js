@@ -62,7 +62,7 @@ export function workerJournal(db, transaction) {
   const pendingFor = available && db.prepare(`SELECT body FROM worker_sessions WHERE ${addressFilter} AND ${pending}`)
   const pendingRoom = roomId => available ? pendingFor.all(`room:${roomId}`, null, null).map(read) : []
   const history = available && db.prepare(`SELECT body FROM worker_sessions
-    WHERE ${addressFilter} AND NOT (${pending}) AND (${finished}, id) < (?, ?)
+    WHERE ${addressFilter} AND NOT (${pending}) AND status <> 'retired' AND (${finished}, id) < (?, ?)
     ORDER BY ${finished} DESC, id DESC LIMIT ?`)
   function page(botId, roomId, before) {
     if (!available) return []
@@ -221,6 +221,20 @@ export function workerJournal(db, transaction) {
       return w
     })
   }
+  // A roster change can reach disk before asynchronous Session retirement.
+  // Release the slot and revoke delivery atomically, retaining only the
+  // Session references needed to finish archiving after another interruption.
+  function retireOrphan(worker) {
+    return transaction(() => {
+      const w = get(worker.id)
+      if (!w || w.runId !== worker.runId) return
+      if (w.status === 'retired') return w
+      db.prepare('DELETE FROM worker_room_receipts WHERE worker_id=?').run(w.id)
+      db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(w.id)
+      const { id, botId, roomId, sessionId, previousSessions, model, workDir } = w
+      return put({ id, botId, roomId, sessionId, previousSessions, model, workDir, status: 'retired', runId: randomUUID() })
+    })
+  }
   function forget(id) {
     transaction(() => {
       db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(id)
@@ -241,6 +255,6 @@ export function workerJournal(db, transaction) {
   const retryRoomIm = connId => db.prepare(`UPDATE worker_room_receipts SET body=json_remove(body, '$.imRetry')
     WHERE json_extract(body, '$.imRetry')=1 AND json_extract(body, '$.imOrigin.connId')=?`).run(connId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, forget,
+  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retireOrphan, forget,
     pendingRooms, nextRoom, stageRoomIm, pendingRoomIm, parkRoomIm, retryRoomIm, ackRoom }
 }

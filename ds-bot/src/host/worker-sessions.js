@@ -102,9 +102,11 @@ export function install(rt) {
     }
   }, 'ds-bot: worker sessions')
 
+  function hasOwner(w) {
+    return rt.botOf(w.botId) && (!w.roomId || rt.roomOf(w.roomId)?.members.includes(w.botId))
+  }
   function ownerActive(w) {
-    if (disposed || rt.readOnly() !== undefined || !rt.botOf(w.botId) || retiringOwner(w.botId, w.roomId)) return false
-    return !w.roomId || rt.roomOf(w.roomId)?.members.includes(w.botId)
+    return !disposed && rt.readOnly() === undefined && !retiringOwner(w.botId, w.roomId) && hasOwner(w)
   }
   function current(w) {
     return ownerActive(w) && journal()?.get(w.id)?.runId === w.runId
@@ -434,7 +436,46 @@ export function install(rt) {
       schedule()
     }
   }
+  async function recoverRetirements() {
+    const ledger = journal()
+    const retired = []
+    for (const w of ledger?.list() ?? []) {
+      if (retiringOwner(w.botId, w.roomId) || (w.status !== 'retired' && hasOwner(w))) continue
+      const row = ledger.retireOrphan(w)
+      if (!row) continue
+      remember(row)
+      retired.push(row)
+    }
+    // Never resolve a cold orphan into a new Agent. Archive with stopActivity
+    // and keep a failed cleanup invisible and retryable on the next adoption.
+    const writable = () => !disposed && rt.readOnly() === undefined && rt.existingCoordDb()?.workers === ledger
+    for (const w of retired) {
+      try {
+        const sessions = [w.sessionId, ...(w.previousSessions ?? [])].filter(Boolean)
+        for (const sid of sessions) {
+          if (!writable()) return
+          ctx.get('agents')?.get(sid)?.cancel?.({ kind: 'user' })
+          await rt.stopSessionJobs?.(sid)
+          if (!writable()) return
+          await rt.closeLocalAgentSession?.(sid, 'Worker retired')
+          if (!writable()) return
+          try {
+            await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
+          } catch (error) {
+            if (error?.name !== 'WorkspaceUnknownSessionError') throw error
+          }
+        }
+        if (!writable()) return
+        ledger.forget(w.id)
+        for (const sid of sessions) owners.delete(sid)
+      } catch (error) {
+        rt.warn('ds-bot: pending Worker retirement: %s', error.message)
+      }
+    }
+  }
   async function reconcileWorkers() {
+    await recoverRetirements()
+    if (disposed || rt.readOnly() !== undefined) return
     for (const id of new Set(journal()?.pendingRooms().map(w => w.id))) await postRoom(id)
     rt.flushWorkerIm?.()
     for (const w of journal()?.list() ?? []) {
@@ -459,8 +500,8 @@ export function install(rt) {
   }
 
   function access(botId, id, roomId) {
-    const w = journal()?.get(id)
-    if (!w || w.botId !== botId || w.roomId !== roomId || !rt.botOf(botId)) throw new Error('Unknown Worker')
+    const w = rt.existingCoordDb()?.workers?.get(id)
+    if (!w || w.status === 'retired' || w.botId !== botId || w.roomId !== roomId || !hasOwner(w)) throw new Error('Unknown Worker')
     return w
   }
   async function inspectWorker(botId, id, roomId) {
@@ -485,7 +526,9 @@ export function install(rt) {
       for (const { id } of all) {
         const w = journal().get(id)
         if (!w) continue
-        if (activeWorker(w)) await stopWorker(botId, id, w.roomId)
+        // Membership can disappear while another sibling awaits cancellation.
+        // Use the captured owner, not the public access check for new requests.
+        if (activeWorker(w)) await cancelWorker(w)
         // Another createSession may have bound its Session while a sibling
         // stopped. Read ownership and remove the row without yielding.
         const latest = journal().get(id)
@@ -519,6 +562,10 @@ export function install(rt) {
     const work = access(botId, id, roomId)
     if (revision !== undefined && work.revision !== revision) throw new Error('Worker changed; check its status first')
     if (!activeWorker(work) && !waitingWorker(work)) return briefOf(work)
+    await cancelWorker(work)
+    return briefOf(access(botId, id, roomId))
+  }
+  async function cancelWorker(work) {
     // Waiting runs already own a receipt. The stop is a new event, not
     // another completion of that run. Also repair pre-fix stranded stops.
     const waiting = waitingWorker(work) || (work.status === 'stopping' && waitingWorker(work.report))
@@ -545,7 +592,6 @@ export function install(rt) {
     } catch {
       finish(w, unknown)
     }
-    return briefOf(access(botId, id, roomId))
   }
   function sendWorker(botId, id, message, key, expectedRevision, imOrigin, roomId) {
     if (retiringOwner(botId, roomId)) throw new Error('Worker owner is being removed')

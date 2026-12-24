@@ -1022,6 +1022,81 @@ test('cold adoption shares one team budget across Bots, skipping a saturated own
   }
 })
 
+test('read-only Worker history uses the existing journal and checks room membership after each read', async t => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const room = { id: 'room', members: [bot.id] }
+  const { worker } = db.workers.accept({ ...brief, roomId: room.id, sessionId: 'history' }, 'read-only')
+  db.workers.settle(worker, done, assert.fail)
+  const rt = runtime(ctx, db, {
+    readOnly: () => 'other window', roomOf: () => room,
+    readSessionEvidence: async () => ({ status: 'ok', events: [] }),
+  })
+  Object.defineProperty(rt, 'coordDb', { get: () => assert.fail('must not initialize a journal') })
+  const [row] = rt.publicWorkersOf(bot.id, room.id)
+  const inspect = () => rt.inspectWorker(bot.id, row.id, room.id)
+  assert.deepEqual(await inspect(), [])
+  rt.readSessionEvidence = async () => {
+    room.members = []
+    return { status: 'ok', events: [] }
+  }
+  await assert.rejects(inspect, /Unknown Worker/)
+  await rt.recoverWorkers()
+  assert.ok(db.workers.get(worker.id), 'only the writer retires missing owners')
+})
+
+test('cold adoption reclaims orphaned slots without waking a deleted Bot or former room member', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-orphans-'))
+  let db = openCoordinationDb({ home: dir.path })
+  const ctx = new Context()
+  const archived = []
+  const closed = []
+  const room = { id: 'removed', members: [] }
+  ctx.workspaceRegistry = {
+    async archiveSession(id, options) {
+      assert.equal(options.stopActivity, true)
+      archived.push(id)
+      if (id === 'running' && archived.filter(sid => sid === id).length === 1) throw new Error('offline')
+    },
+  }
+  try {
+    const states = ['running', 'starting', 'stopping', 'running', 'queued', 'blocked', 'needs_input']
+    for (const [i, status] of states.entries()) {
+      const { worker } = db.workers.accept({ ...brief, roomId: i === 3 ? 'deleted' : room.id }, `lost-${i}`)
+      db.workers.change(worker, ['queued'], { status, sessionId: i === 0 ? 'running' : undefined })
+    }
+    const gone = db.workers.accept({ ...brief, botId: 'gone', previousSessions: ['prior'] }, 'gone').worker
+    db.workers.change(gone, ['queued'], { status: 'running', sessionId: 'deleted-bot' })
+    const keep = db.workers.accept(brief, 'keep').worker
+    db.workers.settle(keep, done, () => {})
+    db.close()
+    db = openCoordinationDb({ home: dir.path })
+    const rt = runtime(ctx, db, {
+      roomOf: id => id === room.id ? room : undefined,
+      closeLocalAgentSession: async id => closed.push(id),
+      resolveAgent: assert.fail, readSessionEvidence: assert.fail,
+    })
+    await rt.recoverWorkers()
+    assert.equal(db.workers.hasPending(bot.id), false)
+    assert.equal(db.workers.hasPending('gone'), false)
+    assert.deepEqual(closed.sort(), ['deleted-bot', 'prior', 'running'])
+    assert.deepEqual(archived.sort(), closed)
+    room.members.push(bot.id)
+    assert.deepEqual(rt.publicWorkersOf(bot.id, room.id), [], 'rejoining does not restore old work')
+    await rt.recoverWorkers()
+    assert.deepEqual(db.workers.list().map(w => w.id), [keep.id])
+    assert.equal(rt.workerOwners.size, 0)
+    assert.equal(archived.filter(id => id === 'running').length, 2)
+    for (let i = 0; i < WORKER_LIMITS.perBot; i++) db.workers.accept(brief, `fresh-${i}`)
+    assert.equal(db.workers.claimReady(new Map(), () => true).length, WORKER_LIMITS.perBot)
+    assert.deepEqual(db.listInbox('fg:b', { includeNotes: true }), [])
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('group retirement accounts for late session binding and retains the room of earlier CLI parts', async () => {
   const db = openCoordinationDb({ path: ':memory:' })
   const ctx = new Context()
@@ -1035,14 +1110,16 @@ test('group retirement accounts for late session binding and retains the room of
     db.workers.change(late, ['queued'], { status: 'starting' })
     const active = db.workers.accept(group, 'active').worker
     db.workers.change(active, ['queued'], { status: 'running', sessionId: 'current' })
+    const room = { id: 'room', members: [bot.id] }
     const rt = runtime(ctx, db, {
-      onAdopted: index => { index() }, roomOf: () => ({ id: 'room', members: [bot.id] }),
+      onAdopted: index => { index() }, roomOf: () => room,
       resolveAgent: () => stopped.promise, stopSessionJobs: async () => {},
       closeLocalAgentSession: async id => closed.push(id),
     })
     assert.equal(rt.workerOwners.get('prior').roomId, 'room')
     const retiring = rt.retireWorkers(bot.id, 'room')
     assert.equal(db.workers.get(active.id).status, 'stopping')
+    room.members = []
     const binding = db.workers.change(late, ['starting'], { sessionId: 'bound-during-stop' })
     rt.workerOwners.set(binding.sessionId, binding)
     assert.throws(() => rt.sendWorker(bot.id, late.id, 'race', 'race', undefined, undefined, 'room'), /removed/)
