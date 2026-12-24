@@ -11126,3 +11126,59 @@ test('an impossible or unauthorized call is refused before a receipt is issued',
   const noReason = await host.tool('group_goal', { action: 'stop' }, 'ga')
   assert.equal(noReason, 'reason is required for stop.')
 })
+
+// The caller inside the target room runs `stopOtherRoomWork`: it stops the other
+// members and keeps the round itself. Saying the round is cancelled is a lie, and
+// binding the caller's own work makes a receipt expire for work that was never at risk.
+test('inside-room stop does not claim to cancel the running round', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const first = host.round('c1', host.say('@Writer 整理文档'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.doesNotMatch(String(shown), /cancels the group's running round/, 'the caller inside the room keeps the round')
+  host.finish('gb', '整理好了。')
+  await waitRound(first)
+})
+
+test('inside-room stop does not bind the caller\'s own work', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const opened = rt.openRoomCall(rt.roomOf('r1'), 'a', [rt.botOf('b')])
+  const callerWork = opened.parentWork.workId
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.doesNotMatch(String(seen), new RegExp(callerWork), 'the caller\'s own work is not in the list')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  rt.coordDb.stopWork(callerWork, { reason: 'finished by the caller' })
+  const done = await host.tool('group_goal', { action: 'stop', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.doesNotMatch(String(done), /The group changed since you read the list/, 'ending the caller\'s own work does not void the receipt')
+  assert.equal(rt.roomOf('r1').goal.status, 'stopped')
+})
+
+test('inside-room stop names the other members\' waiting turn', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const first = host.round('c1', host.say('@Writer 整理文档'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const activeRound = [...rt.roomProgress.values()].find(r => r.roomId === 'r1')
+  const injected = { id: 'c', name: 'Coder', status: 'waiting', note: 'waiting for Writer' }
+  activeRound.slots.push(injected)
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.match(String(shown), /cancels the waiting turn of .*Tester/, 'the other member\'s waiting slot is listed')
+  assert.doesNotMatch(String(shown), /cancels the group's running round/)
+  activeRound.slots = activeRound.slots.filter(slot => slot !== injected)
+  host.finish('gb', '整理好了。')
+  await waitRound(first)
+})

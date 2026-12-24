@@ -125,7 +125,8 @@ const impactOf = (rt, tool, args, exec) => {
     const { room } = resolveCallRoom(rt, sessionId, self, args)
     // A caller inside the room survives its own stop (`stopOtherRoomWork`), so it is not
     // something the list may claim will be lost.
-    const insideRoom = room !== undefined && self !== undefined && rt.roomOf?.(rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId)?.id === room.id
+    const insideRoom = room !== undefined && sessionId !== undefined
+      && (rt.groupOwners?.get?.(sessionId)?.roomId === room.id || rt.taskOwners?.get?.(sessionId)?.roomId === room.id)
     const busy = room === undefined ? [] : (rt.workingInRoom?.(room) ?? [])
     const shown = new Set()
     for (const item of busy) {
@@ -156,6 +157,13 @@ const impactOf = (rt, tool, args, exec) => {
       // live turn, so the two views above do not see them.
       const preview = rt.roomStopPreview?.(room.id, insideRoom ? { keepBotId: self } : {})
       if (preview !== undefined) {
+        if (insideRoom) {
+          const waiting = preview.waitingSlotBotIds ?? []
+          for (const id of waiting) addFact(`waitingslot:${id}`)
+          if (waiting.length > 0) {
+            lines.push(`cancels the waiting turn of ${waiting.map(id => rt.botOf?.(id)?.name ?? id).join(', ')}`)
+          }
+        }
         const workRef = new Map(preview.works.map(work => [work.workId, work.workRef]))
         for (const work of preview.works) addFact(`work:${work.workId}`)
         for (const member of preview.members) {
@@ -200,7 +208,9 @@ const impactOf = (rt, tool, args, exec) => {
         }
       }
     }
-    const round = room !== undefined && rt.roomActive?.(room.id) === true
+    // stopping from inside the target room keeps the round itself; it only cancels
+    // the other members' waiting places, listed through the preview above.
+    const round = room !== undefined && !insideRoom && rt.roomActive?.(room.id) === true
     if (round) {
       lines.push('cancels the group\'s running round')
       facts.push('round')

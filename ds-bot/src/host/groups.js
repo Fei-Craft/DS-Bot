@@ -11456,9 +11456,17 @@ export function install(rt) {
         secretRequestIds: [...scope.secretRequestIds].sort(),
       })
     }
+    // `keepBotId` stays alive when the caller stops from inside the room, so its own
+    // active work is not something the stop would take away.
     const works = listActiveRoomWorks(room.id)
+      .filter(work => keepBotId === undefined || work.botId !== keepBotId)
       .map(work => ({ workId: work.workId, botId: work.botId, workRef: work.workRef ?? work.workId }))
       .sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+    // A waiting round slot that no member scope reports (the member has no live turn
+    // yet) is still cancelled by `stopOtherRoomWork`.
+    const waitingSlotBotIds = [...new Set((round?.slots ?? [])
+      .filter(slot => slot?.status === 'waiting' && slot.id !== undefined && slot.id !== keepBotId)
+      .map(slot => slot.id))].sort()
     const postKey = post => {
       if (typeof post?.exchangeId === 'string' && post.exchangeId !== '') return `exchange:${post.exchangeId}`
       if (typeof post?.reportId === 'string' && post.reportId !== '') return `report:${post.reportId}`
@@ -11499,6 +11507,7 @@ export function install(rt) {
     return {
       roomId: room.id,
       round: round !== undefined || finalizing.has(room.id),
+      waitingSlotBotIds,
       members,
       works,
       queuedPosts: queuedPosts.sort((a, b) => a.key.localeCompare(b.key)),
