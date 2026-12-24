@@ -553,12 +553,12 @@ export function install(rt) {
 
   // True only when this Session runs under Full access (`danger-full-access` +
   // `approval: 'never'`) inside an active turn, never during read-only scheduled check
-  // scripts. Non-subagent sessions (including user forks) have live user-controlled
+  // scripts or a call of the Bot's own work (initiative.js). Non-subagent sessions (including user forks) have live user-controlled
   // knobs; delegated subagents carry creation-time pinned knobs (`approval: 'never'`),
   // so they must resolve back to a live Full-access owner/root and fail closed if the
   // parent chain is unresolvable or offline.
   function isFullAccessSession(agent) {
-    if (rt.inScheduledCheck?.()) return false
+    if (rt.inScheduledCheck?.() || rt.inOwnCall?.()) return false
     const session = agent?.session
     if (session === undefined) return false
     if (!hasOpenTurn(session)) return false

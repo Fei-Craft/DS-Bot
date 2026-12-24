@@ -142,6 +142,23 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
   const call = (name, args, id = 'b', script) => rt.teamTools.find(entry => entry.name === name).execute(args, { agent: agentOf(id), rootCallId: script })
   const comeBack = (args, id, script) => call('come_back', args, id, script)
   const guard = (name = 'schedule_create', args = {}, script) => ctx.guards.map(check => check({ agent: agentOf('b'), name, arguments: args, rootCallId: script })).find(Boolean)
+  // A whole call as DSH runs it: the guards, the hooks around it, then the tool. `before` happens
+  // right before the last hook, `during` while the tool runs. Tells whether it ran with full
+  // access, and whether it has that once `during` is over.
+  const runs = async (name, { script, before, during } = {}) => {
+    const exec = { agent: agentOf('b'), name, arguments: {}, rootCallId: script }
+    const refused = ctx.guards.map(check => check(exec)).find(Boolean)
+    if (refused) return refused
+    const hooks = [...ctx.listeners.get('tools/execute')]
+    const next = async () => {
+      if (hooks.length === 1) await before?.()
+      if (hooks.length > 0) return hooks.shift()(exec, next)
+      const full = rt.hasFullAccess(exec.agent)
+      await during?.()
+      return [full, rt.isFullAccessSession(exec.agent)]
+    }
+    return next()
+  }
   // What DSH runs before each step and each tool call.
   const hook = async (event, payload) => {
     const list = ctx.listeners.get(event) ?? []
@@ -180,7 +197,7 @@ async function start(t, { bot, prefs, home: at, times, refuse = false } = {}) {
     await step(id)
     return message
   }
-  return { ctx, modes, policies, job, running, script, guard, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, claim, say, end: finish, movesOn, userWrites, worked, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
+  return { ctx, modes, policies, job, running, script, guard, runs, call, step, beforeTool, permission, ownTurn, rt, home, presets, gate, steps, started, until, open, claim, say, end: finish, movesOn, userWrites, worked, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
 }
 
 test('a Bot gets one turn of its own after the user worked with it and left', async (t) => {
@@ -1492,6 +1509,28 @@ test('a script keeps whose it is after the turn that started it', async (t) => {
     assert.equal(host.rt.ownWork('b'), true)
     assert.equal(host.guard('bash'), undefined)
     assert.deepEqual([host.presets, host.modes.get('b')], [[], 'workspace-write'])
+  })
+  await t.test('a call on its way when the chat goes back to full access does not get it', async (t) => {
+    const late = /the chat went back to full access before it ran/
+    for (const script of [undefined, 's1']) {
+      const host = await start(t, { bot: FULL })
+      const writes = async () => { host.emit('b', 'user/message', { ...host.userWrites('b', 'And now?') }); await delay(0) }
+      const raises = () => host.rt.setPermission(host.bot(), 'danger-full-access')
+      await host.ownTurn()
+      if (script) host.script(script)
+      assert.deepEqual(await host.runs('bash', { script }), [false, false])
+      await assert.rejects(host.runs('bash', { script, before: raises }), late)
+      assert.equal(host.modes.get('b'), 'danger-full-access')
+      await host.step('b')
+      assert.equal(host.modes.get('b'), 'workspace-write')
+      // One that runs already keeps what it started with, and what it asks for later is not waved through.
+      assert.deepEqual(await host.runs('bash', { script, during: writes }), [false, false])
+      assert.equal(host.modes.get('b'), 'danger-full-access')
+      assert.deepEqual(await host.runs('bash'), [true, true], 'the user is back')
+    }
+    const host = await start(t, { bot: FULL })
+    await host.ownTurn()
+    await assert.rejects(host.runs('bash', { before: async () => { host.emit('b', 'user/message', { ...host.userWrites('b', 'And now?') }); await delay(0) } }), late)
   })
   await t.test('and one that runs for the user stays theirs when work of the Bot\'s own comes in all the same', async (t) => {
     const host = await start(t, { bot: FULL })

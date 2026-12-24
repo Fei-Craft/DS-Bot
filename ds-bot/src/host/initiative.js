@@ -22,6 +22,7 @@
 // A request keeps it with its call in the coordination database, so what comes back of it has
 // it too, and a script has it while it runs (code-mode/manager.js). Only a command says no more
 // than its id when it ends: that is looked up in `begun`.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND, SOURCE_KIND } from './constants.js'
@@ -138,6 +139,22 @@ export function install(rt) {
   // as it is for the script, and the full access it has is not for the Bot to use (the guard in
   // tools.js).
   const onReview = id => ownWork(id) && !runsForUser(id)
+
+  // Between the guard in tools.js and the tool itself other hooks are waited for, and the chat
+  // can go back to full access meanwhile: the user writes, or changes the permission. So what
+  // passed the guard as the Bot's own is looked at once more right before it runs, which is when
+  // a tool reads the permission. Some of ours ask again later (`isFullAccessSession`).
+  const ownCalls = new WeakSet()
+  const running = new AsyncLocalStorage()
+  const markOwnCall = exec => { ownCalls.add(exec) }
+  const inOwnCall = () => running.getStore() === true
+  ctx.on('tools/execute', async function lastLookAtOwnCall(exec, next) {
+    const own = ownCalls.has(exec)
+    if (own && rt.hasFullAccess(exec.agent)) {
+      throw new Error('The user had not asked for this, and the chat went back to full access before it ran. So it did not run. Do it again only if it belongs to what they want now.')
+    }
+    return running.run(own, next)
+  })
 
   const syncPermission = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
@@ -572,5 +589,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, ownCall, onReview, ownWorkWaits, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, ownCall, markOwnCall, inOwnCall, onReview, ownWorkWaits, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

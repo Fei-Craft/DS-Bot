@@ -880,6 +880,8 @@ export interface HostRuntime {
   initiativeUserQueued: any
   /** @owner src/host/initiative.js */
   initiativeUserWrote: any
+  /** @owner src/host/initiative.js */
+  inOwnCall: any
   /** @owner src/host/schedules.js */
   inScheduledCheck: any
   /** @owner src/host/bot-tasks.js */
@@ -1106,6 +1108,8 @@ export interface HostRuntime {
   mailView: any
   /** @owner src/host/groups.js */
   markExplicitRoomCall: any
+  /** @owner src/host/initiative.js */
+  markOwnCall: any
   /** @owner src/host/handoffs.js */
   markPairExchangeDelivered: any
   /** @owner src/host/delivery.js */

@@ -3576,6 +3576,7 @@ export function install(rt) {
       }
       return 'The user has not asked for what this script does, and this chat has gone on with full access for what they did ask for. So the script ends here. Say how far it got; if they want it, start it again.'
     }
+    if (own) rt.markOwnCall(exec)
     // A schedule or a watch wakes the Bot as something the user set up, and is theirs to change
     // or remove. These are all the tools for it in a Bot's own chat: group_schedule_create
     // works in groups only.
