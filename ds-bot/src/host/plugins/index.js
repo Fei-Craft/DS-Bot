@@ -985,10 +985,43 @@ export function install(rt) {
       // so enabled bundles must only be unmasked after enforcement confirms them clean.
       const maskPkgs = new Set([...Object.keys(store.knownPrefixes), ...Object.keys(store.knownTools)])
       const liveHostTools = maskPkgs.size > 0 ? snapshotHostToolNames() : null
+      const activeEnabledPrefixes = new Set()
+      const activeEnabledTools = new Set()
+      if (maskPkgs.size > 0) {
+        const allDshEntries = [
+          ...peekCatalog().entries,
+          ...Object.values(store.custom),
+          ...Object.values(store.snapshots),
+          ...RETIRED_CATALOG_SLOT_BUNDLES,
+        ].filter(e => e?.kind === 'dsh')
+        const healthyEnabledPkgs = new Set()
+        for (const [otherPkg, otherBundle] of next.entries()) {
+          if (otherBundle?.enabled === true && isBundleResolvable(otherBundle)
+            && !pendingRestartPackages.has(otherPkg) && !hasBlockedRuntimeStatus(otherPkg)) {
+            healthyEnabledPkgs.add(otherPkg)
+            for (const t of Array.isArray(store.bundleTools[otherPkg]) ? store.bundleTools[otherPkg] : []) {
+              if (typeof t === 'string' && t.trim()) activeEnabledTools.add(t.trim())
+            }
+            for (const t of extractOwnedToolsFromHostMetadata(otherPkg, otherBundle)) {
+              activeEnabledTools.add(t)
+            }
+          }
+        }
+        for (const entry of allDshEntries) {
+          const names = [entry.installedPackageName, entry.install?.packageName, entry.packageName, ...(entry.install?.aliases ?? [])].filter(Boolean)
+          if (names.some(n => healthyEnabledPkgs.has(n))) {
+            for (const p of cleanPrefixes(entry.toolPrefixes)) activeEnabledPrefixes.add(p)
+          }
+        }
+      }
       for (const pkg of maskPkgs) {
         if (pendingRestartPackages.has(pkg)) continue
         const bundle = next.get(pkg)
-        const canPrune = !bundle?.enabled && !seenEnabled.has(pkg) && !hasLiveMaskedToolFor(pkg, store, liveHostTools)
+        const canPrune = !bundle?.enabled && !seenEnabled.has(pkg)
+          && !hasLiveMaskedToolFor(pkg, store, liveHostTools, {
+            excludePrefixes: activeEnabledPrefixes,
+            excludeTools: activeEnabledTools,
+          })
         if (!canPrune) continue
         if (own(store.knownPrefixes, pkg) !== undefined) {
           delete store.knownPrefixes[pkg]
@@ -3635,16 +3668,19 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
-  function hasLiveMaskedToolFor(pkg, store = pluginStore(), liveHostTools = snapshotHostToolNames()) {
+  function hasLiveMaskedToolFor(pkg, store = pluginStore(), liveHostTools = snapshotHostToolNames(), { excludePrefixes = null, excludeTools = null } = {}) {
     if (liveHostTools === null) return true
     const exactList = Array.isArray(store.knownTools[pkg]) ? store.knownTools[pkg] : []
     for (const name of exactList) {
-      if (typeof name === 'string' && liveHostTools.has(name.trim())) return true
+      const clean = typeof name === 'string' ? name.trim() : ''
+      if (clean && !excludeTools?.has(clean) && liveHostTools.has(clean)) return true
     }
     const prefixList = cleanPrefixes(store.knownPrefixes[pkg])
+      .filter(prefix => prefix && !excludePrefixes?.has(prefix))
     if (prefixList.length > 0) {
       for (const liveName of liveHostTools) {
-        if (prefixList.some(prefix => prefix && liveName.startsWith(prefix))) return true
+        if (excludeTools?.has(liveName)) continue
+        if (prefixList.some(prefix => liveName.startsWith(prefix))) return true
       }
     }
     return false
@@ -4694,13 +4730,31 @@ function oversizedConsentMessage(hashError) {
       ...Object.values(store.snapshots),
       ...RETIRED_CATALOG_SLOT_BUNDLES,
     ].filter(e => e?.slot && e.kind === 'dsh')
-    // Prefixes belonging to an active plain DSH slot bundle (not pending restart) must never
-    // be masked by an inactive or disabled sibling alias sharing the same prefixes.
+    // Prefixes belonging to an active plain DSH slot bundle or any healthy enabled DSH
+    // bundle (not pending restart or blocked) must never be masked by an inactive, disabled,
+    // or removed sibling alias sharing the same prefixes.
     const activeDshPrefixes = new Set()
     for (const entry of slotEntries) {
       const matched = installedBundlesForEntry(entry)
       const hasActivePkg = matched.some(b => activeSlotPackages.has(b.name) && !pendingRestartPackages.has(b.name))
       if (hasActivePkg) {
+        for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
+      }
+    }
+    const nonSlotDshEntries = [
+      ...catalogEntries,
+      ...Object.values(store.custom),
+      ...Object.values(store.snapshots),
+    ].filter(e => e?.kind === 'dsh' && !e.slot)
+    for (const entry of nonSlotDshEntries) {
+      const matched = installedBundlesForEntry(entry)
+      const hasHealthyEnabledSibling = matched.some(b =>
+        b.enabled === true
+        && isBundleResolvable(b)
+        && !pendingRestartPackages.has(b.name)
+        && !hasBlockedRuntimeStatus(b.name, catalogEntries),
+      )
+      if (hasHealthyEnabledSibling) {
         for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
       }
     }

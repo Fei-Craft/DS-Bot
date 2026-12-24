@@ -2733,3 +2733,69 @@ test('R10-P2: bridge plugin_manager set_plugin syncs restart-required masks on d
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'bridge_entry_tool'), false)
 })
+
+test('R11-Devin: removed non-slot bundle sharing prefix with healthy catalog sibling does not mask sibling tools or linger after host restart', async (t) => {
+  const dirA = tempDir(t, 'ds-bot-enforce-mask-r11-a-')
+  const dirB = tempDir(t, 'ds-bot-enforce-mask-r11-b-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-r11-home-')
+  writeFileSync(join(dirA, 'index.js'), 'export const a = 1\n')
+  writeFileSync(join(dirB, 'index.js'), 'export const b = 1\n')
+  const pkgA = 'shared-pfx-primary'
+  const pkgB = 'shared-pfx-alias'
+  const catalogFetch = async () => Response.json({
+    schemaVersion: 1,
+    plugins: [{
+      id: `dsh:${pkgA}`,
+      name: 'Shared Prefix Plugin',
+      kind: 'dsh',
+      toolPrefixes: ['shsib_'],
+      install: {
+        packageName: pkgA,
+        spec: `link:${dirA}`,
+        aliases: [pkgB],
+      },
+    }],
+  })
+  const calls = []
+  const pm1 = makePluginManager([
+    { ...makeBundle(pkgA, dirA, true), removable: true },
+    makeBundle(pkgB, dirB, true),
+  ], calls, { disableApplication: 'restart-required' })
+  pm1.removeBundle = async (name) => {
+    calls.push(['remove', name])
+    pm1._bundles.delete(name)
+    return { application: 'restart-required', restartReason: 'no-hmr' }
+  }
+  const siblingTools = { definitions: () => [{ name: 'shsib_run' }] }
+
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({}),
+    services: { pluginManager: pm1, tools: siblingTools },
+    config: { pluginFetch: catalogFetch },
+  })
+  await h1.rt.load()
+  await h1.call('plugins-list', { refresh: true })
+  await h1.rt.reconcilePlugins()
+
+  // Remove pkgA via Engine Settings (restart-required) while healthy sibling pkgB remains enabled.
+  const rmRes = await h1.call('engine-plugins-remove', { name: pkgA })
+  assert.equal(rmRes.ok, true)
+  assert.equal(h1.rt.isPluginToolBlockedForBot('bot-1', 'shsib_run'), false, 'healthy enabled sibling must not be masked by removed alias shared prefix')
+  await h1.stop()
+
+  // Real host restart (fresh pm with ONLY healthy pkgB and live shsib_run tool):
+  // stale knownPrefixes[pkgA] must prune cleanly instead of mistaking pkgB's tool for pkgA.
+  const pm2 = makePluginManager([makeBundle(pkgB, dirB, true)], [], {})
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: pm2, tools: siblingTools },
+    config: { pluginFetch: catalogFetch },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.call('plugins-list', { refresh: true })
+  await h2.rt.reconcilePlugins()
+  assert.equal(h2.rt.state.plugins.knownPrefixes[pkgA], undefined, 'removed bundle shared prefix must prune after host restart when only healthy sibling owns it')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'shsib_run'), false)
+})
