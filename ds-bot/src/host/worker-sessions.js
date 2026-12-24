@@ -93,7 +93,9 @@ export function install(rt) {
     off?.()
     owners.clear()
     awaitingFirstTurn.clear()
-    for (const retries of [settlementRetries, roomRetries, jobChecks]) {
+    for (const { timer } of jobChecks.values()) clearTimeout(timer)
+    jobChecks.clear()
+    for (const retries of [settlementRetries, roomRetries]) {
       for (const timer of retries.values()) clearTimeout(timer)
       retries.clear()
     }
@@ -213,7 +215,11 @@ export function install(rt) {
     if (!w.sessionId || !rt.runningJobs || !ownerActive(w)) return false
     const jobs = rt.runningJobs(w.sessionId)
     if (jobs?.length === 0) return false
-    if (jobChecks.has(w.runId)) return true
+    const check = jobChecks.get(w.runId) ?? {}
+    // Only a stop that already waited for Agent idle can settle on a job
+    // event. Earlier events may arrive while cancellation is still in flight.
+    if (w.status === 'stopping') check.stopReport = fallback
+    if (check.timer) return true
     const timer = setTimeout(async () => {
       jobChecks.delete(w.runId)
       const live = owners.get(w.sessionId)
@@ -232,7 +238,8 @@ export function install(rt) {
       }
     }, 5000)
     timer.unref?.()
-    jobChecks.set(w.runId, timer)
+    check.timer = timer
+    jobChecks.set(w.runId, check)
     return true
   }
 
@@ -263,7 +270,7 @@ export function install(rt) {
       return
     }
     if (!settled) return
-    clearTimeout(jobChecks.get(w.runId))
+    clearTimeout(jobChecks.get(w.runId)?.timer)
     jobChecks.delete(w.runId)
     clearTimeout(settlementRetries.get(w.runId))
     settlementRetries.delete(w.runId)
@@ -313,14 +320,19 @@ export function install(rt) {
       }
     }
     const w = workerOf(session.id)
-    if (!w || w.status !== 'running') return
-    if (event.type !== 'turn/end' && !(event.type === 'job/settled' && jobChecks.has(w.runId))) return
+    if (!w) return
+    const jobEnded = event.type === 'job/settled' && jobChecks.has(w.runId)
+    if (!jobEnded && (event.type !== 'turn/end' || w.status !== 'running')) return
     const run = w.runId
     queueMicrotask(async () => {
       const live = workerOf(session.id)
-      if (live?.runId !== run || live.status !== 'running') return
+      if (live?.runId !== run) return
       try {
-        await checkTurn(live, session.snapshotEvents())
+        if (live.status === 'running') await checkTurn(live, session.snapshotEvents())
+        else if (jobEnded && live.status === 'stopping') {
+          const report = jobChecks.get(run)?.stopReport
+          if (report) finish(live, report)
+        }
       } catch (error) {
         rt.warn('ds-bot: worker result not committed: %s', error.message)
       }

@@ -160,6 +160,10 @@ function decide(body) {
   if (!offered.has('run_code')) return decideCalls(body)
   const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
   const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  // Native DSH PTC lists input shapes by property, not method signatures.
+  if (offered.size === 1 && /^  worker_report: \{/m.test(prompt)) {
+    for (const match of prompt.matchAll(/^  (worker_\w+|write|bash|pwsh): \{/gm)) scripted.add(match[1])
+  }
   const unwrapped = new Set()
   const plain = block => {
     const call = block.type === 'tool_use' && block.name === 'run_code' ? SCRIPTED_CALL.exec(block.input?.code ?? '') : null

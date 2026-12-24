@@ -99,6 +99,8 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   const calls = new Map()
   const results = []
   const writes = []
+  const dispatchRoots = new Set()
+  let transports = 0
   for (const e of turn) {
     if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {
       const id = e.data?.subCallId ?? e.data?.callId
@@ -107,10 +109,17 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     }
     if (!['tool/result', 'tool/ptc-dispatch'].includes(e.type) || e.surfaceOp === 'replace' || e.surfaceOp?.op === 'replace') continue
     const msg = e.data?.message
-    const call = calls.get(e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId)
+    const callId = e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId
+    const call = calls.get(callId)
     const name = call?.name ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
     const exit = msg?.details?.exitCode ?? e.data?.exitCode
     const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false || (Number.isInteger(exit) && exit !== 0))
+    // Count the nested operations, not their successful PTC transport, when
+    // deciding whether the file was the only deliverable. Keep all evidence.
+    if (e.type === 'tool/ptc-dispatch' && call?.rootCallId && call.rootCallId === e.data.rootCallId) {
+      dispatchRoots.add(call.rootCallId)
+    }
+    if (ok && e.type === 'tool/result' && name === 'run_code' && dispatchRoots.delete(callId)) transports++
     if ((name === 'worker_report' || name === 'worker_ask_router') && (ok || candidate)) continue
     if (ok && call?.name === 'write') writes.push(call)
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
@@ -124,7 +133,7 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   // Only a legacy explicit measurement or an unambiguous count-only answer
   // can be replaced with the measurement; prose stays attributed to the Worker.
   const explicit = Boolean(check)
-  if (!check && workDir && writes.length === 1 && results.length === 1 && candidate?.status === 'completed') {
+  if (!check && workDir && writes.length === 1 && results.length - transports === 1 && candidate?.status === 'completed') {
     const args = writes[0].arguments
     const file = (typeof args === 'string' ? JSON.parse(args) : args)?.file_path
     if (file) check = { file }

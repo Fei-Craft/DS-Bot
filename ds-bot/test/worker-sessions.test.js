@@ -418,6 +418,70 @@ test('a receipt on a clean part is pinned to the first visible turn even after h
   }
 })
 
+test('a deferred Worker stop settles on the last job event without waiting for the polling timer', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const w = begin(db, 'stop-jobs', 'jobs-sid')
+    const session = { id: w.sessionId }
+    const jobs = [{ id: 'first' }, { id: 'second' }]
+    let cancels = 0
+    const rt = runtime(ctx, db, {
+      onAdopted: index => { index() },
+      runningJobs: () => jobs,
+      resolveAgent: async () => ({ cancel() { cancels++ }, whenIdle: async () => {} }),
+      stopSessionJobs: async () => {},
+    })
+    const settled = jobId => ctx.emit('session/event', session, { type: 'job/settled', data: { jobId } })
+    assert.equal((await rt.stopWorker(bot.id, w.id)).status, 'stopping')
+    settled(jobs.shift().id)
+    await delay(0)
+    assert.equal(db.workers.get(w.id).status, 'stopping')
+    const last = jobs.shift().id
+    settled(last)
+    settled(last)
+    await delay(0)
+    assert.equal(db.workers.get(w.id).status, 'stopped')
+    assert.equal(cancels, 1, 'job completion is not a second cancellation request')
+    assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('a job settling during cancellation does not release the Worker before Agent idle', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  const idle = Promise.withResolvers()
+  const cancelling = Promise.withResolvers()
+  try {
+    const w = begin(db, 'in-flight', 'in-flight-sid')
+    const jobs = [{ id: 'last' }]
+    const rt = runtime(ctx, db, {
+      runningJobs: () => jobs,
+      resolveAgent: async () => ({ cancel() {}, whenIdle: () => idle.promise }),
+      stopSessionJobs: async () => { cancelling.resolve() },
+      readSessionEvidence: async () => ({ events: [
+        { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+        { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ] }),
+    })
+    await rt.recoverWorkers()
+    const stopped = rt.stopWorker(bot.id, w.id)
+    await cancelling.promise
+    ctx.emit('session/event', { id: w.sessionId }, { type: 'job/settled', data: { jobId: jobs.pop().id } })
+    await delay(0)
+    assert.equal(db.workers.get(w.id).status, 'stopping')
+    idle.resolve()
+    assert.equal((await stopped).status, 'stopped')
+  } finally {
+    idle.resolve()
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a real DSH job keeps a Worker running and stoppable after model turn/end', async t => {
   const done = Promise.withResolvers()
   let jobId
@@ -727,6 +791,40 @@ test('optional evidence skips out-of-root and protected writes without promoting
     assert.equal(report.gap, undefined)
     assert.equal((await inspect({ file })).status, 'needs_verification')
   }
+})
+
+test('PTC write and report wrappers do not hide file evidence or mask unrelated work', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-ptc-'))
+  const file = 'ids.txt'
+  const content = '7\n9\n42\n'
+  writeFileSync(join(dir.path, file), content)
+  const wrapped = (id, name, args) => {
+    const data = { rootCallId: id, parentCallId: id, subCallId: `${id}:ptc:1`, name, arguments: args }
+    return [
+      { type: 'tool/call', data: { callId: id, name: 'run_code' } },
+      { type: 'tool/ptc-dispatch-start', data },
+      { type: 'tool/ptc-dispatch', data: { ...data, isError: false } },
+      { type: 'tool/result', data: { message: { toolCallId: id, isError: false } } },
+    ]
+  }
+  const claim = { status: 'completed', summary: '999 rows.' }
+  const write = wrapped('write-id', 'write', { file_path: file, content })
+  const inspect = extra => workerReceipt([
+    ...write, ...extra, ...wrapped('report-id', 'worker_report', claim),
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ], claim, text => text, { workDir: dir.path }, () => false)
+  const verified = await inspect([])
+  assert.equal(verified.measured?.count, 3)
+  assert.doesNotMatch(verified.summary, /999/)
+  assert.equal((await inspect(wrapped('read-id', 'read', {}))).measured, undefined)
+  assert.equal((await inspect([
+    { type: 'tool/call', data: { callId: 'other', name: 'run_code' } },
+    { type: 'tool/result', data: { message: { toolCallId: 'other' } } },
+  ])).measured, undefined)
+  write[3].data.message.isError = true
+  const failed = await inspect([])
+  assert.equal(failed.errors, 1)
+  assert.equal(failed.status, 'partial')
 })
 
 test('a count comes from the matching write and file, not the report, an old turn or a later overwrite', async () => {
