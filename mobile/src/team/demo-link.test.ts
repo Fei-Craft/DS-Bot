@@ -81,3 +81,27 @@ test('the demo refuses an auto preset for a Bot or a group and keeps the revisio
   await render().call('update-room', { id: room.id, permission: 'workspace-write' })
   assert.equal((render().team as unknown as typeof team).rooms[0].permission, 'workspace-write')
 })
+
+test('demo handles dismiss-blocked and dismiss-question without throwing', async () => {
+  const before = render().team as unknown as {
+    bots: { id: string; blocked?: { at: number } }[]
+    questions?: Record<string, unknown>
+  }
+  const designer = before.bots.find(bot => bot.id === 'b-designer')!
+  assert.ok(designer.blocked, 'fixture designer starts blocked')
+  assert.ok(before.questions?.['s-researcher'], 'fixture researcher starts with an open question')
+
+  // Stale `at` older than bot.blocked.at skips dismissal cleanly.
+  const staleRes = await render().call('dismiss-blocked', { botId: 'b-designer', at: designer.blocked.at - 1 }) as { dismissed: string[] }
+  assert.deepEqual(staleRes.dismissed, [])
+  assert.ok(before.bots.find(bot => bot.id === 'b-designer')!.blocked)
+
+  // Matching `at` clears bot.blocked.
+  const okRes = await render().call('dismiss-blocked', { items: [{ botId: 'b-designer', at: designer.blocked.at }] }) as { dismissed: string[] }
+  assert.deepEqual(okRes.dismissed, ['b-designer'])
+  assert.equal(before.bots.find(bot => bot.id === 'b-designer')!.blocked, undefined)
+
+  // dismiss-question removes the pending question for the session.
+  assert.equal(await render().call('dismiss-question', { sessionId: 's-researcher' }), true)
+  assert.equal(before.questions?.['s-researcher'], undefined)
+})

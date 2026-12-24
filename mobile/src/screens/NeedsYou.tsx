@@ -223,14 +223,17 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
   p: Palette
 }) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ key: string; at: number; message: string } | null>(null)
   const busyRef = useRef(false)
+  const visibleError = error !== null && error.key === row.key && error.at === row.at ? error.message : null
   const target = chatTargetOf(row)
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
   const runAction = (fn: () => Promise<unknown>) => {
     if (busyRef.current) return
+    const actionKey = row.key
+    const actionAt = row.at
     busyRef.current = true
     setBusy(true)
     setError(null)
@@ -241,7 +244,11 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
         onSettled()
       })
       .catch((failure: unknown) => {
-        setError(failure instanceof Error ? failure.message : String(failure))
+        setError({
+          key: actionKey,
+          at: actionAt,
+          message: failure instanceof Error ? failure.message : String(failure),
+        })
       })
       .finally(() => {
         busyRef.current = false
@@ -367,7 +374,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
           text={row.summary}
           label={t('Continue')}
           disabled={busy}
-          error={error}
+          error={visibleError}
           onPress={() => runAction(() => call('resume-room-pause', { roomId }))}
           p={p}
         />
@@ -397,7 +404,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
             onPress: () => runAction(() => call('dismiss-blocked', dismissPayload)),
           } : undefined}
           disabled={busy}
-          error={error}
+          error={visibleError}
           p={p}
         />
       )
@@ -443,7 +450,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
   const [tab, setTab] = useState<Tab>('wait')
   const [who, setWho] = useState<string>('all')
   const [dismissingAll, setDismissingAll] = useState(false)
-  const [dismissAllError, setDismissAllError] = useState<string | null>(null)
+  const [dismissAllError, setDismissAllError] = useState<{ message: string; targets: string[]; scope: string } | null>(null)
   const dismissingAllRef = useRef(false)
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
@@ -529,14 +536,34 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     const room = roomById.get(id)
     return room ? roomTitle(room) : ''
   }
-  const onSettled = () => { refresh?.() }
+  const onSettled = () => {
+    setDismissAllError(null)
+    refresh?.()
+  }
+  useEffect(() => {
+    setDismissAllError(null)
+  }, [tab, activeWho])
+  const activeBlockedTokens = useMemo(
+    () => new Set(
+      items
+        .filter(item => item.group === 'fix' && item.kind === 'blocked' && typeof item.botId === 'string' && item.botId !== '')
+        .map(item => `${item.key}:${item.at}`),
+    ),
+    [items],
+  )
+  useEffect(() => {
+    setDismissAllError(current => (
+      current !== null && current.targets.some(token => activeBlockedTokens.has(token)) ? current : null
+    ))
+  }, [activeBlockedTokens])
   const canDismissBlocked = canCallEndpoint('dismiss-blocked', Platform.OS)
   const dismissAllBlocked = (targets: PendingItem[]) => {
     if (!canDismissBlocked || dismissingAllRef.current || targets.length === 0) return
-    const payloadItems = targets
-      .filter((item): item is PendingItem & { botId: string } => typeof item.botId === 'string' && item.botId !== '')
-      .map(item => ({ botId: item.botId, at: item.at }))
-    if (payloadItems.length === 0) return
+    const validTargets = targets.filter((item): item is PendingItem & { botId: string } => typeof item.botId === 'string' && item.botId !== '')
+    if (validTargets.length === 0) return
+    const payloadItems = validTargets.map(item => ({ botId: item.botId, at: item.at }))
+    const targetTokens = validTargets.map(item => `${item.key}:${item.at}`)
+    const actionScope = `${tab}:${activeWho}`
     dismissingAllRef.current = true
     setDismissingAll(true)
     setDismissAllError(null)
@@ -547,7 +574,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
         onSettled()
       })
       .catch((failure: unknown) => {
-        setDismissAllError(failure instanceof Error ? failure.message : String(failure))
+        setDismissAllError({
+          message: failure instanceof Error ? failure.message : String(failure),
+          targets: targetTokens,
+          scope: actionScope,
+        })
       })
       .finally(() => {
         dismissingAllRef.current = false
@@ -673,9 +704,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
                     </Pressable>
                   ) : null}
                 </View>
-                {section.group === 'fix' && dismissAllError ? (
+                {section.group === 'fix' && dismissAllError !== null && dismissAllError.scope === `${tab}:${activeWho}` && dismissible.some(item => dismissAllError.targets.includes(`${item.key}:${item.at}`)) ? (
                   <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, paddingHorizontal: 2, paddingBottom: 6 }]}>
-                    {dismissAllError}
+                    {dismissAllError.message}
                   </Text>
                 ) : null}
               </View>

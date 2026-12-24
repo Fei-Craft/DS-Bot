@@ -10,6 +10,7 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let QuestionBodyFn: any
+let NeedsYouFn: any
 
 before(async () => {
   hooks = registerHooks({
@@ -19,13 +20,25 @@ before(async () => {
         specifier === 'react/jsx-runtime' ||
         specifier === 'react-native' ||
         specifier === 'expo-haptics' ||
+        specifier === 'react-native-safe-area-context' ||
         specifier === '../../ui/DeepViewCard.tsx' ||
         specifier === '../../ui/i18n.ts' ||
         specifier === '../../ui/tokens.ts' ||
+        specifier === '../ui/i18n.ts' ||
+        specifier === '../ui/icons.tsx' ||
+        specifier === '../ui/marks.tsx' ||
+        specifier === '../ui/tokens.ts' ||
+        specifier === '../team/context.tsx' ||
+        specifier === '../team/seen.ts' ||
         specifier === './draft-state.ts' ||
+        specifier === './chat/draft-state.ts' ||
         specifier === './sensitive-wipe.ts' ||
+        specifier === './chat/sensitive-wipe.ts' ||
+        specifier === './chat/settled.ts' ||
         specifier === './view.tsx' ||
-        specifier === '../../../../ds-bot/src/shared/browser-endpoints.js'
+        specifier === './chat/view.tsx' ||
+        specifier === '../../../../ds-bot/src/shared/browser-endpoints.js' ||
+        specifier === '../../../ds-bot/src/shared/browser-endpoints.js'
       ) {
         return { url: `mock-q:${specifier}`, shortCircuit: true }
       }
@@ -51,7 +64,9 @@ before(async () => {
           source: `
             export const useState = (...a) => globalThis.__qHooks.useState(...a)
             export const useRef = (...a) => globalThis.__qHooks.useRef(...a)
-            export const useEffect = () => {}
+            export const useEffect = (...a) => globalThis.__qHooks.useEffect(...a)
+            export const useMemo = (fn) => fn()
+            export const useSyncExternalStore = (_sub, get) => get()
           `,
         }
       }
@@ -73,7 +88,11 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const Platform = { get OS() { return globalThis.__qHooks.platform } }
+            export const AppState = { addEventListener: () => ({ remove() {} }) }
+            export const KeyboardAvoidingView = 'KeyboardAvoidingView'
             export const Pressable = 'Pressable'
+            export const ScrollView = 'ScrollView'
+            export const SectionList = 'SectionList'
             export const Text = 'Text'
             export const TextInput = 'TextInput'
             export const View = 'View'
@@ -92,6 +111,13 @@ before(async () => {
           `,
         }
       }
+      if (url === 'mock-q:react-native-safe-area-context') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export const useSafeAreaInsets = () => ({ top: 0, right: 0, bottom: 0, left: 0 })`,
+        }
+      }
       if (url === 'mock-q:../../ui/DeepViewCard.tsx') {
         return {
           format: 'module',
@@ -104,7 +130,7 @@ before(async () => {
           `,
         }
       }
-      if (url === 'mock-q:../../ui/i18n.ts') {
+      if (url === 'mock-q:../../ui/i18n.ts' || url === 'mock-q:../ui/i18n.ts') {
         return {
           format: 'module',
           shortCircuit: true,
@@ -114,7 +140,35 @@ before(async () => {
           `,
         }
       }
-      if (url === 'mock-q:../../ui/tokens.ts') {
+      if (url === 'mock-q:../ui/icons.tsx') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const CheckIcon = 'CheckIcon'
+            export const ChevronRightIcon = 'ChevronRightIcon'
+            export const InboxIcon = 'InboxIcon'
+          `,
+        }
+      }
+      if (url === 'mock-q:../ui/marks.tsx') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const Avatar = 'Avatar'
+            export const RoomAvatar = 'RoomAvatar'
+          `,
+        }
+      }
+      if (url === 'mock-q:../ui/phrases.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export const roomTitle = (r) => r?.name ?? 'Room'`,
+        }
+      }
+      if (url === 'mock-q:../../ui/tokens.ts' || url === 'mock-q:../ui/tokens.ts') {
         return {
           format: 'module',
           shortCircuit: true,
@@ -122,14 +176,34 @@ before(async () => {
             export const MONO = 'monospace'
             export const radius = { option: 8, input: 8, card: 12, pill: 99, item: 6, row: 10 }
             export const type = { small: {}, caption: {}, settingsRow: {}, rowPreview: {} }
+            export const useTheme = () => ({ p: globalThis.__qHooks.palette, dark: false })
           `,
         }
       }
-      if (url === 'mock-q:./draft-state.ts') {
+      if (url === 'mock-q:../team/context.tsx') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export const useTeam = () => globalThis.__qHooks.teamCtx`,
+        }
+      }
+      if (url === 'mock-q:../team/seen.ts') {
         return {
           format: 'module',
           shortCircuit: true,
           source: `
+            export const isUnread = () => false
+            export const seenVersion = () => 0
+            export const subscribeSeen = () => () => {}
+          `,
+        }
+      }
+      if (url === 'mock-q:./draft-state.ts' || url === 'mock-q:./chat/draft-state.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const DraftProvider = 'DraftProvider'
             export const useDrafts = () => globalThis.__qHooks.drafts
             export const clearDrafts = (drafts, prefix) => {
               if (!drafts) return
@@ -137,17 +211,43 @@ before(async () => {
                 if (k === prefix || k.startsWith(prefix + '/')) drafts.delete(k)
               }
             }
-            export const usePersistentState = (_key, init) => globalThis.__qHooks.useState(init)
+            export const keepDrafts = () => {}
+            export const usePersistentState = (key, init) => {
+              const drafts = globalThis.__qHooks.drafts
+              const initial = () => (key !== undefined && drafts?.has(key) ? drafts.get(key) : (typeof init === 'function' ? init() : init))
+              return globalThis.__qHooks.useState(initial)
+            }
           `,
         }
       }
-      if (url === 'mock-q:./sensitive-wipe.ts') {
-        return { format: 'module', shortCircuit: true, source: `export const useSensitiveWipe = () => {}` }
+      if (url === 'mock-q:./sensitive-wipe.ts' || url === 'mock-q:./chat/sensitive-wipe.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const SensitiveWipeProvider = 'SensitiveWipeProvider'
+            export const createSensitiveWipeRegistry = () => ({ wipeAll() {} })
+            export const useSensitiveWipe = () => {}
+          `,
+        }
       }
-      if (url === 'mock-q:./view.tsx') {
-        return { format: 'module', shortCircuit: true, source: `export const ViewCard = 'ViewCard'` }
+      if (url === 'mock-q:./chat/settled.ts') {
+        return { format: 'module', shortCircuit: true, source: `export const cleanPreview = (s) => s` }
       }
-      if (url === 'mock-q:../../../../ds-bot/src/shared/browser-endpoints.js') {
+      if (url === 'mock-q:./view.tsx' || url === 'mock-q:./chat/view.tsx') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const ViewCard = 'ViewCard'
+            export const ViewBlueprintBody = 'ViewBlueprintBody'
+          `,
+        }
+      }
+      if (
+        url === 'mock-q:../../../../ds-bot/src/shared/browser-endpoints.js' ||
+        url === 'mock-q:../../../ds-bot/src/shared/browser-endpoints.js'
+      ) {
         return {
           format: 'module',
           shortCircuit: true,
@@ -158,8 +258,10 @@ before(async () => {
     },
   })
   ;(globalThis as any).__qHooks = {}
-  const mod = await import('./pending-cards.tsx')
-  QuestionBodyFn = mod.QuestionBody
+  const pendingMod = await import('./pending-cards.tsx')
+  QuestionBodyFn = pendingMod.QuestionBody
+  const needsYouMod = await import('../NeedsYou.tsx')
+  NeedsYouFn = needsYouMod.NeedsYou
 })
 
 after(() => {
@@ -168,14 +270,19 @@ after(() => {
 })
 
 const palette = {
+  main: '#fff',
+  card: '#fff',
   ink: '#000',
   ink2: '#444',
   ink3: '#888',
   line: '#ddd',
   hover: '#eee',
+  active: '#e0e0e0',
   accent: '#06f',
   accentInk: '#fff',
   danger: '#d00',
+  green: '#0a0',
+  amber: '#c80',
 }
 
 function findNodes(node: any, pred: (n: any) => boolean, out: any[] = []): any[] {
@@ -189,6 +296,72 @@ function findNodes(node: any, pred: (n: any) => boolean, out: any[] = []): any[]
   return out
 }
 
+function createHookRunner(extra: Record<string, unknown> = {}) {
+  const states: any[] = []
+  const refs: { current: any }[] = []
+  const effectDeps: (unknown[] | undefined)[] = []
+  const cleanups: ((() => void) | undefined)[] = []
+  let stateCursor = 0
+  let refCursor = 0
+  let effectCursor = 0
+  let pendingEffects: { idx: number; fn: () => void | (() => void) }[] = []
+
+  const activate = () => {
+    stateCursor = 0
+    refCursor = 0
+    effectCursor = 0
+    pendingEffects = []
+    ;(globalThis as any).__qHooks = {
+      platform: 'ios',
+      palette,
+      drafts: new Map<string, unknown>(),
+      canCallEndpoint,
+      ...extra,
+      useState(init: unknown) {
+        const idx = stateCursor++
+        if (!(idx in states)) states[idx] = typeof init === 'function' ? (init as () => unknown)() : init
+        const set = (next: unknown) => {
+          states[idx] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[idx]) : next
+        }
+        return [states[idx], set]
+      },
+      useRef(init: unknown) {
+        const idx = refCursor++
+        if (!(idx in refs)) refs[idx] = { current: init }
+        return refs[idx]
+      },
+      useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+        const idx = effectCursor++
+        const prev = effectDeps[idx]
+        const changed = deps === undefined || prev === undefined || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))
+        if (changed) {
+          effectDeps[idx] = deps
+          pendingEffects.push({ idx, fn })
+        }
+      },
+    }
+  }
+
+  const flushEffects = () => {
+    const queue = pendingEffects
+    pendingEffects = []
+    for (const { idx, fn } of queue) {
+      cleanups[idx]?.()
+      const cleanup = fn()
+      cleanups[idx] = typeof cleanup === 'function' ? cleanup : undefined
+    }
+  }
+
+  const unmount = () => {
+    for (let i = 0; i < cleanups.length; i++) {
+      cleanups[i]?.()
+      cleanups[i] = undefined
+    }
+  }
+
+  return { activate, flushEffects, unmount, extra }
+}
+
 function mountQuestion(options: {
   question: { id: string; question: string; options?: { label: string }[]; multiSelect?: boolean }
   sessionId: string
@@ -197,43 +370,84 @@ function mountQuestion(options: {
   canCall?: (endpoint: string, os?: string) => boolean
   drafts?: Map<string, unknown>
 }) {
-  const states: any[] = []
-  const refs: { current: any }[] = []
   const drafts = options.drafts ?? new Map<string, unknown>()
-  ;(globalThis as any).__qHooks = {
+  const runner = createHookRunner({
     platform: options.platform ?? 'ios',
     drafts,
     canCallEndpoint: options.canCall ?? canCallEndpoint,
-    useState(init: unknown) {
-      const idx = stateCursor++
-      if (!(idx in states)) states[idx] = typeof init === 'function' ? (init as () => unknown)() : init
-      const set = (next: unknown) => {
-        states[idx] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[idx]) : next
-      }
-      return [states[idx], set]
-    },
-    useRef(init: unknown) {
-      const idx = refCursor++
-      if (!(idx in refs)) refs[idx] = { current: init }
-      return refs[idx]
-    },
-  }
-  let stateCursor = 0
-  let refCursor = 0
-  const render = () => {
-    stateCursor = 0
-    refCursor = 0
-    return QuestionBodyFn({
-      question: options.question,
-      sessionId: options.sessionId,
-      call: options.call,
+  })
+  const render = (override?: Partial<typeof options>) => {
+    const props = { ...options, ...override }
+    runner.activate()
+    const tree = QuestionBodyFn({
+      question: props.question,
+      sessionId: props.sessionId,
+      call: props.call,
       p: palette,
     })
+    runner.flushEffects()
+    return tree
   }
   return { render, drafts }
 }
 
-test('QuestionBody dismiss calls dismiss-question, clears drafts, guards double-tap, and reports inline errors', async () => {
+function mountNeedsYou(options: {
+  team: any
+  call: (endpoint: string, payload?: unknown) => Promise<unknown>
+  refresh?: () => void
+  onOpen?: (target: any) => void
+  onViewBrowser?: (bot: any) => void
+  platform?: string
+  canCall?: (endpoint: string, os?: string) => boolean
+}) {
+  const ctx = {
+    team: options.team,
+    call: options.call,
+    refresh: options.refresh ?? (() => {}),
+    computer: { hostDeviceId: 'h1' },
+    online: true,
+    onFeed: undefined,
+  }
+  const runner = createHookRunner({
+    platform: options.platform ?? 'ios',
+    canCallEndpoint: options.canCall ?? canCallEndpoint,
+    teamCtx: ctx,
+  })
+  const render = (nextTeam?: any) => {
+    if (nextTeam !== undefined) ctx.team = nextTeam
+    runner.activate()
+    const tree = NeedsYouFn({
+      onOpen: options.onOpen ?? (() => {}),
+      onViewBrowser: options.onViewBrowser,
+    })
+    runner.flushEffects()
+    return tree
+  }
+  return { render, ctx, unmount: runner.unmount }
+}
+
+function mountFunctionNode(el: { type: (...a: any[]) => any; props: any }, extra: Record<string, unknown> = {}) {
+  const runner = createHookRunner(extra)
+  const render = (nextProps?: any) => {
+    runner.activate()
+    const tree = el.type(nextProps ?? el.props)
+    runner.flushEffects()
+    return tree
+  }
+  return { render }
+}
+
+function expandShallow(node: any): any {
+  if (!node || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map(expandShallow)
+  if (typeof node.type === 'function') return expandShallow(node.type(node.props))
+  if (node.props?.children !== undefined) {
+    return { ...node, props: { ...node.props, children: expandShallow(node.props.children) } }
+  }
+  return node
+}
+
+test('QuestionBody dismiss calls dismiss-question, clears local + stored drafts, disables controls, and guards double-tap', async () => {
   const calls: { endpoint: string; payload: unknown }[] = []
   let release: (() => void) | undefined
   const drafts = new Map<string, unknown>([
@@ -242,7 +456,7 @@ test('QuestionBody dismiss calls dismiss-question, clears drafts, guards double-
     ['question:s2:q2/custom', 'keep other session'],
   ])
   const mounted = mountQuestion({
-    question: { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] },
+    question: { id: 'q1', question: 'Pick all', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] },
     sessionId: 's1',
     drafts,
     call: async (endpoint, payload) => {
@@ -265,20 +479,57 @@ test('QuestionBody dismiss calls dismiss-question, clears drafts, guards double-
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual([...drafts.keys()], ['question:s2:q2/custom'], 'dismissing clears only this question drafts')
 
-  // Failure surfaces inline alert error and resets busyRef so user can retry.
+  // After dismiss resolves, in-memory input/selection are cleared and Submit/Dismiss stay disabled.
+  const afterDismiss = mounted.render()
+  const inputAfter = findNodes(afterDismiss, n => n.type === 'TextInput')[0]
+  const submitAfter = findNodes(afterDismiss, n => n.type === 'DeepViewButton' && n.props?.label === 'Submit')[0]
+  const dismissAfter = findNodes(afterDismiss, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+  assert.equal(inputAfter.props.value, '')
+  assert.equal(inputAfter.props.editable, false)
+  assert.equal(submitAfter.props.disabled, true)
+  assert.equal(dismissAfter.props.disabled, true)
+
+  // Clicking Submit or Dismiss again while settled does not fire another RPC.
+  submitAfter.props.onPress()
+  dismissAfter.props.onPress()
+  assert.equal(calls.length, 1)
+
+  // A new question id on the same instance is interactive again.
+  const nextQuestion = mounted.render({
+    question: { id: 'q-next', question: 'Next?', multiSelect: true, options: [{ label: 'X' }] },
+  })
+  const nextDismiss = findNodes(nextQuestion, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+  assert.equal(nextDismiss.props.disabled, false)
+})
+
+test('QuestionBody dismiss failure surfaces inline error, resets busyRef, and allows retry', async () => {
+  let attempt = 0
   const failing = mountQuestion({
     question: { id: 'q2', question: 'Pick one', multiSelect: true, options: [{ label: 'A' }] },
     sessionId: 's2',
-    call: async () => { throw new Error('Host unreachable') },
+    call: async () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('Host unreachable')
+      return true
+    },
   })
   const failTree = failing.render()
   const failDismiss = findNodes(failTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
   assert.ok(failDismiss)
+
   failDismiss.props.onPress()
   await new Promise(resolve => setTimeout(resolve, 10))
+
   const afterFail = failing.render()
   const alert = findNodes(afterFail, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
   assert.equal(alert?.props?.children, 'Host unreachable')
+
+  // Verify busyRef and disabled were reset by retrying Dismiss and asserting the 2nd RPC fires.
+  const retryDismiss = findNodes(afterFail, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+  assert.equal(retryDismiss.props.disabled, false)
+  retryDismiss.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(attempt, 2, 'second Dismiss press fires after prior failure')
 })
 
 test('QuestionBody hides Dismiss when canCallEndpoint("dismiss-question", Platform.OS) is false', () => {
@@ -293,28 +544,201 @@ test('QuestionBody hides Dismiss when canCallEndpoint("dismiss-question", Platfo
   assert.equal(dismissButtons.length, 0)
 })
 
-test('NeedsYou, ShellB, and ApprovalBody preserve inbox dismiss, browser jump, and remote approval guardrails', () => {
-  const needsYou = read('../NeedsYou.tsx')
+test('NeedsYou single-card blocked dismiss scopes errors to (row.key, row.at)', async () => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  const bot = { id: 'b1', name: 'Alpha', blocked: { at: 1000, summary: 'Rate limited' } }
+  const team = {
+    bots: [bot],
+    rooms: [],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: 1000, summary: 'Rate limited' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    call: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      throw new Error('Opened in another window')
+    },
+  })
+  const tree = screen.render()
+  try {
+    const list = findNodes(tree, n => n.type === 'SectionList')[0]
+    const row = list.props.sections[0].data[0]
+    const cardTree = list.props.renderItem({ item: row })
+    const itemBodyEl = findNodes(cardTree, n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    assert.ok(itemBodyEl, 'ItemBody renders inside NeedsYou card')
+
+    const itemBody = mountFunctionNode(itemBodyEl)
+    const rendered1 = expandShallow(itemBody.render())
+    const dismissPress = findNodes(rendered1, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    assert.ok(dismissPress, 'blocked card renders Dismiss button')
+
+    dismissPress.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(calls, [{ endpoint: 'dismiss-blocked', payload: { botId: 'b1', at: 1000 } }])
+
+    const afterErr = expandShallow(itemBody.render())
+    const alert1 = findNodes(afterErr, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(alert1?.props?.children, 'Opened in another window')
+
+    // Newer blocked notice on the same bot key clears the stale error immediately.
+    const newerRow = { ...row, at: 2000, summary: 'New error' }
+    const afterNewNotice = expandShallow(itemBody.render({ ...itemBodyEl.props, row: newerRow }))
+    const alertsAfter = findNodes(afterNewNotice, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')
+    assert.equal(alertsAfter.length, 0, 'stale error must not render on newer notice with same row.key')
+  } finally {
+    screen.unmount()
+  }
+})
+
+test('NeedsYou bulk Dismiss all guards double-tap and clears error on settlement, filter change, or target removal', async () => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let rejectBulk: ((err: Error) => void) | undefined
+  const makeTeam = (at1: number, at2: number) => ({
+    bots: [
+      { id: 'b1', name: 'Alpha', blocked: { at: at1, summary: 'Err 1' } },
+      { id: 'b2', name: 'Beta', blocked: { at: at2, summary: 'Err 2' } },
+    ],
+    rooms: [],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: at1, summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: at2, summary: 'Err 2' },
+      ],
+    },
+  })
+
+  const screen = mountNeedsYou({
+    team: makeTeam(100, 200),
+    call: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      if (endpoint === 'dismiss-blocked') {
+        await new Promise<void>((_, reject) => { rejectBulk = reject })
+      }
+      return true
+    },
+  })
+
+  const getFixHeader = (tree: any) => {
+    const list = findNodes(tree, n => n.type === 'SectionList')[0]
+    const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+    return fixSection ? list.props.renderSectionHeader({ section: fixSection }) : null
+  }
+
+  try {
+    const tree1 = screen.render()
+    const header1 = getFixHeader(tree1)
+    const dismissAllBtn = findNodes(header1, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.ok(dismissAllBtn, 'Dismiss all renders for >= 2 active blocked items')
+
+    // Double-tap while in flight only fires one dismiss-blocked RPC (dismissingAllRef guard).
+    dismissAllBtn.props.onPress()
+    dismissAllBtn.props.onPress()
+    await Promise.resolve()
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], {
+      endpoint: 'dismiss-blocked',
+      payload: { items: [{ botId: 'b1', at: 100 }, { botId: 'b2', at: 200 }] },
+    })
+
+    rejectBulk!(new Error('Not connected to the computer yet.'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    const headerAfterFail = getFixHeader(screen.render())
+    const alertAfterFail = findNodes(headerAfterFail, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(alertAfterFail?.props?.children, 'Not connected to the computer yet.')
+
+    // Switching source filter pill clears dismissAllError.
+    const pillsTree = screen.render()
+    const alphaPill = findNodes(pillsTree, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Alpha').length > 0)[0]
+    assert.ok(alphaPill)
+    alphaPill.props.onPress()
+    const headerAfterFilter = getFixHeader(screen.render())
+    assert.equal(findNodes(headerAfterFilter, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
+
+    // Switch back to All, trigger failure again, then verify new blocked notices do not resurrect the old error.
+    const allPill = findNodes(screen.render(), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'All').length > 0)[0]
+    allPill.props.onPress()
+    const header2 = getFixHeader(screen.render())
+    const dismissAllBtn2 = findNodes(header2, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    dismissAllBtn2.props.onPress()
+    await Promise.resolve()
+    rejectBulk!(new Error('Offline'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(findNodes(getFixHeader(screen.render()), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]?.props?.children, 'Offline')
+
+    // Replace with newer blocked items (different `at`): error is dropped and does not reappear.
+    const headerNewItems = getFixHeader(screen.render(makeTeam(300, 400)))
+    assert.equal(findNodes(headerNewItems, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
+  } finally {
+    screen.unmount()
+  }
+})
+
+test('NeedsYou forwards onViewBrowser to HandoffBody and keeps goal/model rows on Open in chat fallback', () => {
+  const viewedBots: any[] = []
+  const openedTargets: any[] = []
+  const bot = { id: 'b1', name: 'BrowserBot' }
+  const team = {
+    bots: [bot],
+    rooms: [{ id: 'r1', name: 'Ops' }],
+    browserHolds: { b1: { callId: 'c1', reason: 'Login required', note: 'Sign in' } },
+    inbox: {
+      items: [
+        { id: 'handoff:b1', kind: 'handoff', group: 'decide', botId: 'b1', at: 100, summary: 'Login required' },
+        { id: 'goal:r1', kind: 'goal', group: 'decide', roomId: 'r1', at: 200, summary: 'Goal needs review' },
+        { id: 'model:b1', kind: 'model', group: 'fix', botId: 'b1', at: 300, summary: 'Model unavailable' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    call: async () => true,
+    onOpen: target => openedTargets.push(target),
+    onViewBrowser: b => viewedBots.push(b),
+  })
+  try {
+    const tree = screen.render()
+    const list = findNodes(tree, n => n.type === 'SectionList')[0]
+    const allRows = list.props.sections.flatMap((s: any) => s.data)
+
+    // 1. Browser handoff row forwards onView -> onViewBrowser(bot).
+    const handoffRow = allRows.find((r: any) => r.kind === 'handoff')
+    const handoffItemBody = findNodes(list.props.renderItem({ item: handoffRow }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const handoffRendered = mountFunctionNode(handoffItemBody).render()
+    const handoffBodyNode = findNodes(handoffRendered, n => typeof n.type === 'function' && n.type.name === 'HandoffBody')[0]
+    assert.ok(handoffBodyNode?.props?.onView, 'HandoffBody receives onView callback from NeedsYou')
+    handoffBodyNode.props.onView()
+    assert.deepEqual(viewedBots, [bot])
+
+    // 2. Goal and model rows render CompactAction with Open in chat fallback and invoke onOpen.
+    for (const kind of ['goal', 'model'] as const) {
+      const row = allRows.find((r: any) => r.kind === kind)
+      assert.ok(row, `${kind} row present`)
+      const itemBody = findNodes(list.props.renderItem({ item: row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+      const rendered = expandShallow(mountFunctionNode(itemBody).render())
+      const openBtn = findNodes(rendered, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Open in chat').length > 0)[0]
+      assert.ok(openBtn, `${kind} row renders Open in chat fallback`)
+      openBtn.props.onPress()
+    }
+    assert.equal(openedTargets.length, 2)
+  } finally {
+    screen.unmount()
+  }
+})
+
+test('ShellB NeedsSheet wires onViewBrowser and ApprovalBody keeps Reject / Allow once only', () => {
   const shellB = read('../../nav/ShellB.tsx')
+  const needsSheetSlice = shellB.slice(
+    shellB.indexOf('function NeedsSheet'),
+    shellB.indexOf('function NeedsSheet') + 900,
+  )
+  assert.match(needsSheetSlice, /onViewBrowser=\{bot => navigation\.navigate\('BotBrowser', \{ bot \}\)\}/)
+
   const pendingCards = read('./pending-cards.tsx')
-
-  // Requirement 1 & 2: blocked Dismiss + fix section Dismiss all gated by canCallEndpoint and guarded by busy refs.
-  assert.match(needsYou, /canCallEndpoint\('dismiss-blocked', Platform\.OS\)/)
-  assert.match(needsYou, /call\('dismiss-blocked', dismissPayload\)/)
-  assert.match(needsYou, /call\('dismiss-blocked', \{ items: payloadItems \}\)/)
-  assert.match(needsYou, /dismissible\.length >= 2 && canDismissBlocked/)
-  assert.match(needsYou, /dismissingAllRef\.current/)
-  assert.match(needsYou, /dismissAllError/)
-
-  // Requirement 4: ShellB wires onViewBrowser -> BotBrowser and NeedsYou passes onView to HandoffBody.
-  assert.match(shellB, /onViewBrowser=\{bot => navigation\.navigate\('BotBrowser', \{ bot \}\)\}/)
-  assert.match(needsYou, /onView=\{onViewBrowser !== undefined \? \(\) => onViewBrowser\(bot\) : undefined\}/)
-
-  // Requirement 6: goal and model rows remain on the default Open in chat fallback.
-  assert.doesNotMatch(needsYou, /case 'goal':/)
-  assert.doesNotMatch(needsYou, /case 'model':/)
-
-  // Guardrail: ApprovalBody must never offer Always allow on mobile.
   const approvalBody = pendingCards.slice(
     pendingCards.indexOf('export function ApprovalBody'),
     pendingCards.indexOf('export function ComputerAskBody'),
