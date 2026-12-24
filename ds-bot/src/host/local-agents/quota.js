@@ -136,8 +136,8 @@ export function isCodexCustomProvider(spec, { env = process.env, home = homedir(
       ? spec.profileDir
       : (envString(specEnv, 'CODEX_HOME', platform) ?? envString(env, 'CODEX_HOME', platform) ?? join(home, '.codex'))
     const doc = readCodexConfigToml(join(codexHome, 'config.toml'))
-    if (doc === undefined || doc.malformed === true) return false
-    const { entries } = doc
+    if (doc?.malformed === true) return false
+    const entries = doc?.entries ?? []
 
     const selectedProfileRaw = tomlScalar(entries, ['profile'])
     const selected = typeof selectedProfileRaw === 'string' && selectedProfileRaw.trim() !== '' ? selectedProfileRaw : undefined

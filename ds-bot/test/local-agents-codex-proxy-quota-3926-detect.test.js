@@ -233,3 +233,19 @@ test('#3944 R2 custom model_provider names keep ChatGPT quota protection unless 
     assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: builtinDir }, home: builtinDir }), true, builtin)
   }
 })
+
+test('#3944 R2 OPENAI_BASE_URL still decides when config.toml is absent from an isolated CODEX_HOME', (t) => {
+  const emptyDir = configHome(t, undefined)
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, {
+    env: { CODEX_HOME: emptyDir, OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1' },
+    home: emptyDir,
+  }), true, 'no config.toml does not mask a custom OPENAI_BASE_URL')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, {
+    env: { CODEX_HOME: emptyDir, OPENAI_BASE_URL: 'https://api.openai.com/v1' },
+    home: emptyDir,
+  }), false, 'no config.toml with an official OPENAI_BASE_URL stays official')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, {
+    env: { CODEX_HOME: emptyDir },
+    home: emptyDir,
+  }), false, 'no config.toml and no OPENAI_BASE_URL stays official')
+})
