@@ -148,6 +148,7 @@ export class ScriptOutputLedger {
     this.compactedPointers = []
     this.storeWarnings = []
     this.storeUnsaved = ''
+    this.droppedTimers = 0
     this.modelTextBytes = 0
     this.modelOutputCut = false
     this.unfilteredEchoBytes = 0
@@ -447,6 +448,11 @@ export class ScriptOutputLedger {
     this.lateErrors = this.recordOverflowError(text)
   }
 
+  // Timers end with the script: one left over by Promise.race() must not hold up its result.
+  recordDroppedTimers(count) {
+    this.droppedTimers = count
+  }
+
   formatClosingLine({
     status = 'completed',
     elapsedMs = 0,
@@ -472,6 +478,9 @@ export class ScriptOutputLedger {
       }
       if (inFlightCalls > 0) {
         parts.push(`${inFlightCalls} unfinished ${inFlightCalls === 1 ? 'call' : 'calls'} cancelled`)
+      }
+      if (this.droppedTimers > 0) {
+        parts.push(`${this.droppedTimers} pending ${this.droppedTimers === 1 ? 'timer' : 'timers'} cancelled`)
       }
       if (this.lateErrors) parts.push(`failed after the script returned: ${this.lateErrors}`)
       if (this.storeWarnings.length > 0) {
