@@ -254,6 +254,9 @@ export function createWebdavTarget({
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     throw new Error('WebDAV server URL must use http:// or https://')
   }
+  if (parsedUrl.username || parsedUrl.password) {
+    throw new Error('WebDAV server URL must not contain embedded credentials; store them in Secrets instead')
+  }
 
   return {
     type: 'webdav',
@@ -460,6 +463,9 @@ export function createS3Target({
   }
   if (parsedEndpoint.protocol !== 'http:' && parsedEndpoint.protocol !== 'https:') {
     throw new Error('S3 endpoint URL must use http:// or https://')
+  }
+  if (parsedEndpoint.username || parsedEndpoint.password) {
+    throw new Error('S3 endpoint URL must not contain embedded credentials; store them in Secrets instead')
   }
   const cleanBucket = bucket.trim().replace(/^\/+|\/+$/g, '')
   const cleanPrefix = prefix ? `${prefix.trim().replace(/^\/+|\/+$/g, '')}/` : ''

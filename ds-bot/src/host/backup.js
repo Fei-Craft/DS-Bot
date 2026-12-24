@@ -151,21 +151,25 @@ export function sanitizeStateForBackup(rawState) {
   return { state: cloned, hadWorkspaceId }
 }
 
-function compileExclusionMatcher(excludedSubpaths) {
+function compileExclusionMatcher(excludedSubpaths, { caseInsensitive = false } = {}) {
   const exact = new Set()
   const patterns = []
+  const flags = caseInsensitive ? 'iu' : 'u'
   for (const entry of excludedSubpaths) {
     if (entry.includes('*')) {
       const regexStr = entry
         .split('*')
         .map(part => escapeRegExp(part))
         .join('[^/]+')
-      patterns.push(new RegExp(`^${regexStr}$`, 'u'))
+      patterns.push(new RegExp(`^${regexStr}$`, flags))
     } else {
-      exact.add(entry)
+      exact.add(caseInsensitive ? entry.toLowerCase() : entry)
     }
   }
-  return relPath => exact.has(relPath) || patterns.some(re => re.test(relPath))
+  return (relPath) => {
+    const candidate = caseInsensitive ? relPath.toLowerCase() : relPath
+    return exact.has(candidate) || patterns.some(re => re.test(relPath))
+  }
 }
 
 function collectDirectoryFiles(rootDir, relBase, zipPrefix, isExcluded, outEntries) {
@@ -854,6 +858,45 @@ export async function restoreBackupArchive({
   }
 }
 
+function sanitizeRestoredBackupConfig(raw, resolvedHome) {
+  if (!isPlainObject(raw)) {
+    throw new Error('Invalid backup archive: bot-home/backup-config.json must be a JSON object')
+  }
+  const schedule = isPlainObject(raw.schedule) ? raw.schedule : {}
+  const interval = ['daily', '12h', 'weekly'].includes(schedule.interval) ? schedule.interval : 'daily'
+  const retentionRaw = Number(schedule.retention)
+  const retention = Number.isInteger(retentionRaw) && retentionRaw >= 0 && retentionRaw <= 365 ? retentionRaw : 10
+  return {
+    version: 1,
+    target: 'local',
+    local: {
+      dir: join(resolvedHome, 'backups'),
+    },
+    webdav: {
+      url: '',
+      username: '',
+    },
+    s3: {
+      endpoint: '',
+      bucket: '',
+      region: 'us-east-1',
+      prefix: 'ds-bot/',
+    },
+    includeSessions: raw.includeSessions !== false,
+    includeSecrets: raw.includeSecrets === true,
+    schedule: {
+      enabled: false,
+      interval,
+      anchorHour: Number.isInteger(schedule.anchorHour) ? schedule.anchorHour : 2,
+      anchorMinute: Number.isInteger(schedule.anchorMinute) ? schedule.anchorMinute : 0,
+      anchorDayOfWeek: Number.isInteger(schedule.anchorDayOfWeek) ? schedule.anchorDayOfWeek : 0,
+      retention,
+    },
+    lastBackup: null,
+    history: [],
+  }
+}
+
 async function restoreBackupArchiveUnlocked({
   archiveBuffer = null,
   archivePath = '',
@@ -868,14 +911,12 @@ async function restoreBackupArchiveUnlocked({
 }) {
   const resolvedHome = resolve(home)
   const resolvedDshHome = resolve(dshHome)
-  if (mode === 'replace') {
-    const deferral = checkBackupDeferral({ home: resolvedHome, ownLockToken })
-    if (deferral.deferred) {
-      throw Object.assign(
-        new Error(`Cannot run replace restore while another DS Bot host is running (${deferral.detail}). Quit DS Bot first.`),
-        { code: 'bot/active-writer' },
-      )
-    }
+  const deferral = checkBackupDeferral({ home: resolvedHome, ownLockToken })
+  if (deferral.deferred) {
+    throw Object.assign(
+      new Error(`Cannot run ${mode} restore while another DS Bot host is running (${deferral.detail}). Quit DS Bot first.`),
+      { code: 'bot/active-writer' },
+    )
   }
 
   const parentDir = dirname(resolvedHome)
@@ -902,6 +943,7 @@ async function restoreBackupArchiveUnlocked({
   let manifest = null
   let incomingState = null
   let restoredSecretsBuf = null
+  let restoredBackupConfigBuf = null
 
   let report = {
     mode,
@@ -921,12 +963,34 @@ async function restoreBackupArchiveUnlocked({
       `${JSON.stringify({ pid: process.pid, host: hostname(), startedAt: Date.now() })}\n`,
     )
 
+    const { portable, excludedSubpaths } = selectPortableManifestEntries({
+      includeSessions: true,
+      includeSecrets: false,
+    })
+    const allowedBotFiles = new Set()
+    const allowedBotDirs = new Set()
+    for (const item of portable) {
+      if (item.scope !== 'bot-home') continue
+      if (item.kind === 'dir') allowedBotDirs.add(item.name)
+      else if (item.kind === 'file') allowedBotFiles.add(item.name)
+    }
+    const isExcludedBotSubpath = compileExclusionMatcher(excludedSubpaths, { caseInsensitive: true })
     const allowedDshEntries = getAllowedDshHomeEntries()
+    const seenLowerPaths = new Set()
 
     // Stream-extract and verify every entry directly into the sibling staging directory.
     await readZipFile(sourceZipPath, async ({ name, chunks }) => {
       const safePath = normalizeZipPath(name)
-      if (safePath === 'manifest.json') {
+      const lowerPath = safePath.toLowerCase()
+      if (seenLowerPaths.has(lowerPath)) {
+        throw new Error(`Duplicate or case-colliding entry in backup archive: ${safePath}`)
+      }
+      seenLowerPaths.add(lowerPath)
+
+      if (lowerPath === 'manifest.json') {
+        if (safePath !== 'manifest.json') {
+          throw new Error(`Invalid case alias in backup archive: ${safePath}`)
+        }
         const buf = await collectChunksToBuffer(chunks)
         try {
           manifest = JSON.parse(buf.toString('utf8'))
@@ -935,7 +999,10 @@ async function restoreBackupArchiveUnlocked({
         }
         return
       }
-      if (safePath === 'bot-home/state.json') {
+      if (lowerPath === 'bot-home/state.json') {
+        if (safePath !== 'bot-home/state.json') {
+          throw new Error(`Invalid case alias in backup archive: ${safePath}`)
+        }
         const buf = await collectChunksToBuffer(chunks)
         try {
           incomingState = JSON.parse(buf.toString('utf8'))
@@ -944,29 +1011,54 @@ async function restoreBackupArchiveUnlocked({
         }
         return
       }
-      if (safePath === 'bot-home/secrets.json') {
+      if (lowerPath === 'bot-home/secrets.json') {
+        if (safePath !== 'bot-home/secrets.json') {
+          throw new Error(`Invalid case alias in backup archive: ${safePath}`)
+        }
         restoredSecretsBuf = await collectChunksToBuffer(chunks)
         return
       }
-      if (safePath.startsWith('bot-home/')) {
+      if (lowerPath === 'bot-home/backup-config.json') {
+        if (safePath !== 'bot-home/backup-config.json') {
+          throw new Error(`Invalid case alias in backup archive: ${safePath}`)
+        }
+        restoredBackupConfigBuf = await collectChunksToBuffer(chunks)
+        return
+      }
+      if (lowerPath.startsWith('bot-home/')) {
+        if (!safePath.startsWith('bot-home/')) {
+          throw new Error(`Invalid case alias in backup archive: ${safePath}`)
+        }
         const rel = safePath.slice('bot-home/'.length)
-        if (rel === 'state.lock' || rel === 'secrets.lock' || rel === 'backups' || rel.startsWith('backups/')) {
+        const relLower = rel.toLowerCase()
+        if (relLower === 'state.lock' || relLower === 'secrets.lock' || relLower === 'backups' || relLower.startsWith('backups/')) {
           for await (const chunk of chunks) { void chunk }
           return
+        }
+        const parts = rel.split('/')
+        const topSeg = parts[0]
+        const allowed = parts.length === 1
+          ? allowedBotFiles.has(topSeg)
+          : allowedBotDirs.has(topSeg)
+        if (!allowed || isExcludedBotSubpath(rel) || parts.some(seg => isTempFilename(seg) || /\.(?:sqlite-(?:wal|shm)|lock)$/i.test(seg))) {
+          throw new Error(`Disallowed bot-home entry in backup archive: ${safePath}`)
         }
         const dest = resolveWithinRoot(stageBotDir, rel, 'bot-home')
         await streamChunksToFile(dest, chunks)
         report.restoredFiles += 1
         return
       }
-      if (safePath.startsWith('dsh-home/')) {
+      if (lowerPath.startsWith('dsh-home/')) {
+        if (!safePath.startsWith('dsh-home/')) {
+          throw new Error(`Invalid case alias in backup archive: ${safePath}`)
+        }
         const rel = safePath.slice('dsh-home/'.length)
         const topSeg = rel.split('/')[0]
         if (!allowedDshEntries.has(topSeg)) {
           throw new Error(`Disallowed dsh-home entry in backup archive: ${safePath}`)
         }
         const liveDshDest = resolve(resolvedDshHome, rel)
-        if (within(liveDshDest, resolvedHome) || topSeg === homeBase) {
+        if (within(liveDshDest, resolvedHome) || topSeg.toLowerCase() === homeBase.toLowerCase()) {
           throw new Error(`Disallowed dsh-home entry overlaps bot-home: ${safePath}`)
         }
         const dest = resolveWithinRoot(stageDshDir, rel, 'dsh-home')
@@ -980,7 +1072,7 @@ async function restoreBackupArchiveUnlocked({
     if (!manifest) {
       throw new Error('Invalid backup archive: missing manifest.json')
     }
-    if (manifest?.format !== 'ds-bot-backup-v1' && manifest?.version !== BACKUP_MANIFEST_VERSION) {
+    if (manifest?.format !== 'ds-bot-backup-v1' || manifest?.version !== BACKUP_MANIFEST_VERSION) {
       throw new Error('Unsupported backup archive format')
     }
     if (!incomingState) {
@@ -989,6 +1081,24 @@ async function restoreBackupArchiveUnlocked({
     validateIncomingState(incomingState)
     // Always strip any machine-local workspaceId from the archive snapshot.
     delete incomingState.workspaceId
+
+    // Stage sanitized backup-config.json if present (never activate untrusted remote targets,
+    // custom local.dir paths, or auto-backup schedules imported from an archive).
+    if (restoredBackupConfigBuf) {
+      let parsedBackupConfig
+      try {
+        parsedBackupConfig = JSON.parse(restoredBackupConfigBuf.toString('utf8'))
+      } catch {
+        throw new Error('Invalid backup archive: bot-home/backup-config.json is not valid JSON')
+      }
+      const sanitizedConfig = sanitizeRestoredBackupConfig(parsedBackupConfig, resolvedHome)
+      await writeFileFlushed(
+        join(stageBotDir, 'backup-config.json'),
+        `${JSON.stringify(sanitizedConfig, null, 2)}\n`,
+        'utf8',
+      )
+      report.restoredFiles += 1
+    }
 
     // Validate and stage secrets.json if present in the archive.
     const mergeOverwriteFiles = new Set(['state.json'])
@@ -1031,7 +1141,7 @@ async function restoreBackupArchiveUnlocked({
           try {
             existingSecretsPayload = decryptSecrets(existingSecretsParsed, passphrase)
           } catch {
-            throw new Error('Cannot merge archive secrets into encrypted local secrets.json: passphrase did not unlock the local vault.')
+            throw new Error('Cannot merge archive secrets into encrypted local secrets.json because the archive passphrase did not unlock the local vault. Use a matching passphrase or unlock/re-key the local vault first.')
           }
         } else {
           if (!isPlainObject(existingSecretsParsed) || !Array.isArray(existingSecretsParsed.secrets)) {
@@ -1100,16 +1210,15 @@ async function restoreBackupArchiveUnlocked({
 
     // Commit staged files into target directories.
     let backupOldDir = null
-    let hadExistingHome = false
+    const hadExistingHome = existsSync(resolvedHome)
     const rollbackLog = []
     const rollbackBackupDir = join(stageDir, 'merge-rollback')
 
     if (mode === 'replace') {
-      if (existsSync(resolvedHome)) {
+      if (hadExistingHome) {
         await preserveLocalFilesForReplace(resolvedHome, stageBotDir)
       }
       backupOldDir = join(parentDir, `.${homeBase}.pre-restore-${stageId}`)
-      hadExistingHome = existsSync(resolvedHome)
       if (hadExistingHome) {
         await rename(resolvedHome, backupOldDir)
       }
@@ -1132,6 +1241,9 @@ async function restoreBackupArchiveUnlocked({
         })
       } catch (mergeErr) {
         await rollbackMergeFiles(rollbackLog)
+        if (!hadExistingHome && existsSync(resolvedHome)) {
+          await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+        }
         throw mergeErr
       }
     }
@@ -1152,11 +1264,17 @@ async function restoreBackupArchiveUnlocked({
       }
     } catch (dshError) {
       await rollbackMergeFiles(rollbackLog)
-      if (mode === 'replace' && hadExistingHome && backupOldDir && existsSync(backupOldDir)) {
-        const failedSwapDir = join(parentDir, `.${homeBase}.failed-restore-${stageId}`)
-        await rename(resolvedHome, failedSwapDir).catch(() => {})
-        await rename(backupOldDir, resolvedHome).catch(() => {})
-        await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+      if (mode === 'replace') {
+        if (hadExistingHome && backupOldDir && existsSync(backupOldDir)) {
+          const failedSwapDir = join(parentDir, `.${homeBase}.failed-restore-${stageId}`)
+          await rename(resolvedHome, failedSwapDir).catch(() => {})
+          await rename(backupOldDir, resolvedHome).catch(() => {})
+          await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+        } else if (!hadExistingHome && existsSync(resolvedHome)) {
+          await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+        }
+      } else if (!hadExistingHome && existsSync(resolvedHome)) {
+        await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
       }
       throw dshError
     }

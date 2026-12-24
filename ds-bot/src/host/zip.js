@@ -621,9 +621,12 @@ export async function verifyZipFile(zipPath) {
   }
 }
 
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+
 /**
  * Normalize and validate a ZIP entry path, rejecting absolute paths, drive letters,
- * NUL bytes, and `..` traversal segments.
+ * NUL/control bytes, `..` traversal segments, Windows trailing dot/space segments,
+ * colons (ADS), and Windows reserved device names.
  */
 export function normalizeZipPath(raw) {
   if (typeof raw !== 'string' || raw.length === 0) {
@@ -631,6 +634,12 @@ export function normalizeZipPath(raw) {
   }
   if (raw.includes('\0')) {
     throw new Error('ZIP entry path contains NUL byte')
+  }
+  // Reject ASCII control characters (0x01-0x1f).
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) < 0x20) {
+      throw new Error(`ZIP entry path contains control character: ${raw}`)
+    }
   }
   const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '')
   if (raw.startsWith('/') || raw.startsWith('\\') || /^[a-zA-Z]:/.test(raw)) {
@@ -646,6 +655,15 @@ export function normalizeZipPath(raw) {
     }
     if (/^[a-zA-Z]:/.test(seg)) {
       throw new Error(`ZIP entry path contains drive letter segment: ${raw}`)
+    }
+    if (seg.includes(':')) {
+      throw new Error(`ZIP entry path contains disallowed colon character: ${raw}`)
+    }
+    if (/[. ]$/.test(seg)) {
+      throw new Error(`ZIP entry path contains trailing dot or space segment: ${raw}`)
+    }
+    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
+      throw new Error(`ZIP entry path contains reserved Windows device name: ${raw}`)
     }
   }
   return segments.join('/')

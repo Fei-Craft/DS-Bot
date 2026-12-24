@@ -25,13 +25,24 @@ const MAX_ATTACH_BYTES = 32 * 1024 * 1024
 const MAX_ATTACH_COUNT = 20
 const MULTI_FLAGS = new Set(['attach'])
 
-function desktopDataDir() {
+const BACKUP_CLI_BOOLEAN_FLAGS = new Set(['json', 'merge', 'all', 'with-secrets', 'no-sessions'])
+
+function desktopDataDir(legacyProductName = '') {
   const home = homedir()
-  const candidates = process.platform === 'darwin'
-    ? [join(home, 'Library', 'Application Support', 'DS Bot', 'locations.json')]
+  const candidates = []
+  const explicitShell = process.env.DS_BOT_SHELL_DATA?.trim()
+  if (explicitShell) {
+    candidates.push(join(resolve(explicitShell), 'locations.json'))
+  }
+  const appDataRoot = process.platform === 'darwin'
+    ? join(home, 'Library', 'Application Support')
     : process.platform === 'win32'
-      ? [join(process.env.APPDATA || join(home, 'AppData', 'Roaming'), 'DS Bot', 'locations.json')]
-      : [join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'DS Bot', 'locations.json')]
+      ? (process.env.APPDATA || join(home, 'AppData', 'Roaming'))
+      : (process.env.XDG_CONFIG_HOME || join(home, '.config'))
+  candidates.push(join(appDataRoot, 'DS Bot', 'locations.json'))
+  if (legacyProductName) {
+    candidates.push(join(appDataRoot, legacyProductName, 'locations.json'))
+  }
   for (const file of candidates) {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'))
@@ -94,7 +105,7 @@ export function resolveToken({ tokenFile } = {}) {
   return ''
 }
 
-function parseFlags(argv) {
+function parseFlags(argv, { booleanFlags = null } = {}) {
   const flags = {}
   const positional = []
   const setFlag = (name, value) => {
@@ -117,6 +128,10 @@ function parseFlags(argv) {
       continue
     }
     const name = arg.slice(2)
+    if (booleanFlags?.has(name)) {
+      setFlag(name, true)
+      continue
+    }
     const next = argv[i + 1]
     if (next === undefined || next.startsWith('--')) {
       setFlag(name, true)
@@ -440,8 +455,9 @@ export async function main(argv) {
   }
 
   if (command === 'backup' || command === 'restore' || command === 'export') {
-    const { flags, positional } = parseFlags(rest)
+    const { flags, positional } = parseFlags(rest, { booleanFlags: BACKUP_CLI_BOOLEAN_FLAGS })
     const asJson = flags.json === true
+    const legacyProductName = (await import('../src/host/legacy.mjs').catch(() => ({}))).LEGACY_PRODUCT_NAME || ''
     const resolveBotHome = () => {
       const explicit = typeof flags.home === 'string' && flags.home.trim() !== ''
         ? flags.home.trim()
@@ -454,7 +470,7 @@ export async function main(argv) {
           ? { home: resolved, dshHome: dirname(resolved) }
           : { home: join(resolved, 'bot'), dshHome: resolved }
       }
-      const appData = desktopDataDir()
+      const appData = desktopDataDir(legacyProductName)
       const candidates = [
         ...(appData ? [join(appData, 'bot')] : []),
         join(homedir(), '.ds-bot', 'bot'),
@@ -463,7 +479,13 @@ export async function main(argv) {
       for (const dir of candidates) {
         if (existsSync(join(dir, 'state.json'))) return { home: dir, dshHome: dirname(dir) }
       }
+      if (appData) {
+        return { home: join(appData, 'bot'), dshHome: appData }
+      }
       const fallback = join(homedir(), '.ds-bot', 'bot')
+      if (!asJson) {
+        console.error(`ds-bot ${command}: no existing state.json found in default locations; using ${fallback} (pass --home <dir> to override)`)
+      }
       return { home: fallback, dshHome: dirname(fallback) }
     }
 

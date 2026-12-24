@@ -13,6 +13,7 @@ export const BACKUP_CONFIG_FILE = 'backup-config.json'
 const MAX_HISTORY_ITEMS = 25
 const DEFAULT_RETRY_DELAYS_MS = Object.freeze([60_000, 300_000, 900_000])
 const DEFAULT_DEFER_DELAY_MS = 30_000
+export const MIN_SCHEDULE_INTERVAL_MS = 60_000
 const MAX_TIMER_MS = 2_147_483_647 // 32-bit signed int cap for setTimeout
 
 export const SCHEDULE_INTERVALS = Object.freeze({
@@ -60,7 +61,7 @@ export function defaultBackupConfig(home) {
  */
 export function nextAnchoredDelayMs(schedule, nowMs = Date.now()) {
   if (Number.isFinite(schedule?.intervalMs) && schedule.intervalMs > 0) {
-    return Math.max(1, Math.trunc(schedule.intervalMs))
+    return Math.max(MIN_SCHEDULE_INTERVAL_MS, Math.trunc(schedule.intervalMs))
   }
   const interval = schedule?.interval ?? 'daily'
   const hour = Number.isInteger(schedule?.anchorHour) ? Math.min(23, Math.max(0, schedule.anchorHour)) : 2
@@ -133,7 +134,9 @@ function normalizeConfig(raw, home) {
       anchorMinute: Number.isInteger(raw.schedule?.anchorMinute) ? raw.schedule.anchorMinute : base.schedule.anchorMinute,
       anchorDayOfWeek: Number.isInteger(raw.schedule?.anchorDayOfWeek) ? raw.schedule.anchorDayOfWeek : base.schedule.anchorDayOfWeek,
       retention,
-      ...(Number.isFinite(raw.schedule?.intervalMs) && raw.schedule.intervalMs > 0 ? { intervalMs: raw.schedule.intervalMs } : {}),
+      ...(Number.isFinite(raw.schedule?.intervalMs) && raw.schedule.intervalMs > 0
+        ? { intervalMs: Math.max(MIN_SCHEDULE_INTERVAL_MS, Math.trunc(raw.schedule.intervalMs)) }
+        : {}),
     },
     lastBackup: raw.lastBackup && typeof raw.lastBackup === 'object' ? raw.lastBackup : null,
     history: Array.isArray(raw.history) ? raw.history.slice(0, MAX_HISTORY_ITEMS) : [],
@@ -242,6 +245,20 @@ export function createBackupScheduler({
       throw Object.assign(new Error('Cannot change backup settings in read-only mode'), { code: 'bot/read-only' })
     }
     assertWriteLease?.('backup-config')
+    if (typeof patch.webdav?.url === 'string' && patch.webdav.url.trim() !== '') {
+      let parsed
+      try { parsed = new URL(patch.webdav.url.trim()) } catch { parsed = null }
+      if (parsed && (parsed.username || parsed.password)) {
+        throw new Error('WebDAV server URL must not contain embedded credentials; store them in Secrets instead')
+      }
+    }
+    if (typeof patch.s3?.endpoint === 'string' && patch.s3.endpoint.trim() !== '') {
+      let parsed
+      try { parsed = new URL(patch.s3.endpoint.trim()) } catch { parsed = null }
+      if (parsed && (parsed.username || parsed.password)) {
+        throw new Error('S3 endpoint URL must not contain embedded credentials; store them in Secrets instead')
+      }
+    }
     // Store remote credentials in secrets.json, never in backup-config.json.
     if (typeof patch.webdavPassword === 'string' && patch.webdavPassword !== '') {
       await writeSecret(BACKUP_SECRET_NAMES.webdavPassword, patch.webdavPassword, 'WebDAV backup password')

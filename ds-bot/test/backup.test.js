@@ -547,6 +547,11 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
       'mcp.json',
       'phone.json',
       'connectors',
+      'secrets.json.*',
+      '*.tmp',
+      '*.tmp.*',
+      '*.broken-*',
+      '*.replaced-*',
       'secret-refs',
       'secret-files',
       'backups',
@@ -940,7 +945,7 @@ test('normalizeZipPath rejects nested Windows drive letters and restore rejects 
   mkdirSync(targetHome, { recursive: true })
   try {
     const baseState = JSON.stringify({ version: 1, bots: {}, rooms: {} })
-    const manifest = JSON.stringify({ format: 'ds-bot-backup', version: 1 })
+    const manifest = JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 })
 
     // Disallowed dsh-home entry (not in STORAGE_MANIFEST portable dsh-home allowlist)
     const badDshZip = createZipBuffer([
@@ -1097,14 +1102,17 @@ test('backup scheduler reschedules after overlapping manual run and reloads conf
         local: { dir: dest },
         schedule: { enabled: false, interval: 'weekly', retention: 3 },
       })
-      // Remove local backup-config.json so merge restore brings in the archived one, then verify in-memory reload.
+      // Remove local backup-config.json so merge restore brings in the archived one, then verify
+      // in-memory reload while ensuring untrusted remote/local paths and auto-schedule stay disabled.
       rmSync(join(restoreHome, 'backup-config.json'), { force: true })
       const res = await sched2.restore({ filename: backed.entry.filename, mode: 'merge' })
       assert.equal(res.ok, true)
       const status = sched2.status()
-      assert.equal(status.config.schedule.enabled, true, 'restored backup-config.json must be reloaded into memory')
-      assert.equal(status.config.schedule.retention, 5)
-      assert.ok(status.scheduler.nextRunAt, 'restored schedule must be reconciled immediately')
+      assert.equal(status.config.schedule.enabled, false, 'restored backup-config.json must not auto-activate schedule')
+      assert.equal(status.config.target, 'local', 'restored backup-config.json must reset target to local')
+      assert.equal(status.config.local.dir, join(restoreHome, 'backups'), 'restored backup-config.json must reset local.dir to target home')
+      assert.equal(status.config.schedule.retention, 5, 'non-sensitive retention preference is preserved and reloaded')
+      assert.equal(status.scheduler.nextRunAt, null, 'disabled schedule must not arm timer')
       sched2.dispose()
     } finally {
       rmSync(restoreHome, { recursive: true, force: true })
@@ -1559,6 +1567,159 @@ test('live host backup-restore reloads encrypted secrets.json into secrets vault
   assert.equal(rt.secretStoreStatus().locked, false, 'restored encrypted vault must be unlocked with provided passphrase')
   assert.equal(rt.secretValue('RESTORED_API_KEY'), 'super-secret-restored-value', 'restored secret must be live in memory after reload')
 })
+
+test('normalizeZipPath rejects Windows trailing dots/spaces, colons (ADS), control chars, and reserved device names', () => {
+  assert.throws(() => normalizeZipPath('dsh-home/sessions/.. /evil.txt'), /trailing dot or space/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/note. '), /trailing dot or space/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/note.'), /trailing dot or space/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/note.md:ads'), /colon/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/CON'), /reserved Windows device/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/nul.txt'), /reserved Windows device/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/COM1.md'), /reserved Windows device/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/LPT9'), /reserved Windows device/i)
+  assert.throws(() => normalizeZipPath('bot-home/memory/bad\x07name.md'), /control character/i)
+  assert.equal(normalizeZipPath('bot-home/memory/notes.v1.md'), 'bot-home/memory/notes.v1.md')
+})
+
+test('restore rejects mismatched manifest format/version, case aliases, and disallowed bot-home entries', async () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-strict-restore-'))
+  const targetHome = join(dshRoot, 'bot')
+  mkdirSync(targetHome, { recursive: true })
+  try {
+    const baseState = JSON.stringify({ version: 1, bots: {}, rooms: {} })
+    const validManifest = JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 })
+
+    // Wrong format with version 1 must be rejected (|| not &&).
+    const badFormatZip = createZipBuffer([
+      { name: 'manifest.json', data: JSON.stringify({ format: 'wrong-format', version: 1 }) },
+      { name: 'bot-home/state.json', data: baseState },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badFormatZip, mode: 'merge' }),
+      /Unsupported backup archive format/i,
+    )
+
+    // Wrong version with valid format must be rejected.
+    const badVersionZip = createZipBuffer([
+      { name: 'manifest.json', data: JSON.stringify({ format: 'ds-bot-backup-v1', version: 2 }) },
+      { name: 'bot-home/state.json', data: baseState },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badVersionZip, mode: 'merge' }),
+      /Unsupported backup archive format/i,
+    )
+
+    // Case alias Secrets.json must be rejected.
+    const caseAliasZip = createZipBuffer([
+      { name: 'manifest.json', data: validManifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'bot-home/Secrets.json', data: JSON.stringify({ version: 1, secrets: [] }) },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: caseAliasZip, mode: 'merge' }),
+      /Invalid case alias/i,
+    )
+
+    // Disallowed sensitive files under bot-home/ (.env, connectors, cookies.json) must be rejected.
+    for (const badPath of [
+      'bot-home/.env',
+      'bot-home/connectors/x/auth.json',
+      'bot-home/api-tokens.json',
+      'bot-home/browser-profiles/default/cookies.json',
+      'bot-home/arbitrary-injected.txt',
+    ]) {
+      const badZip = createZipBuffer([
+        { name: 'manifest.json', data: validManifest },
+        { name: 'bot-home/state.json', data: baseState },
+        { name: badPath, data: 'evil' },
+      ])
+      await assert.rejects(
+        () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badZip, mode: 'merge' }),
+        /Disallowed bot-home entry/i,
+        `expected restore to reject ${badPath}`,
+      )
+    }
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
+test('offline merge restore rejects active foreign state.lock and fresh target rolls back bot-home on dsh-home failure', async () => {
+  const sourceHome = makeTempHome()
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-lock-rollback-'))
+  const lockedHome = join(dshRoot, 'locked-bot')
+  const freshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-fresh-rollback-'))
+  const freshHome = join(freshRoot, 'bot')
+  try {
+    mkdirSync(lockedHome, { recursive: true })
+    // Foreign host lock with recent mtime -> active writer.
+    writeFileSync(join(lockedHome, 'state.lock'), JSON.stringify({ host: 'other-host.local', pid: 99999, token: 'foreign' }))
+    const archive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+
+    await assert.rejects(
+      () => restoreBackupArchive({ home: lockedHome, dshHome: dshRoot, archiveBuffer: archive.buffer, mode: 'merge' }),
+      (err) => err?.code === 'bot/active-writer',
+    )
+
+    // Fresh target (hadExistingHome === false): make dsh-home/sessions a regular file so dsh-home commit fails.
+    const zipWithSession = createZipBuffer([
+      { name: 'manifest.json', data: JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 }) },
+      { name: 'bot-home/state.json', data: JSON.stringify({ version: 1, bots: {}, rooms: {} }) },
+      { name: 'dsh-home/sessions/s1/log.jsonl', data: '{}\n' },
+    ])
+    writeFileSync(join(freshRoot, 'sessions'), 'blocking-file-not-dir')
+    await assert.rejects(
+      () => restoreBackupArchive({ home: freshHome, dshHome: freshRoot, archiveBuffer: zipWithSession, mode: 'replace' }),
+    )
+    assert.equal(existsSync(freshHome), false, 'newly created bot-home must be rolled back when dsh-home commit fails')
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(freshRoot, { recursive: true, force: true })
+  }
+})
+
+test('backup scheduler enforces minimum intervalMs floor and rejects embedded URL credentials', async () => {
+  assert.equal(nextAnchoredDelayMs({ intervalMs: 1 }), 60_000)
+  assert.equal(nextAnchoredDelayMs({ intervalMs: 500 }), 60_000)
+  assert.equal(nextAnchoredDelayMs({ intervalMs: 120_000 }), 120_000)
+
+  assert.throws(
+    () => createWebdavTarget({ url: 'https://user:pass@dav.example.com/backups' }),
+    /embedded credentials/i,
+  )
+  assert.throws(
+    () => createS3Target({
+      endpoint: 'https://key:secret@s3.example.com',
+      bucket: 'team',
+      accessKeyId: 'AKIA',
+      secretAccessKey: 'SECRET',
+    }),
+    /embedded credentials/i,
+  )
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-sched-bounds-'))
+  try {
+    writeFileSync(join(home, 'backup-config.json'), JSON.stringify({
+      version: 1,
+      schedule: { enabled: false, interval: 'daily', intervalMs: 1 },
+    }))
+    const scheduler = createBackupScheduler({ home })
+    assert.equal(scheduler.status().config.schedule.intervalMs, 60_000)
+    await assert.rejects(
+      () => scheduler.saveConfig({ webdav: { url: 'https://alice:pw@dav.example.com/path' } }),
+      /embedded credentials/i,
+    )
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { endpoint: 'https://ak:sk@s3.example.com' } }),
+      /embedded credentials/i,
+    )
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 
 
 

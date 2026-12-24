@@ -206,3 +206,52 @@ test('ds-bot CLI export reads real nested zstd-compressed v4 DSH session logs', 
     rmSync(outDir, { recursive: true, force: true })
   }
 })
+
+test('ds-bot CLI boolean flags before positional args and DS_BOT_SHELL_DATA discovery', () => {
+  const { dshRoot } = makeCliHome()
+  const shellData = mkdtempSync(join(tmpdir(), 'ds-bot-cli-shell-'))
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-flags-'))
+  try {
+    // Configure locations.json inside DS_BOT_SHELL_DATA pointing to dshRoot.
+    writeFileSync(join(shellData, 'locations.json'), JSON.stringify({ dataDir: dshRoot }))
+
+    // Run backup without --home using DS_BOT_SHELL_DATA discovery, with --json before other flags.
+    const archiveOut = join(outDir, 'discovered.zip')
+    const backed = JSON.parse(runCli(['backup', '--json', '--out', archiveOut], {
+      DS_BOT_SHELL_DATA: shellData,
+      DS_BOT_HOME: '',
+      DSH_HOME: '',
+    }))
+    assert.equal(backed.ok, true)
+    assert.equal(backed.botCount, 1)
+
+    // Restore with boolean --merge immediately before positional archive path (must not swallow archive path).
+    const restoreTarget = mkdtempSync(join(tmpdir(), 'ds-bot-cli-merge-pos-'))
+    try {
+      const restored = JSON.parse(runCli(['restore', '--json', '--merge', archiveOut, '--home', restoreTarget]))
+      assert.equal(restored.ok, true)
+      assert.equal(restored.report.mode, 'merge')
+      assert.deepEqual(restored.report.addedBots, ['bot-cli'])
+    } finally {
+      rmSync(restoreTarget, { recursive: true, force: true })
+    }
+
+    // Export with boolean --json immediately before positional bot name (must export CliBot, not --all).
+    const expOut = join(outDir, 'clibot.md')
+    const exported = JSON.parse(runCli(['export', '--json', 'CliBot', '--format', 'md', '--out', expOut], {
+      DS_BOT_SHELL_DATA: shellData,
+      DS_BOT_HOME: '',
+      DSH_HOME: '',
+    }))
+    assert.equal(exported.ok, true)
+    assert.equal(exported.format, 'md')
+    assert.equal(exported.conversationCount, 1)
+    assert.equal(exported.messageCount, 2)
+    assert.match(readFileSync(expOut, 'utf8'), /^# CliBot\b/m)
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(shellData, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
