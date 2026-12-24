@@ -1284,7 +1284,7 @@ test('#3542 R3: read_document does not trim whitespace to reach a private Bot wo
 })
 
 test('#3542 R2: a compacted current part retains its received image lookup', async (t) => {
-  const { run, ctx, path, upload, visible, agentOf } = await receivedImage(t)
+  const { run, ctx, path, upload, visible } = await receivedImage(t)
   const summary = { seq: 2, type: 'compaction/summary', data: { text: 'Earlier messages condensed' } }
   visible('b', summary)
   const lookups = []

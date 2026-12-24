@@ -371,16 +371,6 @@ test('#3542 R2: cross-bot or unowned parent chains, cycles and over-deep chains 
   writeFileSync(hostPath, 'secret')
   const realPath = realpathSync.native(hostPath)
   const ref = { attachmentId: 'secret-att', name: 'secret.bin' }
-  const ownerRoot = {
-    id: 'writer-chat',
-    surface: { nodes: [1] },
-    eventAt: () => ({ type: 'user/message', data: { content: [{ type: 'file', attachment: ref }] } }),
-  }
-  const otherRoot = {
-    id: 'other-chat',
-    surface: { nodes: [1] },
-    eventAt: ownerRoot.eventAt,
-  }
   const historyCalls = []
   const baseRt = {
     dshHome,
@@ -390,7 +380,7 @@ test('#3542 R2: cross-bot or unowned parent chains, cycles and over-deep chains 
     groupOwners: new Map(),
     partsOfThread: () => [],
     async* eventsBackwards(sid) { historyCalls.push(sid); yield fileEvent(); },
-    readSessionHeader: async id => undefined,
+    readSessionHeader: async () => undefined,
   }
   function fileEvent() {
     return { seq: 1, type: 'user/message', data: { content: [{ type: 'file', attachment: ref }] } }
