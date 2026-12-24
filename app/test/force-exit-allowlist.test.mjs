@@ -7,8 +7,11 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
+  computeSpawnTimeoutMs,
+  expandExplicitFiles,
   normalizeTestPath,
   parseCliArgs,
+  runAppBatches,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
 
@@ -16,6 +19,16 @@ const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(APP_ROOT, '..')
 const RUNNER_SCRIPT = join(APP_ROOT, 'scripts', 'run-tests.mjs')
 const ALLOWLIST_REL_PATH = 'app/test/force-exit-allowlist.json'
+
+function resolveGuardBaseRef(repoRoot, githubBaseRef) {
+  if (!githubBaseRef) return null
+  const mergeParent = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^2'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+  if (!mergeParent.error && mergeParent.status === 0) return 'HEAD^1'
+  return `origin/${githubBaseRef}`
+}
 
 function readBaseAllowlistFromGit(repoRoot, baseRef, relPath) {
   const verify = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
@@ -80,7 +93,7 @@ test('app force-exit allowlist is sorted, deduplicated, references existing test
 
 test('pull requests do not add new test files to app force-exit allowlist without approval', () => {
   if (process.env.FORCE_EXIT_ALLOWLIST_APPROVED === '1') return
-  const baseRef = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null
+  const baseRef = resolveGuardBaseRef(REPO_ROOT, process.env.GITHUB_BASE_REF)
   if (!baseRef) return
 
   const baseData = readBaseAllowlistFromGit(REPO_ROOT, baseRef, ALLOWLIST_REL_PATH)
@@ -141,6 +154,29 @@ test('allowlist git base-ref reader fails loudly on missing ref, skips initial i
     () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: ['test/b.test.mjs'] }),
     /test\/b\.test\.mjs/u,
   )
+
+  git(['checkout', '-b', 'pr-branch'])
+  writeFileSync(join(dir, 'README.md'), 'pr change\n')
+  git(['add', '.'])
+  git(['commit', '-m', 'pr commit'])
+  const prSha = git(['rev-parse', 'HEAD'])
+
+  git(['checkout', 'dev'])
+  git(['merge', '--no-ff', prSha, '-m', 'simulated PR merge'])
+  const mergeSha = git(['rev-parse', 'HEAD'])
+
+  git(['checkout', '-b', 'dev-later', shaWith])
+  writeFileSync(allowlistFile, JSON.stringify({ maxFiles: 0, files: [] }))
+  git(['add', '.'])
+  git(['commit', '-m', 'later removal on dev'])
+  const newerDevSha = git(['rev-parse', 'HEAD'])
+  git(['update-ref', 'refs/remotes/origin/dev', newerDevSha])
+  git(['checkout', '--detach', mergeSha])
+
+  assert.equal(resolveGuardBaseRef(dir, 'dev'), 'HEAD^1')
+  const mergeBaseData = readBaseAllowlistFromGit(dir, 'HEAD^1', ALLOWLIST_REL_PATH)
+  assert.deepEqual(mergeBaseData.files, ['test/a.test.mjs'])
+  assert.doesNotThrow(() => assertNoAddedAllowlistEntries(mergeBaseData, { maxFiles: 1, files: ['test/a.test.mjs'] }))
 })
 
 test('app test runner splits allowlisted files and supports --no-force-exit strict mode', () => {
@@ -178,10 +214,17 @@ test('app test runner splits allowlisted files and supports --no-force-exit stri
   assert.deepEqual(boolFlagWithFile.explicitFiles, ['test/host.test.mjs'])
   assert.deepEqual(boolFlagWithFile.extraArgs, ['--test-only'])
 
+  const afterDoubleDash = parseCliArgs(['--', '--test-name-pattern', 'foo', 'test/host.test.mjs'])
+  assert.deepEqual(afterDoubleDash.explicitFiles, ['test/host.test.mjs'])
+  assert.deepEqual(afterDoubleDash.extraArgs, ['--test-name-pattern', 'foo'])
+
   assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
 
   const externalPath = resolve(tmpdir(), 'dsb-app-outside-root.test.mjs')
   assert.equal(normalizeTestPath(externalPath), externalPath)
+
+  const expanded = expandExplicitFiles(['test/force-exit-*.test.mjs'], APP_ROOT)
+  assert.deepEqual(expanded, ['test/force-exit-allowlist.test.mjs'])
 })
 
 test('non-allowlisted app test runs without --test-force-exit so open handles keep the process alive', (t) => {
@@ -214,4 +257,48 @@ test('non-allowlisted app test runs without --test-force-exit so open handles ke
   assert.equal(res.error, undefined, `runner spawn failed: ${res.error?.message}`)
   assert.equal(existsSync(markerFile), true, 'open handle should keep the process alive when --test-force-exit is not passed')
   assert.notEqual(res.status, 0, 'non-allowlisted test should not be force-exited before open handles settle')
+})
+
+test('runAppBatches enforces bounded spawnSync timeout and still runs allowlisted batch', (t) => {
+  assert.equal(computeSpawnTimeoutMs(1, 60_000, 1), 75_000)
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-app-timeout-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+
+  const allowlistRanMarker = join(dir, 'allowlist-ran.txt')
+  writeFileSync(join(dir, 'hung-clean.test.mjs'), [
+    "import { test } from 'node:test'",
+    "test('leaks permanent interval', () => {",
+    '  setInterval(() => {}, 60_000)',
+    '})',
+    '',
+  ].join('\n'))
+  writeFileSync(join(dir, 'ok-allowlisted.test.mjs'), [
+    "import { writeFileSync } from 'node:fs'",
+    "import { test } from 'node:test'",
+    `const marker = ${JSON.stringify(allowlistRanMarker)}`,
+    "test('runs even after clean batch times out', () => {",
+    "  writeFileSync(marker, 'ran')",
+    '})',
+    '',
+  ].join('\n'))
+
+  const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+  const logs = []
+  const exitCode = runAppBatches({
+    clean: ['hung-clean.test.mjs'],
+    allowlisted: ['ok-allowlisted.test.mjs'],
+    timeoutMs: 10_000,
+    spawnTimeoutMs: 1_200,
+    cwd: dir,
+    importModule: null,
+    env: { ...cleanEnv, GITHUB_ACTIONS: 'true' },
+    log: line => logs.push(line),
+  })
+  assert.notEqual(exitCode, 0)
+  assert.ok(
+    logs.some(line => line.startsWith('::error::') && line.includes('batch timed out')),
+    `expected ::error:: batch timed out annotation, got:\n${logs.join('\n')}`,
+  )
+  assert.equal(existsSync(allowlistRanMarker), true, 'allowlisted batch must still run after clean batch times out')
 })

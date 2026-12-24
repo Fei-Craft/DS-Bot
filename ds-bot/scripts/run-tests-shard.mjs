@@ -11,6 +11,8 @@ export const ALLOWLIST_PATH = join(PLUGIN_ROOT, 'test', 'force-exit-allowlist.js
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_BATCH_TIMEOUT_MS = 10 * 60_000
+export const DEFAULT_SHARD_BUDGET_MS = 20 * 60_000
+export const DEFAULT_UNSHARDED_BUDGET_MS = 30 * 60_000
 const DEFAULT_RETRIES = 0
 
 /**
@@ -242,6 +244,13 @@ export function formatFailureAnnotation(msg, env = process.env) {
   return env.GITHUB_ACTIONS === 'true' ? `::error::${escapeWorkflowCommandData(msg)}` : msg
 }
 
+export function resolveRunBudgetMs(env = process.env, defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS) {
+  const raw = env.TEST_RUN_BUDGET_MS || env.TEST_SHARD_BATCH_TIMEOUT_MS
+  if (!raw) return defaultBudgetMs
+  const parsed = parseNumericFlag(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultBudgetMs
+}
+
 export function computeSpawnTimeoutMs(fileCount, timeoutMs, concurrency = null, capMs = DEFAULT_BATCH_TIMEOUT_MS) {
   const safeFiles = Math.max(1, fileCount)
   const effConcurrency = concurrency !== null && concurrency > 0 ? concurrency : 1
@@ -261,6 +270,8 @@ export function runShardFiles({
   concurrency = DEFAULT_CONCURRENCY,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   spawnTimeoutMs = null,
+  deadlineMs = null,
+  defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS,
   retries = DEFAULT_RETRIES,
   extraArgs = [],
   cwd = PLUGIN_ROOT,
@@ -271,14 +282,19 @@ export function runShardFiles({
 }) {
   if (files.length === 0) return { status: 0, flaked: [], failed: [] }
 
-  const envBatchCap = env.TEST_SHARD_BATCH_TIMEOUT_MS ? parseNumericFlag(env.TEST_SHARD_BATCH_TIMEOUT_MS) : Number.NaN
-  const batchCapMs = Number.isSafeInteger(envBatchCap) && envBatchCap > 0 ? envBatchCap : DEFAULT_BATCH_TIMEOUT_MS
-  const initialSpawnTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+  const batchCapMs = resolveRunBudgetMs(env, defaultBudgetMs)
+  const remainingBudgetMs = () => (deadlineMs === null ? null : Math.max(0, deadlineMs - Date.now()))
+  const baseInitialTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
     ? spawnTimeoutMs
-    : computeSpawnTimeoutMs(files.length, timeoutMs, concurrency, batchCapMs)
-  const retrySpawnTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
-    ? spawnTimeoutMs
-    : computeSpawnTimeoutMs(1, timeoutMs, 1, batchCapMs)
+    : (forceExit ? batchCapMs : computeSpawnTimeoutMs(files.length, timeoutMs, concurrency, batchCapMs))
+  const initialRemaining = remainingBudgetMs()
+  if (initialRemaining !== null && initialRemaining <= 0) {
+    log(formatFailureAnnotation(`${label}: skipped batch because shared run budget was exhausted`, env))
+    return { status: 1, flaked: [], failed: [...files] }
+  }
+  const initialSpawnTimeoutMs = initialRemaining === null
+    ? baseInitialTimeoutMs
+    : Math.max(1, Math.min(baseInitialTimeoutMs, initialRemaining))
 
   const baseArgs = []
   if (importModule) baseArgs.push('--import', importModule)
@@ -307,7 +323,7 @@ export function runShardFiles({
 
     const initialRes = spawnSync(process.execPath, initialArgs, {
       cwd,
-      env,
+      env: { ...env, DSB_SHARD_REPORT_MODE: 'files' },
       stdio: 'inherit',
       timeout: initialSpawnTimeoutMs,
     })
@@ -345,6 +361,18 @@ export function runShardFiles({
       let passed = false
       let lastFailureSummary = ''
       for (let attempt = 1; attempt <= retries; attempt += 1) {
+        const retryRem = remainingBudgetMs()
+        if (retryRem !== null && retryRem <= 0) {
+          lastFailureSummary = 'shared run budget exhausted before retry'
+          break
+        }
+        const baseRetryTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+          ? spawnTimeoutMs
+          : (forceExit ? batchCapMs : computeSpawnTimeoutMs(1, timeoutMs, 1, batchCapMs))
+        const attemptTimeoutMs = retryRem === null
+          ? baseRetryTimeoutMs
+          : Math.max(1, Math.min(baseRetryTimeoutMs, retryRem))
+
         log(`${label}: retry ${String(attempt)}/${String(retries)} — ${file}`)
         const retryDetailsPath = join(reportDir, `retry-details-${String(stillFailed.length)}-${String(attempt)}.txt`)
         const retryReporterArgs = []
@@ -363,7 +391,7 @@ export function runShardFiles({
           cwd,
           env: { ...env, DSB_SHARD_REPORT_MODE: 'details' },
           stdio: 'inherit',
-          timeout: retrySpawnTimeoutMs,
+          timeout: attemptTimeoutMs,
         })
         if (!retryRes.error && !retryRes.signal && retryRes.status === 0) {
           passed = true
@@ -382,7 +410,7 @@ export function runShardFiles({
         }
         if (!lastFailureSummary && retryRes.error) {
           lastFailureSummary = retryRes.error.code === 'ETIMEDOUT'
-            ? `timed out after ${String(retrySpawnTimeoutMs)}ms (possible leaked open handle)`
+            ? `timed out after ${String(attemptTimeoutMs)}ms (possible leaked open handle)`
             : `spawn error: ${retryRes.error.message}`
         } else if (!lastFailureSummary && retryRes.signal) {
           lastFailureSummary = `terminated by signal ${retryRes.signal}`
@@ -412,6 +440,8 @@ export function runScopedTestBatches({
   concurrency = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   spawnTimeoutMs = null,
+  runBudgetMs = null,
+  defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS,
   retries = DEFAULT_RETRIES,
   extraArgs = [],
   cwd = PLUGIN_ROOT,
@@ -420,6 +450,22 @@ export function runScopedTestBatches({
   log = line => console.error(line),
   label = 'run-tests-shard',
 }) {
+  const effectiveBudgetMs = Number.isSafeInteger(runBudgetMs) && runBudgetMs > 0
+    ? runBudgetMs
+    : (Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+      ? null
+      : resolveRunBudgetMs(env, defaultBudgetMs))
+  const now = Date.now()
+  const runDeadlineMs = effectiveBudgetMs === null ? null : now + effectiveBudgetMs
+  let cleanDeadlineMs = runDeadlineMs
+  if (effectiveBudgetMs !== null && clean.length > 0 && allowlisted.length > 0) {
+    const allowlistedReserveMs = Math.min(
+      Math.floor(effectiveBudgetMs * 0.3),
+      Math.max(timeoutMs + 30_000, allowlisted.length * 120_000),
+    )
+    cleanDeadlineMs = now + Math.max(1_000, effectiveBudgetMs - allowlistedReserveMs)
+  }
+
   let exitCode = 0
   if (clean.length > 0) {
     log(`${label}: running ${String(clean.length)} test file(s) without --test-force-exit`)
@@ -429,6 +475,8 @@ export function runScopedTestBatches({
       concurrency,
       timeoutMs,
       spawnTimeoutMs,
+      deadlineMs: cleanDeadlineMs,
+      defaultBudgetMs,
       retries,
       extraArgs,
       cwd,
@@ -448,6 +496,8 @@ export function runScopedTestBatches({
       concurrency,
       timeoutMs,
       spawnTimeoutMs,
+      deadlineMs: runDeadlineMs,
+      defaultBudgetMs,
       retries,
       extraArgs,
       cwd,

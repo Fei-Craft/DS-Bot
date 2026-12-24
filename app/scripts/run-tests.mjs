@@ -2,13 +2,14 @@
 // Non-allowlisted test files run without --test-force-exit so leaked handles fail CI.
 // Usage: node scripts/run-tests.mjs [--no-force-exit] [--timeout <ms>] [--concurrency <n>] [--list] [files...] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const ALLOWLIST_PATH = join(APP_ROOT, 'test', 'force-exit-allowlist.json')
 const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_RUN_BUDGET_MS = 10 * 60_000
 
 const NODE_VALUE_FLAGS = new Set([
   '--test-name-pattern',
@@ -75,6 +76,62 @@ function parseNumericFlag(raw) {
   return Number(raw)
 }
 
+function escapeWorkflowCommandData(value) {
+  return String(value).replace(/%/gu, '%25').replace(/\r/gu, '%0D').replace(/\n/gu, '%0A')
+}
+
+export function formatFailureAnnotation(msg, env = process.env) {
+  return env.GITHUB_ACTIONS === 'true' ? `::error::${escapeWorkflowCommandData(msg)}` : msg
+}
+
+export function computeSpawnTimeoutMs(fileCount, timeoutMs, concurrency = null, capMs = DEFAULT_RUN_BUDGET_MS) {
+  const safeFiles = Math.max(1, fileCount)
+  const effConcurrency = concurrency !== null && concurrency > 0 ? concurrency : 1
+  const waves = Math.ceil(safeFiles / effConcurrency)
+  const graceMs = Math.min(30_000, Math.max(1_000, Math.ceil(timeoutMs * 0.25)))
+  const scaled = timeoutMs * waves + graceMs
+  return safeFiles === 1 ? scaled : Math.min(Math.max(capMs, timeoutMs + graceMs), scaled)
+}
+
+export function expandExplicitFiles(patterns, root = APP_ROOT) {
+  const expanded = []
+  const seen = new Set()
+  const add = (file) => {
+    const normalized = normalizeTestPath(file, root)
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      expanded.push(normalized)
+    }
+  }
+
+  for (const raw of patterns) {
+    if (/[*?[\]{}]/u.test(raw)) {
+      const matches = globSync(raw, { cwd: root })
+        .filter((entry) => {
+          const abs = resolve(root, entry)
+          return existsSync(abs) && statSync(abs).isFile()
+        })
+        .map(entry => normalizeTestPath(entry, root))
+        .sort(compareAscii)
+      if (matches.length > 0) {
+        for (const match of matches) add(match)
+        continue
+      }
+    }
+    const abs = resolve(root, raw)
+    if (existsSync(abs) && statSync(abs).isDirectory()) {
+      for (const entry of readdirSync(abs, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith('.test.mjs')) {
+          add(join(abs, entry.name))
+        }
+      }
+      continue
+    }
+    add(raw)
+  }
+  return expanded
+}
+
 export function parseCliArgs(argv) {
   let strict = false
   let timeoutMs = DEFAULT_TIMEOUT_MS
@@ -82,28 +139,29 @@ export function parseCliArgs(argv) {
   let listOnly = false
   const explicitFiles = []
   const extraArgs = []
+  let afterDoubleDash = false
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (arg === '--') {
-      extraArgs.push(...argv.slice(i + 1))
-      break
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true
+      continue
     }
-    if (arg === '--no-force-exit' || arg === '--strict') {
+    if (!afterDoubleDash && (arg === '--no-force-exit' || arg === '--strict')) {
       strict = true
-    } else if (arg === '--list') {
+    } else if (!afterDoubleDash && arg === '--list') {
       listOnly = true
-    } else if (arg === '--timeout' || arg === '--test-timeout') {
+    } else if (!afterDoubleDash && (arg === '--timeout' || arg === '--test-timeout')) {
       timeoutMs = parseNumericFlag(argv[++i])
-    } else if (arg.startsWith('--timeout=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--timeout=')) {
       timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
-    } else if (arg.startsWith('--test-timeout=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--test-timeout=')) {
       timeoutMs = parseNumericFlag(arg.slice('--test-timeout='.length))
-    } else if (arg === '--concurrency' || arg === '--test-concurrency') {
+    } else if (!afterDoubleDash && (arg === '--concurrency' || arg === '--test-concurrency')) {
       concurrency = parseNumericFlag(argv[++i])
-    } else if (arg.startsWith('--concurrency=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--concurrency=')) {
       concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
-    } else if (arg.startsWith('--test-concurrency=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--test-concurrency=')) {
       concurrency = parseNumericFlag(arg.slice('--test-concurrency='.length))
     } else if (NODE_VALUE_FLAGS.has(arg)) {
       const value = argv[++i]
@@ -125,29 +183,132 @@ export function parseCliArgs(argv) {
   return { strict, timeoutMs, concurrency, listOnly, explicitFiles, extraArgs }
 }
 
-function runBatch(files, { forceExit, timeoutMs, concurrency, extraArgs }) {
-  const nodeArgs = [
-    '--import', './test/reset-env.mjs',
-    '--test',
-    `--test-timeout=${String(timeoutMs)}`,
-  ]
+function resolveRunBudgetMs(env = process.env, defaultBudgetMs = DEFAULT_RUN_BUDGET_MS) {
+  const raw = env.APP_TEST_BATCH_TIMEOUT_MS || env.TEST_RUN_BUDGET_MS || env.TEST_SHARD_BATCH_TIMEOUT_MS
+  if (!raw) return defaultBudgetMs
+  const parsed = parseNumericFlag(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultBudgetMs
+}
+
+function runBatch(files, {
+  forceExit,
+  timeoutMs,
+  concurrency,
+  extraArgs,
+  spawnTimeoutMs = null,
+  deadlineMs = null,
+  cwd = APP_ROOT,
+  importModule = './test/reset-env.mjs',
+  env = process.env,
+  log = line => console.error(line),
+  label = 'app/scripts/run-tests.mjs',
+}) {
+  const batchCapMs = resolveRunBudgetMs(env)
+  const baseTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+    ? spawnTimeoutMs
+    : (forceExit ? batchCapMs : computeSpawnTimeoutMs(files.length, timeoutMs, concurrency, batchCapMs))
+  const remaining = deadlineMs === null ? null : Math.max(0, deadlineMs - Date.now())
+  if (remaining !== null && remaining <= 0) {
+    log(formatFailureAnnotation(`${label}: skipped batch because shared run budget was exhausted`, env))
+    return 1
+  }
+  const effectiveTimeoutMs = remaining === null
+    ? baseTimeoutMs
+    : Math.max(1, Math.min(baseTimeoutMs, remaining))
+
+  const nodeArgs = []
+  if (importModule) nodeArgs.push('--import', importModule)
+  nodeArgs.push('--test', `--test-timeout=${String(timeoutMs)}`)
   if (concurrency !== null) nodeArgs.push(`--test-concurrency=${String(concurrency)}`)
   if (forceExit) nodeArgs.push('--test-force-exit')
   nodeArgs.push(...extraArgs, ...files)
 
   const res = spawnSync(process.execPath, nodeArgs, {
-    cwd: APP_ROOT,
+    cwd,
+    env,
     stdio: 'inherit',
+    timeout: effectiveTimeoutMs,
   })
   if (res.error) {
-    console.error(`app/scripts/run-tests.mjs: failed to spawn node: ${res.error.message}`)
+    const msg = res.error.code === 'ETIMEDOUT'
+      ? `${label}: batch timed out after ${String(effectiveTimeoutMs)}ms (possible leaked open handle)`
+      : `${label}: failed to spawn node: ${res.error.message}`
+    log(formatFailureAnnotation(msg, env))
     return 1
   }
   if (res.signal) {
-    console.error(`app/scripts/run-tests.mjs: terminated by signal ${res.signal}`)
+    log(formatFailureAnnotation(`${label}: terminated by signal ${res.signal}`, env))
     return 1
   }
   return res.status ?? 1
+}
+
+export function runAppBatches({
+  clean,
+  allowlisted,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  concurrency = null,
+  extraArgs = [],
+  spawnTimeoutMs = null,
+  runBudgetMs = null,
+  cwd = APP_ROOT,
+  importModule = './test/reset-env.mjs',
+  env = process.env,
+  log = line => console.error(line),
+  label = 'app/scripts/run-tests.mjs',
+}) {
+  const effectiveBudgetMs = Number.isSafeInteger(runBudgetMs) && runBudgetMs > 0
+    ? runBudgetMs
+    : (Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0 ? null : resolveRunBudgetMs(env))
+  const now = Date.now()
+  const runDeadlineMs = effectiveBudgetMs === null ? null : now + effectiveBudgetMs
+  let cleanDeadlineMs = runDeadlineMs
+  if (effectiveBudgetMs !== null && clean.length > 0 && allowlisted.length > 0) {
+    const allowlistedReserveMs = Math.min(
+      Math.floor(effectiveBudgetMs * 0.3),
+      Math.max(timeoutMs + 30_000, allowlisted.length * 60_000),
+    )
+    cleanDeadlineMs = now + Math.max(1_000, effectiveBudgetMs - allowlistedReserveMs)
+  }
+
+  let exitCode = 0
+  if (clean.length > 0) {
+    log(`${label}: running ${String(clean.length)} test file(s) without --test-force-exit`)
+    const status = runBatch(clean, {
+      forceExit: false,
+      timeoutMs,
+      concurrency,
+      extraArgs,
+      spawnTimeoutMs,
+      deadlineMs: cleanDeadlineMs,
+      cwd,
+      importModule,
+      env,
+      log,
+      label,
+    })
+    if (status !== 0 && exitCode === 0) exitCode = status
+  }
+
+  if (allowlisted.length > 0) {
+    log(`${label}: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
+    const status = runBatch(allowlisted, {
+      forceExit: true,
+      timeoutMs,
+      concurrency,
+      extraArgs,
+      spawnTimeoutMs,
+      deadlineMs: runDeadlineMs,
+      cwd,
+      importModule,
+      env,
+      log,
+      label,
+    })
+    if (status !== 0 && exitCode === 0) exitCode = status
+  }
+
+  return exitCode
 }
 
 function main(argv) {
@@ -159,7 +320,9 @@ function main(argv) {
     process.exit(2)
   }
 
-  const selected = opts.explicitFiles.length > 0 ? opts.explicitFiles : discoverAppTests()
+  const selected = opts.explicitFiles.length > 0
+    ? expandExplicitFiles(opts.explicitFiles, APP_ROOT)
+    : discoverAppTests()
   if (selected.length === 0) {
     console.error('app/scripts/run-tests.mjs: no test files found')
     process.exit(1)
@@ -174,29 +337,13 @@ function main(argv) {
     return
   }
 
-  let exitCode = 0
-  if (clean.length > 0) {
-    console.error(`app/scripts/run-tests.mjs: running ${String(clean.length)} test file(s) without --test-force-exit`)
-    const status = runBatch(clean, {
-      forceExit: false,
-      timeoutMs: opts.timeoutMs,
-      concurrency: opts.concurrency,
-      extraArgs: opts.extraArgs,
-    })
-    if (status !== 0 && exitCode === 0) exitCode = status
-  }
-
-  if (allowlisted.length > 0) {
-    console.error(`app/scripts/run-tests.mjs: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
-    const status = runBatch(allowlisted, {
-      forceExit: true,
-      timeoutMs: opts.timeoutMs,
-      concurrency: opts.concurrency,
-      extraArgs: opts.extraArgs,
-    })
-    if (status !== 0 && exitCode === 0) exitCode = status
-  }
-
+  const exitCode = runAppBatches({
+    clean,
+    allowlisted,
+    timeoutMs: opts.timeoutMs,
+    concurrency: opts.concurrency,
+    extraArgs: opts.extraArgs,
+  })
   process.exit(exitCode)
 }
 

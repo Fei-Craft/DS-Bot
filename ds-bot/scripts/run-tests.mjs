@@ -1,12 +1,14 @@
 // Test runner for ds-bot unit and browser suites with scoped --test-force-exit.
 // Non-allowlisted test files run without --test-force-exit so leaked handles fail CI.
 // Usage: node scripts/run-tests.mjs [--dir test|test/browser] [--shard <i/n> | --test-shard=<i/n>] [--concurrency <n>] [--timeout <ms>] [--no-force-exit] [--list] [files...] [-- <extra node --test args>]
-import { readdirSync, statSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
   compareAscii,
+  DEFAULT_SHARD_BUDGET_MS,
+  DEFAULT_UNSHARDED_BUDGET_MS,
   isEntrypoint,
   parseNumericFlag,
   parseShardSpec,
@@ -64,6 +66,44 @@ export function discoverTestsInDir(relDir = 'test', root = PLUGIN_ROOT) {
   return entries
 }
 
+export function expandExplicitFiles(patterns, root = PLUGIN_ROOT) {
+  const expanded = []
+  const seen = new Set()
+  const add = (file) => {
+    const normalized = normalizeTestPath(file, root)
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      expanded.push(normalized)
+    }
+  }
+
+  for (const raw of patterns) {
+    if (/[*?[\]{}]/u.test(raw)) {
+      const matches = globSync(raw, { cwd: root })
+        .filter((entry) => {
+          const abs = resolve(root, entry)
+          return existsSync(abs) && statSync(abs).isFile()
+        })
+        .map(entry => normalizeTestPath(entry, root))
+        .sort(compareAscii)
+      if (matches.length > 0) {
+        for (const match of matches) add(match)
+        continue
+      }
+    }
+    const abs = resolve(root, raw)
+    if (existsSync(abs) && statSync(abs).isDirectory()) {
+      const rel = relative(root, abs).split('\\').join('/')
+      if (rel && !isAbsolute(rel) && !rel.startsWith('..')) {
+        for (const entry of discoverTestsInDir(rel, root)) add(entry.file)
+        continue
+      }
+    }
+    add(raw)
+  }
+  return expanded
+}
+
 export function parseCliArgs(argv) {
   let dir = 'test'
   let shard = null
@@ -73,38 +113,39 @@ export function parseCliArgs(argv) {
   let listOnly = false
   const explicitFiles = []
   const extraArgs = []
+  let afterDoubleDash = false
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (arg === '--') {
-      extraArgs.push(...argv.slice(i + 1))
-      break
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true
+      continue
     }
-    if (arg === '--no-force-exit' || arg === '--strict') {
+    if (!afterDoubleDash && (arg === '--no-force-exit' || arg === '--strict')) {
       strict = true
-    } else if (arg === '--list') {
+    } else if (!afterDoubleDash && arg === '--list') {
       listOnly = true
-    } else if (arg === '--dir') {
+    } else if (!afterDoubleDash && arg === '--dir') {
       dir = argv[++i] ?? ''
-    } else if (arg.startsWith('--dir=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--dir=')) {
       dir = arg.slice('--dir='.length)
-    } else if (arg === '--shard' || arg === '--test-shard') {
+    } else if (!afterDoubleDash && (arg === '--shard' || arg === '--test-shard')) {
       shard = parseShardSpec(argv[++i] ?? '')
-    } else if (arg.startsWith('--shard=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--shard=')) {
       shard = parseShardSpec(arg.slice('--shard='.length))
-    } else if (arg.startsWith('--test-shard=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--test-shard=')) {
       shard = parseShardSpec(arg.slice('--test-shard='.length))
-    } else if (arg === '--concurrency' || arg === '--test-concurrency') {
+    } else if (!afterDoubleDash && (arg === '--concurrency' || arg === '--test-concurrency')) {
       concurrency = parseNumericFlag(argv[++i])
-    } else if (arg.startsWith('--concurrency=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--concurrency=')) {
       concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
-    } else if (arg.startsWith('--test-concurrency=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--test-concurrency=')) {
       concurrency = parseNumericFlag(arg.slice('--test-concurrency='.length))
-    } else if (arg === '--timeout' || arg === '--test-timeout') {
+    } else if (!afterDoubleDash && (arg === '--timeout' || arg === '--test-timeout')) {
       timeoutMs = parseNumericFlag(argv[++i])
-    } else if (arg.startsWith('--timeout=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--timeout=')) {
       timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
-    } else if (arg.startsWith('--test-timeout=')) {
+    } else if (!afterDoubleDash && arg.startsWith('--test-timeout=')) {
       timeoutMs = parseNumericFlag(arg.slice('--test-timeout='.length))
     } else if (NODE_VALUE_FLAGS.has(arg)) {
       const value = argv[++i]
@@ -138,7 +179,7 @@ function main(argv) {
 
   let selected
   if (opts.explicitFiles.length > 0) {
-    selected = opts.explicitFiles
+    selected = expandExplicitFiles(opts.explicitFiles, PLUGIN_ROOT)
   } else {
     const discovered = discoverTestsInDir(opts.dir)
     if (discovered.length === 0) {
@@ -166,6 +207,7 @@ function main(argv) {
     allowlisted,
     concurrency: opts.concurrency,
     timeoutMs: opts.timeoutMs,
+    defaultBudgetMs: opts.shard ? DEFAULT_SHARD_BUDGET_MS : DEFAULT_UNSHARDED_BUDGET_MS,
     extraArgs: opts.extraArgs,
     label: 'ds-bot/scripts/run-tests.mjs',
   })

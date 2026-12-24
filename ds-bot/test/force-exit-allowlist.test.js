@@ -7,13 +7,17 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
+  expandExplicitFiles,
   normalizeTestPath,
   parseCliArgs,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
 import {
+  DEFAULT_SHARD_BUDGET_MS,
+  DEFAULT_UNSHARDED_BUDGET_MS,
   computeSpawnTimeoutMs,
   formatFailureAnnotation,
+  resolveRunBudgetMs,
   runScopedTestBatches,
   runShardFiles,
 } from '../scripts/run-tests-shard.mjs'
@@ -22,6 +26,16 @@ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
 const RUNNER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'run-tests.mjs')
 const ALLOWLIST_REL_PATH = 'ds-bot/test/force-exit-allowlist.json'
+
+function resolveGuardBaseRef(repoRoot, githubBaseRef) {
+  if (!githubBaseRef) return null
+  const mergeParent = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^2'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+  if (!mergeParent.error && mergeParent.status === 0) return 'HEAD^1'
+  return `origin/${githubBaseRef}`
+}
 
 function readBaseAllowlistFromGit(repoRoot, baseRef, relPath) {
   const verify = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
@@ -86,7 +100,7 @@ test('ds-bot force-exit allowlist is sorted, deduplicated, references existing t
 
 test('pull requests do not add new test files to ds-bot force-exit allowlist without approval', () => {
   if (process.env.FORCE_EXIT_ALLOWLIST_APPROVED === '1') return
-  const baseRef = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null
+  const baseRef = resolveGuardBaseRef(REPO_ROOT, process.env.GITHUB_BASE_REF)
   if (!baseRef) return
 
   const baseData = readBaseAllowlistFromGit(REPO_ROOT, baseRef, ALLOWLIST_REL_PATH)
@@ -147,6 +161,31 @@ test('allowlist git base-ref reader fails loudly on missing ref, skips initial i
     () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: ['test/b.test.js'] }),
     /test\/b\.test\.js/u,
   )
+
+  // On a PR merge commit, resolveGuardBaseRef must anchor to HEAD^1 rather than a newer
+  // origin/dev tip that later removed an allowlist entry after the merge ref was created.
+  git(['checkout', '-b', 'pr-branch'])
+  writeFileSync(join(dir, 'README.md'), 'pr change\n')
+  git(['add', '.'])
+  git(['commit', '-m', 'pr commit'])
+  const prSha = git(['rev-parse', 'HEAD'])
+
+  git(['checkout', 'dev'])
+  git(['merge', '--no-ff', prSha, '-m', 'simulated PR merge'])
+  const mergeSha = git(['rev-parse', 'HEAD'])
+
+  git(['checkout', '-b', 'dev-later', shaWith])
+  writeFileSync(allowlistFile, JSON.stringify({ maxFiles: 0, files: [] }))
+  git(['add', '.'])
+  git(['commit', '-m', 'later removal on dev'])
+  const newerDevSha = git(['rev-parse', 'HEAD'])
+  git(['update-ref', 'refs/remotes/origin/dev', newerDevSha])
+  git(['checkout', '--detach', mergeSha])
+
+  assert.equal(resolveGuardBaseRef(dir, 'dev'), 'HEAD^1')
+  const mergeBaseData = readBaseAllowlistFromGit(dir, 'HEAD^1', ALLOWLIST_REL_PATH)
+  assert.deepEqual(mergeBaseData.files, ['test/a.test.js'])
+  assert.doesNotThrow(() => assertNoAddedAllowlistEntries(mergeBaseData, { maxFiles: 1, files: ['test/a.test.js'] }))
 })
 
 test('ds-bot test runner splits allowlisted files and supports --no-force-exit strict mode', () => {
@@ -185,10 +224,20 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   assert.deepEqual(boolFlagWithFile.explicitFiles, ['test/session-pool.test.js'])
   assert.deepEqual(boolFlagWithFile.extraArgs, ['--test-only'])
 
+  const afterDoubleDash = parseCliArgs(['--', '--test-name-pattern', 'foo', 'test/session-pool.test.js'])
+  assert.deepEqual(afterDoubleDash.explicitFiles, ['test/session-pool.test.js'])
+  assert.deepEqual(afterDoubleDash.extraArgs, ['--test-name-pattern', 'foo'])
+
   assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
 
   const externalPath = resolve(tmpdir(), 'dsb-outside-root.test.mjs')
   assert.equal(normalizeTestPath(externalPath), externalPath)
+
+  const expanded = expandExplicitFiles(['test/force-exit-*.test.js'], PLUGIN_ROOT)
+  assert.deepEqual(expanded, ['test/force-exit-allowlist.test.js'])
+  assert.equal(resolveRunBudgetMs({}, DEFAULT_UNSHARDED_BUDGET_MS), DEFAULT_UNSHARDED_BUDGET_MS)
+  assert.equal(resolveRunBudgetMs({}, DEFAULT_SHARD_BUDGET_MS), DEFAULT_SHARD_BUDGET_MS)
+  assert.equal(resolveRunBudgetMs({ TEST_RUN_BUDGET_MS: '45000' }, DEFAULT_SHARD_BUDGET_MS), 45_000)
 })
 
 test('non-allowlisted ds-bot test runs without --test-force-exit so open handles keep the process alive', (t) => {
@@ -312,4 +361,54 @@ test('runScopedTestBatches enforces bounded spawnSync timeout and still runs all
     `expected ::error:: batch timed out annotation, got:\n${logs.join('\n')}`,
   )
   assert.equal(existsSync(allowlistRanMarker), true, 'allowlisted batch must still run after clean batch times out')
+})
+
+test('runShardFiles resets inherited DSB_SHARD_REPORT_MODE=details on initial runs and respects shared runBudgetMs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-env-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+
+  const attemptFile = join(dir, 'attempts.txt')
+  writeFileSync(join(dir, 'flaky.test.js'), [
+    "import assert from 'node:assert/strict'",
+    "import { appendFileSync, existsSync } from 'node:fs'",
+    "import { test } from 'node:test'",
+    `const marker = ${JSON.stringify(attemptFile)}`,
+    "test('fails once then passes on retry', () => {",
+    '  const first = !existsSync(marker)',
+    "  appendFileSync(marker, 'x')",
+    "  if (first) assert.fail('transient')",
+    '})',
+    '',
+  ].join('\n'))
+
+  const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+  const logs = []
+  const outcome = runShardFiles({
+    files: ['flaky.test.js'],
+    concurrency: 1,
+    timeoutMs: 30_000,
+    retries: 1,
+    cwd: dir,
+    importModule: null,
+    env: { ...cleanEnv, DSB_SHARD_REPORT_MODE: 'details' },
+    log: line => logs.push(line),
+  })
+  assert.equal(outcome.status, 0, `nested retry should not be broken by inherited DSB_SHARD_REPORT_MODE=details:\n${logs.join('\n')}`)
+  assert.deepEqual(outcome.flaked, ['flaky.test.js'])
+
+  // Exhausted shared runBudgetMs skips subsequent batches cleanly instead of stacking timeouts.
+  const skippedLogs = []
+  const skippedOutcome = runShardFiles({
+    files: ['flaky.test.js'],
+    concurrency: 1,
+    timeoutMs: 30_000,
+    deadlineMs: Date.now() - 10,
+    retries: 0,
+    cwd: dir,
+    importModule: null,
+    env: cleanEnv,
+    log: line => skippedLogs.push(line),
+  })
+  assert.equal(skippedOutcome.status, 1)
+  assert.ok(skippedLogs.some(line => line.includes('shared run budget was exhausted')))
 })

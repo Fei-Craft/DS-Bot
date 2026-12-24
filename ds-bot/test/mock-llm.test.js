@@ -265,3 +265,44 @@ test('查能力 reports the skills of the last full catalog with the later chang
   assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
   assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
 })
+
+test('查能力 uses MCP namespace and raised limits for tool_search/mcp_search and falls back to run_code in non-layered Code Mode', async t => {
+  const url = await startMock(t)
+
+  const toolSearchOut = await call(url, [{ role: 'user', content: '查能力' }], ['tool_search', 'run_code'])
+  assert.deepEqual(toolSearchOut.tools.map(u => ({ name: u.name, input: u.input })), [
+    { name: 'tool_search', input: { query: '', namespace: 'mcp', limit: 25, unlock: false } },
+  ])
+
+  const mcpSearchOut = await call(url, [{ role: 'user', content: '查能力 alpha' }], ['mcp_search'])
+  assert.deepEqual(mcpSearchOut.tools.map(u => ({ name: u.name, input: u.input })), [
+    { name: 'mcp_search', input: { query: 'alpha', limit: 50 } },
+  ])
+
+  // Non-layered Code Mode (only run_code offered, no tool_search/mcp_search) introspects ALL_TOOLS
+  // via run_code and formats the result as a capabilityReport instead of "Code-mode ok: ...".
+  const codeOnlyOut = await call(url, [{ role: 'user', content: '查能力 alpha' }], ['run_code'])
+  assert.equal(codeOnlyOut.tools.length, 1)
+  assert.equal(codeOnlyOut.tools[0].name, 'run_code')
+  assert.match(codeOnlyOut.tools[0].input.code, /ALL_TOOLS/u)
+  const report = await call(url, [
+    { role: 'user', content: '查能力 alpha' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: codeOnlyOut.tools[0].id, name: 'run_code', input: codeOnlyOut.tools[0].input }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: codeOnlyOut.tools[0].id, content: '["mcp__alpha__one","mcp__alpha__two"]\n[Script completed · 0.0 s · 0 calls · no log]' }] },
+  ], ['run_code'])
+  assert.equal(report.text, 'Bot 能力：工具 mcp__alpha__one, mcp__alpha__two；技能 无')
+})
+
+test('mock-llm clears lazy MCP catalog when a later in-history system message omits the section', async t => {
+  const url = await startMock(t)
+  const baselineCatalog = '# Available MCP tools (on-demand)\n- alpha (1 tool): mcp__alpha__one'
+
+  const cleared = await call(url, [
+    { role: 'system', content: baselineCatalog },
+    { role: 'user', content: '你好' },
+    { role: 'assistant', content: '收到' },
+    { role: 'system', content: 'You are Bot, a Bot on the user\'s team.' },
+    { role: 'user', content: '查能力 mcp__' },
+  ], [])
+  assert.equal(cleared.text, 'Bot 能力：工具 无；技能 无')
+})

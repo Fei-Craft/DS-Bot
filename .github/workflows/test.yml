@@ -299,7 +299,13 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref != ''
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -327,9 +333,9 @@ jobs:
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
         env:
-          # Cap each batch at 8m inside the 15m Linux job timeout so a hung clean batch
-          # still leaves headroom for the allowlisted batch and lint step.
-          TEST_SHARD_BATCH_TIMEOUT_MS: '480000'
+          # Shared total budget (12m) across clean + allowlisted batches inside the
+          # 15m Linux job timeout so setup and lint still have headroom.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '720000'
         run: node scripts/run-tests.mjs --test-shard=${{ matrix.shard }}/3 --timeout=120000
       - name: Lint
         if: matrix.shard == 1
@@ -480,7 +486,13 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref != ''
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -509,10 +521,9 @@ jobs:
       - name: Run unit tests (Windows shard ${{ matrix.shard }}/6)
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
-          # test-windows runs ~100+ files per shard at --test-concurrency=2 inside a 25m
-          # job timeout; raise the per-batch cap above the 10m default while leaving
-          # headroom for setup, the allowlisted batch, and retries.
-          TEST_SHARD_BATCH_TIMEOUT_MS: '1080000'
+          # Shared total budget (21m) across clean, retries, and allowlisted batches inside
+          # the 25m Windows job timeout so retries cannot stack past the job limit.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1260000'
         run: |
           # Split Windows unit tests across 6 balanced parallel shards while keeping
           # --test-concurrency=2 per shard to avoid Windows file-lock contention.
@@ -569,7 +580,13 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref != ''
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -597,10 +614,9 @@ jobs:
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run unit tests
         env:
-          # test-node22 runs the full unsharded ds-bot suite inside a 25m job timeout;
-          # raise the per-batch cap above the 10m sharded default while still leaving
-          # headroom for the allowlisted batch if a clean test leaks an open handle.
-          TEST_SHARD_BATCH_TIMEOUT_MS: '1080000'
+          # Shared total budget (21m) across clean + allowlisted batches inside the
+          # 25m unsharded Node 22 job timeout.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1260000'
         run: npm test
 
   release-milestone:
@@ -706,7 +722,13 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref != ''
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -764,7 +786,13 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref != ''
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24

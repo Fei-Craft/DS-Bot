@@ -5,10 +5,26 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { discoverMobileTestFiles } from '../scripts/run-tests.mjs'
+import { discoverMobileTestFiles, parseCliArgs } from '../scripts/run-tests.mjs'
 
 const MOBILE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const RUNNER_SCRIPT = join(MOBILE_ROOT, 'scripts', 'run-tests.mjs')
+
+test('parseCliArgs keeps NODE_VALUE_FLAGS values out of explicitFiles', () => {
+  const namePatternOnly = parseCliArgs(['--test-name-pattern', 'foo'])
+  assert.deepEqual(namePatternOnly.explicitFiles, [])
+  assert.deepEqual(namePatternOnly.flags, ['--test-name-pattern', 'foo'])
+
+  const namePatternWithFile = parseCliArgs(['--test-name-pattern', 'foo', 'plugins/run-tests.test.js'])
+  assert.deepEqual(namePatternWithFile.explicitFiles, ['plugins/run-tests.test.js'])
+  assert.deepEqual(namePatternWithFile.flags, ['--test-name-pattern', 'foo'])
+
+  const afterDoubleDash = parseCliArgs(['--', '--test-name-pattern', 'foo', 'plugins/run-tests.test.js'])
+  assert.deepEqual(afterDoubleDash.explicitFiles, ['plugins/run-tests.test.js'])
+  assert.deepEqual(afterDoubleDash.flags, ['--test-name-pattern', 'foo'])
+
+  assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
+})
 
 test('discoverMobileTestFiles recursively finds *.test.ts and *.test.js across src/ and plugins/ in sorted order', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-mobile-discover-'))

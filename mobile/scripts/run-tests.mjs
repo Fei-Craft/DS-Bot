@@ -11,6 +11,32 @@ const DEFAULT_ROOTS = ['src', 'plugins']
 const TEST_FILE_RE = /\.test\.(?:ts|js)$/u
 const IGNORED_DIRS = new Set(['node_modules', '.git'])
 
+const NODE_VALUE_FLAGS = new Set([
+  '--test-name-pattern',
+  '--test-skip-pattern',
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-coverage-branches',
+  '--test-coverage-exclude',
+  '--test-coverage-functions',
+  '--test-coverage-include',
+  '--test-coverage-lines',
+  '--test-rerun-failures',
+  '--test-global-setup',
+  '--test-concurrency',
+  '--test-timeout',
+  '--test-shard',
+  '--import',
+  '--require',
+  '-r',
+  '--conditions',
+  '-C',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
+  '--env-file-if-exists',
+])
+
 function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
@@ -57,7 +83,8 @@ export function parseCliArgs(argv) {
   const explicitFiles = []
   let afterDoubleDash = false
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
     if (!afterDoubleDash && arg === '--') {
       afterDoubleDash = true
       continue
@@ -66,7 +93,11 @@ export function parseCliArgs(argv) {
       listOnly = true
       continue
     }
-    if (!afterDoubleDash && arg.startsWith('-')) {
+    if (NODE_VALUE_FLAGS.has(arg)) {
+      const value = argv[++i]
+      if (value === undefined) throw new Error(`Missing value for ${arg}`)
+      flags.push(arg, value)
+    } else if (arg.startsWith('-')) {
       flags.push(arg)
     } else {
       explicitFiles.push(arg)
@@ -77,7 +108,14 @@ export function parseCliArgs(argv) {
 }
 
 function main(argv) {
-  const { listOnly, flags, explicitFiles } = parseCliArgs(argv)
+  let opts
+  try {
+    opts = parseCliArgs(argv)
+  } catch (err) {
+    console.error(`mobile/scripts/run-tests.mjs: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(2)
+  }
+  const { listOnly, flags, explicitFiles } = opts
   const files = explicitFiles.length > 0 ? explicitFiles : discoverMobileTestFiles()
 
   if (files.length === 0) {
