@@ -1084,3 +1084,60 @@ test('a detected CLI without a sign-in check reports signInCheckable=false so th
   assert.equal(entryOf('local-minimax-code').signInCheckable, false, 'a CLI with no check is not checkable')
   assert.equal(ENGINES['local-minimax-code'].signedIn, undefined, 'the fixture really has no sign-in check')
 })
+
+test('a Windows-only sign-in probe keeps copilot-cli unknown off Windows (#2893)', async (t) => {
+  await refreshSearchDirs()
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-copilot-cli'] = { ...saved['local-copilot-cli'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  t.after(() => {
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+
+  const boot = async (platform) => {
+    const owner = new Context()
+    const llm = new LlmRuntime(owner)
+    const ctx = fakeContext({ services: { llm } })
+    const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+    let probes = 0
+    installLocalAgents(rt, {
+      platform,
+      probeSignIn: async () => { probes += 1; return true },
+    })
+    const list = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    return {
+      entry: list.detected.find(entry => entry.route === 'local-copilot-cli'),
+      probes: () => probes,
+      close: async () => { await ctx.dispose(); await owner.fiber.dispose() },
+    }
+  }
+
+  for (const platform of ['linux', 'darwin']) {
+    const run = await boot(platform)
+    t.after(run.close)
+    assert.equal(run.entry.signInCheckable, false, `${platform}: no usable probe means no check`)
+    assert.equal(run.entry.signedIn, null, `${platform}: stays unknown`)
+    assert.equal(run.probes(), 0, `${platform}: the Windows-only probe never runs`)
+    props = { agent: run.entry, Row }
+    render()
+    const state = collect(n => String(n.props?.className ?? '').includes('bt-la-state'))[0]
+    assert.equal(text(state), 'Sign-in unknown')
+  }
+
+  const win = await boot('win32')
+  t.after(win.close)
+  assert.equal(win.entry.signInCheckable, true, 'win32 keeps the check')
+  assert.equal(win.entry.signedIn, true, 'win32 reports signed in')
+  assert.equal(win.probes(), 1, 'win32 runs the probe')
+  props = { agent: win.entry, Row }
+  render()
+  assert.equal(text(collect(n => n.props?.className === 'bt-la-state')[0]), 'Signed in')
+})
+
+test('a platform-specific probe with a usable fallback stays checkable (#2893)', () => {
+  const agy = ENGINES['local-antigravity']
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    assert.notEqual(signedInFor(agy, 'agy', { platform }), undefined, `${platform}: the file fallback keeps the check usable`)
+  }
+})

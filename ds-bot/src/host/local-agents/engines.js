@@ -28,7 +28,10 @@ const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', '
 
 // `args` run verbatim (no shell). `env` merges over the sanitized environment.
 // `signedIn` checks a CLI status command, a credential file (in the home
-// directory or the per-user app data folder), or a Keychain item (see probeSignIn).
+// directory or the per-user app data folder), a Keychain item, or a Windows
+// Credential Manager entry (see probeSignIn). A credential-manager target can
+// embed the account name, so `winCred` also takes a `suffix` to match
+// whichever account signed in.
 // Local-agent routes live under their own prefix. Before it they shared the
 // provider namespace, so a CLI named like a provider DSH or another plugin
 // ships (`opencode`) took that provider's name and the LLM service failed to
@@ -93,7 +96,10 @@ const CLIS = {
       },
     },
   },
-  'copilot-cli': { name: 'GitHub Copilot', kind: 'acp', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot', supportsSecretEnv: true },
+  // `copilot login` keeps its session in Windows Credential Manager under a target that
+  // embeds the GitHub login (`https://github.com:<login>:github.copilot-cli`), so no fixed
+  // target can name it; the suffix ties the match to the CLI whichever account signed in.
+  'copilot-cli': { name: 'GitHub Copilot', kind: 'acp', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot', supportsSecretEnv: true, signedIn: { winCred: { suffix: ':github.copilot-cli' } } },
   'gemini-cli': { name: 'Gemini CLI', kind: 'acp', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', supportsSecretEnv: true, signedIn: { file: ['.gemini', 'oauth_creds.json'] } },
   'antigravity': {
     name: 'Antigravity', kind: 'acp', command: 'agy', args: ['acp'], version: ['--version'], signIn: 'agy acp --login',
@@ -285,7 +291,31 @@ export function signInFor(spec, path, { platform = process.platform } = {}) {
   return base
 }
 
-export const signedInFor = (spec, path, { platform = process.platform } = {}) => spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
+// A probe that reads only an OS credential store cannot answer on another OS:
+// `winCred` exists on win32 and `macKeychain` on darwin. When none of the
+// checks left for this platform can run, the CLI's sign-in state is unknown
+// (#2648), not signed out — callers tell the two apart by `undefined` here.
+function probeAppliesOn(check, platform) {
+  if (check === undefined || check === null) return false
+  if (check.macKeychain !== undefined) return platform === 'darwin'
+  if (check.winCred !== undefined) return platform === 'win32'
+  return check.grokAuth === true || check.kimiAuth === true || check.openCodeAuth === true
+    || typeof check.antigravityProfileDir === 'string'
+    || check.file !== undefined || check.appDataFile !== undefined || check.platformFile !== undefined
+    || check.args !== undefined
+}
+
+const checkRunsOn = (check, platform) => {
+  for (let current = check; current !== undefined; current = current.fallback) {
+    if (probeAppliesOn(current, platform)) return true
+  }
+  return false
+}
+
+export const signedInFor = (spec, path, { platform = process.platform } = {}) => {
+  const check = spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
+  return checkRunsOn(check, platform) ? check : undefined
+}
 
 export const CUSTOM_PREFIX = `${ROUTE_PREFIX}acp-`
 
