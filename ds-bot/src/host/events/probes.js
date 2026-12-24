@@ -83,7 +83,7 @@ function valuesOf(collection) {
 
 function realOrResolve(p) {
   const abs = resolve(String(p))
-  try { return realpathSync(abs) } catch { return abs }
+  try { return (realpathSync.native ?? realpathSync)(abs) } catch { return abs }
 }
 
 function pathsOverlap(a, b) {

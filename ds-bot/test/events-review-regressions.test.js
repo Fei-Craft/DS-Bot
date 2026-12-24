@@ -1107,7 +1107,8 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
   const h = createHost(t)
   await h.rt.load()
   const { b1Dir, privDir } = h.dirs
-  const realB1 = realpathSync(b1Dir)
+  const realPathOf = p => (realpathSync.native ?? realpathSync)(p)
+  const realB1 = realPathOf(b1Dir)
 
   // Populate real files + escaping symlinks + internal symlinks + circular dir symlink.
   writeFileSync(join(b1Dir, 'real-01.txt'), 'ok')
@@ -1130,7 +1131,7 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
   for (let i = 0; i < 30; i += 1) {
     writeFileSync(join(bulkDir, `file-${String(i).padStart(2, '0')}.txt`), `data-${i}`)
   }
-  const walkVisitedCap = await h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
+  const walkVisitedCap = await h.rt.events.probes.walkFolderSafe(realPathOf(bulkDir), {
     maxVisitedEntries: 12,
     maxFiles: 500,
     maxWalkMs: 5000,
@@ -1141,7 +1142,7 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
 
   // Hard cap 2: maxWalkMs stops traversal deterministically when clock exceeds budget.
   let fakeClock = 1_000_000
-  const walkTimeCap = await h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
+  const walkTimeCap = await h.rt.events.probes.walkFolderSafe(realPathOf(bulkDir), {
     maxVisitedEntries: 10_000,
     maxFiles: 500,
     maxWalkMs: 50,
@@ -7131,7 +7132,7 @@ test('R18-P1-4: enforces configurable Watch limits, caps concurrent probes witho
   }
   symlinkSync(h.dirs.privDir, join(walkDir, 'escape-priv'), process.platform === 'win32' ? 'junction' : undefined)
   let immediateRanDuringWalk = false
-  const walkPromise = h.rt.events.probes.walkFolderSafe(realpathSync(walkDir), { maxFiles: 200 })
+  const walkPromise = h.rt.events.probes.walkFolderSafe((realpathSync.native ?? realpathSync)(walkDir), { maxFiles: 200 })
   setImmediate(() => { immediateRanDuringWalk = true })
   const walkRes = await walkPromise
   assert.equal(immediateRanDuringWalk, true, 'async folder walk must yield to the event loop')
