@@ -1368,13 +1368,31 @@ test('lifecycle: canGrant rejects an awaiting-grant escalation once the owner se
 })
 
 test('lifecycle: nested subagent settlement succeeds when an intermediate parent session is evicted from memory', async t => {
-  const { rt, ask, waitManual, outcome, agents, ctx } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const { rt, ask, waitManual, outcome, agents, directories, project } = setupV2(t, { script: secondScript(highAllow(), covered) })
   const midHeader = { id: 'mid-sub', origin: 'subagent', parentSession: 'b' }
   agents['grand-child'] = { id: 'grand-child', session: { id: 'grand-child', header: { id: 'grand-child', origin: 'subagent', parentSession: 'mid-sub' }, sandboxMode: 'read-only' } }
+  // Nested subagent Sessions share the project's real directory: without one
+  // the execution evidence cannot bind a cwd and the review fails closed.
+  directories['grand-child'] = project
   const origReadHeader = rt.readSessionHeader
   rt.readSessionHeader = async id => (id === 'mid-sub' ? midHeader : origReadHeader?.(id))
-  // Intermediate `mid-sub` is NOT in ctx.get('sessions') / ctx.get('agents') (evicted from memory).
-  assert.equal(ctx.get?.('sessions')?.get?.('mid-sub'), undefined)
+  // Evicted from live memory, but still cold-readable the way session-pool
+  // recovers a nested parent from disk for inbox and header checks.
+  rt.readSessionInbox = async id => {
+    if (id === 'mid-sub') return { header: midHeader, inboxPresent: true, nextStep: [], nextTurn: [] }
+    const agent = agents[id]
+    if (agent?.session?.id !== id) return undefined
+    return {
+      agent,
+      header: agent.session.header,
+      inboxPresent: true,
+      nextStep: agent.inbox?.nextStep ?? [],
+      nextTurn: agent.inbox?.nextTurn ?? [],
+    }
+  }
+  assert.equal(agents['mid-sub'], undefined)
+  assert.equal(rt.ctx.get?.('sessions')?.get?.('mid-sub'), undefined)
+  assert.equal(rt.ctx.get?.('agents')?.get?.('mid-sub'), undefined)
 
   const result = ask({ sessionId: 'grand-child', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
