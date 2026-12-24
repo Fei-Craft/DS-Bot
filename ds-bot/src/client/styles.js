@@ -965,6 +965,10 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-trash-restore:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 88%,var(--bt-ink))}
 .bt-trash-purge{background:transparent}
 .bt-trash-purge:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-trash-confirm-dialog{padding:20px;display:flex;flex-direction:column;gap:12px}
+.bt-trash-confirm-title{margin:0;font-size:15px;font-weight:600;color:var(--bt-ink)}
+.bt-trash-confirm-body{margin:0;line-height:1.5}
+.bt-trash-confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 .bt-plg-form>.bt-set-row>.bt-set-control{flex:0 1 72%;min-width:0;justify-content:flex-end}
 .bt-plg-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
 .bt-plg-quick-install{display:flex;align-items:center;gap:8px;padding:12px 16px}

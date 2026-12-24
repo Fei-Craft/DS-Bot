@@ -451,11 +451,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteBot: async (id) => {
       const botName = roster.getSnapshot().byId?.[id]?.name ?? t('Bot')
       const result = await after(call('delete-bot', { id }))
+      const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       ui.set(state => ({
         ...state,
         toast: {
-          text: t('{name} moved to Recently deleted', { name: botName }),
+          text: hasWarnings
+            ? t('{name} moved to Recently deleted (some cleanup steps failed; check logs)', { name: botName })
+            : t('{name} moved to Recently deleted', { name: botName }),
           tone: 'info',
           action: {
             label: t('Undo'),
@@ -464,8 +467,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : []
                 const text = dropped.length > 0
-                  ? t('{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName, capabilities: dropped.join(', ') })
-                  : t('{name} restored. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName })
+                  ? t('{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.', { name: restoredName, capabilities: dropped.join(', ') })
+                  : t('{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.', { name: restoredName })
                 ui.set(cur => (cur.toast?.token !== undefined && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {
@@ -476,7 +479,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
                 }))
               }, (error) => {
                 noteClientError('restore-bot', error)
-                ui.set(cur => (cur.toast?.token !== undefined && cur.toast.token !== undoToken ? cur : {
+                ui.set(cur => ({
                   ...cur,
                   toast: { text: error?.message ?? String(error), token: Date.now() },
                 }))

@@ -787,7 +787,7 @@ test('purgeBotMemory returns false on EACCES instead of treating unreadable arch
 
   // Remove traverse/read permissions on archive root so stat(archivePath) fails with EACCES.
   chmodSync(archiveRoot, 0o000)
-  const purged = await host.rt.purgeBotMemory(archivePath)
+  const purged = await host.rt.purgeBotMemory(archivePath, 'locked')
   assert.equal(purged, false, 'EACCES must return false, not true')
   await assert.rejects(() => host.rt.purgeDeletedBot('locked'), /Could not permanently delete archived memory/)
   assert.equal(host.rt.state.deletedBots.length, 1, 'entry must remain in deletedBots when purge fails with EACCES')
@@ -1421,8 +1421,14 @@ test('deleteBot keeps private Bot protected in deletedBots if forgetBotSecrets t
     throw new Error('simulated secrets.json write failure')
   }
 
-  await assert.rejects(() => host.rt.deleteBot('vault'), /simulated secrets\.json write failure/)
+  let afterHookCalled = false
+  const offAfter = host.rt.onBotDelete((id) => { if (id === 'vault') afterHookCalled = true }, { after: true })
+  const delResult = await host.rt.deleteBot('vault')
+  offAfter()
   host.rt.forgetBotSecrets = origForget
+
+  assert.ok(Array.isArray(delResult?.warnings) && delResult.warnings.some(w => /simulated secrets\.json write failure/.test(w)), 'cleanup error must be returned as a warning after saveForDelete commits')
+  assert.equal(afterHookCalled, true, 'botAfterDeleteHooks must still run when cleanup emits a warning')
 
   const deletedEntry = host.rt.state.deletedBots.find(e => e.id === 'vault')
   assert.ok(deletedEntry, 'deletedRecord must remain in state.deletedBots after forgetBotSecrets failure')
@@ -1591,9 +1597,11 @@ test('deleteBot awaits archivePath before inserting deletedRecord and completes 
     throw new Error('simulated secrets write failure')
   }
 
-  await assert.rejects(() => host.rt.deleteBot('worker'), /simulated secrets write failure/)
+  const delResult = await host.rt.deleteBot('worker')
   host.rt.dropOrphanCapabilities = origDropOrphans
   host.rt.forgetBotSecrets = origForget
+
+  assert.ok(Array.isArray(delResult?.warnings) && delResult.warnings.some(w => /simulated secrets write failure/.test(w)), 'deleteBot should succeed with cleanup warning instead of throwing after saveForDelete')
 
   assert.ok(seenArchivePathDuringOrphanCleanup, 'deletedRecord.archivePath must be populated before orphan cleanup save')
   assert.equal(host.archived.some(call => call.sessionId === 'worker' && call.options?.stopActivity === true), true, 'session must still be archived with stopActivity: true when forgetBotSecrets fails')
@@ -1943,6 +1951,298 @@ test('client emptyDeletedBots refreshes roster even when host rejects after part
   await assert.rejects(() => actions.emptyDeletedBots(), /Could not permanently delete archived memory/)
   assert.equal(pulls, 1, 'emptyDeletedBots must still pull roster on partial-failure rejection')
 })
+
+test('restoreBot normalizes non-terminal bot.tasks to stopped and preserves terminal tasks', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      runner: {
+        id: 'runner',
+        name: 'Runner',
+        role: '',
+        instructions: '',
+        capabilities: [],
+        packs: [],
+        tasks: [
+          { id: 't-run', sessionId: 'task-run', status: 'running', title: 'Live task' },
+          { id: 't-wait', sessionId: 'task-wait', status: 'waiting_work', title: 'Waiting task' },
+          { id: 't-done', sessionId: 'task-done', status: 'done', title: 'Done task', endedAt: 12345 },
+        ],
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('runner')
+  await host.rt.restoreBot('runner')
+
+  const restored = host.rt.state.bots.runner
+  assert.equal(restored.tasks.find(item => item.id === 't-run').status, 'stopped')
+  assert.equal(restored.tasks.find(item => item.id === 't-wait').status, 'stopped')
+  assert.equal(restored.tasks.find(item => item.id === 't-done').status, 'done')
+  assert.equal(restored.tasks.find(item => item.id === 't-done').endedAt, 12345)
+})
+
+test('restoreBot re-checks privacy after restoreBotMemory and rolls back memory on concurrent overlap', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-race-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      pubBot: { id: 'pubBot', name: 'PubBot', role: '', instructions: '', workDir, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const botMemDir = join(host.home, 'memory', 'bots', 'pubBot')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# pub memory\n')
+  await host.rt.deleteBot('pubBot')
+  const archivePath = host.rt.state.deletedBots[0].archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  // Inject a conflicting private Bot on the same workDir DURING restoreBotMemory.
+  const origRestoreMem = host.rt.restoreBotMemory
+  host.rt.restoreBotMemory = async (botId, path) => {
+    const ok = await origRestoreMem(botId, path)
+    host.rt.state.bots.concurrentPriv = {
+      id: 'concurrentPriv',
+      name: 'ConcurrentPriv',
+      role: '',
+      instructions: '',
+      private: true,
+      workDir,
+      capabilities: [],
+      packs: [],
+    }
+    return ok
+  }
+
+  await assert.rejects(() => host.rt.restoreBot('pubBot'), /private Bot/i)
+  host.rt.restoreBotMemory = origRestoreMem
+
+  assert.equal(host.rt.state.bots.pubBot, undefined, 'conflicting Bot must not enter state.bots')
+  assert.equal(existsSync(botMemDir), false, 'restored memory must be rolled back when deferred privacy recheck fails')
+  assert.equal(existsSync(archivePath), true, 'archived memory must be restored to archivePath after rollback')
+})
+
+test('restoreBot marks sessionMissing and returns sessionWarning when unarchiveSession fails', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('helper')
+  host.ctx.workspaceRegistry.unarchiveSession = async () => {
+    throw new Error('simulated unarchive failure')
+  }
+
+  const res = await host.rt.restoreBot('helper')
+  assert.equal(res.sessionWarning, true)
+  assert.equal(host.rt.state.bots.helper.sessionMissing, 'helper')
+})
+
+test('archivedPathInside rejects missing botId and sibling prefix collision, and purge cleans coexisting and archivePath-less dirs', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      bot: { id: 'bot', name: 'Bot', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const archiveRoot = join(host.home, 'memory', 'archive')
+  const siblingArchive = join(archiveRoot, 'bot-2-2026-01-01T00-00-00-000Z')
+  mkdirSync(siblingArchive, { recursive: true })
+  writeFileSync(join(siblingArchive, 'MEMORY.md'), '# sibling\n')
+
+  // Missing botId or sibling prefix collision (`bot-2-...` for `bot`) must be rejected.
+  assert.equal(await host.rt.purgeBotMemory(siblingArchive), false)
+  assert.equal(await host.rt.purgeBotMemory(siblingArchive, 'bot'), false)
+  assert.equal(await host.rt.restoreBotMemory('bot', siblingArchive), false)
+  assert.equal(existsSync(siblingArchive), true, 'sibling Bot archive must never be deleted')
+
+  // Coexisting active memory + archivePath: purgeDeletedBot removes both.
+  const botMemDir = join(host.home, 'memory', 'bots', 'bot')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# bot\n')
+  await host.rt.deleteBot('bot')
+  const botArchive = host.rt.state.deletedBots[0].archivePath
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'STALE.md'), '# stale\n')
+  await host.rt.purgeDeletedBot('bot')
+  assert.equal(existsSync(botArchive), false)
+  assert.equal(existsSync(botMemDir), false, 'purgeDeletedBot must also remove coexisting active memory dir')
+
+  // Entry lacking archivePath still cleans up leftover memory/bots/<id> on purge.
+  const orphanDir = join(host.home, 'memory', 'bots', 'orphan')
+  mkdirSync(orphanDir, { recursive: true })
+  writeFileSync(join(orphanDir, 'MEMORY.md'), '# orphan\n')
+  host.rt.state.deletedBots.push({
+    id: 'orphan',
+    name: 'Orphan',
+    role: '',
+    instructions: '',
+    deletedAt: Date.now() - 40 * 24 * 60 * 60 * 1000,
+    sessionIds: ['orphan'],
+  })
+  await host.rt.purgeDeletedBot('orphan')
+  assert.equal(existsSync(orphanDir), false, 'purgeDeletedBot must clean leftover memory/bots/<id> even when archivePath is absent')
+})
+
+test('archiveBotMemory propagates failure and deleteBot aborts cleanly without mutating state', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      keeper: { id: 'keeper', name: 'Keeper', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const origArchive = host.rt.archiveBotMemory
+  host.rt.archiveBotMemory = async () => {
+    throw new Error('simulated archive EACCES')
+  }
+  await assert.rejects(() => host.rt.deleteBot('keeper'), /simulated archive EACCES/)
+  host.rt.archiveBotMemory = origArchive
+
+  assert.ok(host.rt.state.bots.keeper, 'Bot must remain active when archiveBotMemory fails')
+  assert.equal(host.rt.state.deletedBots.length, 0, 'deletedBots must not be mutated when archiveBotMemory fails')
+})
+
+test('client Undo restore failure still shows error toast even if another toast replaced Undo', async () => {
+  let uiState = { toast: null }
+  let rejectRestore
+  const actions = teamActions({
+    call: (endpoint) => {
+      if (endpoint === 'delete-bot') return Promise.resolve({ ok: true, value: {} })
+      if (endpoint === 'restore-bot') {
+        return new Promise((_resolve, reject) => { rejectRestore = reject })
+      }
+      return Promise.resolve({ ok: true, value: {} })
+    },
+    after: p => p,
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ byId: { beta: { id: 'beta', name: 'Beta' } } }) },
+    ui: {
+      getSnapshot: () => uiState,
+      set: (fn) => { uiState = typeof fn === 'function' ? fn(uiState) : fn },
+    },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+
+  await actions.deleteBot('beta')
+  const undoRun = uiState.toast.action.run
+  undoRun()
+  // Simulate another unrelated toast taking over while restore-bot is in flight.
+  uiState = { toast: { text: 'Other notice', token: Symbol('other') } }
+  rejectRestore(new Error('Could not restore archived memory for Beta. The Bot remains in Recently deleted.'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.match(uiState.toast.text, /Could not restore archived memory/)
+})
+
+test('i18n translates new recycle bin host errors in zh', async () => {
+  const { installLocale, hostText, registerLocalePack } = await import('../src/client/i18n.js')
+  const { ZH, HOST_ERRORS } = await import('../src/client/locales/zh.js')
+  registerLocalePack('zh', { dict: ZH, hostErrors: HOST_ERRORS })
+  const off = installLocale({
+    getLocale: () => ({ active: 'zh', locales: [{ id: 'zh', label: '中文' }] }),
+    register: () => () => {},
+    bind: () => key => ZH[key] ?? key,
+    subscribe: () => () => {},
+  })
+  try {
+    assert.equal(
+      hostText('Could not restore archived memory for Beta. The Bot remains in Recently deleted.'),
+      '无法恢复 Beta 的归档记忆，该 Bot 仍保留在「最近删除」中。',
+    )
+    assert.equal(
+      hostText('Could not permanently delete archived memory for Beta. Try again.'),
+      '无法永久删除 Beta 的归档记忆，请重试。',
+    )
+    assert.equal(
+      hostText('Deleted Bot not found'),
+      '未找到该已删除的 Bot',
+    )
+  } finally {
+    off()
+  }
+})
+
+test('RecentlyDeletedSection keeps retention SelectMenu when empty and renders non-finite deletedAt as unknown/expiring soon', async () => {
+  const { build } = await import('esbuild')
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `export { settingsPage } from './src/client/settings-part.js'`,
+      resolveDir: join(import.meta.dirname, '..'),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const mod = { exports: {} }
+  const req = (id) => {
+    if (id === 'react') return React
+    if (id === 'react-dom') return { createPortal: x => x }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
+    throw new Error(`Unexpected require: ${id}`)
+  }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(req, mod, mod.exports)
+  const { settingsPage } = mod.exports
+  const h = React.createElement
+  const baseActions = { openSettings: () => {}, setPrefs: async () => ({}), restoreBot: async () => ({}), purgeDeletedBot: async () => ({}), emptyDeletedBots: async () => ({}) }
+
+  const emptyHtml = renderToStaticMarkup(h('div', null, settingsPage('bots', null, {
+    roster: { bots: [], rooms: [], deletedBots: [], prefs: { deletedBotRetentionDays: 14 }, readOnly: false },
+    actions: baseActions,
+    run: p => p,
+    dsh: {},
+  })))
+  assert.match(emptyHtml, /Recently deleted/)
+  assert.match(emptyHtml, /Keep 14 days/, 'retention SelectMenu must stay visible even when recycle bin is empty')
+  assert.doesNotMatch(emptyHtml, /Empty bin/, 'Empty bin button should be hidden when recycle bin is empty')
+
+  const badDateHtml = renderToStaticMarkup(h('div', null, settingsPage('bots', null, {
+    roster: {
+      bots: [],
+      rooms: [],
+      deletedBots: [{ id: 'bad', name: 'BadDate', deletedAt: Number.NaN }],
+      prefs: { deletedBotRetentionDays: 30 },
+      readOnly: false,
+    },
+    actions: baseActions,
+    run: p => p,
+    dsh: {},
+  })))
+  assert.match(badDateHtml, /Deletion date unknown/)
+  assert.match(badDateHtml, /Expiring soon/)
+  assert.doesNotMatch(badDateHtml, /30 days left/)
+})
+
 
 
 

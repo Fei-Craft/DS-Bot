@@ -825,7 +825,7 @@ export function install(rt) {
     'restore-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        const { bot, renamed, droppedCapabilities = [] } = await rt.restoreBot(String(body.id ?? ''))
+        const { bot, renamed, droppedCapabilities = [], sessionWarning = false } = await rt.restoreBot(String(body.id ?? ''))
         return {
           ...view(),
           restoredBot: {
@@ -833,6 +833,7 @@ export function install(rt) {
             name: bot.name,
             renamed,
             ...(droppedCapabilities.length > 0 ? { droppedCapabilities } : {}),
+            ...(sessionWarning ? { sessionWarning: true } : {}),
           },
         }
       },
@@ -1426,10 +1427,11 @@ export function install(rt) {
         case 'avatar-delete':
           await rt.load()
           return ok(await rt.avatarLibraryDelete(String(body.id ?? '')))
-        case 'delete-bot':
+        case 'delete-bot': {
           await rt.load()
-          await rt.deleteBot(body.id)
-          return ok(view())
+          const deleted = await rt.deleteBot(body.id)
+          return ok({ ...view(), ...(deleted?.warnings?.length ? { warnings: deleted.warnings } : {}) })
+        }
         case 'private-release':
           await rt.load()
           await rt.releaseArchive(String(body.id ?? ''))

@@ -2365,14 +2365,19 @@ var init_zh = __esm({
       "Choose a working folder of its own first.": "先选择一个独立的工作文件夹。",
       "A private Bot cannot be a Main Bot.": "隐私 Bot 不能设为主 Bot。",
       "Closed after deletion · {count}": "删除后仍受保护 · {count}",
+      "Recently deleted": "最近删除",
       "Recently deleted · {count}": "最近删除 · {count}",
       "Retention period": "保留时长",
       "Keep {days} days": "保留 {days} 天",
       "Empty bin": "清空回收站",
-      "Confirm empty?": "确认清空？",
+      "Empty Recently deleted?": "清空最近删除？",
+      "Permanently delete {name}?": "永久删除 {name}？",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "这将永久删除「最近删除」中的 1 个 Bot 及其归档记忆，无法撤销。",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "这将永久删除「最近删除」中的全部 {count} 个 Bot 及其归档记忆，无法撤销。",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "这将永久删除 {name}、其归档记忆与已保存设置，无法撤销。",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "暂无最近删除的 Bot。删除的 Bot 会在此保留 {days} 天后永久删除。",
       "Delete forever": "永久删除",
-      "Confirm delete?": "确认删除？",
-      "Deleted recently": "最近删除",
+      "Deletion date unknown": "删除时间未知",
       "Deleted just now": "刚刚删除",
       "Deleted {count}h ago": "{count} 小时前删除",
       "Deleted {count}d ago": "{count} 天前删除",
@@ -2387,8 +2392,18 @@ var init_zh = __esm({
       "Folder stays closed until restored": "恢复前文件夹保持封闭",
       "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
       "{name} moved to Recently deleted": "已将 {name} 移至最近删除",
-      "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "已恢复 {name}。如需使用，请重新关联密钥、定时任务并加入群聊。",
-      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "已恢复 {name}，并移除了已不存在的能力：{capabilities}。如需使用，请重新关联密钥、定时任务并加入群聊。",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "已将 {name} 移至最近删除（部分清理步骤失败，请查看日志）",
+      "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "已恢复 {name}。密钥、定时任务、群聊、浏览器配置及其他辅助记录未保留，如需使用请重新配置。",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "已恢复 {name}，并移除了已不存在的能力：{capabilities}。密钥、定时任务、群聊、浏览器配置及其他辅助记录未保留，如需使用请重新配置。",
+      "Bot is currently being deleted; try again in a moment": "Bot 正在删除中，请稍后再试",
+      "Bot is already being restored": "Bot 正在恢复中",
+      "Bot is currently being permanently deleted": "Bot 正在永久删除中",
+      "Deleted Bot not found": "未找到该已删除的 Bot",
+      "Bot already exists": "该 Bot 已存在",
+      "Bot is currently being restored; try again in a moment": "Bot 正在恢复中，请稍后再试",
+      "Bot is already being permanently deleted": "Bot 正在永久删除中",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "该 Bot 仍在「最近删除」中，请先恢复或永久删除它",
+      "Memory cannot change now": "当前无法修改记忆",
       "Remove protection": "解除保护",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "再点一次解除。其他 Bot 之后可以读取它的文件夹、记忆和对话。",
       "Nothing kept closed for this Bot": "这个 Bot 没有保留的保护",
@@ -3665,7 +3680,10 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "无法恢复 $1 的归档记忆，该 Bot 仍保留在「最近删除」中。"],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "无法永久删除 $1 的归档记忆，请重试。"],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "无法永久删除 $1 的归档记忆，已保留在「最近删除」中以便重试。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -6590,14 +6608,19 @@ var init_ja = __esm({
       "Choose a working folder of its own first.": "先にこの Bot 専用の作業フォルダを選択してください。",
       "A private Bot cannot be a Main Bot.": "プライベート Bot はメイン Bot に設定できません。",
       "Closed after deletion · {count}": "削除後も保護を維持 · {count}",
+      "Recently deleted": "最近削除した項目",
       "Recently deleted · {count}": "最近削除した項目 · {count}",
       "Retention period": "保存期間",
       "Keep {days} days": "{days} 日間保存",
       "Empty bin": "ゴミ箱を空にする",
-      "Confirm empty?": "本当に空にしますか？",
+      "Empty Recently deleted?": "「最近削除した項目」を空にしますか？",
+      "Permanently delete {name}?": "{name} を完全に削除しますか？",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "「最近削除した項目」にある 1 件の Bot とアーカイブされたメモリを完全に削除します。この操作は取り消せません。",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "「最近削除した項目」にある全 {count} 件の Bot とアーカイブされたメモリを完全に削除します。この操作は取り消せません。",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "{name}、アーカイブされたメモリ、保存済みの設定を完全に削除します。この操作は取り消せません。",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "最近削除した Bot はありません。削除した Bot は {days} 日間ここに保持された後、完全に削除されます。",
       "Delete forever": "完全に削除",
-      "Confirm delete?": "本当に削除しますか？",
-      "Deleted recently": "最近削除",
+      "Deletion date unknown": "削除日時不明",
       "Deleted just now": "たった今削除",
       "Deleted {count}h ago": "{count}時間前に削除",
       "Deleted {count}d ago": "{count}日前に削除",
@@ -6612,8 +6635,18 @@ var init_ja = __esm({
       "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
       "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
       "{name} moved to Recently deleted": "{name} を最近削除した項目に移動しました",
-      "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} を復元しました。必要に応じてシークレット、スケジュール、グループチャットを再設定してください。",
-      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。必要に応じてシークレット、スケジュール、グループチャットを再設定してください。",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} を最近削除した項目に移動しました（一部のクリーンアップに失敗しました。ログを確認してください）",
+      "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
+      "Bot is currently being deleted; try again in a moment": "Bot は現在削除中です。しばらくしてから再試行してください",
+      "Bot is already being restored": "Bot はすでに復元中です",
+      "Bot is currently being permanently deleted": "Bot は現在完全に削除中です",
+      "Deleted Bot not found": "削除された Bot が見つかりません",
+      "Bot already exists": "Bot はすでに存在します",
+      "Bot is currently being restored; try again in a moment": "Bot は現在復元中です。しばらくしてから再試行してください",
+      "Bot is already being permanently deleted": "Bot はすでに完全に削除中です",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "この Bot はまだ「最近削除した項目」にあります。先に復元するか完全に削除してください",
+      "Memory cannot change now": "現在メモリを変更できません",
       "Remove protection": "保護を解除",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "もう一度クリックすると解除します。解除後は他の Bot がそのフォルダ、メモリ、チャットを読み取れるようになります。",
       "Nothing kept closed for this Bot": "この Bot に保持されている保護はありません",
@@ -8473,7 +8506,10 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "$1 のアーカイブ済みメモリを復元できませんでした。Bot は「最近削除した項目」に残っています。"],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "$1 のアーカイブ済みメモリを完全に削除できませんでした。再試行してください。"],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "$1 のアーカイブ済みメモリを完全に削除できませんでした。再試行するため「最近削除した項目」に残っています。"]
     ];
     DSH_JA = {
       "common": {
@@ -11372,14 +11408,19 @@ var init_ko = __esm({
       "Choose a working folder of its own first.": "먼저 전용 작업 폴더를 선택하세요.",
       "A private Bot cannot be a Main Bot.": "비공개 Bot은 메인 Bot으로 설정할 수 없습니다.",
       "Closed after deletion · {count}": "삭제 후에도 보호 유지 중 · {count}",
+      "Recently deleted": "최근 삭제됨",
       "Recently deleted · {count}": "최근 삭제됨 · {count}",
       "Retention period": "보관 기간",
       "Keep {days} days": "{days}일 보관",
       "Empty bin": "휴지통 비우기",
-      "Confirm empty?": "비우시겠습니까?",
+      "Empty Recently deleted?": "최근 삭제됨을 비울까요?",
+      "Permanently delete {name}?": "{name}을(를) 영구 삭제할까요?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "최근 삭제됨에 있는 Bot 1개와 보관된 메모리를 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "최근 삭제됨에 있는 Bot {count}개와 보관된 메모리를 모두 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "{name}, 보관된 메모리, 저장된 설정을 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "최근 삭제된 Bot이 없습니다. 삭제된 Bot은 {days}일 동안 여기에 보관된 후 영구 삭제됩니다.",
       "Delete forever": "영구 삭제",
-      "Confirm delete?": "영구 삭제할까요?",
-      "Deleted recently": "최근 삭제됨",
+      "Deletion date unknown": "삭제 날짜 알 수 없음",
       "Deleted just now": "방금 삭제됨",
       "Deleted {count}h ago": "{count}시간 전 삭제됨",
       "Deleted {count}d ago": "{count}일 전 삭제됨",
@@ -11394,8 +11435,18 @@ var init_ko = __esm({
       "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
       "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
       "{name} moved to Recently deleted": "{name}을(를) 최근 삭제됨으로 이동했습니다",
-      "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name}을(를) 복원했습니다. 필요 시 시크릿, 예약 작업, 그룹 채팅을 다시 연결하세요.",
-      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 필요 시 시크릿, 예약 작업, 그룹 채팅을 다시 연결하세요.",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name}을(를) 최근 삭제됨으로 이동했습니다(일부 정리 단계 실패, 로그를 확인하세요)",
+      "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name}을(를) 복원했습니다. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.",
+      "Bot is currently being deleted; try again in a moment": "Bot을 삭제하는 중입니다. 잠시 후 다시 시도하세요",
+      "Bot is already being restored": "Bot을 이미 복원하는 중입니다",
+      "Bot is currently being permanently deleted": "Bot을 영구 삭제하는 중입니다",
+      "Deleted Bot not found": "삭제된 Bot을 찾을 수 없습니다",
+      "Bot already exists": "Bot이 이미 존재합니다",
+      "Bot is currently being restored; try again in a moment": "Bot을 복원하는 중입니다. 잠시 후 다시 시도하세요",
+      "Bot is already being permanently deleted": "Bot을 이미 영구 삭제하는 중입니다",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "이 Bot은 아직 최근 삭제됨에 있습니다. 먼저 복원하거나 영구 삭제하세요",
+      "Memory cannot change now": "지금은 메모리를 변경할 수 없습니다",
       "Remove protection": "보호 해제",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "해제하려면 한 번 더 클릭하세요. 이후 다른 Bot이 해당 폴더, 메모리, 대화를 읽을 수 있습니다.",
       "Nothing kept closed for this Bot": "이 Bot에 대해 유지 중인 보호 항목이 없습니다",
@@ -13258,7 +13309,10 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "$1의 보관된 메모리를 복원하지 못했습니다. Bot은 최근 삭제됨에 남아 있습니다."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "$1의 보관된 메모리를 영구 삭제하지 못했습니다. 다시 시도하세요."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "$1의 보관된 메모리를 영구 삭제하지 못했습니다. 다시 시도할 수 있도록 최근 삭제됨에 유지됩니다."]
     ];
     DSH_KO = {
       common: {
@@ -16157,14 +16211,19 @@ var init_es = __esm({
       "Choose a working folder of its own first.": "Elige primero una carpeta de trabajo propia.",
       "A private Bot cannot be a Main Bot.": "Un Bot privado no puede ser Bot principal.",
       "Closed after deletion · {count}": "Protegido tras su eliminación · {count}",
+      "Recently deleted": "Eliminados recientemente",
       "Recently deleted · {count}": "Eliminados recientemente · {count}",
       "Retention period": "Período de retención",
       "Keep {days} days": "Conservar {days} días",
       "Empty bin": "Vaciar papelera",
-      "Confirm empty?": "¿Confirmar vaciado?",
+      "Empty Recently deleted?": "¿Vaciar Eliminados recientemente?",
+      "Permanently delete {name}?": "¿Eliminar {name} para siempre?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "Esto elimina permanentemente 1 Bot de Eliminados recientemente y su memoria archivada. Esta acción no se puede deshacer.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "Esto elimina permanentemente los {count} Bots de Eliminados recientemente y su memoria archivada. Esta acción no se puede deshacer.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "Esto elimina permanentemente a {name}, su memoria archivada y sus ajustes guardados. Esta acción no se puede deshacer.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "No hay Bots eliminados recientemente. Los Bots eliminados permanecen aquí {days} días antes de su eliminación permanente.",
       "Delete forever": "Eliminar para siempre",
-      "Confirm delete?": "¿Confirmar eliminación?",
-      "Deleted recently": "Eliminado recientemente",
+      "Deletion date unknown": "Fecha de eliminación desconocida",
       "Deleted just now": "Eliminado ahora mismo",
       "Deleted {count}h ago": "Eliminado hace {count} h",
       "Deleted {count}d ago": "Eliminado hace {count} d",
@@ -16179,8 +16238,18 @@ var init_es = __esm({
       "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
       "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
       "{name} moved to Recently deleted": "{name} se movió a Eliminados recientemente",
-      "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} restaurado. Vuelve a vincular secretos, tareas programadas y chats grupales si es necesario.",
-      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} restaurado. Capacidades no disponibles eliminadas: {capabilities}. Vuelve a vincular secretos, tareas programadas y chats grupales si es necesario.",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} se movió a Eliminados recientemente (algunos pasos de limpieza fallaron; revisa los registros)",
+      "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restaurado. Los secretos, tareas programadas, chats grupales, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos si es necesario.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restaurado. Capacidades no disponibles eliminadas: {capabilities}. Los secretos, tareas programadas, chats grupales, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos si es necesario.",
+      "Bot is currently being deleted; try again in a moment": "El Bot se está eliminando; inténtalo de nuevo en un momento",
+      "Bot is already being restored": "El Bot ya se está restaurando",
+      "Bot is currently being permanently deleted": "El Bot se está eliminando permanentemente",
+      "Deleted Bot not found": "No se encontró el Bot eliminado",
+      "Bot already exists": "El Bot ya existe",
+      "Bot is currently being restored; try again in a moment": "El Bot se está restaurando; inténtalo de nuevo en un momento",
+      "Bot is already being permanently deleted": "El Bot ya se está eliminando permanentemente",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "Este Bot sigue en Eliminados recientemente; restáuralo o elimínalo para siempre primero",
+      "Memory cannot change now": "La memoria no puede cambiar ahora",
       "Remove protection": "Quitar protección",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Haz clic de nuevo para quitarla. Otros Bots podrán entonces leer su carpeta, memoria y chats.",
       "Nothing kept closed for this Bot": "No se mantiene nada protegido para este Bot",
@@ -18043,7 +18112,10 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "No se pudo restaurar la memoria archivada de $1. El Bot permanece en Eliminados recientemente."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "No se pudo eliminar permanentemente la memoria archivada de $1. Inténtalo de nuevo."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "No se pudo eliminar permanentemente la memoria archivada de $1. Se mantiene en Eliminados recientemente para reintentarlo."]
     ];
     DSH_ES = {
       common: {
@@ -20900,14 +20972,19 @@ var init_fr = __esm({
       "Choose a working folder of its own first.": "Choisissez-lui d’abord un dossier de travail dédié.",
       "A private Bot cannot be a Main Bot.": "Un Bot privé ne peut pas être Bot principal.",
       "Closed after deletion · {count}": "Protégé après suppression · {count}",
+      "Recently deleted": "Supprimés récemment",
       "Recently deleted · {count}": "Supprimés récemment · {count}",
       "Retention period": "Durée de conservation",
       "Keep {days} days": "Conserver {days} jours",
       "Empty bin": "Vider la corbeille",
-      "Confirm empty?": "Confirmer le vidage ?",
+      "Empty Recently deleted?": "Vider Supprimés récemment ?",
+      "Permanently delete {name}?": "Supprimer définitivement {name} ?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "Cela supprime définitivement 1 Bot dans Supprimés récemment ainsi que sa mémoire archivée. Cette action est irréversible.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "Cela supprime définitivement les {count} Bots dans Supprimés récemment ainsi que leur mémoire archivée. Cette action est irréversible.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "Cela supprime définitivement {name}, sa mémoire archivée et ses paramètres enregistrés. Cette action est irréversible.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "Aucun Bot supprimé récemment. Les Bots supprimés restent ici pendant {days} jours avant leur suppression définitive.",
       "Delete forever": "Supprimer définitivement",
-      "Confirm delete?": "Confirmer la suppression ?",
-      "Deleted recently": "Supprimé récemment",
+      "Deletion date unknown": "Date de suppression inconnue",
       "Deleted just now": "Supprimé à l’instant",
       "Deleted {count}h ago": "Supprimé il y a {count} h",
       "Deleted {count}d ago": "Supprimé il y a {count} j",
@@ -20922,8 +20999,18 @@ var init_fr = __esm({
       "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
       "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
       "{name} moved to Recently deleted": "{name} déplacé dans Supprimés récemment",
-      "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} restauré. Rattachez les secrets, tâches planifiées et discussions de groupe si nécessaire.",
-      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Rattachez les secrets, tâches planifiées et discussions de groupe si nécessaire.",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} déplacé dans Supprimés récemment (certaines étapes de nettoyage ont échoué ; consultez les journaux)",
+      "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
+      "Bot is currently being deleted; try again in a moment": "Le Bot est en cours de suppression ; réessayez dans un instant",
+      "Bot is already being restored": "Le Bot est déjà en cours de restauration",
+      "Bot is currently being permanently deleted": "Le Bot est en cours de suppression définitive",
+      "Deleted Bot not found": "Bot supprimé introuvable",
+      "Bot already exists": "Le Bot existe déjà",
+      "Bot is currently being restored; try again in a moment": "Le Bot est en cours de restauration ; réessayez dans un instant",
+      "Bot is already being permanently deleted": "Le Bot est déjà en cours de suppression définitive",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "Ce Bot est toujours dans Supprimés récemment ; restaurez-le ou supprimez-le définitivement d’abord",
+      "Memory cannot change now": "La mémoire ne peut pas être modifiée maintenant",
       "Remove protection": "Lever la protection",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Cliquez à nouveau pour lever la protection. Les autres Bots pourront alors lire son dossier, sa mémoire et ses discussions.",
       "Nothing kept closed for this Bot": "Aucune protection conservée pour ce Bot",
@@ -22783,7 +22870,10 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "Impossible de restaurer la mémoire archivée de $1. Le Bot reste dans Supprimés récemment."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "Impossible de supprimer définitivement la mémoire archivée de $1. Réessayez."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "Impossible de supprimer définitivement la mémoire archivée de $1. Conservé dans Supprimés récemment pour réessayer."]
     ];
     DSH_FR = {
       "common": {
@@ -25682,14 +25772,19 @@ var init_de = __esm({
       "Choose a working folder of its own first.": "Wähle zuerst einen eigenen Arbeitsordner für ihn aus.",
       "A private Bot cannot be a Main Bot.": "Ein privater Bot kann kein Haupt-Bot sein.",
       "Closed after deletion · {count}": "Nach dem Löschen weiterhin geschützt · {count}",
+      "Recently deleted": "Zuletzt gelöscht",
       "Recently deleted · {count}": "Zuletzt gelöscht · {count}",
       "Retention period": "Aufbewahrungsdauer",
       "Keep {days} days": "{days} Tage behalten",
       "Empty bin": "Papierkorb leeren",
-      "Confirm empty?": "Wirklich leeren?",
+      "Empty Recently deleted?": "„Zuletzt gelöscht“ leeren?",
+      "Permanently delete {name}?": "{name} endgültig löschen?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "Dadurch wird 1 Bot in „Zuletzt gelöscht“ samt archiviertem Speicher endgültig entfernt. Dies kann nicht rückgängig gemacht werden.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "Dadurch werden alle {count} Bots in „Zuletzt gelöscht“ samt archiviertem Speicher endgültig entfernt. Dies kann nicht rückgängig gemacht werden.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "Dadurch werden {name}, sein archivierter Speicher und seine gespeicherten Einstellungen endgültig entfernt. Dies kann nicht rückgängig gemacht werden.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "Keine kürzlich gelöschten Bots. Gelöschte Bots bleiben {days} Tage hier, bevor sie endgültig entfernt werden.",
       "Delete forever": "Endgültig löschen",
-      "Confirm delete?": "Endgültig löschen?",
-      "Deleted recently": "Kürzlich gelöscht",
+      "Deletion date unknown": "Löschdatum unbekannt",
       "Deleted just now": "Gerade gelöscht",
       "Deleted {count}h ago": "Vor {count} Std. gelöscht",
       "Deleted {count}d ago": "Vor {count} Tagen gelöscht",
@@ -25704,8 +25799,18 @@ var init_de = __esm({
       "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
       "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
       "{name} moved to Recently deleted": "{name} in „Zuletzt gelöscht“ verschoben",
-      "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} wiederhergestellt. Secrets, Zeitpläne und Gruppenchats bei Bedarf neu verknüpfen.",
-      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne und Gruppenchats bei Bedarf neu verknüpfen.",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} in „Zuletzt gelöscht“ verschoben (einige Bereinigungsschritte fehlgeschlagen; Protokolle prüfen)",
+      "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} wiederhergestellt. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.",
+      "Bot is currently being deleted; try again in a moment": "Der Bot wird gerade gelöscht; versuche es gleich noch einmal",
+      "Bot is already being restored": "Der Bot wird bereits wiederhergestellt",
+      "Bot is currently being permanently deleted": "Der Bot wird gerade endgültig gelöscht",
+      "Deleted Bot not found": "Gelöschter Bot nicht gefunden",
+      "Bot already exists": "Bot existiert bereits",
+      "Bot is currently being restored; try again in a moment": "Der Bot wird gerade wiederhergestellt; versuche es gleich noch einmal",
+      "Bot is already being permanently deleted": "Der Bot wird bereits endgültig gelöscht",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "Dieser Bot ist noch in „Zuletzt gelöscht“; stelle ihn zuerst wieder her oder lösche ihn endgültig",
+      "Memory cannot change now": "Der Speicher kann jetzt nicht geändert werden",
       "Remove protection": "Schutz aufheben",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Zum Aufheben erneut klicken. Andere Bots können danach seinen Ordner, sein Gedächtnis und seine Chats lesen.",
       "Nothing kept closed for this Bot": "Kein verbleibender Schutz für diesen Bot",
@@ -27568,7 +27673,10 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "Archivierter Speicher für $1 konnte nicht wiederhergestellt werden. Der Bot bleibt in „Zuletzt gelöscht“."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "Archivierter Speicher für $1 konnte nicht endgültig gelöscht werden. Bitte erneut versuchen."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "Archivierter Speicher für $1 konnte nicht endgültig gelöscht werden. Zum erneuten Versuch in „Zuletzt gelöscht“ behalten."]
     ];
     DSH_DE = {
       common: {
@@ -83070,11 +83178,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     deleteBot: async (id) => {
       const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
       const result = await after(call2("delete-bot", { id }));
+      const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       ui.set((state) => ({
         ...state,
         toast: {
-          text: t("{name} moved to Recently deleted", { name: botName }),
+          text: hasWarnings ? t("{name} moved to Recently deleted (some cleanup steps failed; check logs)", { name: botName }) : t("{name} moved to Recently deleted", { name: botName }),
           tone: "info",
           action: {
             label: t("Undo"),
@@ -83082,7 +83191,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
               void after(call2("restore-bot", { id })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName;
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
-                const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName });
+                const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
                 ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {
@@ -83093,10 +83202,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
                 });
               }, (error) => {
                 noteClientError("restore-bot", error);
-                ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
+                ui.set((cur) => ({
                   ...cur,
                   toast: { text: error?.message ?? String(error), token: Date.now() }
-                });
+                }));
               });
             }
           },
@@ -85487,6 +85596,10 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-trash-restore:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 88%,var(--bt-ink))}
 .bt-trash-purge{background:transparent}
 .bt-trash-purge:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-trash-confirm-dialog{padding:20px;display:flex;flex-direction:column;gap:12px}
+.bt-trash-confirm-title{margin:0;font-size:15px;font-weight:600;color:var(--bt-ink)}
+.bt-trash-confirm-body{margin:0;line-height:1.5}
+.bt-trash-confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 .bt-plg-form>.bt-set-row>.bt-set-control{flex:0 1 72%;min-width:0;justify-content:flex-end}
 .bt-plg-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
 .bt-plg-quick-install{display:flex;align-items:center;gap:8px;padding:12px 16px}
@@ -110315,6 +110428,7 @@ init_sources();
 init_icons();
 init_mark();
 init_controls();
+init_dialog();
 init_folder_menu();
 init_model_menu();
 init_agent_preset_menu();
@@ -110801,7 +110915,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
 var RECYCLE_BIN_DAY_MS = 24 * 60 * 60 * 1e3;
 var RECYCLE_BIN_RETENTION_CHOICES = [30, 14, 7];
 function deletedAgoText(deletedAt, now3) {
-  if (!Number.isFinite(deletedAt)) return t("Deleted recently");
+  if (!Number.isFinite(deletedAt)) return t("Deletion date unknown");
   const elapsedMs = Math.max(0, now3 - deletedAt);
   const hours = Math.floor(elapsedMs / (60 * 60 * 1e3));
   if (hours < 1) return t("Deleted just now");
@@ -110810,7 +110924,7 @@ function deletedAgoText(deletedAt, now3) {
   return t("Deleted {count}d ago", { count: days });
 }
 function daysLeftText(deletedAt, retentionDays, now3) {
-  if (!Number.isFinite(deletedAt)) return t("{count} days left", { count: retentionDays });
+  if (!Number.isFinite(deletedAt)) return t("Expiring soon");
   const remainingMs = deletedAt + retentionDays * RECYCLE_BIN_DAY_MS - now3;
   if (remainingMs <= 0) return t("Expiring soon");
   const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS);
@@ -110822,20 +110936,17 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   const deleted = roster.deletedBots ?? [];
   const rawDays = roster.prefs?.deletedBotRetentionDays;
   const retentionDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 30;
-  const [confirmPurge, setConfirmPurge] = (0, import_react110.useState)(null);
-  const [confirmEmpty, setConfirmEmpty] = (0, import_react110.useState)(false);
+  const [confirmAction, setConfirmAction] = (0, import_react110.useState)(null);
   const [pendingRetention, setPendingRetention] = (0, import_react110.useState)(null);
   const [busy, setBusy] = (0, import_react110.useState)(null);
   (0, import_react110.useEffect)(() => {
-    if (confirmPurge === null) return void 0;
-    const timer3 = setTimeout(() => setConfirmPurge(null), 4e3);
-    return () => clearTimeout(timer3);
-  }, [confirmPurge]);
-  (0, import_react110.useEffect)(() => {
-    if (!confirmEmpty) return void 0;
-    const timer3 = setTimeout(() => setConfirmEmpty(false), 4e3);
-    return () => clearTimeout(timer3);
-  }, [confirmEmpty]);
+    if (confirmAction === null) return;
+    if (confirmAction.kind === "empty" && deleted.length === 0) {
+      setConfirmAction(null);
+    } else if (confirmAction.kind === "purge" && !deleted.some((item) => item.id === confirmAction.entry.id)) {
+      setConfirmAction(null);
+    }
+  }, [confirmAction, deleted]);
   const retentionOptions = (0, import_react110.useMemo)(() => {
     const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays) ? RECYCLE_BIN_RETENTION_CHOICES : [retentionDays, ...RECYCLE_BIN_RETENTION_CHOICES];
     return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
@@ -110854,8 +110965,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   }, [pendingRetention, retentionDays, livePendingCount]);
   const applyRetention = (nextDays) => {
     if (readOnly || busy !== null) return;
-    setConfirmPurge(null);
-    setConfirmEmpty(false);
+    setConfirmAction(null);
     setPendingRetention(null);
     setBusy("retention");
     void Promise.resolve(run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }).then((res) => {
@@ -110872,42 +110982,28 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   };
   const handleRestore = (entry) => {
     if (readOnly || busy !== null) return;
-    setConfirmPurge(null);
-    setConfirmEmpty(false);
+    setConfirmAction(null);
     setPendingRetention(null);
     setBusy(`restore:${entry.id}`);
     void Promise.resolve(run2(actions.restoreBot(entry.id).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name;
       const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
-      const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName });
+      const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
       actions.notice?.(text, { tone: "info" });
     }))).finally(() => setBusy(null));
   };
-  const handlePurge = (entry) => {
+  const confirmPurgeNow = (entry) => {
     if (readOnly || busy !== null) return;
-    if (confirmPurge !== entry.id) {
-      setConfirmPurge(entry.id);
-      setConfirmEmpty(false);
-      setPendingRetention(null);
-      return;
-    }
-    setConfirmPurge(null);
+    setConfirmAction(null);
     setBusy(`purge:${entry.id}`);
     void Promise.resolve(run2(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null));
   };
-  const handleEmpty = () => {
+  const confirmEmptyNow = () => {
     if (readOnly || busy !== null || deleted.length === 0) return;
-    if (!confirmEmpty) {
-      setConfirmEmpty(true);
-      setConfirmPurge(null);
-      setPendingRetention(null);
-      return;
-    }
-    setConfirmEmpty(false);
+    setConfirmAction(null);
     setBusy("empty");
     void Promise.resolve(run2(actions.emptyDeletedBots())).finally(() => setBusy(null));
   };
-  if (deleted.length === 0) return null;
   const headerActions = (0, import_react110.createElement)(
     "div",
     { className: "bt-la-sec-actions bt-trash-head-actions" },
@@ -110922,8 +111018,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         if (nextDays < retentionDays) {
           const expiringCount = countExpiring(nextDays, Date.now());
           if (expiringCount > 0) {
-            setConfirmPurge(null);
-            setConfirmEmpty(false);
+            setConfirmAction(null);
             setPendingRetention({ days: nextDays, count: expiringCount });
             return;
           }
@@ -110931,17 +111026,61 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         applyRetention(nextDays);
       }
     }),
-    (0, import_react110.createElement)("button", {
+    deleted.length > 0 ? (0, import_react110.createElement)("button", {
       type: "button",
       className: "bt-soft bt-soft-sm bt-danger-btn",
-      disabled: readOnly || deleted.length === 0 || busy !== null,
-      onClick: handleEmpty
-    }, confirmEmpty ? t("Confirm empty?") : t("Empty bin"))
+      disabled: readOnly || busy !== null,
+      onClick: () => {
+        if (readOnly || busy !== null) return;
+        setPendingRetention(null);
+        setConfirmAction({ kind: "empty" });
+      }
+    }, t("Empty bin")) : null
   );
-  const title = t("Recently deleted · {count}", { count: deleted.length });
+  const title = deleted.length > 0 ? t("Recently deleted · {count}", { count: deleted.length }) : t("Recently deleted");
   return (0, import_react110.createElement)(
     SettingSection,
     { title, action: headerActions, settingId: "recently-deleted-bots" },
+    confirmAction !== null ? (0, import_react110.createElement)(
+      Dialog,
+      {
+        open: true,
+        variant: "confirm",
+        scrim: "blur",
+        size: "sm",
+        ariaLabelledBy: "bt-trash-confirm-title",
+        onClose: () => {
+          if (busy === null) setConfirmAction(null);
+        },
+        className: "bt-trash-confirm-dialog"
+      },
+      (0, import_react110.createElement)(
+        "h3",
+        { id: "bt-trash-confirm-title", className: "bt-trash-confirm-title" },
+        confirmAction.kind === "empty" ? t("Empty Recently deleted?") : t("Permanently delete {name}?", { name: confirmAction.entry.name })
+      ),
+      (0, import_react110.createElement)(
+        "p",
+        { className: "bt-set-hint bt-trash-confirm-body" },
+        confirmAction.kind === "empty" ? deleted.length === 1 ? t("This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.") : t("This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.", { count: deleted.length }) : t("This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.", { name: confirmAction.entry.name })
+      ),
+      (0, import_react110.createElement)(
+        "div",
+        { className: "bt-trash-confirm-actions" },
+        (0, import_react110.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy !== null,
+          onClick: () => setConfirmAction(null)
+        }, t("Cancel")),
+        (0, import_react110.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-danger-btn",
+          disabled: readOnly || busy !== null,
+          onClick: confirmAction.kind === "empty" ? confirmEmptyNow : () => confirmPurgeNow(confirmAction.entry)
+        }, confirmAction.kind === "empty" ? t("Empty bin") : t("Delete forever"))
+      )
+    ) : null,
     pendingRetention !== null && livePendingCount > 0 ? (0, import_react110.createElement)(
       "div",
       { className: "bt-set-row bt-trash-row" },
@@ -110978,7 +111117,19 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         }, t("Confirm"))
       )
     ) : null,
-    deleted.map((entry) => {
+    deleted.length === 0 ? (0, import_react110.createElement)(
+      "div",
+      { className: "bt-set-row bt-trash-row" },
+      (0, import_react110.createElement)(
+        "div",
+        { className: "bt-set-copy" },
+        (0, import_react110.createElement)(
+          "span",
+          { className: "bt-set-hint bt-trash-meta" },
+          t("No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.", { days: retentionDays })
+        )
+      )
+    ) : deleted.map((entry) => {
       const isPrivate = entry.private === true;
       const detail = [
         deletedAgoText(entry.deletedAt, now3),
@@ -111010,10 +111161,14 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
           }, t("Restore")),
           (0, import_react110.createElement)("button", {
             type: "button",
-            className: `bt-soft bt-soft-sm bt-trash-purge${confirmPurge === entry.id ? " bt-danger-btn" : " bt-danger"}`,
+            className: "bt-soft bt-soft-sm bt-trash-purge bt-danger",
             disabled: readOnly || busy !== null,
-            onClick: () => handlePurge(entry)
-          }, confirmPurge === entry.id ? t("Confirm delete?") : t("Delete forever"))
+            onClick: () => {
+              if (readOnly || busy !== null) return;
+              setPendingRetention(null);
+              setConfirmAction({ kind: "purge", entry });
+            }
+          }, t("Delete forever"))
         )
       );
     })

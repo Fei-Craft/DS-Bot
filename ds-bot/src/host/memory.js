@@ -161,14 +161,27 @@ export function install(rt) {
     }
   }
 
-  // Only direct children of `<memoryRoot>/archive/` (owned by `botId` when specified) may
-  // be restored or permanently removed.
+  const isEmptyDir = async (dir) => {
+    try {
+      return (await readdir(dir)).length === 0
+    } catch {
+      return false
+    }
+  }
+
+  const ARCHIVE_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/
+
+  // Only direct children of `<memoryRoot>/archive/` owned by `botId`
+  // (`<safeId(botId)>-<ISO-timestamp>`) may be restored or permanently removed.
   const archivedPathInside = (archivePath, botId) => {
     if (typeof archivePath !== 'string' || archivePath.trim() === '') return undefined
+    if (typeof botId !== 'string' || botId.trim() === '') return undefined
     const archiveRoot = resolve(join(root, 'archive'))
     const target = resolve(archivePath)
     if (target === archiveRoot || dirname(target) !== archiveRoot) return undefined
-    if (botId !== undefined && !basename(target).startsWith(`${safeId(botId)}-`)) return undefined
+    const prefix = `${safeId(botId)}-`
+    const name = basename(target)
+    if (!name.startsWith(prefix) || !ARCHIVE_TS_RE.test(name.slice(prefix.length))) return undefined
     try {
       return inside(archiveRoot, target)
     } catch {
@@ -176,9 +189,15 @@ export function install(rt) {
     }
   }
 
+  const isDeletedWithoutActiveBot = (botId) => typeof botId === 'string'
+    && botId.trim() !== ''
+    && rt.botOf?.(botId) === undefined
+    && state.bots?.[botId] === undefined
+    && !rt.deletingBots?.has(botId)
+
   const isDeletedOnlyArchive = (botId, targetArchive) => {
     if (botId === undefined || targetArchive === undefined) return false
-    if (rt.botOf?.(botId) !== undefined || state.bots?.[botId] !== undefined) return false
+    if (!isDeletedWithoutActiveBot(botId)) return false
     return (state.deletedBots ?? []).some(entry => entry.id === botId && archivedPathInside(entry.archivePath, botId) === targetArchive)
   }
 
@@ -220,21 +239,30 @@ export function install(rt) {
       await rename(dir, targetArchive)
     } catch (error) {
       if (error?.code === 'ENOENT' && await existsAsync(targetArchive)) return true
+      if ((error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') && await existsAsync(targetArchive)) {
+        if (await isEmptyDir(dir)) {
+          assertWriteLease(lease, context)
+          await rm(dir, { recursive: true, force: true })
+          return true
+        }
+        return false
+      }
       throw error
     }
     return true
   }
 
   async function reconcileDeletedBotArchives(onReconciled) {
-    if (!canWriteNow()) return
+    if (disposed || !canWriteNow()) return
     const entries = [...(state.deletedBots ?? [])]
     for (const entry of entries) {
+      if (disposed) return
       if (entry?.archivePath === undefined) continue
       if (rt.deletingBots?.has(entry.id) || rt.purgingBots?.has(entry.id)) continue
       const targetArchive = archivedPathInside(entry.archivePath, entry.id)
       if (targetArchive === undefined || !isDeletedOnlyArchive(entry.id, targetArchive)) continue
       await queued(async () => {
-        if (!canWriteNow()) return
+        if (disposed || !canWriteNow()) return
         const lease = captureWriteLease('memory/reconcile-archive')
         assertWriteLease(lease, 'memory/reconcile-archive')
         try {
@@ -250,6 +278,9 @@ export function install(rt) {
   }
 
   const RECYCLE_BIN_SWEEP_MS = 24 * 60 * 60 * 1000
+  let disposed = false
+  /** @type {Set<Promise<unknown>>} */
+  const activeSweeps = new Set()
   const safeWarn = (...args) => {
     try {
       rt.warn(...args)
@@ -257,7 +288,14 @@ export function install(rt) {
       // Ignore warnings emitted after the host context has already been disposed.
     }
   }
-  const sweepRecycleBin = () => rt.purgeExpiredDeletedBots?.().catch(error => safeWarn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
+  const sweepRecycleBin = () => {
+    if (disposed) return Promise.resolve()
+    const run = Promise.resolve(rt.purgeExpiredDeletedBots?.())
+      .catch(error => safeWarn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
+      .finally(() => activeSweeps.delete(run))
+    activeSweeps.add(run)
+    return run
+  }
 
   if (config.memory === false) {
     let recycleStopped = false
@@ -271,16 +309,21 @@ export function install(rt) {
       }).catch(error => rt.warn('ds-bot: recycle bin startup cleanup failed: %s', error?.message ?? error))
       const recycleTimer = setInterval(() => { if (!recycleStopped) void sweepRecycleBin() }, RECYCLE_BIN_SWEEP_MS)
       recycleTimer.unref?.()
-      return () => {
+      return async () => {
+        disposed = true
         recycleStopped = true
         clearInterval(recycleTimer)
+        await Promise.allSettled([...activeSweeps, writing])
+        if (activeSweeps.size > 0) {
+          await Promise.allSettled([...activeSweeps, writing])
+        }
       }
     }, 'ds-bot: recycle bin cleanup')
 
     function archiveBotMemoryOffline(botId) {
       const dir = dirOf(ownScope(botId))
       return queued(async () => {
-        if (!canWriteNow()) return undefined
+        if (!canWriteNow()) throw Object.assign(new Error('Memory cannot change now'), { code: 'bot/read-only' })
         const lease = captureWriteLease('memory/archive')
         if (!await existsAsync(dir)) return undefined
         const name = `${safeId(botId)}-${new Date().toISOString().replace(/[:.]/g, '-')}`
@@ -292,7 +335,7 @@ export function install(rt) {
         return dest
       }).catch((error) => {
         rt.warn('ds-bot: memory of %s not archived: %s', botId, error)
-        return undefined
+        throw error
       })
     }
 
@@ -310,7 +353,11 @@ export function install(rt) {
           const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore')
           if (!reconciled) return false
         }
-        if (await existsAsync(dir)) return false
+        if (await existsAsync(dir)) {
+          if (!isDeletedOnlyArchive(botId, targetArchive) || !await isEmptyDir(dir)) return false
+          assertWriteLease(lease, 'memory/restore')
+          await rm(dir, { recursive: true, force: true })
+        }
         await mkdir(dirname(dir), { recursive: true })
         assertWriteLease(lease, 'memory/restore')
         await rename(targetArchive, dir)
@@ -343,37 +390,43 @@ export function install(rt) {
     }
 
     function purgeBotMemoryOffline(archivePath, botId) {
-      const targetArchive = archivedPathInside(archivePath, botId)
-      if (targetArchive === undefined) return Promise.resolve(false)
+      if (typeof botId !== 'string' || botId.trim() === '') return Promise.resolve(false)
+      const hasArchivePath = archivePath !== undefined && archivePath !== null && String(archivePath).trim() !== ''
+      const targetArchive = hasArchivePath ? archivedPathInside(archivePath, botId) : undefined
+      if (hasArchivePath && targetArchive === undefined) return Promise.resolve(false)
+      const activeDir = dirOf(ownScope(botId))
       return queued(async () => {
         if (!canWriteNow()) return false
         const lease = captureWriteLease('memory/purge')
         assertWriteLease(lease, 'memory/purge')
-        try {
-          await stat(targetArchive)
-        } catch (error) {
-          if (error?.code !== 'ENOENT') throw error
-          if (botId !== undefined) {
-            try {
-              await stat(dirOf(ownScope(botId)))
-            } catch (activeError) {
-              if (activeError?.code !== 'ENOENT') throw activeError
-              return true
-            }
-            // Active memory folder still exists on disk while `targetArchive` is missing.
-            // If the Bot is only in `state.deletedBots` (interrupted restore before save),
-            // move `dir` back to `targetArchive` and proceed to remove it; otherwise fail closed.
-            const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/purge')
-            if (!reconciled) return false
-          } else {
-            return true
+        if (targetArchive !== undefined) {
+          let archiveExists = true
+          try {
+            await stat(targetArchive)
+          } catch (error) {
+            if (error?.code !== 'ENOENT') throw error
+            archiveExists = false
+          }
+          if (archiveExists) {
+            assertWriteLease(lease, 'memory/purge')
+            await rm(targetArchive, { recursive: true, force: true })
           }
         }
-        assertWriteLease(lease, 'memory/purge')
-        await rm(targetArchive, { recursive: true, force: true })
+        let activeExists = true
+        try {
+          await stat(activeDir)
+        } catch (activeError) {
+          if (activeError?.code !== 'ENOENT') throw activeError
+          activeExists = false
+        }
+        if (activeExists) {
+          if (!isDeletedWithoutActiveBot(botId)) return false
+          assertWriteLease(lease, 'memory/purge')
+          await rm(activeDir, { recursive: true, force: true })
+        }
         return true
       }).catch((error) => {
-        rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive, error)
+        rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)
         return false
       })
     }
@@ -1542,12 +1595,13 @@ export function install(rt) {
     const recycleTimer = setInterval(() => { if (!snapshotPruneStopped) void sweepRecycleBin() }, RECYCLE_BIN_SWEEP_MS)
     recycleTimer.unref?.()
     return async () => {
+      disposed = true
       snapshotPruneStopped = true
       clearInterval(timer)
       clearInterval(recycleTimer)
-      await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
-      if (activePrunes.size > 0 || snapshotOps.size > 0) {
-        await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
+      await Promise.allSettled([...activePrunes, ...snapshotOps.values(), ...activeSweeps, writing])
+      if (activePrunes.size > 0 || snapshotOps.size > 0 || activeSweeps.size > 0) {
+        await Promise.allSettled([...activePrunes, ...snapshotOps.values(), ...activeSweeps, writing])
       }
     }
   }, 'ds-bot: memory recovery')
@@ -1952,7 +2006,7 @@ export function install(rt) {
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
     return queued(async () => {
-      if (!canWriteNow()) return
+      if (!canWriteNow()) throw Object.assign(new Error('Memory cannot change now'), { code: 'bot/read-only' })
       const lease = captureWriteLease('memory/archive')
       // A change that was interrupted is finished first, so the archive holds it.
       await recoverPending()
@@ -1978,7 +2032,10 @@ export function install(rt) {
       await journalRow({ id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user', botName: bot?.name, to: `archive/${name}` }, lease)
         .catch(error => rt.warn('ds-bot: archive of the memory of %s not logged: %s', bot?.name ?? botId, error))
       return join(root, 'archive', name)
-    }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
+    }).catch((error) => {
+      rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error)
+      throw error
+    })
   }
 
   // Moves a soft-deleted Bot's archived memory directory back to its active Bot memory folder.
@@ -2006,7 +2063,11 @@ export function install(rt) {
         const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore')
         if (!reconciled) return false
       }
-      if (await existsAsync(dir)) return false
+      if (await existsAsync(dir)) {
+        if (!isDeletedOnlyArchive(botId, targetArchive) || !await isEmptyDir(dir)) return false
+        assertWriteLease(lease, 'memory/restore')
+        await rm(dir, { recursive: true, force: true })
+      }
       await mkdir(dirname(dir), { recursive: true })
       assertWriteLease(lease, 'memory/restore')
       await rename(targetArchive, dir)
@@ -2056,46 +2117,52 @@ export function install(rt) {
     })
   }
 
-  // Permanently deletes an archived Bot memory directory when purged from the recycle bin.
+  // Permanently deletes an archived Bot memory directory (and any leftover active
+  // memory folder for that deleted Bot) when purged from the recycle bin.
   function purgeBotMemory(archivePath, botId) {
-    const targetArchive = archivedPathInside(archivePath, botId)
-    if (targetArchive === undefined) return Promise.resolve(false)
+    if (typeof botId !== 'string' || botId.trim() === '') return Promise.resolve(false)
+    const hasArchivePath = archivePath !== undefined && archivePath !== null && String(archivePath).trim() !== ''
+    const targetArchive = hasArchivePath ? archivedPathInside(archivePath, botId) : undefined
+    if (hasArchivePath && targetArchive === undefined) return Promise.resolve(false)
+    const activeDir = dirOf(ownScope(botId))
     return queued(async () => {
       if (!canWriteNow()) return false
       const lease = captureWriteLease('memory/purge')
       await recoverPending()
       assertWriteLease(lease, 'memory/purge')
-      try {
-        await stat(targetArchive)
-      } catch (error) {
-        // Only ENOENT means the directory is already gone; EACCES/EPERM/EIO must fail purge
-        // so the recycle bin entry stays intact for retry.
-        if (error?.code !== 'ENOENT') throw error
-        if (botId !== undefined) {
-          const activeDir = dirOf(ownScope(botId))
-          try {
-            await stat(activeDir)
-          } catch (activeError) {
-            if (activeError?.code !== 'ENOENT') throw activeError
-            return true
-          }
-          // Active memory folder still exists on disk while `targetArchive` is missing.
-          // If the Bot is only in `state.deletedBots` (interrupted restore before save),
-          // move `dir` back to `targetArchive` and proceed to remove it; otherwise fail closed.
-          const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/purge')
-          if (!reconciled) return false
-          mainCache.delete(activeDir)
-          recallCache.delete(activeDir)
-          tailsRead.delete(join(activeDir, 'journal.jsonl'))
-        } else {
-          return true
+      if (targetArchive !== undefined) {
+        let archiveExists = true
+        try {
+          await stat(targetArchive)
+        } catch (error) {
+          // Only ENOENT means the directory is already gone; EACCES/EPERM/EIO must fail purge
+          // so the recycle bin entry stays intact for retry.
+          if (error?.code !== 'ENOENT') throw error
+          archiveExists = false
+        }
+        if (archiveExists) {
+          assertWriteLease(lease, 'memory/purge')
+          await rm(targetArchive, { recursive: true, force: true })
         }
       }
-      assertWriteLease(lease, 'memory/purge')
-      await rm(targetArchive, { recursive: true, force: true })
+      let activeExists = true
+      try {
+        await stat(activeDir)
+      } catch (activeError) {
+        if (activeError?.code !== 'ENOENT') throw activeError
+        activeExists = false
+      }
+      if (activeExists) {
+        if (!isDeletedWithoutActiveBot(botId)) return false
+        assertWriteLease(lease, 'memory/purge')
+        await rm(activeDir, { recursive: true, force: true })
+        mainCache.delete(activeDir)
+        recallCache.delete(activeDir)
+        tailsRead.delete(join(activeDir, 'journal.jsonl'))
+      }
       return true
     }).catch((error) => {
-      rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive, error)
+      rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive ?? activeDir, error)
       return false
     })
   }
