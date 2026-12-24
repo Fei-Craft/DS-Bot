@@ -1311,8 +1311,13 @@ export function install(rt) {
     while (resumedOrigins.size > RESUMED_ORIGINS_MAX) resumedOrigins.delete(resumedOrigins.keys().next().value)
     return token
   }
+  const currentAccount = entry => {
+    const conn = entry && connections()[entry.connId]
+    return Boolean(conn) && (entry.accountEpoch ?? 0) === (conn.accountEpoch ?? 0)
+  }
   const captureImOrigin = (sessionId, workerRoomId) => {
     if (sessionId === undefined || mixed.has(sessionId)) return undefined
+    let entry = origins.get(sessionId)
     if (workerRoomId !== undefined) {
       // A member's assignment, not whichever IM chat currently owns the relay.
       const round = memberRoundOrigins.get(sessionId)
@@ -1322,18 +1327,19 @@ export function install(rt) {
       const sid = rt.sessionOfRoom(room)
       if (nonImTurn.has(sessionId) || mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid)
         || (origins.has(sid) && !sameImChat(origins.get(sid), round.origin))) return undefined
-      const origin = normalizeImOrigin(round.origin)
-      const accountEpoch = connections()[origin?.connId]?.accountEpoch
-      return accountEpoch ? { ...origin, accountEpoch } : origin
+      entry = round.origin
     }
-    return normalizeImOrigin(origins.get(sessionId))
+    // Pin the account that originated the request, never a later occupant
+    // of the connection with the same sender, chat and Bot binding.
+    if (!currentAccount(entry)) return undefined
+    return { ...normalizeImOrigin(entry), accountEpoch: entry.accountEpoch ?? 0 }
   }
   const originFromSaved = (entry) => {
     if (entry?.mixed === true) return undefined
     if (entry?.connId === undefined || entry?.chatKey === undefined) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
-    if (entry.accountEpoch !== undefined && entry.accountEpoch !== (conn.accountEpoch ?? 0)) return undefined
+    if (!currentAccount(entry)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
     const chat = conn.chats?.[entry.chatKey]
     if (chat === undefined) return undefined
@@ -1343,7 +1349,7 @@ export function install(rt) {
   const peekImOrigin = (sessionId, token) => {
     const entry = token === undefined ? undefined : resumedOrigins.get(token)
     if (entry === undefined) return
-    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding)
+    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding, entry.accountEpoch ?? 0)
     if (!mixed.has(sessionId)) entry.activeOn = sessionId
   }
   const dropImOrigin = (token) => {
@@ -1352,8 +1358,9 @@ export function install(rt) {
   const detachHeldOrigin = (sessionId) => {
     for (const held of resumedOrigins.values()) if (held.activeOn === sessionId) held.activeOn = undefined
   }
-  const claimOrigin = (sessionId, connId, chatKey, senderId, binding) => {
+  const claimOrigin = (sessionId, connId, chatKey, senderId, binding, accountEpoch = connections()[connId]?.accountEpoch ?? 0) => {
     if (sessionId === undefined || connId === undefined) return
+    if (!currentAccount({ connId, accountEpoch })) return dropOrigin(sessionId)
     if (apiOrigins.has(sessionId)) {
       markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
       return
@@ -1363,7 +1370,7 @@ export function install(rt) {
       return
     }
     const previous = origins.get(sessionId)
-    if (previous !== undefined && (previous.connId !== connId || previous.chatKey !== chatKey || previous.senderId !== senderId)) {
+    if (previous !== undefined && (!sameImChat(previous, { connId, chatKey, accountEpoch }) || previous.senderId !== senderId)) {
       dropOrigin(sessionId)
       return
     }
@@ -1377,7 +1384,7 @@ export function install(rt) {
       const conn = Object.values(connections()).find(item => item.id === connId)
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
-    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, accountEpoch, at: Date.now() })
     proactiveTurns.delete(sessionId)
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
@@ -1516,7 +1523,7 @@ export function install(rt) {
    */
   const originOf = (sessionId) => {
     const entry = sessionId === undefined ? undefined : origins.get(sessionId)
-    if (entry === undefined) return undefined
+    if (!currentAccount(entry)) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
@@ -1549,7 +1556,8 @@ export function install(rt) {
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
     rememberRequestChannel(requestId, conn, attribution)
-    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
+    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
+      at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
   const restoreCardRoomOrigin = (sessionId, saved) => {
@@ -2201,7 +2209,8 @@ export function install(rt) {
   const rememberWeixinRequest = async (conn, requestId, chatKey, senderId, attribution) => {
     // DSH can restore its queued prompt after a restart. Commit the route
     // before handing it the request so the two cannot be saved in the wrong order.
-    const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
+    const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
+      pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
     const recent = conn.weixinRequests = { ...conn.weixinRequests, [requestId]: entry }
     const ids = Object.keys(recent)
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
@@ -5413,13 +5422,13 @@ export function install(rt) {
       const { conn, entry } = savedRequest
       entry.consumedOn = sessionId
       void rt.save().catch(() => {})
-      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding)
+      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding, entry.accountEpoch ?? 0)
     } else if (asked === undefined) dropOrigin(sessionId, platform)
     else {
       consumedRequests.add(rpcId)
       if (consumedRequests.size > CONSUMED_REQUESTS_KEEP) consumedRequests.delete(consumedRequests.values().next().value)
-      restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
-      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding)
+      if (currentAccount(asked)) restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
+      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding, asked.accountEpoch ?? 0)
     }
     pulseTypingForSession(sessionId)
   }
@@ -5539,7 +5548,7 @@ export function install(rt) {
           const resumed = resumedOrigins.get(imOrigin)
           resumedOrigins.delete(imOrigin)
           if (resumed === undefined) dropOrigin(session.id)
-          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
+          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding, resumed.accountEpoch ?? 0)
         } else if (isTaskReport) {
           // Resolve the persisted `imOrigin` from `rt.coordDb` (`works`) or legacy `task.imOrigin`
           // so deferred redelivery and post-restart recovery never lose the IM chat claim.

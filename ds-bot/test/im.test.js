@@ -1364,6 +1364,51 @@ const pairedConn = async (s) => {
   return { conn, one }
 }
 
+test('DM Worker replies and retries cannot cross an account rotation with the same chat and binding', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  await dm(s, 'u1', 'start')
+  s.imTurn()
+  const saved = s.rt.captureImOrigin('a')
+  const legacy = { ...saved }
+  delete legacy.accountEpoch
+  const worker = { botId: 'a', runId: 'worker-run' }
+  s.fake.sent.length = 0
+  s.fake.fails.push(Object.assign(new Error('offline'), { permanent: true }))
+  s.rt.sendWorkerToIm(saved, 'parked', worker)
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 1)
+  s.fake.sent.length = 0
+  one.accountEpoch = 1
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  s.rt.sendWorkerToIm(saved, 'stale receipt', worker)
+  s.rt.sendWorkerToIm(legacy, 'legacy receipt', worker)
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => m.text), [])
+  assert.equal(saved.accountEpoch, 0)
+  assert.equal(s.rt.captureImOrigin('a'), undefined, 'the old turn cannot acquire the new epoch')
+  s.emitEvent('a', 'turn/end', { turn: 1 })
+  await dm(s, 'u1', 'next task')
+  s.imTurn()
+  const fresh = s.rt.captureImOrigin('a')
+  assert.equal(fresh.accountEpoch, 1)
+  s.fake.sent.length = 0
+  s.rt.sendWorkerToIm(fresh, 'fresh receipt', worker)
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => m.text), ['fresh receipt'])
+})
+
+test('a queued request from a replaced IM account cannot claim a fresh Worker origin', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  await dm(s, 'u1', 'queued')
+  one.accountEpoch = 1
+  s.imTurn()
+  assert.equal(s.rt.captureImOrigin('a'), undefined)
+})
+
 test('approving an IM Worker does not claim an unrelated foreground turn', async t => {
   const s = await start()
   t.after(s.stop)
