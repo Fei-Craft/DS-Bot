@@ -105,6 +105,7 @@ test('goalView covers every status the bar can hold', () => {
   const checkingView = goalView(checking, { roster })
   assert.equal(checkingView.stages[1].kind, 'current')
   assert.equal(checkingView.barLabel, 'Checking · Second')
+  assert.equal(checkingView.stateLabel, 'Checking · Second', 'the open pod keeps the checking state in words')
   const passed = running({ stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 })
   const passedView = goalView(passed, { roster })
   assert.equal(passedView.barLabel, 'Final check')

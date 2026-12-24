@@ -17,7 +17,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
-      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
+      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
@@ -46,7 +46,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
+const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -493,6 +493,21 @@ test('colors asked for together with a theme or a mode land there, in one save, 
   assert.match(moved[0].theme, /^my-(?!first$)/, 'a copy of the theme that was asked for')
   assert.equal(moved[0].themes['my-first'], undefined, 'the theme left behind is not touched')
   assert.deepEqual(moved[1], { theme: 'my-first', themes: { [moved[0].theme]: null } })
+})
+
+test('Settings Intent carries accent preset identities through specs and labels', () => {
+  const roster = makeRoster({ prefs: { theme: 'deepseek', accent: 'charcoal' } })
+  const catalog = intentCatalog({ roster, actions: {} })
+  const control = catalog.controls.get('accent')
+  assert.ok(control.presets.includes('charcoal'))
+  assert.equal(valueText(control, 'charcoal'), 'Charcoal')
+  assert.equal(valueText(control, 'graphite'), 'Graphite')
+  assert.equal(valueText(control, '#202225'), '#202225', 'a custom color still shows its hex')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'graphite' }], catalog), [{ id: 'accent', proposed: 'graphite' }])
+  assert.deepEqual(planRows([{ id: 'accent', value: 'not-a-preset' }], catalog), [{ id: 'accent' }])
+  const spec = intentSpecs(catalog).find(item => item.id === 'accent')
+  assert.deepEqual(spec.presets, control.presets)
+  assert.equal(spec.value, 'charcoal')
 })
 
 test('a color asked for with another mode counts even when the mode on screen has it already', () => {

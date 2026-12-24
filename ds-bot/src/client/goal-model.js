@@ -43,8 +43,9 @@ export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   // The state alone, for the open pod whose list already names the stage.
   const stateLabel = goal.status === 'paused' ? t('Paused')
     : goal.status === 'active' && goal.idle === true ? t('Waiting for you')
-      : current !== undefined ? t('Stages')
-        : barLabel
+      : checking ? barLabel
+        : current !== undefined ? t('Stages')
+          : barLabel
   // A member at work in this room shows as working even before its task does.
   const working = new Set((roomWork ?? []).map(entry => entry.botId))
   const seen = new Set()

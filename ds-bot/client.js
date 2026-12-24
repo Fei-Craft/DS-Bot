@@ -80725,7 +80725,7 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   const checking = current2 !== void 0 && (current2.tasks ?? []).every((task) => REPORTED.has(task.status));
   const number = goal.status === "drafting" ? void 0 : goal.status === "stopped" ? stages.filter((stage) => stage.status === "passed").length : current2 !== void 0 ? at3 + 1 : count;
   const barLabel = goal.status === "drafting" ? t("Aligning the goal with you") : goal.status === "stopped" ? t("Stopped") : goal.status === "complete" ? t("Goal reached") : goal.status === "paused" ? current2 ? t("Paused · {title}", { title: current2.title }) : t("Paused") : goal.idle === true ? current2 ? t("Waiting for you · {title}", { title: current2.title }) : t("Waiting for you") : current2 === void 0 ? t("Final check") : checking ? t("Checking · {title}", { title: current2.title }) : current2.title;
-  const stateLabel = goal.status === "paused" ? t("Paused") : goal.status === "active" && goal.idle === true ? t("Waiting for you") : current2 !== void 0 ? t("Stages") : barLabel;
+  const stateLabel = goal.status === "paused" ? t("Paused") : goal.status === "active" && goal.idle === true ? t("Waiting for you") : checking ? barLabel : current2 !== void 0 ? t("Stages") : barLabel;
   const working = new Set((roomWork ?? []).map((entry) => entry.botId));
   const seen = /* @__PURE__ */ new Set();
   const faces = (current2?.tasks ?? []).filter((task) => {
@@ -110802,6 +110802,10 @@ function cleanSpec(raw) {
     Object.assign(spec, { min: raw.min, max: raw.max, step: Number.isFinite(raw.step) && raw.step > 0 ? raw.step : 1 });
   }
   if (raw.nullable === true) spec.nullable = true;
+  if (raw.kind === "color" && Array.isArray(raw.presets)) {
+    const presets = raw.presets.filter((id) => typeof id === "string" && id !== "");
+    if (presets.length > 0) spec.presets = presets;
+  }
   if (isScalar3(raw.value)) spec.value = typeof raw.value === "string" ? raw.value.slice(0, TEXT_VALUE_MAX) : raw.value;
   return spec;
 }
@@ -110829,7 +110833,9 @@ function acceptValue(spec, value, models2 = []) {
       return { value: Number((steps * spec.step + spec.min).toFixed(decimals)) };
     }
     case "color":
-      return typeof value === "string" && HEX6.test(value) ? { value: value.toLowerCase() } : void 0;
+      if (typeof value !== "string") return void 0;
+      if (HEX6.test(value)) return { value: value.toLowerCase() };
+      return spec.presets?.includes(value) ? { value } : void 0;
     case "text": {
       if (typeof value !== "string" || value.length > TEXT_VALUE_MAX) return void 0;
       const text = value.trim();
@@ -111419,7 +111425,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     options: Object.entries(themes).map(([id, theme]) => [id, theme.own ? theme.label : t(theme.label)]),
     themes
   }, (theme) => ({ theme }));
-  pref("accent", "Accent", "Appearance", { kind: "color", value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true }, (accent) => ({ accent }));
+  pref("accent", "Accent", "Appearance", { kind: "color", value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, (accent) => ({ accent }));
   for (const [key, [id, label]] of Object.entries(THEME_COLORS)) {
     const value = (themes[prefs.theme] ?? themes.deepseek)[mode][key];
     if (value) add(id, label, "Theme colors", { kind: "color", value, fallback: value, recolors: true, part: (color) => ({ themeColors: { [key]: color } }), batch: prefsBatch });
@@ -111533,14 +111539,15 @@ var PLACE_NAMES = {
 };
 function intentSpecs({ controls: controls2, places }) {
   return [
-    ...[...controls2.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls2.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable, presets }) => ({
       id,
       kind,
       name: `${group}: ${both2(source, label)}`,
       ...typeof value === "string" && holdsSecret(value) ? {} : { value },
       ...options ? { options } : {},
       ...kind === "number" ? { min, max, step } : {},
-      ...nullable ? { nullable } : {}
+      ...nullable ? { nullable } : {},
+      ...presets ? { presets } : {}
     })),
     ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
   ];
@@ -111640,6 +111647,10 @@ function valueText(control, value, models2 = []) {
   if (control.kind === "choice") return control.options.find(([id]) => id === value)?.[1] ?? String(value);
   if (control.kind === "number") return (control.format ?? String)(value);
   if (control.kind === "model") return models2.find((model) => model.ref === value)?.name ?? value;
+  if (control.kind === "color" && control.presets !== void 0) {
+    const preset = accentPreset(value);
+    if (preset !== void 0 && control.presets.includes(preset)) return t(`${preset[0].toUpperCase()}${preset.slice(1)}`);
+  }
   return String(value);
 }
 

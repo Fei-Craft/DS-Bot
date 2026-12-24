@@ -2,6 +2,7 @@
 // each control knows its current value, how it is drawn and how it is saved. A setting
 // without a control here is shown as its page draws it (settings-live.js).
 import { FONT_SIZE, LINE_HEIGHT, readAppearance } from '../shared/appearance.js'
+import { ACCENT_INKS, accentPreset } from '../shared/inks.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
@@ -95,7 +96,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     kind: 'choice', value: themes[prefs.theme] ? prefs.theme : 'deepseek', recolors: true,
     options: Object.entries(themes).map(([id, theme]) => [id, theme.own ? theme.label : t(theme.label)]), themes,
   }, theme => ({ theme }))
-  pref('accent', 'Accent', 'Appearance', { kind: 'color', value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true }, accent => ({ accent }))
+  pref('accent', 'Accent', 'Appearance', { kind: 'color', value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, accent => ({ accent }))
   for (const [key, [id, label]] of Object.entries(THEME_COLORS)) {
     const value = (themes[prefs.theme] ?? themes.deepseek)[mode][key]
     if (value) add(id, label, 'Theme colors', { kind: 'color', value, fallback: value, recolors: true, part: color => ({ themeColors: { [key]: color } }), batch: prefsBatch })
@@ -229,9 +230,10 @@ const PLACE_NAMES = {
 /** The catalog as the model reads it. A value that holds a credential (a proxy address with a password) stays here. */
 export function intentSpecs({ controls, places }) {
   return [
-    ...[...controls.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable, presets }) => ({
       id, kind, name: `${group}: ${both(source, label)}`, ...(typeof value === 'string' && holdsSecret(value) ? {} : { value }),
       ...(options ? { options } : {}), ...(kind === 'number' ? { min, max, step } : {}), ...(nullable ? { nullable } : {}),
+      ...(presets ? { presets } : {}),
     })),
     ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: 'open', name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both(hit.label, hit.title) })),
   ]
@@ -374,5 +376,9 @@ export function valueText(control, value, models = []) {
   if (control.kind === 'choice') return control.options.find(([id]) => id === value)?.[1] ?? String(value)
   if (control.kind === 'number') return (control.format ?? String)(value)
   if (control.kind === 'model') return models.find(model => model.ref === value)?.name ?? value
+  if (control.kind === 'color' && control.presets !== undefined) {
+    const preset = accentPreset(value)
+    if (preset !== undefined && control.presets.includes(preset)) return t(`${preset[0].toUpperCase()}${preset.slice(1)}`)
+  }
   return String(value)
 }

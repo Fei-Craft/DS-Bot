@@ -26,7 +26,7 @@ Items:
 - A request about every Bot takes one item per Bot.
 - Do not repeat a value that is already current, and do not add settings the user did not ask for.
 
-Values by kind: switch true or false; choice one of the option ids; number within min and max on the step; color "#rrggbb"; text a short string; model a ref from "models". null resets a setting marked "nullable" to its default.
+Values by kind: switch true or false; choice one of the option ids; number within min and max on the step; color "#rrggbb" or one of the ids in "presets" when the setting lists them; text a short string; model a ref from "models". null resets a setting marked "nullable" to its default.
 
 "note" is empty unless part of the request cannot be done with these settings or needs an answer from the user. Then it is one short sentence in the language of the request.
 
