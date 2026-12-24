@@ -194,7 +194,6 @@ export function WatchIslandPod({
   const total = active + paused + errorCount
   if (total <= 0 && !activeUndo) return null
 
-  const badgeCount = items.length > 0 ? items.length : total
   const hasError = errorCount > 0
   const hasPaused = paused > 0
   const barTone = hasError ? 'error' : hasPaused ? 'warn' : total > 0 ? 'active' : 'muted'
@@ -351,11 +350,9 @@ export function WatchIslandPod({
   const footText = statusParts({ active, paused, errorCount }).join(' · ')
 
   return h(IslandPod, {
-    dotTone,
     icon: h(WatchIcon),
     label,
     meta,
-    count: badgeCount > 1 || hasPaused || hasError ? badgeCount : undefined,
     open,
     onClick: onToggle,
     barClassName: 'bt-watch-island-bar',

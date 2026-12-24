@@ -51154,9 +51154,7 @@ var ISLAND_CSS = `
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 :where(.bt-watch-island-bar[data-tone=active] .bt-island-pod-ico){color:var(--bt-green)}
 :where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-ico){color:var(--bt-warn)}
-:where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-count){background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn)}
 :where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-ico){color:var(--bt-danger)}
-:where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-count){background:color-mix(in srgb,var(--bt-danger) 16%,transparent);color:var(--bt-danger)}
 :where(.bt-watch-island-panel .bt-island-panel-body){gap:6px;padding:10px 12px}
 :where(.bt-watch-island-undo){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 :where(.bt-watch-island-undo-text){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -122497,7 +122495,6 @@ function WatchIslandPod({
   const compactUndoError = activeUndo?.error || (undoErrorState.targetKey === targetKey && undoErrorState.undoId === activeUndoId ? undoErrorState.message : "");
   const total = active + paused + errorCount;
   if (total <= 0 && !activeUndo) return null;
-  const badgeCount = items.length > 0 ? items.length : total;
   const hasError = errorCount > 0;
   const hasPaused = paused > 0;
   const barTone = hasError ? "error" : hasPaused ? "warn" : total > 0 ? "active" : "muted";
@@ -122638,11 +122635,9 @@ function WatchIslandPod({
   }
   const footText = statusParts({ active, paused, errorCount }).join(" · ");
   return (0, import_react128.createElement)(IslandPod, {
-    dotTone,
     icon: (0, import_react128.createElement)(WatchIcon),
     label,
     meta,
-    count: badgeCount > 1 || hasPaused || hasError ? badgeCount : void 0,
     open,
     onClick: onToggle,
     barClassName: "bt-watch-island-bar",

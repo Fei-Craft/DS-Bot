@@ -1057,6 +1057,8 @@ test('WatchIslandPod shows error-only watches in error tone and supports Disable
   const bar = findAll(openTree, n => n.props?.['data-watch-island'] !== undefined)[0]
   assert.equal(bar.props['data-tone'], 'warn')
   assert.match(textOf(bar), /1 active · 1 paused/)
+  assert.equal(findAll(bar, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-island-pod-count')).length, 0, 'watch pod must not render a duplicate count badge')
+  assert.equal(findAll(bar, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-island-pod-dot')).length, 0, 'watch pod must not render a redundant status dot next to its tone icon')
 
   // One-click Resume on paused watch.
   findAll(openTree, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.onClick()

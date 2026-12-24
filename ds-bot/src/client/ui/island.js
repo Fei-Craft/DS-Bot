@@ -371,9 +371,7 @@ export const ISLAND_CSS = `
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 :where(.bt-watch-island-bar[data-tone=active] .bt-island-pod-ico){color:var(--bt-green)}
 :where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-ico){color:var(--bt-warn)}
-:where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-count){background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn)}
 :where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-ico){color:var(--bt-danger)}
-:where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-count){background:color-mix(in srgb,var(--bt-danger) 16%,transparent);color:var(--bt-danger)}
 :where(.bt-watch-island-panel .bt-island-panel-body){gap:6px;padding:10px 12px}
 :where(.bt-watch-island-undo){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 :where(.bt-watch-island-undo-text){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
