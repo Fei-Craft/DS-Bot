@@ -168,10 +168,11 @@ test('installBotCodeMode delivers background notices via followup/inject, ignore
     sessionId: 'bot-notice-1',
     toolCallId: 'rc-bg-1',
     status: 'completed',
-    blocks: [{ type: 'text', text: 'all green' }],
+    blocks: [{ type: 'text', text: 'all green' }, { type: 'image', attachment: { attachmentId: 'sha256:a' } }],
     closingLine: '[Script completed · 1.0 s · 1 call]',
   })
   assert.equal(followups.length, 1)
+  assert.deepEqual(followups[0].content.slice(1), [{ type: 'image', attachment: { attachmentId: 'sha256:a' } }])
   assert.equal(injects.length, 0)
   assert.equal(followups[0].role, 'user')
   assert.deepEqual(followups[0].source, { kind: 'code-mode', internal: true })

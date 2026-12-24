@@ -762,6 +762,7 @@ export class CodeModeExecutor {
           sharedTextBudget: effectiveSharedBudget,
           toolEchoBudget: Math.min(self.config.toolEchoBudget, effectiveSharedBudget),
           redact: self.redactSecrets,
+          storeImage: block => self.#storedImage(block),
         })
 
         let subCallCounter = 0
@@ -1012,15 +1013,20 @@ export class CodeModeExecutor {
               // The time limit is the script's, so starting its sandbox does not count.
               armWallTimer()
               const outcome = await run.result
+              clearWallTimer() // Nor does saving its images.
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored(runSignal)
 
               if (outcome.status === 'completed' || outcome.status === 'exited') {
+                // Cancelled during the waits above: a cancelled run leaves nothing in the store.
+                if (runSignal?.aborted) return { status: 'cancelled', ...dispatcher.stats() }
                 if (outcome.returnValue !== undefined) {
                   ledger.admitText({ value: outcome.returnValue })
                 }
                 if (outcome.lateErrors) {
                   ledger.recordLateErrors(self.redactSecrets(outcome.lateErrors.join('; ')))
                 }
+                if (outcome.droppedTimers) ledger.recordDroppedTimers(outcome.droppedTimers)
                 if (outcome.storeOpsError) {
                   ledger.recordStoreWarning(outcome.storeOpsError)
                 } else {
@@ -1062,6 +1068,7 @@ export class CodeModeExecutor {
                 self.#finalizeApprovalDisposal()
               }
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored(runSignal)
               ledger.close()
             }
           },
@@ -1153,6 +1160,22 @@ export class CodeModeExecutor {
     })
   }
 
+  // A message refers to a stored image and never holds its bytes. DSH cannot send a block
+  // without that reference: each later request of the Session would fail. So an image that
+  // cannot be stored, or a reference to one that is not there, becomes a line of text.
+  async #storedImage(block) {
+    try {
+      const attachments = this.ctx.get?.('attachments')
+      if (attachments === undefined) throw new Error('this host has no image storage')
+      const attachment = block.attachment === undefined
+        ? await attachments.saveImage({ data: Buffer.from(block.source.data, 'base64'), mediaType: block.source.mediaType })
+        : (await attachments.readImage(block.attachment)).ref
+      return { type: 'image', attachment }
+    } catch (error) {
+      return { type: 'text', text: `[Image not shown: ${String(error?.message ?? error).slice(0, 240)}]` }
+    }
+  }
+
   #formatSnapshotResult(snapshot) {
     const blocks = [...(snapshot.blocks ?? [])]
     if (snapshot.status === 'running') {
@@ -1179,7 +1202,8 @@ export class CodeModeExecutor {
     }
     if (snapshot.status === 'failed') {
       const parts = [
-        ...blocks.filter(b => b.type === 'text').map(b => b.text),
+        // An error is text only.
+        ...blocks.map(b => (b.type === 'text' ? b.text : '[Image not shown: the script failed]')),
         snapshot.error ? `Error: ${snapshot.error}` : 'Error: Script execution failed',
       ].filter(Boolean)
       throw new Error(parts.join('\n\n'))
