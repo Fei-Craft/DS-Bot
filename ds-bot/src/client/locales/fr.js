@@ -2224,6 +2224,7 @@ export const FR = {
   "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
   "{name} moved to Recently deleted": "{name} déplacé dans Supprimés récemment",
   "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} restauré. Rattachez les secrets, tâches planifiées et discussions de groupe si nécessaire.",
+  "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Rattachez les secrets, tâches planifiées et discussions de groupe si nécessaire.",
   "Remove protection": "Lever la protection",
   "Click again to remove. Other Bots can then read its folder, memory and chats.": "Cliquez à nouveau pour lever la protection. Les autres Bots pourront alors lire son dossier, sa mémoire et ses discussions.",
   "Nothing kept closed for this Bot": "Aucune protection conservée pour ce Bot",

@@ -2255,6 +2255,7 @@ export const KO = {
   'Instructions, memory, and chats saved': '지침, 메모리, 채팅 기록이 보관됨',
   '{name} moved to Recently deleted': '{name}을(를) 최근 삭제됨으로 이동했습니다',
   '{name} restored. Re-attach secrets, schedules, and group chats if needed.': '{name}을(를) 복원했습니다. 필요 시 시크릿, 예약 작업, 그룹 채팅을 다시 연결하세요.',
+  '{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.': '{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 필요 시 시크릿, 예약 작업, 그룹 채팅을 다시 연결하세요.',
   'Remove protection': '보호 해제',
   'Click again to remove. Other Bots can then read its folder, memory and chats.': '해제하려면 한 번 더 클릭하세요. 이후 다른 Bot이 해당 폴더, 메모리, 대화를 읽을 수 있습니다.',
   'Nothing kept closed for this Bot': '이 Bot에 대해 유지 중인 보호 항목이 없습니다',

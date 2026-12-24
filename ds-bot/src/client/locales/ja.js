@@ -2224,6 +2224,7 @@ export const JA = {
   "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
   "{name} moved to Recently deleted": "{name} を最近削除した項目に移動しました",
   "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} を復元しました。必要に応じてシークレット、スケジュール、グループチャットを再設定してください。",
+  "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。必要に応じてシークレット、スケジュール、グループチャットを再設定してください。",
   "Remove protection": "保護を解除",
   "Click again to remove. Other Bots can then read its folder, memory and chats.": "もう一度クリックすると解除します。解除後は他の Bot がそのフォルダ、メモリ、チャットを読み取れるようになります。",
   "Nothing kept closed for this Bot": "この Bot に保持されている保護はありません",

@@ -2331,6 +2331,7 @@ export const ZH = {
   'Instructions, memory, and chats saved': '已保留指令、记忆与对话记录',
   '{name} moved to Recently deleted': '已将 {name} 移至最近删除',
   '{name} restored. Re-attach secrets, schedules, and group chats if needed.': '已恢复 {name}。如需使用，请重新关联密钥、定时任务并加入群聊。',
+  '{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.': '已恢复 {name}，并移除了已不存在的能力：{capabilities}。如需使用，请重新关联密钥、定时任务并加入群聊。',
   'Remove protection': '解除保护',
   'Click again to remove. Other Bots can then read its folder, memory and chats.': '再点一次解除。其他 Bot 之后可以读取它的文件夹、记忆和对话。',
   'Nothing kept closed for this Bot': '这个 Bot 没有保留的保护',

@@ -6,6 +6,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
+import { mergeCapabilityLibrary } from './catalog-skills.js'
 import { replaceFile } from './files.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
@@ -2262,6 +2263,15 @@ export function install(rt) {
         const { avatar: deletedAvatar, avatarImageFile } = await offloadDeletedAvatar(bot.id, snapshot.avatar)
         if (deletedAvatar === undefined) delete snapshot.avatar
         else snapshot.avatar = deletedAvatar
+        // Wait for the memory archive rename before inserting `deletedRecord` into
+        // `state.deletedBots` so no intermediate `rt.save()` (such as orphan capability
+        // cleanup) can persist a recycle-bin entry missing its `archivePath`.
+        const archivePath = await archived
+        if (closedArchive !== undefined) {
+          // No path means nothing was moved: a memory that stayed in place is a region already.
+          if (archivePath !== undefined) closedArchive.archivePath = archivePath
+          delete closedArchive.archiving
+        }
         const deletedRecord = {
           ...snapshot,
           id: bot.id,
@@ -2275,13 +2285,16 @@ export function install(rt) {
             ...rt.groupSessionsOf(id),
             ...retiredTaskSessionIds(bot),
           ].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''))],
+          ...(archivePath === undefined ? {} : { archivePath }),
           ...(avatarImageFile === undefined ? {} : { avatarImageFile }),
         }
         delete state.bots[id]
         state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
-        const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
+        // Keep external segment notes while the Bot sits in Recently deleted so Undo/Restore
+        // preserves handover notes; they are removed on permanent purge/expiration.
+        const noteCleanups = [rt.deleteSegmentNotes?.([])]
         // The shared capability list is the user's and keeps its items; only a
         // still-unapproved local MCP this Bot alone asked for leaves with it.
         const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
@@ -2348,14 +2361,6 @@ export function install(rt) {
         } catch (error) {
           cleanupError = error
         }
-        const archivePath = await archived
-        if (archivePath !== undefined) deletedRecord.archivePath = archivePath
-        if (closedArchive !== undefined) {
-          // No path means nothing was moved: a memory that stayed in place is a region already.
-          if (archivePath !== undefined) closedArchive.archivePath = archivePath
-          delete closedArchive.archiving
-        }
-        if (cleanupError !== undefined) throw cleanupError
         const failed = await saveForDelete()
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
@@ -2367,6 +2372,7 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
+        if (cleanupError !== undefined) throw cleanupError
         for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
@@ -2407,12 +2413,11 @@ export function install(rt) {
     if (typeof copy.image !== 'string' || copy.image === '' || copy.image.length <= MAX_INLINE_DELETED_AVATAR) {
       return { avatar: copy, avatarImageFile: undefined }
     }
-    const image = copy.image
-    delete copy.image
     const dir = deletedAvatarsDir()
     if (dir === undefined) {
-      return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: undefined }
+      return { avatar: copy, avatarImageFile: undefined }
     }
+    const image = copy.image
     const fileName = deletedAvatarFileName(botId)
     try {
       await mkdir(dir, { recursive: true })
@@ -2420,10 +2425,11 @@ export function install(rt) {
       const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
       await writeFile(temp, image, 'utf8')
       await replaceFile(temp, target)
+      delete copy.image
       return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: fileName }
     } catch (error) {
       rt.warn('ds-bot: could not offload deleted avatar for %s: %s', botId, error)
-      return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: undefined }
+      return { avatar: copy, avatarImageFile: undefined }
     }
   }
 
@@ -2488,6 +2494,11 @@ export function install(rt) {
     state.privateArchives = restored
   }
 
+  const sameDeletedEntry = (a, b) => a !== undefined && b !== undefined
+    && a.id === b.id
+    && a.deletedAt === b.deletedAt
+    && a.archivePath === b.archivePath
+
   async function restoreBot(id) {
     assertWritable()
     const targetId = String(id ?? '')
@@ -2497,7 +2508,8 @@ export function install(rt) {
     const entry = (state.deletedBots ?? []).find(item => item.id === targetId)
     if (entry === undefined) throw new Error('Deleted Bot not found')
     if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
-    const restoredName = freshName(entry.name || 'Bot')
+    const baseName = entry.name || 'Bot'
+    const restoredName = !botNameTaken(baseName) ? baseName : freshName(baseName)
     restoring.add(targetId)
     try {
       return await holdName('bot', restoredName, async () => {
@@ -2523,6 +2535,14 @@ export function install(rt) {
         if (restoredAvatarImage !== undefined) {
           restoredFields.avatar = { ...restoredFields.avatar, image: restoredAvatarImage }
         }
+        const capabilityLibrary = mergeCapabilityLibrary(state.capabilities?.items)
+        const hasCapability = name => typeof name === 'string' && Object.hasOwn(capabilityLibrary, name)
+        const rawCapabilities = Array.isArray(restoredFields.capabilities) ? restoredFields.capabilities : []
+        const rawPacks = Array.isArray(restoredFields.packs) ? restoredFields.packs : []
+        const droppedCapabilities = [...new Set([
+          ...rawCapabilities.filter(name => !hasCapability(name)),
+          ...rawPacks.filter(name => !hasCapability(name)),
+        ])]
         const bot = {
           ...restoredFields,
           id: stillThere.id,
@@ -2531,8 +2551,8 @@ export function install(rt) {
           instructions: stillThere.instructions ?? '',
           createdAt: stillThere.createdAt ?? Date.now(),
           createdBy: stillThere.createdBy ?? null,
-          capabilities: Array.isArray(restoredFields.capabilities) ? restoredFields.capabilities : [],
-          packs: Array.isArray(restoredFields.packs) ? restoredFields.packs : [],
+          capabilities: rawCapabilities.filter(hasCapability),
+          packs: rawPacks.filter(hasCapability),
         }
         if (!sectionExists) delete bot.sectionId
         if (stillThere.private === true) bot.private = true
@@ -2575,12 +2595,20 @@ export function install(rt) {
             state.privateArchives = [...(state.privateArchives ?? []), removedPrivateArchive]
           }
           if (memoryRestored && typeof rt.rollbackBotMemoryRestore === 'function') {
-            await rt.rollbackBotMemoryRestore(targetId, stillThere.archivePath)
-              .catch(rbError => rt.warn('ds-bot: rollback of restored memory for %s failed: %s', restoredName, rbError))
+            const rolledBack = await rt.rollbackBotMemoryRestore(targetId, stillThere.archivePath)
+              .catch((rbError) => {
+                rt.warn('ds-bot: rollback of restored memory for %s failed: %s', restoredName, rbError)
+                return false
+              })
+            if (!rolledBack) {
+              rt.warn('ds-bot: rollback of restored memory for %s was skipped or failed; reconciliation will handle it on reload', restoredName)
+            }
           }
           throw saveError
         }
-        if (avatarImageFile !== undefined) void removeDeletedAvatarImage(avatarImageFile)
+        if (avatarImageFile !== undefined && restoredAvatarImage !== undefined) {
+          void removeDeletedAvatarImage(avatarImageFile)
+        }
         // Only unarchive the Bot's current chat session; earlier segments and retired task
         // sessions stay archived per `store.js` conventions.
         const primarySessionId = typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' ? stillThere.sessionId : targetId
@@ -2603,7 +2631,7 @@ export function install(rt) {
           await Promise.resolve(hookEntry.hook(targetId, bot))
             .catch(error => rt.warn('ds-bot: restore hook for %s failed: %s', restoredName, error))
         }
-        return { bot, renamed: restoredName !== stillThere.name }
+        return { bot, renamed: restoredName !== stillThere.name, droppedCapabilities }
       })
     } finally {
       restoring.delete(targetId)
@@ -2639,6 +2667,9 @@ export function install(rt) {
         throw saveError
       }
       if (entry.avatarImageFile !== undefined) await removeDeletedAvatarImage(entry.avatarImageFile)
+      if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
+        await rt.deleteSegmentNotes?.(entry.sessionIds)
+      }
       return { id: targetId }
     } finally {
       purging.delete(targetId)
@@ -2661,7 +2692,7 @@ export function install(rt) {
         purging.add(entry.id)
         claimedIds.add(entry.id)
         const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
-        if (current !== entry) continue
+        if (!sameDeletedEntry(current, entry)) continue
         if (entry.archivePath !== undefined && typeof rt.purgeBotMemory === 'function') {
           const purged = await rt.purgeBotMemory(entry.archivePath, entry.id)
           if (!purged) {
@@ -2672,7 +2703,7 @@ export function install(rt) {
         purgedEntries.set(entry.id, entry)
       }
       if (purgedEntries.size > 0) {
-        state.deletedBots = (state.deletedBots ?? []).filter(item => purgedEntries.get(item.id) !== item)
+        state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, purgedEntries.get(item.id)))
         const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
         try {
           await rt.save({ required: true })
@@ -2686,6 +2717,9 @@ export function install(rt) {
         for (const entry of purgedEntries.values()) {
           if (entry.avatarImageFile !== undefined) {
             await removeDeletedAvatarImage(entry.avatarImageFile)
+          }
+          if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
+            await rt.deleteSegmentNotes?.(entry.sessionIds)
           }
         }
       }
@@ -2717,7 +2751,7 @@ export function install(rt) {
         purging.add(entry.id)
         claimedIds.add(entry.id)
         const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
-        if (current !== entry) continue
+        if (!sameDeletedEntry(current, entry)) continue
         if (entry.archivePath !== undefined && typeof rt.purgeBotMemory === 'function') {
           const purged = await rt.purgeBotMemory(entry.archivePath, entry.id)
           if (!purged) {
@@ -2728,7 +2762,7 @@ export function install(rt) {
         purgedEntries.set(entry.id, entry)
       }
       if (purgedEntries.size === 0) return { purged: 0, skipped }
-      state.deletedBots = (state.deletedBots ?? []).filter(item => purgedEntries.get(item.id) !== item)
+      state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, purgedEntries.get(item.id)))
       const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
       try {
         await rt.save({ required: true })
@@ -2742,6 +2776,9 @@ export function install(rt) {
       for (const entry of purgedEntries.values()) {
         if (entry.avatarImageFile !== undefined) {
           await removeDeletedAvatarImage(entry.avatarImageFile)
+        }
+        if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
+          await rt.deleteSegmentNotes?.(entry.sessionIds)
         }
       }
     } finally {

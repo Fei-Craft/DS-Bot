@@ -825,8 +825,16 @@ export function install(rt) {
     'restore-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        const { bot, renamed } = await rt.restoreBot(String(body.id ?? ''))
-        return { ...view(), restoredBot: { id: bot.id, name: bot.name, renamed } }
+        const { bot, renamed, droppedCapabilities = [] } = await rt.restoreBot(String(body.id ?? ''))
+        return {
+          ...view(),
+          restoredBot: {
+            id: bot.id,
+            name: bot.name,
+            renamed,
+            ...(droppedCapabilities.length > 0 ? { droppedCapabilities } : {}),
+          },
+        }
       },
     },
     'purge-deleted-bot': {

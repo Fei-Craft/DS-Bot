@@ -1103,10 +1103,10 @@ test('restoreBot rejects concurrent purge in flight and clears stale room-scoped
   assert.equal(bot.failures, undefined)
 })
 
-test('BROWSER_ALLOWED includes recycle bin endpoints and lowering deletedBotRetentionDays sweeps expired Bots immediately', async (t) => {
+test('BROWSER_ALLOWED allows restore-bot but denies permanent purge endpoints, and lowering deletedBotRetentionDays sweeps expired Bots immediately', async (t) => {
   assert.equal(BROWSER_ALLOWED.has('restore-bot'), true)
-  assert.equal(BROWSER_ALLOWED.has('purge-deleted-bot'), true)
-  assert.equal(BROWSER_ALLOWED.has('empty-deleted-bots'), true)
+  assert.equal(BROWSER_ALLOWED.has('purge-deleted-bot'), false)
+  assert.equal(BROWSER_ALLOWED.has('empty-deleted-bots'), false)
 
   const host = startHost({
     version: 1,
@@ -1558,6 +1558,302 @@ test('interrupted restore before save can still be restored, purged, or reconcil
     await host2.stop({ removeHome: false })
   }
 })
+
+test('deleteBot awaits archivePath before inserting deletedRecord and completes save+session teardown when forgetBotSecrets fails', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      worker: { id: 'worker', name: 'Worker', role: '', instructions: 'Work', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const botMemDir = join(host.home, 'memory', 'bots', 'worker')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# worker memory\n')
+
+  // Simulate an intermediate rt.save() triggered during dropOrphanCapabilities:
+  // deletedRecord must ALREADY have archivePath set before dropOrphanCapabilities runs.
+  let seenArchivePathDuringOrphanCleanup
+  const origDropOrphans = host.rt.dropOrphanCapabilities
+  host.rt.dropOrphanCapabilities = async (bot) => {
+    const rec = host.rt.state.deletedBots.find(e => e.id === bot.id)
+    seenArchivePathDuringOrphanCleanup = rec?.archivePath
+    await host.rt.save({ required: true })
+    return origDropOrphans?.(bot)
+  }
+
+  const origForget = host.rt.forgetBotSecrets
+  host.rt.forgetBotSecrets = async () => {
+    throw new Error('simulated secrets write failure')
+  }
+
+  await assert.rejects(() => host.rt.deleteBot('worker'), /simulated secrets write failure/)
+  host.rt.dropOrphanCapabilities = origDropOrphans
+  host.rt.forgetBotSecrets = origForget
+
+  assert.ok(seenArchivePathDuringOrphanCleanup, 'deletedRecord.archivePath must be populated before orphan cleanup save')
+  assert.equal(host.archived.some(call => call.sessionId === 'worker' && call.options?.stopActivity === true), true, 'session must still be archived with stopActivity: true when forgetBotSecrets fails')
+
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  assert.equal(disk.bots?.worker, undefined, 'disk state.json must persist bot removal even when forgetBotSecrets fails')
+  const diskDeleted = (disk.deletedBots ?? []).find(e => e.id === 'worker')
+  assert.ok(diskDeleted?.archivePath, 'disk state.json deletedBots entry must retain archivePath')
+})
+
+test('offloadDeletedAvatar preserves inline avatar.image on write failure and restoreBot keeps sidecar if unreadable', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      painter: {
+        id: 'painter',
+        name: 'Painter',
+        role: '',
+        instructions: 'Paint',
+        avatar: { image: `data:image/png;base64,${'A'.repeat(5000)}`, shape: 'circle' },
+        capabilities: [],
+        packs: [],
+      },
+      sculptor: {
+        id: 'sculptor',
+        name: 'Sculptor',
+        role: '',
+        instructions: 'Sculpt',
+        avatar: { image: `data:image/png;base64,${'B'.repeat(5000)}`, shape: 'square' },
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+
+  // Block `deleted-avatars` creation by placing a regular file at that path.
+  const avatarsPath = join(host.home, 'deleted-avatars')
+  writeFileSync(avatarsPath, 'not-a-directory')
+
+  await host.rt.deleteBot('painter')
+  const painterDeleted = host.rt.state.deletedBots.find(e => e.id === 'painter')
+  assert.equal(painterDeleted.avatarImageFile, undefined)
+  assert.equal(painterDeleted.avatar?.image?.length, `data:image/png;base64,${'A'.repeat(5000)}`.length, 'inline avatar.image must be preserved when sidecar write fails')
+
+  const { bot: restoredPainter } = await host.rt.restoreBot('painter')
+  assert.equal(restoredPainter.avatar?.image, `data:image/png;base64,${'A'.repeat(5000)}`)
+
+  // Remove the blocker file so sculptor offloads normally, then make sidecar unreadable before restore.
+  rmSync(avatarsPath, { force: true })
+  await host.rt.deleteBot('sculptor')
+  const sculptorDeleted = host.rt.state.deletedBots.find(e => e.id === 'sculptor')
+  assert.ok(sculptorDeleted.avatarImageFile, 'sculptor avatar should offload to sidecar')
+  const sidecarPath = join(avatarsPath, sculptorDeleted.avatarImageFile)
+  assert.equal(existsSync(sidecarPath), true)
+
+  // Replace sidecar file with a directory so readFile fails (EISDIR) while path still exists.
+  rmSync(sidecarPath, { force: true })
+  mkdirSync(sidecarPath, { recursive: true })
+  await host.rt.restoreBot('sculptor')
+  assert.equal(existsSync(sidecarPath), true, 'restoreBot must not delete sidecar when loadDeletedAvatarImage failed')
+})
+
+test('restoreBot filters missing capabilities/packs, preserves long non-colliding names, and surfaces droppedCapabilities', async (t) => {
+  const longName = 'VeryLongLegalBotNameWithThirtyEightChr'
+  assert.equal(longName.length, 38)
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    capabilities: {
+      items: {
+        'kept-skill': { name: 'kept-skill', kind: 'skill', description: 'Kept', content: 'body' },
+      },
+    },
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      specialist: {
+        id: 'specialist',
+        name: longName,
+        role: '',
+        instructions: 'Help',
+        capabilities: ['kept-skill', 'removed-mcp', 'prove-it-works'],
+        packs: ['verified-work', 'removed-pack'],
+      },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('specialist')
+
+  const res = await host.call('restore-bot', { id: 'specialist' })
+  assert.equal(res.ok, true)
+  assert.equal(res.value.restoredBot.name, longName, 'non-colliding 38-char name must not be truncated')
+  assert.equal(res.value.restoredBot.renamed, false)
+  assert.deepEqual(res.value.restoredBot.droppedCapabilities, ['removed-mcp', 'removed-pack'])
+  assert.deepEqual(host.rt.state.bots.specialist.capabilities, ['kept-skill', 'prove-it-works'])
+  assert.deepEqual(host.rt.state.bots.specialist.packs, ['verified-work'])
+})
+
+test('rollbackBotMemoryRestore refuses to move active Bot memory if another host already restored it on disk (online and offline)', async (t) => {
+  for (const memoryEnabled of [true, false]) {
+    const home = mkdtempSync(join(tmpdir(), `ds-bot-rb-guard-${memoryEnabled ? 'on' : 'off'}-`))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+
+    const host = startHost({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+        shared: { id: 'shared', name: 'Shared', role: '', instructions: 'Shared', capabilities: [], packs: [] },
+      },
+    }, { home, ...(memoryEnabled ? {} : { memory: false }) })
+    t.after(() => host.stop({ removeHome: false }))
+
+    await host.rt.load()
+    const activeDir = join(home, 'memory', 'bots', 'shared')
+    mkdirSync(activeDir, { recursive: true })
+    writeFileSync(join(activeDir, 'MEMORY.md'), '# active memory\n')
+    await host.rt.deleteBot('shared')
+
+    const entry = host.rt.state.deletedBots.find(e => e.id === 'shared')
+    const archivePath = entry.archivePath
+    assert.ok(archivePath && existsSync(archivePath))
+
+    // Simulate Host B taking over the lock and committing `shared` as an active Bot in state.json
+    // right before Host A's rt.save({ required: true }) fails with ELOCKLOST.
+    const origSave = host.rt.save
+    host.rt.save = async () => {
+      const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+      disk.bots.shared = { id: 'shared', name: 'Shared', role: '', instructions: 'Shared', capabilities: [], packs: [] }
+      disk.deletedBots = (disk.deletedBots ?? []).filter(e => e.id !== 'shared')
+      writeFileSync(join(home, 'state.json'), JSON.stringify(disk, null, 2))
+      throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+    }
+
+    await assert.rejects(() => host.rt.restoreBot('shared'), /lock lost/)
+    host.rt.save = origSave
+
+    // Active memory directory owned by Host B must NOT have been moved back to archivePath.
+    assert.equal(existsSync(join(activeDir, 'MEMORY.md')), true, `active memory must stay in place (memory=${memoryEnabled})`)
+    assert.equal(existsSync(archivePath), false, `archivePath must not reclaim Host B's active memory (memory=${memoryEnabled})`)
+  }
+})
+
+test('soft-delete preserves segment notes across restore and deletes them on permanent purge', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      writer: {
+        id: 'writer',
+        name: 'Writer',
+        role: '',
+        instructions: 'Write',
+        segments: [{ sessionId: 'writer-seg-1', note: '' }],
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.writeSegmentNote('writer-seg-1', 'important handover note')
+  assert.equal(await host.rt.readSegmentNoteAsync('writer-seg-1'), 'important handover note')
+
+  await host.rt.deleteBot('writer')
+  assert.equal(await host.rt.readSegmentNoteAsync('writer-seg-1'), 'important handover note', 'segment note must survive soft-delete')
+
+  await host.rt.restoreBot('writer')
+  assert.equal(await host.rt.readSegmentNoteAsync('writer-seg-1'), 'important handover note', 'segment note must remain readable after restore')
+
+  await host.rt.deleteBot('writer')
+  await host.rt.purgeDeletedBot('writer')
+  assert.equal(await host.rt.readSegmentNoteAsync('writer-seg-1'), undefined, 'segment note must be deleted on permanent purge')
+})
+
+test('emptyDeletedBots removes purged entries even if state.deletedBots objects are replaced mid-loop (adopt)', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      b1: { id: 'b1', name: 'B1', role: '', instructions: '', capabilities: [], packs: [] },
+      b2: { id: 'b2', name: 'B2', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  for (const id of ['b1', 'b2']) {
+    const dir = join(host.home, 'memory', 'bots', id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'MEMORY.md'), `# ${id}\n`)
+    await host.rt.deleteBot(id)
+  }
+
+  const origPurge = host.rt.purgeBotMemory
+  let clonedOnce = false
+  host.rt.purgeBotMemory = async (archivePath, botId) => {
+    const ok = await origPurge(archivePath, botId)
+    if (!clonedOnce) {
+      clonedOnce = true
+      // Simulate store.adopt() replacing state.deletedBots with fresh parsed objects.
+      host.rt.state.deletedBots = JSON.parse(JSON.stringify(host.rt.state.deletedBots))
+    }
+    return ok
+  }
+
+  const res = await host.rt.emptyDeletedBots()
+  host.rt.purgeBotMemory = origPurge
+  assert.equal(res.purged, 2)
+  assert.equal(host.rt.state.deletedBots.length, 0, 'all purged entries must be removed despite mid-loop object replacement')
+})
+
+test('client Undo callback does not overwrite a newer toast from deleting another Bot', async () => {
+  let uiState = { toast: null }
+  let rosterState = {
+    byId: {
+      a: { id: 'a', name: 'Alpha' },
+      b: { id: 'b', name: 'Beta' },
+    },
+  }
+  const restoreDeferred = Promise.withResolvers()
+  const actions = teamActions({
+    call: async (endpoint, payload) => {
+      if (endpoint === 'restore-bot' && payload.id === 'a') return restoreDeferred.promise
+      return { ok: true, value: {} }
+    },
+    after: promise => promise,
+    partFor: id => id,
+    roster: { getSnapshot: () => rosterState },
+    ui: {
+      getSnapshot: () => uiState,
+      set: (updater) => { uiState = typeof updater === 'function' ? updater(uiState) : updater },
+    },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+
+  await actions.deleteBot('a')
+  const undoAlpha = uiState.toast.action.run
+  // User clicks Undo on Alpha, then immediately deletes Beta while restore-bot('a') is still in flight.
+  undoAlpha()
+  await actions.deleteBot('b')
+  const betaToastToken = uiState.toast.token
+  assert.match(uiState.toast.text, /Beta moved to Recently deleted/)
+
+  // Now restore-bot('a') finishes; it must NOT clobber Beta's active Undo toast.
+  restoreDeferred.resolve({ restoredBot: { id: 'a', name: 'Alpha', renamed: false } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(uiState.toast.token, betaToastToken, 'stale Alpha restore callback must not overwrite Beta Undo toast')
+  assert.match(uiState.toast.text, /Beta moved to Recently deleted/)
+})
+
 
 
 

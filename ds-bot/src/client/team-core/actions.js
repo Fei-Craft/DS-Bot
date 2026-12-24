@@ -451,6 +451,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteBot: async (id) => {
       const botName = roster.getSnapshot().byId?.[id]?.name ?? t('Bot')
       const result = await after(call('delete-bot', { id }))
+      const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       ui.set(state => ({
         ...state,
         toast: {
@@ -461,21 +462,28 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
             run: () => {
               void after(call('restore-bot', { id })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName
-                ui.set(cur => ({
+                const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : []
+                const text = dropped.length > 0
+                  ? t('{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName, capabilities: dropped.join(', ') })
+                  : t('{name} restored. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName })
+                ui.set(cur => (cur.toast?.token !== undefined && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {
-                    text: t('{name} restored. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName }),
+                    text,
                     tone: 'info',
                     token: Date.now(),
                   },
                 }))
               }, (error) => {
                 noteClientError('restore-bot', error)
-                ui.set(cur => ({ ...cur, toast: { text: error?.message ?? String(error), token: Date.now() } }))
+                ui.set(cur => (cur.toast?.token !== undefined && cur.toast.token !== undoToken ? cur : {
+                  ...cur,
+                  toast: { text: error?.message ?? String(error), token: Date.now() },
+                }))
               })
             },
           },
-          token: Date.now(),
+          token: undoToken,
         },
       }))
       return result

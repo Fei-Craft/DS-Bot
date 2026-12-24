@@ -182,6 +182,25 @@ export function install(rt) {
     return (state.deletedBots ?? []).some(entry => entry.id === botId && archivedPathInside(entry.archivePath, botId) === targetArchive)
   }
 
+  // Verifies both in-memory state and on-disk `state.json` before rolling back a
+  // restored memory directory, so a delayed rollback from a process that lost its
+  // write lock never moves an active Bot's memory restored by another host.
+  async function canRollbackDeletedBotRestore(botId, targetArchive) {
+    if (!isDeletedOnlyArchive(botId, targetArchive)) return false
+    if (typeof rt.statePath !== 'string' || rt.statePath === '') return true
+    try {
+      const raw = await readFile(rt.statePath, 'utf8')
+      const disk = JSON.parse(raw)
+      if (!disk || typeof disk !== 'object') return false
+      if (disk.bots?.[botId] !== undefined) return false
+      return Array.isArray(disk.deletedBots)
+        && disk.deletedBots.some(entry => entry?.id === botId && archivedPathInside(entry.archivePath, botId) === targetArchive)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return true
+      return false
+    }
+  }
+
   // Reconciles an interrupted restore where `restoreBot()` moved `archivePath` -> `memory/bots/<id>`
   // before crashing (or failing both `rt.save({ required: true })` and rollback), leaving the Bot
   // only in `state.deletedBots` while its memory sits in the active folder.
@@ -231,7 +250,14 @@ export function install(rt) {
   }
 
   const RECYCLE_BIN_SWEEP_MS = 24 * 60 * 60 * 1000
-  const sweepRecycleBin = () => rt.purgeExpiredDeletedBots?.().catch(error => rt.warn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
+  const safeWarn = (...args) => {
+    try {
+      rt.warn(...args)
+    } catch {
+      // Ignore warnings emitted after the host context has already been disposed.
+    }
+  }
+  const sweepRecycleBin = () => rt.purgeExpiredDeletedBots?.().catch(error => safeWarn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
 
   if (config.memory === false) {
     let recycleStopped = false
@@ -301,10 +327,13 @@ export function install(rt) {
       const dir = dirOf(ownScope(botId))
       return queued(async () => {
         // Undo a rename this process just performed when `rt.save({ required: true })` failed,
-        // even if the host lost its write lease or became read-only in the meantime.
+        // only after confirming both in-memory and on-disk state still treat the Bot as deleted
+        // with this exact archivePath (never moving memory for a Bot restored by another host).
+        if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
         if (!await existsAsync(dir)) return false
         if (await existsAsync(targetArchive)) return false
         await mkdir(dirname(targetArchive), { recursive: true })
+        if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
         await rename(dir, targetArchive)
         return true
       }).catch((error) => {
@@ -2009,10 +2038,13 @@ export function install(rt) {
     tailsRead.delete(join(dir, 'journal.jsonl'))
     return queued(async () => {
       // Undo a rename this process just performed when `rt.save({ required: true })` failed,
-      // even if the host lost its write lease or became read-only in the meantime.
+      // only after confirming both in-memory and on-disk state still treat the Bot as deleted
+      // with this exact archivePath (never moving memory for a Bot restored by another host).
+      if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
       if (!await existsAsync(dir)) return false
       if (await existsAsync(targetArchive)) return false
       await mkdir(dirname(targetArchive), { recursive: true })
+      if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
       await rename(dir, targetArchive)
       mainCache.delete(dir)
       recallCache.delete(dir)

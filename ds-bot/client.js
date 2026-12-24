@@ -2388,6 +2388,7 @@ var init_zh = __esm({
       "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
       "{name} moved to Recently deleted": "已将 {name} 移至最近删除",
       "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "已恢复 {name}。如需使用，请重新关联密钥、定时任务并加入群聊。",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "已恢复 {name}，并移除了已不存在的能力：{capabilities}。如需使用，请重新关联密钥、定时任务并加入群聊。",
       "Remove protection": "解除保护",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "再点一次解除。其他 Bot 之后可以读取它的文件夹、记忆和对话。",
       "Nothing kept closed for this Bot": "这个 Bot 没有保留的保护",
@@ -6612,6 +6613,7 @@ var init_ja = __esm({
       "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
       "{name} moved to Recently deleted": "{name} を最近削除した項目に移動しました",
       "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} を復元しました。必要に応じてシークレット、スケジュール、グループチャットを再設定してください。",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。必要に応じてシークレット、スケジュール、グループチャットを再設定してください。",
       "Remove protection": "保護を解除",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "もう一度クリックすると解除します。解除後は他の Bot がそのフォルダ、メモリ、チャットを読み取れるようになります。",
       "Nothing kept closed for this Bot": "この Bot に保持されている保護はありません",
@@ -11393,6 +11395,7 @@ var init_ko = __esm({
       "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
       "{name} moved to Recently deleted": "{name}을(를) 최근 삭제됨으로 이동했습니다",
       "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name}을(를) 복원했습니다. 필요 시 시크릿, 예약 작업, 그룹 채팅을 다시 연결하세요.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 필요 시 시크릿, 예약 작업, 그룹 채팅을 다시 연결하세요.",
       "Remove protection": "보호 해제",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "해제하려면 한 번 더 클릭하세요. 이후 다른 Bot이 해당 폴더, 메모리, 대화를 읽을 수 있습니다.",
       "Nothing kept closed for this Bot": "이 Bot에 대해 유지 중인 보호 항목이 없습니다",
@@ -16177,6 +16180,7 @@ var init_es = __esm({
       "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
       "{name} moved to Recently deleted": "{name} se movió a Eliminados recientemente",
       "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} restaurado. Vuelve a vincular secretos, tareas programadas y chats grupales si es necesario.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} restaurado. Capacidades no disponibles eliminadas: {capabilities}. Vuelve a vincular secretos, tareas programadas y chats grupales si es necesario.",
       "Remove protection": "Quitar protección",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Haz clic de nuevo para quitarla. Otros Bots podrán entonces leer su carpeta, memoria y chats.",
       "Nothing kept closed for this Bot": "No se mantiene nada protegido para este Bot",
@@ -20919,6 +20923,7 @@ var init_fr = __esm({
       "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
       "{name} moved to Recently deleted": "{name} déplacé dans Supprimés récemment",
       "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} restauré. Rattachez les secrets, tâches planifiées et discussions de groupe si nécessaire.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Rattachez les secrets, tâches planifiées et discussions de groupe si nécessaire.",
       "Remove protection": "Lever la protection",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Cliquez à nouveau pour lever la protection. Les autres Bots pourront alors lire son dossier, sa mémoire et ses discussions.",
       "Nothing kept closed for this Bot": "Aucune protection conservée pour ce Bot",
@@ -25700,6 +25705,7 @@ var init_de = __esm({
       "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
       "{name} moved to Recently deleted": "{name} in „Zuletzt gelöscht“ verschoben",
       "{name} restored. Re-attach secrets, schedules, and group chats if needed.": "{name} wiederhergestellt. Secrets, Zeitpläne und Gruppenchats bei Bedarf neu verknüpfen.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.": "{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne und Gruppenchats bei Bedarf neu verknüpfen.",
       "Remove protection": "Schutz aufheben",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Zum Aufheben erneut klicken. Andere Bots können danach seinen Ordner, sein Gedächtnis und seine Chats lesen.",
       "Nothing kept closed for this Bot": "Kein verbleibender Schutz für diesen Bot",
@@ -83009,6 +83015,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     deleteBot: async (id) => {
       const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
       const result = await after(call2("delete-bot", { id }));
+      const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       ui.set((state) => ({
         ...state,
         toast: {
@@ -83019,21 +83026,26 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
             run: () => {
               void after(call2("restore-bot", { id })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName;
-                ui.set((cur) => ({
+                const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
+                const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName });
+                ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {
-                    text: t("{name} restored. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName }),
+                    text,
                     tone: "info",
                     token: Date.now()
                   }
-                }));
+                });
               }, (error) => {
                 noteClientError("restore-bot", error);
-                ui.set((cur) => ({ ...cur, toast: { text: error?.message ?? String(error), token: Date.now() } }));
+                ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
+                  ...cur,
+                  toast: { text: error?.message ?? String(error), token: Date.now() }
+                });
               });
             }
           },
-          token: Date.now()
+          token: undoToken
         }
       }));
       return result;
@@ -110801,7 +110813,9 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     setBusy(`restore:${entry.id}`);
     void Promise.resolve(run2(actions.restoreBot(entry.id).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name;
-      actions.notice?.(t("{name} restored. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName }), { tone: "info" });
+      const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
+      const text = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Re-attach secrets, schedules, and group chats if needed.", { name: restoredName });
+      actions.notice?.(text, { tone: "info" });
     }))).finally(() => setBusy(null));
   };
   const handlePurge = (entry) => {

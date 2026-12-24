@@ -2255,6 +2255,7 @@ export const DE = {
   'Instructions, memory, and chats saved': 'Anweisungen, Speicher und Chats gesichert',
   '{name} moved to Recently deleted': '{name} in „Zuletzt gelöscht“ verschoben',
   '{name} restored. Re-attach secrets, schedules, and group chats if needed.': '{name} wiederhergestellt. Secrets, Zeitpläne und Gruppenchats bei Bedarf neu verknüpfen.',
+  '{name} restored. Removed unavailable capabilities: {capabilities}. Re-attach secrets, schedules, and group chats if needed.': '{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne und Gruppenchats bei Bedarf neu verknüpfen.',
   'Remove protection': 'Schutz aufheben',
   'Click again to remove. Other Bots can then read its folder, memory and chats.': 'Zum Aufheben erneut klicken. Andere Bots können danach seinen Ordner, sein Gedächtnis und seine Chats lesen.',
   'Nothing kept closed for this Bot': 'Kein verbleibender Schutz für diesen Bot',

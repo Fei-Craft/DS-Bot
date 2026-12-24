@@ -714,11 +714,15 @@ test('deleteBot, deleteRoom, and member removal clean up all segment-notes/*.md 
   assert.equal(existsSync(notePath('r1-c-seg-retired')), false, 'removed member retired group segment note must be deleted')
   assert.equal(existsSync(notePath('r2-c-seg-1')), true, 'unrelated room note must remain')
 
-  // 2) Deleting Bot `b` deletes its own-chat, task, and group segment notes!
+  // 2) Soft-deleting Bot `b` strips group segment notes immediately while preserving its
+  // own-chat and task segment notes in the recycle bin until permanent purge.
   await host.rt.deleteBot('b')
-  assert.equal(existsSync(notePath('b-seg-1')), false, 'deleted Bot own segment note must be deleted')
-  assert.equal(existsSync(notePath('b-task-seg-1')), false, 'deleted Bot task segment note must be deleted')
   assert.equal(existsSync(notePath('r1-b-seg-1')), false, 'deleted Bot group segment note must be deleted')
+  assert.equal(existsSync(notePath('b-seg-1')), true, 'soft-deleted Bot own segment note must stay for restore')
+  assert.equal(existsSync(notePath('b-task-seg-1')), true, 'soft-deleted Bot task segment note must stay for restore')
+  await host.rt.purgeDeletedBot('b')
+  assert.equal(existsSync(notePath('b-seg-1')), false, 'purged Bot own segment note must be deleted')
+  assert.equal(existsSync(notePath('b-task-seg-1')), false, 'purged Bot task segment note must be deleted')
   assert.equal(existsSync(notePath('a-seg-keep')), true, 'surviving Bot note must remain')
 
   // 3) Deleting Room `r2` deletes member group segment notes and room.parts notes!
