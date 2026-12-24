@@ -1345,7 +1345,7 @@ const AssistantRow = memo(function AssistantRow({
       lang,
       fold: FOLD_HUGE,
       time: flat || row.streaming || hasImages ? undefined : row.time,
-      tooltipTime: Number.isFinite(row.time) ? row.time : undefined,
+      tooltipTime: !row.streaming && Number.isFinite(row.time) ? row.time : undefined,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,
@@ -1620,7 +1620,7 @@ function FastSlotFallback({ render }) {
 
 function renderTranscriptRows(props) {
   const {
-    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true,
     sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1692,7 +1692,7 @@ function renderTranscriptRows(props) {
       }
     }
 
-    const pause = !classic && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
+    const pause = timeSeparators && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
     const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
     if (!silentTool && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silentTool) prevWasUser = row.kind === 'user'

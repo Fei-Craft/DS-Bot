@@ -451,16 +451,76 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
 })
 
+const CLASSIC_TIME_SEPARATOR_GAP_MS = 18e5
+
+function classicRowMeta(row, showThinking) {
+  if (!row || typeof row !== 'object') return null
+  if (row.kind === 'part-start') return { reset: true }
+  if (row.kind === 'assistant') {
+    const visible = (row.texts?.length ?? 0) > 0
+      || (row.images?.length ?? 0) > 0
+      || (showThinking && ((row.activity?.length ?? 0) > 0 || (row.reasoning ?? '') !== ''))
+    if (!visible) return null
+  }
+  const endTime = Number.isFinite(row.endTime) ? row.endTime : row.time
+  return {
+    time: Number.isFinite(row.time) ? row.time : undefined,
+    endTime: Number.isFinite(endTime) ? endTime : undefined,
+  }
+}
+
+function advanceClassicTime(rows, prevTime, showThinking) {
+  let next = prevTime
+  for (const row of rows) {
+    const meta = classicRowMeta(row, showThinking)
+    if (!meta) continue
+    if (meta.reset) { next = undefined; continue }
+    if (meta.endTime !== undefined) next = meta.endTime
+  }
+  return next
+}
+
+function firstClassicTime(rows, showThinking) {
+  for (const row of rows) {
+    const meta = classicRowMeta(row, showThinking)
+    if (meta?.time !== undefined) return meta.time
+  }
+  return undefined
+}
+
+// Classic rows are rendered one segment at a time (TurnProcessBar folds tool steps),
+// so separators are decided here across segments while each segment renders without
+// its own separator. The fallback renderTranscriptRows path handles the ungrouped list.
 function renderClassicGrouped(props, renderRows) {
   const segments = groupClassicTurnRows(props.rows)
-  return segments.flatMap((seg) => {
+  let prevTime = props.initialPrevTime
+  const elements = segments.flatMap((seg) => {
     if (seg.kind === 'turn-process') {
-      const inner = renderRows({ ...props, rows: seg.rows, inProcess: true })
+      const firstTime = firstClassicTime(seg.rows, props.showThinking)
+      const pause = Number.isFinite(firstTime)
+        && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
+      const inner = renderRows({ ...props, rows: seg.rows, inProcess: true, initialPrevTime: prevTime, timeSeparators: false })
+      prevTime = advanceClassicTime(seg.rows, prevTime, props.showThinking)
       if (inner.length === 0) return []
-      return [h(TurnProcessBar, { key: seg.key, group: seg }, inner)]
+      return [
+        ...(pause ? [h('div', { key: `${seg.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime))] : []),
+        h(TurnProcessBar, { key: seg.key, group: seg }, inner),
+      ]
     }
-    return renderRows({ ...props, rows: [seg.row] })
+    const row = seg.row
+    const rowKey = row?.domKey ?? row?.key ?? ''
+    const firstTime = firstClassicTime([row], props.showThinking)
+    const pause = Number.isFinite(firstTime)
+      && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
+    const rendered = renderRows({ ...props, rows: [row], initialPrevTime: prevTime, timeSeparators: false })
+    prevTime = advanceClassicTime([row], prevTime, props.showThinking)
+    if (rendered.length === 0) return []
+    return [
+      ...(pause ? [h('div', { key: `${rowKey}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime))] : []),
+      ...rendered,
+    ]
   })
+  return { elements, prevTime }
 }
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
@@ -484,7 +544,7 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
     settledCacheRef.current = { source: visibleCommitted, len: next.settled.length, settled: next.settled }
     return next
   }, [visibleCommitted, live])
-  const committedElements = useMemo(() => renderClassicGrouped({
+  const committedResult = useMemo(() => renderClassicGrouped({
     ...baseRowProps,
     thinkingAt: undefined,
     rows: split.settled,
@@ -494,12 +554,14 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
     wrapVirtualRow: null,
     skipLeadingPartStartKey: null,
   }, renderRows), [baseRowProps, split.settled, sliceSpeakers, slicePrevTime, slicePrevWasUser, renderRows])
+  const committedElements = committedResult.elements
   const liveElements = split.trailing.length === 0 && live.length === 0
     ? []
     : renderClassicGrouped({
       ...rowProps,
       rows: [...split.trailing, ...live],
       initialSpeakers: committedSpeakers,
-    }, renderRows)
+      initialPrevTime: committedResult.prevTime,
+    }, renderRows).elements
   return h(Fragment, null, ...committedElements, ...liveElements)
 })

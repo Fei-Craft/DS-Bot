@@ -2007,7 +2007,7 @@ test('createTeam propagates live api/apiVia on unchanged revision, wires browser
   }
 })
 
-test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft DSH user bubbles, hover actions, and zero iMessage date separators while keeping Bot DM unchanged', async () => {
+test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft DSH user bubbles, hover actions, and 30-minute time separators while keeping Bot DM unchanged', async () => {
   const snapshot = {
     type: 'snapshot',
     header: { id: 'agent-s1', cwd: '/repo' },
@@ -2029,11 +2029,11 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     actions: {},
   }
 
-  // Classic DSH Agent mode: unboxed Markdown prose, soft DSH user bubble, zero bt-time-sep / bt-umsg / Bubbles.
+  // Classic DSH Agent mode: unboxed Markdown prose, soft DSH user bubble, bt-time-sep / no bt-umsg / Bubbles.
   const classicInst = mount(SessionTranscript, { ...baseProps, classic: true })
   try {
     const tree = classicInst.render()
-    assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 0, 'classic DSH transcript omits iMessage date separators')
+    assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 1, 'classic DSH transcript keeps the opening time separator')
     assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 0, 'classic DSH user prompt does not render DS Bot bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble').length, 1, 'classic DSH user prompt renders soft-tinted DSH bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-actions').length, 1, 'classic DSH user prompt provides hover action bar')
@@ -2079,6 +2079,36 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
       assert.equal(noTimeBody.props.title, undefined, 'classic assistant without row.time hangs no title')
     } finally {
       noTimeInst.unmount()
+    }
+  }
+
+  // Classic mode inserts the same 30-minute separator before the first visible row after a gap.
+  {
+    const t0 = 1_700_000_000_000
+    const gapMs = 45 * 60 * 1000
+    const gapSnapshot = {
+      type: 'snapshot',
+      header: { id: 'agent-s2', cwd: '/repo' },
+      cursor: 8,
+      hasMore: false,
+      records: [
+        { type: 'event', event: { type: 'user/message', seq: 1, time: t0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'First' }] } } },
+        { type: 'event', event: { type: 'turn/start', seq: 2, time: t0 + 1000, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'assistant/message', seq: 3, time: t0 + 2000, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Reply one' }] } } } },
+        { type: 'event', event: { type: 'turn/end', seq: 4, time: t0 + 3000, data: { turn: 1, reason: { kind: 'done' } } } },
+        { type: 'event', event: { type: 'user/message', seq: 5, time: t0 + gapMs, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Second' }] } } },
+        { type: 'event', event: { type: 'turn/start', seq: 6, time: t0 + gapMs + 1000, data: { turn: 2 } } },
+        { type: 'event', event: { type: 'assistant/message', seq: 7, time: t0 + gapMs + 2000, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Reply two' }] } } } },
+        { type: 'event', event: { type: 'turn/end', seq: 8, time: t0 + gapMs + 3000, data: { turn: 2, reason: { kind: 'done' } } } },
+      ],
+    }
+    const { log: gapLog } = applyFrame(emptyLog(), gapSnapshot)
+    const gapInst = mount(SessionTranscript, { ...baseProps, sessionId: 'agent-s2', log: gapLog, classic: true })
+    try {
+      const gapTree = gapInst.render()
+      assert.equal(all(gapTree, n => n.props?.className === 'bt-time-sep').length, 2, 'classic DSH transcript keeps opening and 45-minute time separators')
+    } finally {
+      gapInst.unmount()
     }
   }
 
