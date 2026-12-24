@@ -272,6 +272,8 @@ export function install(rt) {
   // `worked`: the turn used tools that do something. `userTurn`: the user wrote in it.
   // `own`: nobody asked for it (`ownWork`, read before the turn was over). `noRetry`: it was to be
   // tried again, which came to nothing. By then another turn can run here, whose marks stay.
+  // A turn that goes on in a new part of the chat is not over and never gets here (`switched` in
+  // turns.js); one that ends while the chat is moving is over like any other.
   function initiativeTurnEnded({ id, info, userTurn, own, worked, stoppedByUser, failed, hostStopped, noRetry }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
@@ -282,8 +284,7 @@ export function install(rt) {
     const took = !nextRuns && openings.get(id)?.took === true
     if (!nextRuns) openings.delete(id)
     let changed = false
-    // A turn that moves to a new part of the chat goes on there.
-    if (!nextRuns && rt.chatOf(bot.id) === id && rt.isSwitchingPart?.(id) !== true) {
+    if (!nextRuns && rt.chatOf(bot.id) === id) {
       changed = dropEnded(bot, id)
       // A script that goes on here is still at that work, until the next turn opens.
       if (bot.pace?.alone === true && !scriptsOf(id).some(run => run.own)) {
@@ -295,7 +296,7 @@ export function install(rt) {
     }
     // The exchange stays the same when it is tried again or moves to a new part (`handoffSource`).
     const turn = bot.pace?.turn
-    if (turn !== undefined && (info?.exchangeId === turn.exchangeId || (took && rt.isSwitchingPart?.(id) !== true))) {
+    if (turn !== undefined && (info?.exchangeId === turn.exchangeId || took)) {
       delete bot.pace.turn
       changed = true
     }

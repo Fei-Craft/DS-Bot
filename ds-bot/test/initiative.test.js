@@ -658,8 +658,12 @@ test('work the Bot began by itself stays its own when it goes on later', async (
       host.movesOn('b')
       await host.open('b', { content: textBlock('Go on'), source: { ...message.source, handoff: true, resume: true } })
       assert.equal(host.permission(), joined ? 'danger-full-access' : 'review')
+      assert.equal(host.bot().pace.turn?.exchangeId, message.source.exchangeId, 'not over yet')
+      // The chat is moving on again when it ends: that is not this turn's doing.
+      host.rt.isSwitchingPart = () => true
       host.end('b')
       assert.equal(host.bot().pace.turn, undefined, 'over there')
+      assert.equal(host.rt.ownWork('b'), false)
     }
   })
   await t.test('what the user answers on a card counts as what they write', async (t) => {
