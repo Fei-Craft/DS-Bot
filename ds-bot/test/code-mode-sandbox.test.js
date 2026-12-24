@@ -643,20 +643,22 @@ describe('code-mode sandbox host and worker', () => {
 
   it('refuses a small value that needs gigabytes as JSON, wherever it leaves the script', async () => {
     const make = 'let x = { v: 1 }; for (let i = 0; i < 40; i++) x = { l: x, r: x }; '
-    const run = code => pool.run({
+    const run = (code, limits) => pool.run({
       code: make + code,
       bindings: [{ path: ['send'], toolName: 'send' }],
-      limits: { cpuMs: 3000, maxInflightInputBytes: 64 * 1024 },
+      limits,
+      storeLimits: { maxEntryBytes: 64 * 1024 },
       onToolCall: async () => assert.fail('the call must not be sent'),
     }).result
     const refused = `const of = fn => { try { fn(); return 'passed' } catch (e) { return e.name + ': ' + e.message } }; `
     const [inside, returned] = await Promise.all([
-      run(refused + "return { tool: of(() => tools.send(x)), store: of(() => store('k', x)) }"),
-      run('return x'),
+      run(refused + "return { tool: of(() => tools.send(x)), store: of(() => store('k', x)) }", { maxInflightInputBytes: 64 * 1024 }),
+      // Up to 64 MB may leave as a result, so on most machines the time limit comes first.
+      run('return x', { cpuMs: 1000 }),
     ])
     assert.equal(inside.status, 'completed', JSON.stringify(inside.error))
     assert.match(inside.returnValue.tool, /^RangeError: In-flight tool input size \(more than 65536 bytes\) exceeds limit/)
-    assert.match(inside.returnValue.store, /^RangeError: Store entry "k" exceeds maxEntryBytes \(more than \d+\)/)
+    assert.match(inside.returnValue.store, /^RangeError: Store entry "k" exceeds maxEntryBytes \(more than 65536\)/)
     assert.equal(inside.storeOps?.length ?? 0, 0)
     assert.equal(returned.status, 'failed')
     assert.match(returned.error.message, /too large to leave the script|CPU step limit/)
