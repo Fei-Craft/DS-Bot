@@ -60,13 +60,22 @@ function scriptNote(resultMessage, label) {
 // one of these results has already is not sent twice.
 function scriptImagesMessage(scriptResults, toolResults) {
   const imagesOf = messages => messages.flatMap(message => (Array.isArray(message?.content) ? message.content.filter(block => block?.type === 'image') : []))
-  const seen = new Set(imagesOf(toolResults).map(block => block.attachment?.attachmentId))
-  const blocks = imagesOf(scriptResults).filter(block => !seen.has(block.attachment?.attachmentId))
+  const idOf = block => block.attachment?.attachmentId
+  const seen = new Set(imagesOf(toolResults).map(idOf))
+  const blocks = []
+  for (const block of imagesOf(scriptResults)) {
+    const id = idOf(block)
+    if (typeof id !== 'string') blocks.push({ type: 'text', text: '[Image not available: it was not saved]' })
+    else if (!seen.has(id)) {
+      seen.add(id)
+      blocks.push(block)
+    }
+  }
   if (blocks.length === 0) return undefined
   return createUserMessage({
     content: [
       { type: 'text', text: '[Shown by your script]' },
-      ...blocks.map(block => (block.attachment === undefined ? { type: 'text', text: '[Image not available: it was not saved]' } : block)),
+      ...blocks,
     ],
     source: { kind: 'code-mode', internal: true },
   })

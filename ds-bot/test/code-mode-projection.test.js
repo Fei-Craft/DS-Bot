@@ -338,9 +338,14 @@ test('images a script showed stay, once, in a message of their own', () => {
   assert.deepEqual(mixed[3].content.slice(1), [image('b')])
   assert.deepEqual(project([image('a')], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
 
-  // One that names no stored image cannot be sent.
-  const unsaved = project([{ type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }])
-  assert.ok(unsaved[1].content.every(block => block.type === 'text'))
+  assert.deepEqual(project([image('b'), image('b')])[1].content.slice(1), [image('b')])
+
+  // One that names no stored image cannot be sent. The Bot is told, also if a tool result has such an image.
+  const raw = { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }
+  const note = { type: 'text', text: '[Image not available: it was not saved]' }
+  const rawRead = [{ ...read[0], data: { ...read[0].data, content: [raw] } }]
+  assert.deepEqual(project([raw, { type: 'image', attachment: null }])[1].content.slice(1), [note, note])
+  assert.deepEqual(project([raw, image('b')], rawRead)[3].content.slice(1), [note, image('b')])
 })
 
 test('only what Code Mode adds after the output is left out, not lines of the script that look like it', () => {

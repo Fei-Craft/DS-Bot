@@ -17,8 +17,10 @@ import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
+import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isCoreMutablePromptSection } from '../src/host/cache-prefix.js'
+import { projectMessagesFromScriptRuns } from '../src/host/code-mode/projection.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 
 // Code Mode needs packages an older DSH host does not have; code-mode.test.js covers that case.
@@ -706,6 +708,32 @@ test('a background script hands over its images as stored ones, whoever takes it
   const started = await runCall('run_code', { code: code(300) }, 'bg-image')
   const waited = await runCall('wait_for_script', { toolCallId: 'bg-image', action: 'wait' })
   assert.deepEqual(imagesOf([...started.content, ...waited.content]), ['string'])
+})
+
+test('what a script printed and showed is still there after Code Mode is switched off', async (t) => {
+  const { root, session, register, runCall } = await bootLayered(t)
+  await root.plugin(LocalAttachmentStore, { dshHome: session.header.cwd })
+  register({
+    name: 'mcp__test__late',
+    description: 'Fails late',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { throw new Error('first line\nsecond line') },
+  })
+  const code = `text('two rows')\nimage('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')\ntools.mcp.test.late({})`
+  const { content } = await runCall('run_code', { code }, 'off-1')
+  assert.match(content.at(-1).text, /^\[Script completed · [^\n]*failed after the script returned: [^\n]*first line second line[^\n]*\]$/)
+  const user = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'human' } })
+  const projected = projectMessagesFromScriptRuns([
+    user('go'),
+    createAssistantMessage({ content: [{ type: 'tool-call', id: 'off-1', name: 'run_code', arguments: JSON.stringify({ code }) }] }),
+    createToolResultMessage({ callId: 'off-1', content, isError: false }),
+    user('and?'),
+  ], [])
+  assert.deepEqual(projected[1].content, [{ type: 'text', text: '[Script output] two rows' }])
+  const [label, shown] = projected[2].content
+  assert.equal(label.text, '[Shown by your script]')
+  assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
 })
 
 test('a script shows the images its tools return, and never leaves one that DSH cannot send', async (t) => {
