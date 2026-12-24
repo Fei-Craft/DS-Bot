@@ -21,23 +21,27 @@ export function createCompactLazy({
   const baseLoadMod = createChunkLoader(load, chunkPattern)
   const loadMod = (attempt = 0) => Promise.resolve()
     .then(() => baseLoadMod(attempt))
-    .then(
-      (mod) => {
+    .then((mod) => {
+      const picked = typeof pick === 'function' ? pick(mod) : mod?.default
+      if (!picked) throw new Error('Lazy module did not provide the expected view')
+      if (attempt === LazyComponent.attempt()) {
         loadFailed = false
         if (hadFailure) {
           hadFailure = false
           loadEpoch += 1
           for (const notify of recoveryListeners) notify(loadEpoch)
         }
-        return mod
-      },
-      (err) => {
+      }
+      return { default: picked }
+    })
+    .catch((err) => {
+      if (attempt === LazyComponent.attempt()) {
         loadFailed = true
         hadFailure = true
-        throw err
-      },
-    )
-  const LazyComponent = createRetryableLazy(loadMod, pick)
+      }
+      throw err
+    })
+  const LazyComponent = createRetryableLazy(loadMod)
   const resetLoader = () => {
     loadFailed = false
     LazyComponent.reset()

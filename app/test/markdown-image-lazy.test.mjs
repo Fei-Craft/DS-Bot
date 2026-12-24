@@ -212,14 +212,26 @@ test('MarkdownImage lazy wrapper resets failed boundary when src prop changes an
     })
     assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'initial chunk failure enters error boundary')
 
-    // Changing src resets the failed boundary and retries loading the chunk.
+    // Changing src on the same single instance resets the failed boundary and retries loading the chunk.
+    await act(async () => {
+      root.render(h('div', null,
+        h(MarkdownImage, { src: 'second.png', alt: 'Second' }),
+      ))
+    })
+    assert.equal(calls, 2, 'single-instance src change triggers fresh chunk load after prior chunk failure')
+    assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'single-instance src change clears error boundary')
+    const recoveredImgs = host.querySelectorAll('.ok-md-img')
+    assert.equal(recoveredImgs.length, 1, 'updated single instance renders loaded image')
+    assert.equal(recoveredImgs[0].getAttribute('src'), 'second.png')
+
+    // Mount a throwing sibling after the chunk is already resolved.
     await act(async () => {
       root.render(h('div', null,
         h(MarkdownImage, { src: 'second.png', alt: 'Second' }),
         h(MarkdownImage, { src: 'broken.png', alt: 'Broken' }),
       ))
     })
-    assert.equal(calls, 2, 'src change triggers fresh chunk load after prior chunk failure')
+    assert.equal(calls, 2, 'mounting sibling after chunk resolution does not re-fetch chunk')
     assert.equal(host.querySelectorAll('.ok-md-img').length, 1, 'healthy sibling renders normally')
     assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'only the throwing image enters error boundary')
 
@@ -236,5 +248,117 @@ test('MarkdownImage lazy wrapper resets failed boundary when src prop changes an
     console.error = origError
     await act(async () => { root.unmount() })
     host.remove()
+  }
+})
+
+test('MarkdownImage lazy wrapper recovers from missing-export pick failure via Retry, src change, and full unmount/remount', async () => {
+  const origError = console.error
+  console.error = () => {}
+  try {
+    // 1) Retry recovery across mounted siblings when chunk resolves without expected export.
+    {
+      const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
+      let calls = 0
+      globalThis.__mdImgLazyLoad = async () => {
+        calls += 1
+        if (calls === 1) return {}
+        return {
+          MarkdownImage: ({ src, alt }) => h('img', { className: 'pick-retry-img', src, alt }),
+        }
+      }
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const root = createRoot(host)
+      try {
+        await act(async () => {
+          root.render(h('div', null,
+            h(MarkdownImage, { src: 'a.png', alt: 'A' }),
+            h(MarkdownImage, { src: 'b.png', alt: 'B' }),
+          ))
+        })
+        const alerts = host.querySelectorAll('[role="alert"]')
+        assert.equal(alerts.length, 2, 'missing export enters error boundary for all mounted instances')
+        const retryBtn = alerts[0].querySelector('button')
+        assert.ok(retryBtn, 'error boundary offers Retry after missing export')
+        await act(async () => {
+          retryBtn.dispatchEvent({ type: 'click', bubbles: true })
+        })
+        assert.equal(calls, 2, 'Retry resets loader after missing-export failure')
+        assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'all sibling alerts clear after Retry')
+        assert.equal(host.querySelectorAll('.pick-retry-img').length, 2, 'all sibling images render after Retry')
+      } finally {
+        await act(async () => { root.unmount() })
+        host.remove()
+      }
+    }
+
+    // 2) Single-instance src prop change recovery after missing-export failure.
+    {
+      const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
+      let calls = 0
+      globalThis.__mdImgLazyLoad = async () => {
+        calls += 1
+        if (calls === 1) return {}
+        return {
+          MarkdownImage: ({ src, alt }) => h('img', { className: 'pick-src-img', src, alt }),
+        }
+      }
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const root = createRoot(host)
+      try {
+        await act(async () => {
+          root.render(h('div', null, h(MarkdownImage, { src: 'old.png', alt: 'Old' })))
+        })
+        assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'missing export enters error boundary')
+        await act(async () => {
+          root.render(h('div', null, h(MarkdownImage, { src: 'new.png', alt: 'New' })))
+        })
+        assert.equal(calls, 2, 'src change resets loader after missing-export failure')
+        assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'src change clears error boundary')
+        const imgs = host.querySelectorAll('.pick-src-img')
+        assert.equal(imgs.length, 1)
+        assert.equal(imgs[0].getAttribute('src'), 'new.png')
+      } finally {
+        await act(async () => { root.unmount() })
+        host.remove()
+      }
+    }
+
+    // 3) Full unmount cleanup and remount recovery after missing-export failure.
+    {
+      const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
+      let calls = 0
+      globalThis.__mdImgLazyLoad = async () => {
+        calls += 1
+        if (calls === 1) return {}
+        return {
+          MarkdownImage: ({ src, alt }) => h('img', { className: 'pick-remount-img', src, alt }),
+        }
+      }
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const root = createRoot(host)
+      try {
+        await act(async () => {
+          root.render(h('div', null, h(MarkdownImage, { src: 'same.png', alt: 'Same' })))
+        })
+        assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'missing export enters error boundary')
+        await act(async () => {
+          root.render(h('div', null))
+        })
+        await act(async () => {
+          root.render(h('div', null, h(MarkdownImage, { src: 'same.png', alt: 'Same' })))
+        })
+        assert.equal(calls, 2, 'unmounting all instances resets loader after missing-export failure')
+        assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'remount clears error boundary')
+        assert.equal(host.querySelectorAll('.pick-remount-img').length, 1, 'remount renders recovered image')
+      } finally {
+        await act(async () => { root.unmount() })
+        host.remove()
+      }
+    }
+  } finally {
+    console.error = origError
   }
 })
