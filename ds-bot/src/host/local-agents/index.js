@@ -412,9 +412,14 @@ export function install(rt, {
   const writeQuotaCooldownsToStore = () => {
     if (disposed || readOnlyNow()) return
     const exported = quotaFailover.exportState()
+    const pendingRecycles = [...pendingRouteRecycle.keys()]
+      .filter(route => typeof route === 'string' && route !== '')
+      .sort()
+    if (pendingRecycles.length > 0) exported.pendingRecycles = pendingRecycles
     const hasEntries = Object.keys(exported.byRoute).length > 0
       || Object.keys(exported.byAccount).length > 0
       || Object.keys(exported.currentAccounts ?? {}).length > 0
+      || pendingRecycles.length > 0
     if (hasEntries) store().quotaCooldowns = exported
     else delete store().quotaCooldowns
   }
@@ -460,13 +465,15 @@ export function install(rt, {
       .then(async () => {
         if (disposed || readOnlyNow()) return false
         clearRouteSessions(route)
+        pendingRouteRecycle.delete(route)
+        // Persist cleared sessions and removed recycle tombstone in the same save.
+        writeQuotaCooldownsToStore()
         await rt.save()
         if (disposed || readOnlyNow()) return false
         return true
       })
       .then((cleared) => {
-        if (cleared) pendingRouteRecycle.delete(route)
-        else pendingRouteRecycle.set(route, null)
+        if (!cleared) pendingRouteRecycle.set(route, null)
       }, error => {
         pendingRouteRecycle.set(route, null)
         throw error
@@ -545,12 +552,20 @@ export function install(rt, {
     for (const record of Object.values(store().sessions ?? {})) {
       if (typeof record?.route === 'string' && record.route !== '') routes.add(record.route)
     }
+    for (const r of pendingRouteRecycle.keys()) routes.add(r)
     for (const r of routes) reconcileRouteQuotaAccount(r)
   }
   const hydrateQuotaCooldowns = () => {
     if (disposed) return
     const saved = store().quotaCooldowns
     quotaFailover.importState(saved !== undefined && saved !== null && typeof saved === 'object' && !Array.isArray(saved) ? saved : {})
+    if (saved !== null && typeof saved === 'object' && Array.isArray(saved.pendingRecycles)) {
+      for (const route of saved.pendingRecycles) {
+        if (typeof route === 'string' && route !== '' && !pendingRouteRecycle.has(route)) {
+          pendingRouteRecycle.set(route, null)
+        }
+      }
+    }
     reconcileLocalAgentQuota()
   }
   const sameEngineGenerations = (route) => {
@@ -577,7 +592,7 @@ export function install(rt, {
       // localAgentQuotaBlockMeta returns null on cross-account/key mismatch (fail
       // closed), never treat that null as "no cooldown".
       if (meta === null) return false
-      return !meta.cooldownUntil
+      return !meta?.cooldownUntil
     }
     const blockedBase = baseRouteOf(blocked.provider)
     const attemptBase = baseRouteOf(attempt.route)

@@ -1782,3 +1782,109 @@ test('R2-B16 [F9] onQuotaHealthy release of LOCAL_AGENT_QUOTA block also calls r
   assert.equal(bot.blocked, undefined)
   assert.deepEqual(released, ['b'], 'lifting a quota block via onQuotaHealthy must release held kickoff')
 })
+
+// ---------------------------------------------------------------------------
+// R2b (#3944 sibling review of #3834): close 2 reviewer-proven gaps.
+// ---------------------------------------------------------------------------
+
+test('R2b [MF1] deferRecycle persists pendingRecycles tombstone and cold boot clears crash-window session records', async t => {
+  // Part A: live resolveQuotaRoute (deferRecycle: true) writes currentAccounts=B together with a tombstone.
+  const host = await quotaHost(t)
+  const { rt } = host
+  host.change('first')
+  rt.reconcileLocalAgentQuota(primary)
+  const fpA = rt.state.localAgents.quotaCooldowns?.currentAccounts?.[primary]
+  assert.ok(fpA)
+  rt.state.localAgents.sessions.sA = { route: primary, cliSessionId: 'cli-thread-A' }
+  await rt.save()
+  host.change('second')
+  // Drive the real deferRecycle path used by adapter route resolution.
+  host.adapter.deps.resolveQuotaRoute(primary, { sessionId: 's' })
+  assert.equal(rt.state.localAgents.quotaCooldowns?.currentAccounts?.[primary] !== fpA, true, 'sanity: currentAccounts advanced to B')
+  assert.ok(rt.state.localAgents.sessions.sA, 'deferRecycle leaves session record present until recycle completes')
+  assert.ok(Array.isArray(rt.state.localAgents.quotaCooldowns?.pendingRecycles)
+    && rt.state.localAgents.quotaCooldowns.pendingRecycles.includes(primary),
+  'persisted state must carry pendingRecycles tombstone whenever currentAccounts=B is saved before sessions are cleared')
+  await host.dispose()
+
+  // Part B: exact crash-window disk state (currentAccounts=B + pendingRecycles=[route] + sessions.sA) -> cold boot clears sA and tombstone.
+  const root = mkdtempSync(join(tmpdir(), 'dsb-r2b-tomb-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'bot-home')
+  const userHome = join(root, 'user-home')
+  const codexHome = join(userHome, '.codex')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(userHome, { recursive: true })
+  writeCodexAuth(codexHome, { accountId: 'acct-b-tomb', sub: 'sub-b-tomb' })
+
+  const boot = async () => {
+    const effects = []
+    const ctx = {
+      logger: { warn() {} }, on() { return () => {} }, get(n) { return n === 'llm' ? ctx.llm : undefined },
+      effect(fn) { const d = fn(); if (typeof d === 'function') effects.push(d) },
+      llm: { listProviders: () => [], registerAdapter() { return () => {} } },
+    }
+    const rt = {
+      ctx, home, statePath: join(home, 'state.json'), config: {}, teamTools: [], warn() {},
+      noteFailure() {}, switchJobs: () => [], userAnswered() {}, holdKickoffAgain() {},
+      releaseKickoff: async () => false, catalog: async () => {},
+    }
+    installStore(rt)
+    await rt.load()
+    rt.botOf = id => rt.state.bots[id]
+    installTurns(rt)
+    installLocalAgents(rt, {
+      userHome,
+      env: { ...process.env, CODEX_HOME: codexHome, HOME: userHome },
+      findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+      probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+      probeSignIn: async () => true,
+      refreshSearchDirs: async () => {},
+    })
+    await rt.load()
+    return { rt, dispose: async () => { await rt.save(); for (const fn of effects) await fn?.() } }
+  }
+
+  const b1 = await boot()
+  b1.rt.reconcileLocalAgentQuota(primary)
+  const fpB = b1.rt.state.localAgents.quotaCooldowns.currentAccounts[primary]
+  // Simulate crash mid-recycle: disk already holds currentAccounts=B and still holds A's session record + tombstone.
+  b1.rt.state.localAgents.sessions.sA = { route: primary, cliSessionId: 'cli-thread-A' }
+  b1.rt.state.localAgents.quotaCooldowns.pendingRecycles = [primary]
+  await b1.rt.save()
+  await b1.dispose()
+
+  const b2 = await boot()
+  for (let i = 0; i < 100 && b2.rt.state.localAgents.sessions.sA !== undefined; i += 1) {
+    b2.rt.reconcileLocalAgentQuota()
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal(b2.rt.state.localAgents.sessions.sA, undefined, 'cold boot with tombstone must clear A session record even when currentAccounts already equals B')
+  for (let i = 0; i < 50; i += 1) {
+    const pend = b2.rt.state.localAgents.quotaCooldowns?.pendingRecycles ?? []
+    if (!pend.includes(primary)) break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal((b2.rt.state.localAgents.quotaCooldowns?.pendingRecycles ?? []).includes(primary), false, 'tombstone removed once recycle cleanup is saved')
+  await b2.dispose()
+})
+
+test('R2b [MF2] canLiftLocalAgentQuotaBlock with undefined meta (null fingerprint, no cooldown) never throws and lifts stale block', async t => {
+  const host = await quotaHost(t)
+  const { rt, bot, codexHome } = host
+  // Remove auth.json so route's current fingerprint is null and no cooldown exists -> localAgentQuotaBlockMeta returns undefined.
+  unlinkSync(join(codexHome, 'auth.json'))
+  assert.equal(rt.localAgentQuotaBlockMeta(primary), undefined, 'sanity: meta is undefined for null fingerprint without cooldown')
+
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, sessionId: 's' }
+  const attempt = { route: primary, accountFingerprint: null, generations: { [primary]: 999 } }
+  assert.equal(rt.canLiftLocalAgentQuotaBlock(bot.blocked, attempt), true,
+    'meta undefined means no cooldown metadata to rely on; must return true rather than throwing TypeError')
+
+  // Real turns.js turn/end completed path: block is lifted without TypeError.
+  host.emitTurnEvent('s', primary, { type: 'turn/start', data: { turn: 1 } })
+  const entry = rt.liveOf('s')
+  entry.quotaAttempt = { route: primary, accountFingerprint: null, generations: { [primary]: 999 } }
+  host.emitTurnEvent('s', primary, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  assert.equal(bot.blocked, undefined, 'turn/end completed lifts legacy block on null-fingerprint route without throwing')
+})
