@@ -1,4 +1,5 @@
 import type { Approval, Bot, ConnectorRequest, MailRequest, Question, SecretRequest, ShownView } from '../../connection.ts'
+import type { ChatItem } from './items.tsx'
 import type { LearningProposal } from './learning.ts'
 
 // The pending-tail data model, pure and testable: what cards hang under the newest
@@ -110,6 +111,31 @@ export type ChatRow<T = unknown> =
   | { kind: 'tail'; key: string; focusKey: string; card: TailCardSpec }
   | { kind: 'streaming'; key: string }
   | { kind: 'message'; key: string; rawKey: string; item: T; stamp?: string }
+
+// The desktop breaks the stream at pauses of 30 minutes with a centered time
+// separator. Mobile has no hover title, so the same separators keep history
+// readable even inside a long single-part session.
+export const TIME_SEPARATOR_GAP_MS = 30 * 60 * 1000
+
+export function withTimeDividers(items: readonly ChatItem[], gapMs: number = TIME_SEPARATOR_GAP_MS): ChatItem[] {
+  const out: ChatItem[] = []
+  let before: number | undefined
+  for (const item of items) {
+    const time = typeof item.time === 'number' && Number.isFinite(item.time) ? item.time : undefined
+    if (item.kind === 'divider') {
+      // A host part divider already prints its own clock label.
+      before = time
+      out.push(item)
+      continue
+    }
+    if (time !== undefined) {
+      if (before === undefined || time - before >= gapMs) out.push({ kind: 'divider', time })
+      before = time
+    }
+    out.push(item)
+  }
+  return out
+}
 
 /**
  * The inverted FlatList data (index 0 = screen bottom). Visual order top→bottom is

@@ -115,8 +115,9 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
 // `fold`: past what a bubble folds (fold.js); `whole`: the last text is only the start
-// of its message (see useFold). `time` marks the bubbles' message below them; a caller
-// whose own head already shows one (the flat speaker line, the group name row) leaves it unset.
+// of its message (see useFold). `time` is the reply's exact time: its tooltip rides the
+// visible bubble and the empty strip under the stack keeps the hover corridor; a caller
+// whose own head already carries the time (the flat speaker line, the group name row) leaves it unset.
 export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event)
@@ -144,6 +145,7 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
       const last = index === cleaned.length - 1
       return h(Bubble, {
         key: index, text, index, first, last, roster, selfId, actions, sessionId, imageSessionId: anchorSessionId ?? sessionId, msgKey, legacyMsgKeys, mentions, fold, textInteractionSource, lang,
+        time: Number.isFinite(time) ? time : undefined,
         mentionTime: mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex],
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? undefined,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
@@ -199,6 +201,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.msgKey === b.msgKey
   && sameLegacyList(a.legacyMsgKeys, b.legacyMsgKeys)
   && a.mentions === b.mentions
+  && a.time === b.time
   && a.mentionTime === b.mentionTime
   && a.mentionRefs === b.mentionRefs
   && a.fold === b.fold
@@ -213,7 +216,7 @@ const sameBubble = (a, b) => a.text === b.text
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
-const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, mentionTime, mentionRefs, textInteractionSource }) {
+const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, time, mentionTime, mentionRefs, textInteractionSource }) {
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole, live, mentionRefs })
   const key = msgKey ? `${msgKey}:${index}` : undefined
   // `mdLabels()` is already content-addressed per language; reading it directly avoids
@@ -272,7 +275,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   },
     h('div', { className: 'bt-msg-line' },
       lead,
-      h('div', { ref: bubble, className: 'bt-bubble', 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
+      h('div', { ref: bubble, className: 'bt-bubble', title: Number.isFinite(time) ? clockLabel(time) : undefined, 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
         control ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),

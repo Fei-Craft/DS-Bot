@@ -290,13 +290,17 @@ test('SessionTranscript folds consecutive events, attaches ChangesCard with unif
     assert.ok(groupList, 'clicking EventGroup pill must expand nested events')
     assert.equal(all(groupList, n => n.props?.className === 'bt-event').length, 3)
 
-    // 2. Assistant bubble has NO intermediate timestamp; unified timestamp renders once inside .dsb-changes-group
+    // 2. Assistant bubble has NO intermediate timestamp; the changes row keeps the
+    // exact time only as an empty hover strip title (no visible per-message clock).
     const bubbles = all(expandedTree, n => n.type === 'bubbles')[0]
     assert.equal(bubbles.props.time, undefined, 'assistant bubble suppresses intermediate time when followed by same-turn changes')
     const changesGroup = all(expandedTree, n => n.props?.className === 'dsb-changes-group')[0]
     assert.ok(changesGroup, 'changes row renders inside .dsb-changes-group')
     assert.equal(all(changesGroup, n => n.type === 'button' && n.props?.['data-bt-changes'] === '').length, 1)
-    assert.equal(all(changesGroup, n => n.props?.className === 'bt-utime').length, 1)
+    const changeTime = all(changesGroup, n => n.props?.className === 'bt-utime')[0]
+    assert.ok(changeTime, 'changes row keeps the shared timestamp strip')
+    assert.equal(typeof changeTime.props.title, 'string', 'changes row keeps exact time as hover title')
+    assert.equal(textOf(changeTime), '', 'changes row shows no visible per-message clock')
 
     // 3. Consecutive identical LOCAL_AGENT_SIGNIN errors merge into 1 .bt-fail with ×2 badge + .bt-sr text
     const fails = all(expandedTree, n => n.props?.className === 'bt-fail')

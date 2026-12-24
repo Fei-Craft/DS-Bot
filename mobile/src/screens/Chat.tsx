@@ -25,7 +25,7 @@ import { roomTitle, workPhrase } from '../ui/phrases.ts'
 import { ActionRow } from './chat/action-row.tsx'
 import { ACTIVITY_FADE_MS, resolveActivityTransition, type ActivitySnapshot, type ActivityTarget } from './chat/activity.ts'
 import { PendingTailCard } from './chat/pending-cards.tsx'
-import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type ChatRow } from './chat/tail-model.ts'
+import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, withTimeDividers, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
@@ -844,7 +844,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
   }, [chatKey, pending, visiblePending])
   const messageRows = useMemo<Row[]>(() => {
-    const all = [...items, ...visiblePending.map(o => o.item)]
+    const all = withTimeDividers([...items, ...visiblePending.map(o => o.item)])
     const keys = keysOf(all)
     // Inverted list: index 0 sits at the bottom, so the newest row comes first.
     return all.map((item, index) => ({ item, key: keys[index] })).reverse()

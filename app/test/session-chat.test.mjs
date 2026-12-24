@@ -3260,6 +3260,8 @@ test('pending steering (Queue->Steer & snapshot reload) renders unread bubble in
     const unreadNodes = all(classicSteer[0], n => n.props?.['data-pending-steering-label'] === '')
     assert.equal(unreadNodes.length, 1)
     assert.equal(textOf(unreadNodes[0]), 'Not read yet')
+    assert.match(String(unreadNodes[0].props?.className ?? ''), /dsb-pending-meta/, 'classic pending steering keeps its styled pending-meta label')
+    assert.doesNotMatch(String(unreadNodes[0].props?.className ?? ''), /dsb-dsh-msg-time/, 'classic pending steering does not rely on the removed per-message clock class')
   } finally {
     classicInst.unmount()
   }

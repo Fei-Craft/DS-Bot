@@ -101,12 +101,16 @@ const assistantProps = (data = {}, rosterPrefs) => ({
 })
 const bubbles = node => expand(node, ['Bubbles', 'Bubble', 'SpeakerHead'])
 
-test('a Bot reply in its own chat hides its clock and keeps the hover strip with the exact time as a title', () => {
-  const [when] = times(bubbles(AssistantCell(assistantProps())))
+test('a Bot reply in its own chat hides its clock and keeps the exact time as a title on the visible bubble and hover strip', () => {
+  const tree = bubbles(AssistantCell(assistantProps()))
+  const [when] = times(tree)
   assert.equal(when.props.className, 'bt-utime')
   assert.equal(typeof when.props.title, 'string')
   // The strip keeps hovering the toolbar corridor alive but shows no clock text.
   assert.deepEqual(when.children, [])
+  const [bubble] = find(tree, node => node.props?.className === 'bt-bubble')
+  assert.equal(typeof bubble.props.title, 'string', 'the visible bubble carries the exact time tooltip')
+  assert.equal(bubble.props.title, when.props.title)
 })
 
 test('a reply without a real time draws no time node; the flat layout shows no speaker clock either, only a title', () => {

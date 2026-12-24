@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type TailCardSpec } from './tail-model.ts'
+import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, withTimeDividers, type TailCardSpec } from './tail-model.ts'
 
 const approvalCard: TailCardSpec = { kind: 'approval', id: 'approval:a1', focusKey: 'approval:a1', approval: { id: 'a1' } as never }
 const btwCard: TailCardSpec = { kind: 'btw', id: 'btw:x', focusKey: 'btw:x', card: { id: 'x' }, sessionId: 's1' }
@@ -30,6 +30,23 @@ test('with neither tail nor stream the message rows pass through unchanged', () 
   assert.equal(rows.length, 2)
   assert.equal(rows[0].kind, 'message')
   assert.deepEqual(rows.map(row => row.key), ['msg:bot-3', 'msg:user-2'])
+})
+
+test('withTimeDividers adds desktop-style 30-minute time separators without duplicating part dividers', () => {
+  const t0 = 1_700_000_000_000
+  const rows = [
+    { kind: 'user' as const, text: 'a', time: t0 },
+    { kind: 'bot' as const, text: 'b', time: t0 + 60_000 },
+    { kind: 'user' as const, text: 'c', time: t0 + 31 * 60_000 },
+    { kind: 'divider' as const, time: t0 + 32 * 60_000 },
+    { kind: 'bot' as const, text: 'd', time: t0 + 33 * 60_000 },
+  ]
+  const out = withTimeDividers(rows)
+  assert.deepEqual(out.map(item => item.kind), ['divider', 'user', 'bot', 'divider', 'user', 'divider', 'bot'])
+  assert.equal(out[0].time, t0)
+  assert.equal(out[3].time, t0 + 31 * 60_000)
+  assert.equal(out[5].time, t0 + 32 * 60_000, 'host part divider is kept once and resets the gap')
+  assert.equal(out.filter(item => item.kind === 'divider').length, 3)
 })
 
 test('the empty state waits for messages, tail cards and the stream all to be empty', () => {
