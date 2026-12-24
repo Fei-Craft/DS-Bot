@@ -147,6 +147,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/created',
     'on agent/disposed',
     'on commands/change',
+    'on tools/change',
     'effect ds-bot: command shield cleanup',
     'on session/event',
     'on tools/pre-execute (prepend)',
