@@ -95978,17 +95978,14 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
       }
     );
   };
-  const tone = statusTone(watch2.status);
   const source = watchSourceSummary(watch2, roster);
   const targetName = watchTargetLabel(watch2.target, roster);
-  const hits = Number(watch2.hitCount ?? 0);
+  const targetInSource = Boolean(targetName) && (source === targetName || source.startsWith(`${targetName} · `));
   const lastAt = formatStamp(watch2.lastEventAt);
   const metaParts = [
-    kindLabel(watch2.kind),
-    source,
-    targetName ? `→ ${targetName}` : "",
-    hits === 1 ? t("1 hit") : hits > 1 ? t("{count} hits", { count: hits }) : "",
-    lastAt ? t("Last {time}", { time: lastAt }) : ""
+    source || kindLabel(watch2.kind),
+    targetName && !targetInSource ? `→ ${targetName}` : "",
+    lastAt
   ].filter(Boolean);
   return (0, import_react88.createElement)(
     import_react88.Fragment,
@@ -96013,10 +96010,7 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
         (0, import_react88.createElement)(
           "span",
           { className: "bt-ev-title-line" },
-          (0, import_react88.createElement)("span", { className: "bt-ev-name" }, watch2.name),
-          (0, import_react88.createElement)("span", { className: "bt-tag bt-ev-status-tag", "data-tone": tone }, statusLabel(watch2.status)),
-          watch2.mode ? (0, import_react88.createElement)("span", { className: "bt-ev-chip" }, modeLabel(watch2.mode)) : null,
-          watch2.persistent === false ? (0, import_react88.createElement)("span", { className: "bt-ev-chip" }, t("One-shot")) : null
+          (0, import_react88.createElement)("span", { className: "bt-ev-name" }, watch2.name)
         ),
         (0, import_react88.createElement)("span", { className: "bt-set-hint bt-ev-meta" }, metaParts.join(" · ")),
         watch2.status === "paused" && watch2.pauseReason ? (0, import_react88.createElement)("span", { className: "bt-ev-note", "data-tone": "warn" }, watch2.pauseReason) : watch2.lastError ? (0, import_react88.createElement)("span", { className: "bt-ev-note", "data-tone": "error" }, watch2.lastError) : null,
@@ -96604,17 +96598,18 @@ var EVENTS_CSS = `
 .bt-ev-dot[data-status=paused]{background:var(--bt-warn)}
 .bt-ev-dot[data-status=error]{background:var(--bt-danger)}
 .bt-ev-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-ev-title-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.bt-ev-title-line{display:flex;align-items:center;gap:6px;min-width:0}
 .bt-ev-name{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
-.bt-ev-status-tag[data-tone=good]{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:var(--bt-green)}
-.bt-ev-status-tag[data-tone=muted]{background:var(--bt-hover);color:var(--bt-ink-3)}
-.bt-ev-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:15px;font-weight:500;white-space:nowrap}
 .bt-ev-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ev-note{font-size:12px;line-height:16px;overflow-wrap:anywhere}
 .bt-ev-note[data-tone=warn]{color:var(--bt-warn)}
 .bt-ev-note[data-tone=error]{color:var(--bt-danger)}
 .bt-ev-feedback{color:var(--bt-accent)}
 .bt-ev-actions{flex:none;display:inline-flex;align-items:center;gap:4px}
+@media (hover:hover) and (pointer:fine){
+  .bt-ev-actions .bt-ev-act-btn{opacity:0;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+  .bt-ev-row:hover .bt-ev-act-btn,.bt-ev-row:focus-within .bt-ev-act-btn,.bt-ev-row[data-busy] .bt-ev-act-btn,.bt-ev-row .bt-ev-act-btn[data-spinning],.bt-ev-row .bt-ev-act-btn[data-confirm]{opacity:1}
+}
 .bt-ev-act-btn{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;color:var(--bt-ink-3)}
 .bt-ev-act-btn svg{width:14px;height:14px}
 .bt-ev-act-btn[data-spinning] svg{animation:bt-plg-spin .8s linear infinite}
@@ -96646,9 +96641,9 @@ var EVENTS_CSS = `
 .bt-ev-body{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text}
 .bt-ev-dlq-row{gap:10px;align-items:center}
 .bt-ev-dlq-notice{padding:0 2px;color:var(--bt-green)}
-.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11px;line-height:15px;font-weight:500;white-space:nowrap;background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:500;white-space:nowrap;color:var(--bt-ink-3)}
 .bt-ev-trust svg{width:11px;height:11px;flex:none}
-.bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
+.bt-ev-trust[data-trust=external_untrusted]{padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
 @media (max-width:600px){
   .bt-ev-form .bt-ev-field-inline{padding-top:4px}
   .bt-ev-form-row-3{grid-template-columns:1fr}

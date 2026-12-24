@@ -593,8 +593,9 @@ test('multi-kind watch list supports Resume on paused & error watches, Toggle, P
   assert.match(txt, /Health endpoint/)
   assert.match(txt, /Circuit breaker: 5 consecutive wake bursts/)
   assert.match(txt, /Reviewer finished/)
-  assert.match(txt, /One-shot/)
   assert.match(txt, /IMAP mailbox disconnected/)
+  const listRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0]
+  assert.doesNotMatch(textOf(listRow), /\b(Active|Wake|One-shot)\b/, 'watch rows must lead with name and one quiet meta line instead of badge soup')
 
   // Paused watch shows Resume button instead of toggle Switch.
   const pausedRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-http')[0]
