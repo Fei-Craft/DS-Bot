@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { buildFullSkillCatalogText, buildSkillCatalogDiffText } from '../src/host/skill-catalog-diff.js'
 
 const MOCK = fileURLToPath(new URL('../dev/mock-llm.mjs', import.meta.url))
 
@@ -244,4 +245,23 @@ test('mock-llm capabilityReport lets deferred MCP catalog replace pinned baselin
     { role: 'user', content: [{ type: 'text', text: '查能力 mcp__' }, { type: 'text', text: deferredCatalog }] },
   ], [])
   assert.equal(updated.text, 'Bot 能力：工具 mcp__beta__two；技能 无')
+})
+
+// The texts come from the code that writes them for a Bot, so a new wording there fails here.
+test('查能力 reports the skills of the last full catalog with the later changes applied', async t => {
+  const url = await startMock(t)
+  const skill = (name, description) => ({ name, description })
+  const first = [skill('demo-a', 'First'), skill('demo-b', 'Second'), skill('other', 'Not asked for')]
+  const second = [skill('demo-a', 'First, rewritten'), skill('demo-c', 'Third'), skill('other', 'Not asked for')]
+  const seen = async (...catalogs) => {
+    const messages = [...catalogs, '查能力 demo'].map(text => ({ role: 'user', content: [{ type: 'text', text }] }))
+    return (await call(url, messages)).text.split('；技能 ')[1]
+  }
+  const full = buildFullSkillCatalogText(first)
+  const changes = buildSkillCatalogDiffText(first, second)
+  assert.match(changes, /Added skills:[\s\S]*Updated skills:[\s\S]*Removed skills/)
+  assert.equal(await seen(full), 'demo-a（First）, demo-b（Second）')
+  assert.equal(await seen(full, changes), 'demo-a（First, rewritten）, demo-c（Third）')
+  assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
+  assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
 })
