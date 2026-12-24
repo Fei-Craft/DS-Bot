@@ -599,6 +599,33 @@ test('Main Router guidance matches scoped management tools without Direct execut
   }
 })
 
+for (const surface of [['run_code'], ['run_code', 'wait_for_script', 'tool_search']]) {
+  test(`a Router masks non-enumerable ${surface.join('/')} tools without changing Direct or Worker scopes`, async t => {
+    const team = structuredClone(TEAM)
+    team.bots.a.workMode = 'router'
+    const host = start(team)
+    t.after(host.stop)
+    await host.call('state', {})
+    const tools = surface.map(name => ({ name }))
+    host.ctx.tools.schemas = () => tools
+    rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: 'a', status: 'running', model: 'test/model' })
+    for (const id of ['a', 'b', 'ws']) {
+      await host.agentCreated(id)
+      const blocked = () => host.restricted.filter(item => item.sessionId === id).flatMap(item => item.deny)
+      const offered = await assemble(host, host.agentOf(id), { tools, sections: surface.map(name => ({ name: `tool:${name}` })) })
+      for (const name of surface) {
+        assert.equal(blocked().includes(name), id === 'a', `${id}: ${name} in scope`)
+        assert.equal(offered.tools.some(tool => tool.name === name), id !== 'a', `${id}: ${name} in model tools`)
+        assert.equal(offered.sections.some(section => section.name === `tool:${name}`), id !== 'a')
+      }
+    }
+    assert.ok(scopedNames(host, 'a').includes('worker_start'))
+    delete rt.botOf('a').workMode
+    rt.refreshToolScopeForSession('a')
+    assert.ok(!host.restricted.some(item => item.sessionId === 'a' && item.deny.includes('run_code')))
+  })
+}
+
 test("a group's own Session is scoped to group_relay alone", async (t) => {
   const team = structuredClone(TEAM)
   team.bots.a.workMode = 'router'

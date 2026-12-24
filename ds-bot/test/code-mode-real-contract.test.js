@@ -8,6 +8,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { install as installWorkers } from '../src/host/worker-sessions.js'
 import * as codeModePlugin from '../src/host/code-mode.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import {
@@ -77,8 +78,18 @@ function collectDefinedRealToolNames() {
   return names
 }
 
-test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_ONLY_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', () => {
+test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_ONLY_TOOLS entry exists in DS-Bot or DSH (zero ghost tools)', t => {
   const realTools = collectDefinedRealToolNames()
+  // The Worker registrar supplies names to defineTool dynamically. Exercise
+  // the real registration rather than assuming the constant list is correct.
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const teamTools = []
+  installWorkers({ ctx, teamTools, onAdopted() {} })
+  for (const tool of teamTools) {
+    assert.equal(classifyToolTier(tool.name), 'control', tool.name)
+    realTools.add(tool.name)
+  }
   // Sanity check that real scan actually discovered DS-Bot & DSH tools.
   assert.ok(realTools.has('delegate_work'), 'real scan must discover delegate_work')
   assert.ok(realTools.has('read'), 'real scan must discover DSH read')

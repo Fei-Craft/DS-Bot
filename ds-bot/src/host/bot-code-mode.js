@@ -8,6 +8,7 @@ import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { ScriptSessionStore } from './code-mode/session-store.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
+import { hasPtcExecutorSection } from './dsh-tools-compat.js'
 import { serviceOf } from './services.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 
@@ -163,9 +164,15 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (typeof createFallback !== 'function' || typeof agent.ctx?.plugin !== 'function') return
     if (agent.ctx.fiber?.disposed === true) return
     try {
-      if (typeof scopeCtx.tools.selectExecutor === 'function') scopeCtx.tools.selectExecutor(key)
-      else scopeCtx.tools.getAll(key)
-      return
+      if (typeof scopeCtx.tools.selectExecutor === 'function') {
+        const selected = scopeCtx.tools.selectExecutor(key)
+        // A PTC root refuses direct tool calls and its synthesized run_code
+        // cannot be restricted. Override only the Router's own Agent scope.
+        if (!rt.isRouterPrimarySession?.(id) || !hasPtcExecutorSection(selected?.sections)) return
+      } else {
+        scopeCtx.tools.getAll(key)
+        return
+      }
     } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
     try {
       let fiber
@@ -363,6 +370,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (mode === 'off') {
       if (held === undefined) {
         disposeSessionManager(id)
+        if (rt.isRouterPrimarySession?.(id) && agent.ctx && fallbackKeys.get(id)?.agent !== agent) {
+          return restoreNative(id, agent, scopeOf(agent.ctx))
+        }
         return undefined
       }
       return releaseEntry(id, held, { restore: true, disposeManager: true })

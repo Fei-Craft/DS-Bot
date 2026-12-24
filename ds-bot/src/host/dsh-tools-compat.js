@@ -17,6 +17,14 @@ export function isModernToolRegistry(tools) {
     && typeof tools?.executable !== 'function'
 }
 
+// DSH 0.2.2 synthesizes run_code in the PTC executor rather than registering
+// it as a tool. The executor's public prompt sections identify that surface.
+export function hasPtcExecutorSection(sections, activeOnly = false) {
+  return Array.isArray(sections) && sections.some(section =>
+    (section?.name === 'tools:ptc-only' || section?.name === 'tools:sdk')
+    && (!activeOnly || (typeof section.text === 'string' && section.text.trim() !== '')))
+}
+
 // DSH 0.3.0 execution-host wrappers attach `.origin` pointing to the underlying
 // ToolDefinition. Follow `.origin` (bounded against cycles) when matching live vs captured.
 export function unwrapToolOrigin(def) {
