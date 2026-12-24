@@ -708,6 +708,47 @@ test('a background script hands over its images as stored ones, whoever takes it
   assert.deepEqual(imagesOf([...started.content, ...waited.content]), ['string'])
 })
 
+test('images of a script are checked one after the other, and each stored one once', async (t) => {
+  const { root, runCall } = await bootLayered(t)
+  const reads = []
+  let open = 0
+  let most = 0
+  root.provide('attachments')
+  root.set('attachments', {
+    async readImage(ref) {
+      reads.push(ref.attachmentId)
+      most = Math.max(most, ++open)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      open -= 1
+      return { ref }
+    },
+  })
+  const { content } = await runCall('run_code', { code: `for (let i = 0; i < 60; i++) image({ type: 'image', attachment: { attachmentId: 'sha256:' + i % 3 } })` })
+  assert.equal(content.filter(block => block.type === 'image').length, 60)
+  assert.deepEqual(reads, ['sha256:0', 'sha256:1', 'sha256:2'])
+  assert.equal(most, 1)
+  // An error is text only, so it says what is missing.
+  const failed = await runCall('run_code', { code: `image({ type: 'image', attachment: { attachmentId: 'sha256:0' } })\nthrow new Error('late')` })
+  assert.match(failed.content[0].text, /\[Image not shown: the script failed\]\n\n\[Script failed · [^\n]*\]\n\nError: late/)
+})
+
+test('an image that is still being saved does not hold up the status of its script', async (t) => {
+  const { root, runCall } = await bootLayered(t)
+  const saving = Promise.withResolvers()
+  const saved = Promise.withResolvers()
+  root.provide('attachments')
+  root.set('attachments', { saveImage: () => (saving.resolve(), saved.promise) })
+  await runCall('run_code', { code: `// @script: {"startInBackground": true}\ntext('before')\nimage('data:image/png;base64,AAAA')\ntext('after')\nawait new Promise(resolve => setTimeout(resolve, 600))` }, 'slow-image')
+  await saving.promise
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const status = await runCall('wait_for_script', { toolCallId: 'slow-image', action: 'status' })
+  assert.equal(status.content[0].text, 'before')
+  assert.match(status.content[1].text, /^\[Script running/)
+  saved.resolve({ attachmentId: 'sha256:a' })
+  const { content } = await runCall('wait_for_script', { toolCallId: 'slow-image', action: 'wait' })
+  assert.deepEqual(content.slice(0, 2), [{ type: 'image', attachment: { attachmentId: 'sha256:a' } }, { type: 'text', text: 'after' }])
+})
+
 test('a script that is cancelled while its image is being saved stores nothing', async (t) => {
   const { root, runCall } = await bootLayered(t)
   const saving = Promise.withResolvers()

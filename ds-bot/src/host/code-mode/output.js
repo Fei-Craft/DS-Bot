@@ -132,7 +132,8 @@ export class ScriptOutputLedger {
     this.toolEchoBudget = Math.max(0, Math.floor(toolEchoBudget))
     this.redact = typeof redact === 'function' ? redact : text => text
     this.storeImage = storeImage
-    this.storingImages = new Set()
+    this.imageQueue = Promise.resolve()
+    this.storedImages = new Map()
     this.maxSessionLogBytes = Math.max(0, Math.floor(maxSessionLogBytes))
 
     const safeSession = sanitizeSegment(sessionId, 'session')
@@ -409,14 +410,7 @@ export class ScriptOutputLedger {
       type: 'image',
       block: { type: 'image', ...(imageBlock.attachment ? { attachment: imageBlock.attachment } : { source: imageBlock.source }) },
     }
-    if (this.storeImage !== undefined) {
-      const storing = this.storeImage(entry.block).then((block) => {
-        this.storingImages.delete(storing)
-        return entry.block = block
-      })
-      this.storingImages.add(storing)
-      entry.block = storing
-    }
+    if (this.storeImage !== undefined) this.#storeInTurn(entry)
     this.totalOutputItems += 1
     this.totalOutputBytes += estimatedBytes
     this.buffered.push(entry)
@@ -539,16 +533,32 @@ export class ScriptOutputLedger {
     return `[${parts.join(' · ')}]`
   }
 
-  // Once this resolves, drainBufferedBlocks() returns no promises.
-  async imagesStored() {
-    await Promise.all(this.storingImages)
+  // One image after the other: a script can show many, and each is in memory while it is stored or
+  // checked. One that is stored already is checked once, however often the script shows it.
+  #storeInTurn(entry) {
+    entry.saving = true
+    this.imageQueue = this.imageQueue.then(async () => {
+      if (this.imageSignal?.aborted) return
+      const id = entry.block.attachment?.attachmentId
+      const block = this.storedImages.get(id) ?? await this.storeImage(entry.block)
+      if (id !== undefined) this.storedImages.set(id, block)
+      entry.block = block
+      entry.saving = false
+    })
   }
 
-  // An image that is still being stored is a promise of its block.
-  drainBufferedBlocks() {
-    if (this.buffered.length === 0) return []
-    const items = this.buffered
-    this.buffered = []
+  // Waits for the images. Once `signal` is aborted, those that are still in the queue are left.
+  async imagesStored(signal) {
+    this.imageSignal = signal
+    await this.imageQueue
+  }
+
+  // While the script runs, an image that is still being stored waits for the next time, and what
+  // came after it as well, so that the order stays.
+  drainBufferedBlocks({ running = false } = {}) {
+    const open = running ? this.buffered.findIndex(item => item.saving) : -1
+    const items = open < 0 ? this.buffered : this.buffered.slice(0, open)
+    this.buffered = open < 0 ? [] : this.buffered.slice(open)
     const blocks = []
     let pendingText = []
 
@@ -561,7 +571,7 @@ export class ScriptOutputLedger {
     for (const item of items) {
       if (item.type === 'image') {
         flushText()
-        blocks.push(item.block)
+        blocks.push(item.saving ? { type: 'text', text: '[Image not shown: the script ended before it was saved]' } : item.block)
       } else {
         pendingText.push(item.text)
       }
