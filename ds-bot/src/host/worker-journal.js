@@ -47,7 +47,7 @@ export function workerJournal(db, transaction) {
     if (!row) return undefined
     const w = JSON.parse(row.body)
     // Older failed rows can still contain edits. Do not let amend() inherit them.
-    if (w.edits && !activeWorker(w)) retainUnapplied(w)
+    if (w.edits && !activeWorker(w) && !waitingWorker(w)) retainUnapplied(w)
     return w
   }
   const get = id => available ? read(db.prepare('SELECT body FROM worker_sessions WHERE id=?').get(id)) : undefined
@@ -182,10 +182,9 @@ export function workerJournal(db, transaction) {
       const w = get(worker.id)
       if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
       if (w.status === 'stopping' && !['stopped', 'needs_verification'].includes(report.status)) return undefined
-      // A queued correction can answer an ordinary tool error, but is not a
-      // fresh decision about a failed background command.
-      const canContinue = waitingWorker(report) ? !report.failedJobs : ['completed', 'reported', 'partial'].includes(report.status)
-      if (w.edits?.length && canContinue) return advance(w)
+      // Edits submitted before a question are not its answer. Publish the
+      // question and let amend() deliver the edits with the eventual reply.
+      if (w.edits?.length && ['completed', 'reported', 'partial'].includes(report.status)) return advance(w)
       w.status = report.status
       if (anchor) {
         w.resultTurn = anchor.turn
@@ -203,7 +202,7 @@ export function workerJournal(db, transaction) {
       delete w.attachments
       w.finishedAt = Date.now()
       delete w.input
-      retainUnapplied(w)
+      if (!waitingWorker(report) || report.failedJobs) retainUnapplied(w)
       put(w)
       // The last finisher publishes exactly once, in the same transaction as
       // all member seals. Requests for input do not close the batch.

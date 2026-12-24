@@ -493,22 +493,58 @@ test('an in-turn nonzero exit contradicts a successful job launch and an optimis
   }
 })
 
-test('a queued correction answers a Worker question after an ordinary tool error', async () => {
-  const db = openCoordinationDb({ path: ':memory:' })
+for (const [status, edit, answer] of [
+  ['needs_input', 'Use report-new.md', 'Use the corrected path'],
+  ['blocked', 'Use bullet points', 'Read report.md'],
+]) test(`a queued edit survives restart without hiding a ${status} question after a tool error`, async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-question-'))
+  let db = openCoordinationDb({ home: dir.path })
   try {
     const w = begin(db, 'read-report', 'ws-read')
-    db.workers.amend(w, 'Use report-new.md', 'path-fix')
+    db.workers.amend(w, edit, 'edit')
     const report = await workerReceipt([
       { type: 'tool/result', data: { name: 'read', ok: false, error: 'File not found' } },
       { type: 'turn/end', data: { reason: { kind: 'completed' } } },
-    ], { status: 'needs_input', summary: 'Which report?' }, text => text)
+    ], { status, askRouter: status === 'blocked', summary: 'Which report?' }, text => text)
     assert.equal(report.errors, 1)
-    const next = db.workers.settle(w, report, () => assert.fail('the correction is already queued'))
+    const published = []
+    db.workers.settle(w, report, row => published.push(row.report.summary))
+    assert.deepEqual(published, ['Which report?'])
+    db.close()
+    db = openCoordinationDb({ home: dir.path })
+    const waiting = db.workers.get(w.id)
+    assert.equal(waiting.status, status)
+    assert.deepEqual(waiting.edits, [edit])
+    assert.equal(Boolean(waiting.report.askRouter), status === 'blocked')
+    assert.deepEqual(db.workers.claimReady(new Set(), () => true), [])
+    const next = db.workers.amend(waiting, answer, 'reply').worker
     assert.equal(next.status, 'queued')
     assert.equal(next.sessionId, w.sessionId)
-    assert.deepEqual(next.input, ['Use report-new.md'])
+    assert.deepEqual(next.input, [edit, answer])
+    assert.equal(db.workers.amend(waiting, answer, 'reply').created, false)
     assert.equal(next.unapplied, undefined)
   } finally {
+    db.close()
+  }
+})
+
+test('stopping a waiting Worker never replays its queued instructions', async () => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const w = begin(db, 'ask', 'ask-sid')
+    db.workers.amend(w, 'stale change', 'edit')
+    db.workers.settle(w, { status: 'needs_input', summary: 'Which file?' }, () => {})
+    const rt = runtime(ctx, db)
+    await rt.stopWorker(bot.id, w.id)
+    const stopped = db.workers.get(w.id)
+    assert.equal(stopped.status, 'stopped')
+    assert.deepEqual(stopped.unapplied, ['stale change'])
+    assert.equal(stopped.edits, undefined)
+    const next = db.workers.amend(stopped, 'verify only', 'verify').worker
+    assert.ok(!next.input.includes('stale change'))
+  } finally {
+    await ctx.fiber.dispose()
     db.close()
   }
 })

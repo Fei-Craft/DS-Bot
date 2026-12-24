@@ -32768,12 +32768,13 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
   const submit = () => {
     if (text.trim()) void run2();
   };
+  const queued = worker.pending ? `${t("Queued")} · ${worker.pending}` : null;
   return (0, import_react12.createElement)(
     "div",
     { className: "bt-q-inline" },
     (0, import_react12.createElement)(DeepView, {
       title: worker.title,
-      detail: [worker.report.summary, worker.report.gap].filter(Boolean).join("\n"),
+      detail: [worker.report.summary, worker.report.gap, queued].filter(Boolean).join("\n"),
       dotTone: "warn",
       busy,
       error,

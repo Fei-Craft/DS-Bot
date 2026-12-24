@@ -189,6 +189,7 @@ export function compactResult(w) {
   }
   return {
     worker_id: w.id, title: short(w.title, 90), revision: w.revision, status: w.status,
+    ...(w.edits?.length ? { queued_edits: w.edits.length } : {}),
     summary: short(summary, 420), gap: short(gap, 180), artifacts: short(artifacts, 120),
     worker_check: short(verification, 120), measured: w.report.measured && { ...w.report.measured, file: short(w.report.measured.file, 90) },
     confidence: w.report.confidence, reported, tool_results: tools, tool_errors: errors,
