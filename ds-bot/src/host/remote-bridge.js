@@ -11,6 +11,9 @@
 //                                `rewriteIds: true` deep scan cannot (ids present in the
 //                                answer but absent from the request and the client's known
 //                                list are left untouched by the bridge).
+//   ?sinceRevision=<n>&sinceFingerprint=<hash> → unchanged:true only when both
+//                                match the current roster; revision alone returns
+//                                the full snapshot (live fields may change first).
 //   Anything else              → 405 (read-only; the bridge never accepts writes).
 //
 // Safety model:
@@ -35,7 +38,7 @@
 //   * String fields are length-capped and control-character-stripped before they leave
 //     (remote roster fields are data, never markup or instructions).
 import { readFileSync } from 'node:fs'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { isLoopbackHost } from './api/auth.js'
 
 const BRIDGE_PATH = '/dsbot-bridge'
@@ -93,6 +96,37 @@ function roomEntry(rt, room) {
   }
 }
 
+// A stable content digest over every field a bridge consumer may cache or use as
+// identity. `state.revision` increments asynchronously at save time, while
+// sessionId/name/privacy/activity can change before that write; comparing this
+// digest together with the revision ensures `sinceRevision` never claims
+// `unchanged` for a different roster.
+function rosterFingerprint(roster) {
+  const canonical = {
+    protocolVersion: roster.protocolVersion,
+    revision: roster.revision,
+    workspaceId: roster.workspaceId ?? null,
+    mainBotIds: roster.mainBotIds,
+    bots: roster.bots.map(bot => ({
+      id: bot.id,
+      name: bot.name,
+      role: bot.role ?? null,
+      model: bot.model ?? null,
+      avatar: bot.avatar ?? null,
+      sessionId: bot.sessionId ?? null,
+      main: bot.main === true,
+      activity: bot.activity ?? null,
+    })),
+    rooms: roster.rooms.map(room => ({
+      id: room.id,
+      name: room.name,
+      members: room.members,
+      sessionId: room.sessionId ?? null,
+    })),
+  }
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
+}
+
 // The answer. `prune` keeps this honest: adding a field here is a reviewed decision, not a
 // side effect of `view()` growing.
 export function rosterView(rt) {
@@ -100,13 +134,19 @@ export function rosterView(rt) {
   const activityView = typeof rt.activityView === 'function' ? rt.activityView() : {}
   const mainBotIds = (state.mainBotIds ?? []).filter(id => typeof id === 'string')
   const bots = Object.values(state.bots ?? {})
-    .filter(bot => bot && typeof bot.id === 'string')
+    .filter(bot => bot && typeof bot.id === 'string' && bot.id !== '')
     .filter(bot => bot.private !== true) // private bots are not discoverable cross-machine
     .map(bot => botEntry(rt, bot, activityView, mainBotIds))
+    .filter(bot => typeof bot.sessionId === 'string' && bot.sessionId !== '')
   // Visibility consistency: ids left over from manual edits (deleted or private
   // bots) must not leak through mainBotIds or room membership either.
   const visibleIds = new Set(bots.map(bot => bot.id))
-  return {
+  const rooms = Object.values(state.rooms ?? {})
+    .filter(room => room && typeof room.id === 'string' && room.id !== '')
+    .map(room => roomEntry(rt, room))
+    .filter(room => typeof room.sessionId === 'string' && room.sessionId !== '')
+    .map(room => ({ ...room, members: room.members.filter(id => visibleIds.has(id)) }))
+  const roster = {
     protocolVersion: PROTOCOL_VERSION,
     revision: state.revision,
     ...(state.workspaceId ? { workspaceId: state.workspaceId } : {}),
@@ -117,26 +157,34 @@ export function rosterView(rt) {
     },
     mainBotIds: mainBotIds.filter(id => visibleIds.has(id)),
     bots,
-    rooms: Object.values(state.rooms ?? {})
-      .filter(room => room && typeof room.id === 'string')
-      .map(room => ({ ...roomEntry(rt, room), members: roomEntry(rt, room).members.filter(id => visibleIds.has(id)) })),
+    rooms,
   }
+  return { ...roster, fingerprint: rosterFingerprint(roster) }
 }
 
 // ---------------------------------------------------------------------------
 // Server-side session-id virtualization (`?virtualize=<serverId>`)
 // ---------------------------------------------------------------------------
 
-const VIRTUAL_ID = /^zr~[^~]+~.+$/ // dsh-zen-remote 2.4+ virtual id shape
+const VIRTUAL_ID = /^zr~([^~]+)~(.*)$/ // dsh-zen-remote 2.4+ virtual id shape
+const VIRTUAL_PREFIX = /^zr~/
 
 export function virtualizeRoster(roster, serverId) {
   const id = clean(serverId)
   if (id === '' || id.includes('~')) {
     throw new Error('virtualize server id must be a non-empty string without "~"')
   }
-  const wrap = value => (typeof value === 'string' && value !== '' && !VIRTUAL_ID.test(value)
-    ? `zr~${id}~${value}`
-    : value)
+  const wrap = value => {
+    if (typeof value !== 'string' || value === '') return value
+    if (VIRTUAL_PREFIX.test(value)) {
+      const match = VIRTUAL_ID.exec(value)
+      if (!match || match[1] !== id || match[2] === '') {
+        throw new Error(`session id "${value}" is virtualized for another server; use its own server id`)
+      }
+      return value
+    }
+    return `zr~${id}~${value}`
+  }
   return {
     ...roster,
     bots: (roster.bots ?? []).map(bot => ({
@@ -148,6 +196,27 @@ export function virtualizeRoster(roster, serverId) {
       sessionId: wrap(room.sessionId),
     })),
   }
+}
+
+// The identity map stores bare session ids so a virtualized and a bare roster
+// of the same team produce the same state and diff. A `zr~` id must name the
+// server it was followed for; anything else is a malformed or cross-server id.
+function normalizeSessionId(serverId, value) {
+  if (typeof value !== 'string' || value === '') {
+    throw new RemoteIdentityError('BAD_ROSTER', 'roster entries must carry a non-empty sessionId')
+  }
+  if (VIRTUAL_PREFIX.test(value)) {
+    const match = VIRTUAL_ID.exec(value)
+    if (!match || match[1] !== serverId || match[2] === '') {
+      throw new RemoteIdentityError('BAD_ROSTER', `sessionId "${value}" is not virtualized for server "${serverId}"`)
+    }
+    return match[2]
+  }
+  return value
+}
+
+function virtualSessionId(serverId, sessionId, virtualize) {
+  return virtualize === true ? `zr~${serverId}~${sessionId}` : sessionId
 }
 
 // ---------------------------------------------------------------------------
@@ -178,6 +247,41 @@ export function createTeamIdentity() {
     return team
   }
 
+  const normalizeEntries = (serverId, roster) => {
+    const bots = new Map()
+    for (const bot of roster.bots) {
+      if (!bot || typeof bot !== 'object' || Array.isArray(bot)) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'every bot entry must be an object')
+      }
+      if (typeof bot.id !== 'string' || bot.id.trim() === '') {
+        throw new RemoteIdentityError('BAD_ROSTER', 'every bot entry needs a non-empty string id')
+      }
+      if (bots.has(bot.id)) throw new RemoteIdentityError('BAD_ROSTER', `duplicate bot id "${bot.id}"`)
+      bots.set(bot.id, { sessionId: normalizeSessionId(serverId, bot.sessionId), name: bot.name })
+    }
+    const rooms = new Map()
+    for (const room of roster.rooms) {
+      if (!room || typeof room !== 'object' || Array.isArray(room)) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'every room entry must be an object')
+      }
+      if (typeof room.id !== 'string' || room.id.trim() === '') {
+        throw new RemoteIdentityError('BAD_ROSTER', 'every room entry needs a non-empty string id')
+      }
+      if (rooms.has(room.id)) throw new RemoteIdentityError('BAD_ROSTER', `duplicate room id "${room.id}"`)
+      rooms.set(room.id, { sessionId: normalizeSessionId(serverId, room.sessionId), name: room.name })
+    }
+    return { bots, rooms }
+  }
+
+  const sameMembers = (known, next) => {
+    if (known.size !== next.size) return false
+    for (const [id, entry] of next) {
+      const old = known.get(id)
+      if (old === undefined || old.sessionId !== entry.sessionId || old.name !== entry.name) return false
+    }
+    return true
+  }
+
   return {
     /** Follow one roster answer. Returns the changed bot ids (part moves, renames, joins). */
     follow(serverId, roster) {
@@ -185,11 +289,9 @@ export function createTeamIdentity() {
       if (!roster || typeof roster !== 'object' || !Number.isInteger(roster.revision) || roster.revision < 0) {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry a non-negative integer revision')
       }
-      // Validate everything before touching `teams`: an invalid answer must not
-      // leave a half-initialized snapshot behind. An `{ unchanged: true }` answer
-      // carries no members by shape — replaying it must match the followed
-      // revision and never fall through to the diff, whose removal sweep would
-      // wipe the map.
+      // An `{ unchanged: true }` answer carries no members by shape — replaying it
+      // must match the followed revision and never fall through to the diff, whose
+      // removal sweep would wipe the map.
       if (roster.unchanged === true) {
         const existing = teams.get(serverId)
         if (existing === undefined || existing.revision !== roster.revision) {
@@ -200,44 +302,40 @@ export function createTeamIdentity() {
       if (!Array.isArray(roster.bots) || !Array.isArray(roster.rooms)) {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry bots and rooms arrays')
       }
+      // Validate every entry, id uniqueness and sessionId shape before touching
+      // `teams`: an invalid answer must not leave a snapshot or wipe a member.
+      const next = normalizeEntries(serverId, roster)
       const team = snapshotOf(serverId)
       // An out-of-order answer (reconnect race, concurrent discovery) must never
       // roll a bot's session id back to an archived part.
       if (team.revision >= 0 && roster.revision < team.revision) {
-        throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; re-discover instead of rewinding`)
+        throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; forget(${JSON.stringify(serverId)}) and re-discover instead of rewinding`)
+      }
+      // A same-revision full snapshot is either the exact followed content
+      // (idempotent) or a conflict; never let an out-of-order snapshot overwrite
+      // a newer session id under the old revision.
+      if (team.revision === roster.revision) {
+        if (!sameMembers(team.bots, next.bots) || !sameMembers(team.rooms, next.rooms)) {
+          throw new RemoteIdentityError('BAD_ROSTER', `roster revision ${roster.revision} conflicts with the followed snapshot; re-discover after the host saves the next revision`)
+        }
+        return { changed: [], revision: roster.revision }
       }
       const changed = []
-      const seenBots = new Set()
-      for (const bot of roster.bots) {
-        if (typeof bot?.id !== 'string' || bot.id === '') continue
-        seenBots.add(bot.id)
-        const known = team.bots.get(bot.id)
-        if (known === undefined || known.sessionId !== bot.sessionId || known.name !== bot.name) {
-          changed.push(bot.id)
-        }
-        team.bots.set(bot.id, { sessionId: bot.sessionId, name: bot.name })
+      for (const [botId, entry] of next.bots) {
+        const known = team.bots.get(botId)
+        if (known === undefined || known.sessionId !== entry.sessionId || known.name !== entry.name) changed.push(botId)
       }
-      for (const botId of [...team.bots.keys()]) {
-        if (!seenBots.has(botId)) {
-          team.bots.delete(botId)
-          changed.push(botId)
-        }
+      for (const botId of team.bots.keys()) {
+        if (!next.bots.has(botId)) changed.push(botId)
       }
-      const seenRooms = new Set()
-      for (const room of roster.rooms) {
-        if (typeof room?.id !== 'string' || room.id === '') continue
-        seenRooms.add(room.id)
-        team.rooms.set(room.id, { sessionId: room.sessionId, name: room.name })
-      }
-      for (const roomId of [...team.rooms.keys()]) {
-        if (!seenRooms.has(roomId)) team.rooms.delete(roomId)
-      }
+      team.bots = next.bots
+      team.rooms = next.rooms
       team.revision = roster.revision
       return { changed, revision: roster.revision }
     },
 
     /** Resolve a bot's current part session. Throws instead of guessing. */
-    resolveBot(serverId, botId, { expectRevision } = {}) {
+    resolveBot(serverId, botId, { expectRevision, virtualize } = {}) {
       const team = teams.get(serverId)
       const known = team?.bots.get(botId)
       if (team === undefined || known === undefined) {
@@ -246,10 +344,10 @@ export function createTeamIdentity() {
       if (expectRevision !== undefined && team.revision !== expectRevision) {
         throw new RemoteIdentityError('STALE', `revision moved (${expectRevision} → ${team.revision}); re-read the roster before sending`)
       }
-      return { sessionId: known.sessionId, revision: team.revision, name: known.name }
+      return { sessionId: virtualSessionId(serverId, known.sessionId, virtualize), revision: team.revision, name: known.name }
     },
 
-    resolveRoom(serverId, roomId, { expectRevision } = {}) {
+    resolveRoom(serverId, roomId, { expectRevision, virtualize } = {}) {
       const team = teams.get(serverId)
       const known = team?.rooms.get(roomId)
       if (team === undefined || known === undefined) {
@@ -258,7 +356,7 @@ export function createTeamIdentity() {
       if (expectRevision !== undefined && team.revision !== expectRevision) {
         throw new RemoteIdentityError('STALE', `revision moved (${expectRevision} → ${team.revision}); re-read the roster before sending`)
       }
-      return { sessionId: known.sessionId, revision: team.revision, name: known.name }
+      return { sessionId: virtualSessionId(serverId, known.sessionId, virtualize), revision: team.revision, name: known.name }
     },
 
     revision(serverId) {
@@ -393,11 +491,17 @@ export function createBridgeHandler(rt) {
         }
       }
       // Only a present, non-empty parameter counts: `Number(null)`/`Number('')`
-      // would both become 0 and collide with a fresh host's revision 0.
+      // would both become 0 and collide with a fresh host's revision 0. The
+      // content fingerprint must match too: live fields (sessionId, privacy,
+      // activity) can change before `state.revision` is saved, so revision
+      // equality alone cannot prove `unchanged`.
       const rawSince = url.searchParams.get('sinceRevision')
       const sinceRevision = rawSince !== null && rawSince.trim() !== '' ? Number(rawSince) : NaN
+      const rawSinceFingerprint = url.searchParams.get('sinceFingerprint')
+      const sinceFingerprint = rawSinceFingerprint !== null && rawSinceFingerprint.trim() !== '' ? rawSinceFingerprint.trim() : ''
       const unchanged = Number.isFinite(sinceRevision) && sinceRevision === roster.revision
-      writeJson(res, 200, unchanged ? { unchanged: true, revision: roster.revision } : roster)
+        && sinceFingerprint !== '' && sinceFingerprint === roster.fingerprint
+      writeJson(res, 200, unchanged ? { unchanged: true, revision: roster.revision, fingerprint: roster.fingerprint } : roster)
     } catch (error) {
       // A host-state hiccup must answer as JSON, never as a hung or cut socket —
       // and never with a second write head once the answer already started.

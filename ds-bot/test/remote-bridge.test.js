@@ -94,6 +94,19 @@ test('roster strings are sanitized (control chars stripped, length capped) — S
   assert.equal(roster.bots.find(b => b.id === 'dev').name.includes('\u0007'), false)
 })
 
+test('roster excludes empty ids and rooms without a sessionId, and carries a content fingerprint', () => {
+  const state = SAMPLE_STATE()
+  state.bots.empty = { id: '', name: 'bad' }
+  state.rooms.empty = { id: '', name: 'bad', members: [] }
+  state.rooms.noSession = { id: 'noSession', name: 'No session', members: [] }
+  const { rt } = fakeRt(state)
+  rt.sessionOfRoom = room => (room.id === 'noSession' ? undefined : `room-part-${room.id}`)
+  const roster = rosterView(rt)
+  assert.equal(roster.bots.some(bot => bot.id === ''), false)
+  assert.equal(roster.rooms.some(room => room.id === '' || room.id === 'noSession'), false)
+  assert.match(roster.fingerprint, /^[0-9a-f]{64}$/)
+})
+
 // 2. 服务端虚拟化
 test('virtualize wraps session ids as zr~<server>~<id> (server-side, closes rewriteIds blind spot)', () => {
   const { rt } = fakeRt(SAMPLE_STATE())
@@ -160,6 +173,59 @@ test('follow() validates input before touching teams and rejects bad revisions (
   assert.throws(() => identity.follow('174', { unchanged: true, revision: 3 }), (error) => error.code === 'BAD_ROSTER')
   // revision 倒退拒绝
   assert.throws(() => identity.follow('38', { revision: 4, bots: [{ id: 'dev', sessionId: 'p4', name: 'x' }], rooms: [] }), (error) => error.code === 'STALE')
+})
+
+test('follow rejects malformed ids/sessionIds and duplicates without mutating the cache', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', {
+    revision: 1,
+    bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }],
+    rooms: [{ id: 'r1', sessionId: 'rp1', name: 'R' }],
+  })
+  const badRosters = [
+    { revision: 2, bots: [{ id: '', sessionId: 'p2', name: 'bad' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2' }, { id: 'dev', sessionId: 'p3' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: undefined }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2' }], rooms: [{ id: 'r1', sessionId: 'rp2' }, { id: 'r1', sessionId: 'rp3' }] },
+    { revision: 2, bots: [null], rooms: [] },
+  ]
+  for (const bad of badRosters) {
+    assert.throws(() => identity.follow('38', bad), error => error.code === 'BAD_ROSTER')
+  }
+  assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p1', revision: 1, name: 'D' })
+  assert.deepEqual(identity.resolveRoom('38', 'r1'), { sessionId: 'rp1', revision: 1, name: 'R' })
+})
+
+test('follow same revision is idempotent or rejects conflicting content', () => {
+  const identity = createTeamIdentity()
+  const roster = { revision: 7, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] }
+  identity.follow('38', roster)
+  assert.deepEqual(identity.follow('38', roster), { changed: [], revision: 7 })
+  assert.throws(
+    () => identity.follow('38', { revision: 7, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    error => error.code === 'BAD_ROSTER',
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p1')
+})
+
+test('virtualized and bare session ids normalize into one identity namespace', () => {
+  const identity = createTeamIdentity()
+  const bare = {
+    revision: 7,
+    bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }],
+    rooms: [{ id: 'r1', sessionId: 'rp1', name: 'R' }],
+  }
+  identity.follow('38', virtualizeRoster(bare, '38'))
+  assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p1', revision: 7, name: 'D' })
+  assert.deepEqual(identity.resolveBot('38', 'dev', { virtualize: true }), { sessionId: 'zr~38~p1', revision: 7, name: 'D' })
+  assert.deepEqual(identity.resolveRoom('38', 'r1', { virtualize: true }), { sessionId: 'zr~38~rp1', revision: 7, name: 'R' })
+  assert.deepEqual(identity.follow('38', bare), { changed: [], revision: 7 })
+  assert.throws(
+    () => identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'zr~99~p1', name: 'D' }], rooms: [] }),
+    error => error.code === 'BAD_ROSTER',
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p1')
+  assert.throws(() => virtualizeRoster({ bots: [{ sessionId: 'zr~99~x' }], rooms: [] }, '38'))
 })
 
 test('identity map refuses unknown bots/rooms instead of guessing (F-06)', () => {
@@ -287,8 +353,27 @@ test('sinceRevision: absent/empty means full answer even at revision 0 (bug③)'
   assert.ok(Array.isArray(full.body.bots))
   const emptyParam = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=' })
   assert.equal(emptyParam.body.unchanged, undefined)
-  const hit = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=0' })
+  const hit = await callHandler(rt, { url: `/dsbot-bridge/roster?sinceRevision=0&sinceFingerprint=${full.body.fingerprint}` })
   assert.equal(hit.body.unchanged, true)
+  // A revision alone cannot prove unchanged: live fields can move before save.
+  const revisionOnly = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=0' })
+  assert.equal(revisionOnly.body.unchanged, undefined)
+  assert.ok(Array.isArray(revisionOnly.body.bots))
+})
+
+test('sinceRevision + fingerprint detects live activity changes at the same revision', async () => {
+  const state = SAMPLE_STATE()
+  const { rt } = fakeRt(state)
+  const full = await callHandler(rt, { url: '/dsbot-bridge/roster' })
+  const fingerprint = full.body.fingerprint
+  const hit = await callHandler(rt, { url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${fingerprint}` })
+  assert.equal(hit.body.unchanged, true)
+  assert.equal(hit.body.fingerprint, fingerprint)
+  state.activity.dev = 'searching'
+  const changed = await callHandler(rt, { url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${fingerprint}` })
+  assert.equal(changed.body.unchanged, undefined)
+  assert.notEqual(changed.body.fingerprint, fingerprint)
+  assert.equal(changed.body.bots.find(bot => bot.id === 'dev').activity, 'searching')
 })
 
 test('roster build failure answers 500 JSON instead of hanging (review improvement ②)', async () => {
