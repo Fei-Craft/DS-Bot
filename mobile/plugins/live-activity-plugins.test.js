@@ -437,19 +437,21 @@ test('Android native notification channels and live activity support all 8 local
   const resolveBodyMatch = notifyKt.match(/fun resolveEffectiveLocale\([\s\S]*?\n  \}/)
   assert.ok(resolveBodyMatch, 'DsBotNotifyHelper.kt must define resolveEffectiveLocale')
   const resolveBody = resolveBodyMatch[0]
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
   assert.match(
     resolveBody,
-    /if\s*\(p\.getInt\(KEY_LOCALE_SCHEMA_VERSION,\s*0\)\s*>=\s*LOCALE_SCHEMA_VERSION\)\s*\{\s*if\s*\(p\.getBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)\)\s*\{\s*return systemLocale\s*\}\s*return normalizeLocale\(p\.getString\(KEY_LOCALE,\s*null\)\)\s*\?:\s*systemLocale\s*\}/,
+    /if\s*\(\s*p\s*\.\s*getInt\(\s*KEY_LOCALE_SCHEMA_VERSION\s*,\s*0\s*\)\s*>=\s*LOCALE_SCHEMA_VERSION\s*\)\s*\{\s*if\s*\(\s*p\s*\.\s*getBoolean\(\s*KEY_LOCALE_FOLLOW_SYSTEM\s*,\s*false\s*\)\s*\)\s*\{\s*return\s+systemLocale\s*\}\s*return\s+normalizeLocale\(\s*p\s*\.\s*getString\(\s*KEY_LOCALE\s*,\s*null\s*\)\s*\)\s*\?:\s*systemLocale\s*\}/,
     'resolveEffectiveLocale must return systemLocale when v2 KEY_LOCALE_FOLLOW_SYSTEM is true, otherwise normalized KEY_LOCALE ?: systemLocale',
   )
   assert.match(
     resolveBody,
-    /val stored = normalizeLocale\(p\.getString\(KEY_LOCALE,\s*null\)\)\s*if\s*\(\(stored == "zh" \|\| stored == "en"\)\s*&&\s*stored == systemLocale\)\s*\{\s*p\.edit\(\)\.remove\(KEY_LOCALE\)\.apply\(\)\s*return systemLocale\s*\}\s*return stored \?: systemLocale/,
+    /val\s+stored\s*=\s*normalizeLocale\(\s*p\s*\.\s*getString\(\s*KEY_LOCALE\s*,\s*null\s*\)\s*\)\s*if\s*\(\s*\(\s*stored\s*==\s*"zh"\s*\|\|\s*stored\s*==\s*"en"\s*\)\s*&&\s*stored\s*==\s*systemLocale\s*\)\s*\{\s*p\s*\.\s*edit\(\)\s*\.\s*remove\(\s*KEY_LOCALE\s*\)\s*\.\s*apply\(\)\s*return\s+systemLocale\s*\}\s*return\s+stored\s*\?:\s*systemLocale/,
     'resolveEffectiveLocale must only clear legacy KEY_LOCALE when it matches systemLocale (zh/en) and otherwise return stored ?: systemLocale',
   )
   assert.doesNotMatch(
     resolveBody,
-    /putInt\(KEY_LOCALE_SCHEMA_VERSION/,
+    /putInt\(\s*KEY_LOCALE_SCHEMA_VERSION/,
     'resolveEffectiveLocale must not prematurely commit KEY_LOCALE_SCHEMA_VERSION before JS syncs',
   )
   assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')

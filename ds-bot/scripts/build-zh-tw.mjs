@@ -65,14 +65,38 @@ const PRE_PHRASES = [
   ['签到', '簽到'],
   ['签章', '簽章'],
   ['签证', '簽證'],
+  ['签核', '簽核'],
+  ['签呈', '簽呈'],
+  ['签注', '簽註'],
   ['牙签', '牙籤'],
   ['抽签', '抽籤'],
-  ['求签', '求籤', '请要征需谋追寻', '名收署字约发到章证核'],
+  ['求签', '求籤'],
   ['签筒', '籤筒'],
   ['竹签', '竹籤'],
   ['签诗', '籤詩'],
   ['签文', '籤文'],
   ['签条', '籤條'],
+  ['请求', '請求'],
+  ['要求', '要求'],
+  ['央求', '央求'],
+  ['恳求', '懇求'],
+  ['祈求', '祈求'],
+  ['乞求', '乞求'],
+  ['征求', '徵求'],
+  ['谋求', '謀求'],
+  ['追求', '追求'],
+  ['寻求', '尋求'],
+  ['需求', '需求'],
+  ['需要', '需要'],
+  ['力求', '力求'],
+  ['强求', '強求'],
+  ['哀求', '哀求'],
+  ['苛求', '苛求'],
+  ['诉求', '訴求'],
+  ['企求', '企求'],
+  ['希求', '希求'],
+  ['渴求', '渴求'],
+  ['奢求', '奢求'],
   ['服务器', '伺服器'],
   ['二进制', '二進位'],
   ['全屏', '全螢幕'],
@@ -134,7 +158,65 @@ const PRE_PHRASES = [
   ['干净', '乾淨'],
   ['干脆', '乾脆'],
   ['干燥', '乾燥'],
-  ['干活', '幹活', '若', '动'],
+  ['饼干', '餅乾'],
+  ['干粮', '乾糧'],
+  ['干货', '乾貨'],
+  ['干果', '乾果'],
+  ['干洗', '乾洗'],
+  ['烘干', '烘乾'],
+  ['晾干', '晾乾'],
+  ['擦干', '擦乾'],
+  ['风干', '風乾'],
+  ['晒干', '曬乾'],
+  ['干涸', '乾涸'],
+  ['干枯', '乾枯'],
+  ['干旱', '乾旱'],
+  ['干杯', '乾杯'],
+  ['干扰', '干擾'],
+  ['干预', '干預'],
+  ['干涉', '干涉'],
+  ['干系', '干係'],
+  ['不相干', '不相干'],
+  ['相干', '相干'],
+  ['若干', '若干'],
+  ['无干', '無干'],
+  ['干活', '幹活'],
+  ['干劲', '幹勁'],
+  ['干部', '幹部'],
+  ['干事', '幹事'],
+  ['干将', '幹將'],
+  ['干练', '幹練'],
+  ['干线', '幹線'],
+  ['干道', '幹道'],
+  ['干流', '幹流'],
+  ['干员', '幹員'],
+  ['干才', '幹才'],
+  ['互相', '互相'],
+  ['真相', '真相'],
+  ['长相', '長相'],
+  ['变相', '變相'],
+  ['面相', '面相'],
+  ['首相', '首相'],
+  ['丞相', '丞相'],
+  ['宰相', '宰相'],
+  ['照相', '照相'],
+  ['假若', '假若'],
+  ['倘若', '倘若'],
+  ['如若', '如若'],
+  ['宛若', '宛若'],
+  ['恍若', '恍若'],
+  ['仿若', '仿若'],
+  ['莫若', '莫若'],
+  ['毫无', '毫無'],
+  ['并无', '並無'],
+  ['绝无', '絕無'],
+  ['全无', '全無'],
+  ['再无', '再無'],
+  ['尚无', '尚無'],
+  ['暂无', '暫無'],
+  ['已无', '已無'],
+  ['别无', '別無'],
+  ['虚无', '虛無'],
   ['关系', '關係'],
   ['折叠', '摺疊'],
   ['已通过', '已通過'],
@@ -209,13 +291,6 @@ const POST_PHRASES = [
   ['稽核', '審核'],
   ['對話物件', '對話對象'],
   ['允許的物件', '允許的對象'],
-  ['幹擾', '干擾'],
-  ['幹預', '干預'],
-  ['幹涉', '干涉'],
-  ['相幹', '相干', '互變变真長长面首丞宰', '活勁劲部將将事線线道流練练才員员嘛麼么啥掉完好成起出過过來了著着'],
-  ['若幹', '若干'],
-  ['無幹', '無干', '', '活勁劲部將将事線线道流練练才員员嘛麼么啥掉完好成起出過过來了著着'],
-  ['幹係', '干係'],
   ['“', '「'],
   ['”', '」'],
   ['‘', '『'],
@@ -280,40 +355,58 @@ export const DICT_OVERRIDES = {
 const VALID_TW_CHARS = new Set(['台', '群', '准', '游', '占'])
 
 // Explicit Taiwan MOE standard single-character overrides where isolated OpenCC `s2twp(ch)`
-// defaults to surname, HK/classical, or narrow sense forms (鍾/賬/籤) instead of standard UI forms (鐘/帳/簽).
+// defaults to surname, HK/classical, or narrow sense forms (鍾/賬/籤) instead of standard UI forms (鐘/帳/簽),
+// plus Taiwan corner quotation marks so runtime `toTraditional()` needs no post-pass rewrite.
 const RUNTIME_CHAR_OVERRIDES = {
   钟: '鐘',
   账: '帳',
   签: '簽',
+  '“': '「',
+  '”': '」',
+  '‘': '『',
+  '’': '』',
 }
 
-function applyPhraseRules(text, rules) {
-  let out = text
-  for (const [src, dst, denyPrev, denyNext] of rules) {
-    if (!out.includes(src)) continue
-    if (!denyPrev && !denyNext) {
-      out = out.replaceAll(src, dst)
-      continue
-    }
-    let next = ''
-    let from = 0
-    while (true) {
-      const idx = out.indexOf(src, from)
-      if (idx === -1) {
-        next += out.slice(from)
+// 2-char phrases (`AB`) that yield to a following overlapping phrase (`BC`) starting at `i + 1`
+// (e.g. `无干部` -> `无` + `干部`, `求签名` -> `求` + `签名`), while non-overlapping occurrences
+// (`与我无干`, `需要求签`) still match `AB`.
+const RIGHT_YIELD_PHRASES = ['求签', '无干']
+
+const PRE_PHRASE_MAP = new Map(PRE_PHRASES)
+const MAX_PRE_PHRASE_LEN = PRE_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)
+const RIGHT_YIELD_SET = new Set(RIGHT_YIELD_PHRASES)
+
+function hasPhraseAt(text, pos, phraseMap, maxLen) {
+  const limit = Math.min(maxLen, text.length - pos)
+  for (let len = limit; len >= 2; len--) {
+    if (phraseMap.has(text.slice(pos, pos + len))) return true
+  }
+  return false
+}
+
+function tokenizePhrases(text, phraseMap, maxLen, rightYield, onMatch, onChar) {
+  let i = 0
+  while (i < text.length) {
+    let matched = false
+    const limit = Math.min(maxLen, text.length - i)
+    for (let len = limit; len >= 2; len--) {
+      const sub = text.slice(i, i + len)
+      const hit = phraseMap.get(sub)
+      if (hit !== undefined) {
+        if (rightYield.has(sub) && i + 1 < text.length && hasPhraseAt(text, i + 1, phraseMap, maxLen)) {
+          continue
+        }
+        onMatch(hit)
+        i += len
+        matched = true
         break
       }
-      const prevCh = idx > 0 ? out[idx - 1] : ''
-      const nextCh = out[idx + src.length] ?? ''
-      const blocked =
-        (denyPrev && prevCh && denyPrev.includes(prevCh)) ||
-        (denyNext && nextCh && denyNext.includes(nextCh))
-      next += out.slice(from, idx) + (blocked ? src : dst)
-      from = idx + src.length
     }
-    out = next
+    if (!matched) {
+      onChar(text[i])
+      i++
+    }
   }
-  return out
 }
 
 /**
@@ -322,21 +415,35 @@ function applyPhraseRules(text, rules) {
  */
 export function convertZhToTw(text) {
   if (typeof text !== 'string' || !text) return text
-  let out = applyPhraseRules(text, PRE_PHRASES)
   const placeholders = []
-  for (let i = 0; i < PROTECTED_TERMS.length; i++) {
-    const term = PROTECTED_TERMS[i]
-    if (out.includes(term)) {
-      const token = String.fromCharCode(0xe000 + i)
-      out = out.replaceAll(term, token)
-      placeholders.push([token, term])
-    }
+  let out = ''
+  const emitProtected = (value) => {
+    const token = String.fromCharCode(0xe000 + placeholders.length)
+    placeholders.push([token, value])
+    out += token
   }
+  const buildMap = new Map(PRE_PHRASE_MAP)
+  let buildMaxLen = MAX_PRE_PHRASE_LEN
+  for (const term of PROTECTED_TERMS) {
+    buildMap.set(term, term)
+    if (term.length > buildMaxLen) buildMaxLen = term.length
+  }
+  tokenizePhrases(
+    text,
+    buildMap,
+    buildMaxLen,
+    RIGHT_YIELD_SET,
+    emitProtected,
+    (ch) => { out += ch },
+  )
   out = s2twp(out)
-  for (const [token, term] of placeholders) {
-    out = out.replaceAll(token, term)
+  for (const [token, value] of placeholders) {
+    out = out.replaceAll(token, value)
   }
-  return applyPhraseRules(out, POST_PHRASES)
+  for (const [src, dst] of POST_PHRASES) {
+    if (out.includes(src)) out = out.replaceAll(src, dst)
+  }
+  return out
 }
 
 /**
@@ -387,6 +494,7 @@ function buildRuntimeCharMap() {
   if (existsSync(MOBILE_ZH_SOURCE)) {
     for (const v of Object.values(loadMobileZhDict(MOBILE_ZH_SOURCE))) addHan(v)
   }
+  for (const ch of Object.keys(RUNTIME_CHAR_OVERRIDES)) chars.add(ch)
   const hans = []
   const hant = []
   for (const ch of [...chars].sort()) {
@@ -405,10 +513,16 @@ function makeRuntimeConverter(hans, hant) {
   for (let i = 0; i < hans.length; i++) charMap.set(hans[i], hant[i])
   return (text) => {
     if (typeof text !== 'string' || !text) return text
-    const out = applyPhraseRules(text, PRE_PHRASES)
     let res = ''
-    for (const ch of out) res += charMap.get(ch) ?? ch
-    return applyPhraseRules(res, POST_PHRASES)
+    tokenizePhrases(
+      text,
+      PRE_PHRASE_MAP,
+      MAX_PRE_PHRASE_LEN,
+      RIGHT_YIELD_SET,
+      (hit) => { res += hit },
+      (ch) => { res += charMap.get(ch) ?? ch },
+    )
+    return res
   }
 }
 
@@ -465,47 +579,47 @@ export function generateZhTwModule() {
     '',
     `const RUNTIME_OVERRIDES = ${JSON.stringify(DICT_OVERRIDES)}`,
     `const RUNTIME_PHRASES = ${JSON.stringify(PRE_PHRASES)}`,
-    `const RUNTIME_POST_PHRASES = ${JSON.stringify(POST_PHRASES)}`,
+    `const RUNTIME_RIGHT_YIELD = new Set(${JSON.stringify(RIGHT_YIELD_PHRASES)})`,
+    'const RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES)',
+    'const RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)',
     `const RUNTIME_HANS = ${JSON.stringify(hans)}`,
     `const RUNTIME_HANT = ${JSON.stringify(hant)}`,
     'const RUNTIME_CHAR_MAP = new Map()',
     'for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i])',
     '',
-    'function applyPhraseRules(text, rules) {',
-    '  let out = text',
-    '  for (const [src, dst, denyPrev, denyNext] of rules) {',
-    '    if (!out.includes(src)) continue',
-    '    if (!denyPrev && !denyNext) {',
-    '      out = out.replaceAll(src, dst)',
-    '      continue',
-    '    }',
-    "    let next = ''",
-    '    let from = 0',
-    '    while (true) {',
-    '      const idx = out.indexOf(src, from)',
-    '      if (idx === -1) {',
-    '        next += out.slice(from)',
-    '        break',
-    '      }',
-    "      const prevCh = idx > 0 ? out[idx - 1] : ''",
-    "      const nextCh = out[idx + src.length] ?? ''",
-    '      const blocked =',
-    '        (denyPrev && prevCh && denyPrev.includes(prevCh)) ||',
-    '        (denyNext && nextCh && denyNext.includes(nextCh))',
-    '      next += out.slice(from, idx) + (blocked ? src : dst)',
-    '      from = idx + src.length',
-    '    }',
-    '    out = next',
+    'function hasPhraseAt(text, pos) {',
+    '  const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - pos)',
+    '  for (let len = limit; len >= 2; len--) {',
+    '    if (RUNTIME_PHRASE_MAP.has(text.slice(pos, pos + len))) return true',
     '  }',
-    '  return out',
+    '  return false',
     '}',
     '',
     'export function toTraditional(text) {',
     "  if (typeof text !== 'string' || !text) return text",
-    '  const out = applyPhraseRules(text, RUNTIME_PHRASES)',
     "  let res = ''",
-    '  for (const ch of out) res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
-    '  return applyPhraseRules(res, RUNTIME_POST_PHRASES)',
+    '  let i = 0',
+    '  while (i < text.length) {',
+    '    let matched = false',
+    '    const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - i)',
+    '    for (let len = limit; len >= 2; len--) {',
+    '      const sub = text.slice(i, i + len)',
+    '      const hit = RUNTIME_PHRASE_MAP.get(sub)',
+    '      if (hit !== undefined) {',
+    '        if (RUNTIME_RIGHT_YIELD.has(sub) && i + 1 < text.length && hasPhraseAt(text, i + 1)) continue',
+    '        res += hit',
+    '        i += len',
+    '        matched = true',
+    '        break',
+    '      }',
+    '    }',
+    '    if (!matched) {',
+    '      const ch = text[i]',
+    '      res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
+    '      i++',
+    '    }',
+    '  }',
+    '  return res',
     '}',
     '',
     'export function convertDict(dict) {',
