@@ -30,6 +30,11 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
   return rosterSnap?.byId?.[uiSnap.details]?.id ?? uiSnap.details
 }
 
+function hasLeavingModal() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false
+  return Boolean(document.querySelector('[aria-modal="true"][data-leaving], [role="alertdialog"][data-leaving]'))
+}
+
 function closeTopUiModal(uiSnap, actions) {
   if (!uiSnap || !actions) return false
   // Mirrors z-index stacking in resolveActiveModal:
@@ -62,9 +67,11 @@ export function closeActiveSurface({
   closeTopOverlay,
   closeActiveTerminal,
   isRecording,
+  isModalLeaving,
 } = {}) {
   if (isRecording?.() === true) return true
   if (closeTopOverlay?.() === true) return true
+  if ((isModalLeaving ? isModalLeaving() : hasLeavingModal()) === true) return true
   if (closeTopUiModal(uiSnap, actions)) return true
 
   if (uiSnap?.details) {
