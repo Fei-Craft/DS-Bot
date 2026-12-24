@@ -139,9 +139,11 @@ function mountNeedsYou(options: {
 }) {
   const { jsx, react, resetCursor, cleanup } = createRenderer()
   const platform = options.platform ?? 'ios'
+  let currentTeam = options.team
   const call = options.call ?? (async () => ({}))
   const refresh = options.refresh ?? (() => {})
   const handoffViews: { botId: string; onView?: () => void }[] = []
+  const haptics: string[] = []
 
   const modules: Record<string, unknown> = {
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
@@ -159,7 +161,7 @@ function mountNeedsYou(options: {
     },
     'expo-haptics': {
       NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
-      notificationAsync: async () => {},
+      notificationAsync: async (kind: string) => { haptics.push(kind) },
       selectionAsync: async () => {},
     },
     'react-native-safe-area-context': {
@@ -171,7 +173,7 @@ function mountNeedsYou(options: {
     '../nav/pending.ts': pendingNav,
     '../team/context.tsx': {
       useTeam: () => ({
-        team: options.team,
+        team: currentTeam,
         call,
         refresh,
         computer: { hostDeviceId: 'h1' },
@@ -250,6 +252,8 @@ function mountNeedsYou(options: {
 
   return {
     render,
+    setTeam: (next: TeamState) => { currentTeam = next },
+    haptics,
     hasOwnAction: exports.hasOwnAction as (item: pendingNav.PendingItem, bot: Bot | undefined, team: TeamState | null, hasOpenBotDetails?: boolean) => boolean,
     cleanup,
   }
@@ -453,6 +457,105 @@ test('fix section header shows Dismiss all for 2+ active blocked cards and sends
   }])
   resolveCall()
   await new Promise(resolve => setTimeout(resolve, 10))
+})
+
+test('skipped dismiss-blocked (stale at) surfaces refresh notice without success haptics', async (t) => {
+  let refreshed = 0
+  const team: TeamState = {
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+    inbox: {
+      count: 1,
+      counts: { decide: 0, fix: 1, suggest: 0 },
+      items: [{ id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 100, botId: 'b1', sessionId: 's1', text: 'auth' }],
+    },
+  }
+  const app = mountNeedsYou({
+    team,
+    platform: 'ios',
+    refresh: () => { refreshed += 1 },
+    call: async () => ({ dismissed: [] }),
+  })
+  t.after(app.cleanup)
+
+  const { tree } = app.render()
+  const dismiss = findButton(tree, 'Dismiss')
+  assert.ok(dismiss)
+  const beforeRefresh = refreshed
+  dismiss.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  const afterSkipped = app.render().tree
+  assert.equal(app.haptics.length, 0, 'skipped single dismiss must not trigger success haptics')
+  assert.equal(refreshed, beforeRefresh + 1, 'skipped single dismiss still refreshes state')
+  assert.ok(
+    findAlerts(afterSkipped).some(msg => msg.includes('This item updated. Review it and try again.')),
+    'skipped single dismiss surfaces refresh/retry notice',
+  )
+})
+
+test('batch Dismiss all surfaces skipped notice without success haptics and clears error when fix items change', async (t) => {
+  let refreshed = 0
+  let mode: 'skip' | 'reject' = 'skip'
+  const twoBlocked: TeamState = {
+    revision: 1,
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 's1' },
+      { id: 'b2', name: 'Coder', sessionId: 's2' },
+    ],
+    inbox: {
+      count: 2,
+      counts: { decide: 0, fix: 2, suggest: 0 },
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 100, botId: 'b1', text: 'auth' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 200, botId: 'b2', text: 'rate_limit' },
+      ],
+    },
+  }
+  const app = mountNeedsYou({
+    team: twoBlocked,
+    platform: 'ios',
+    refresh: () => { refreshed += 1 },
+    call: async () => {
+      if (mode === 'reject') throw new Error('Network down')
+      return { dismissed: ['b1'] }
+    },
+  })
+  t.after(app.cleanup)
+
+  const dismissAll = findButton(app.render().tree, 'Dismiss all')
+  assert.ok(dismissAll)
+  const beforeRefresh = refreshed
+  dismissAll.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  const afterPartial = app.render().tree
+  assert.equal(app.haptics.length, 0, 'partial batch dismiss must not trigger success haptics')
+  assert.equal(refreshed, beforeRefresh + 1, 'partial batch dismiss refreshes state')
+  assert.ok(
+    findAlerts(afterPartial).some(msg => msg.includes('Some items updated. Review them and try again.')),
+    'partial batch dismiss surfaces notice',
+  )
+
+  // Trigger a network failure on Dismiss all, then replace fix section with an unrelated model card.
+  mode = 'reject'
+  findButton(afterPartial, 'Dismiss all')!.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const afterReject = app.render().tree
+  assert.ok(findAlerts(afterReject).some(msg => msg.includes('Network down')))
+
+  app.setTeam({
+    revision: 2,
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+    inbox: {
+      count: 1,
+      counts: { decide: 0, fix: 1, suggest: 0 },
+      items: [{ id: 'model:b1', kind: 'model', group: 'fix', ref: 'b1', at: 300, botId: 'b1', text: 'Pick a model' }],
+    },
+  })
+  const afterModelOnly = app.render().tree
+  assert.equal(findButton(afterModelOnly, 'Dismiss all'), undefined)
+  assert.deepEqual(findAlerts(afterModelOnly), [], 'dismissAllError clears when fix blocked batch changes')
 })
 
 test('browser handoff card wires onViewBrowser to HandoffBody onView', (t) => {

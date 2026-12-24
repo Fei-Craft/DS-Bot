@@ -180,6 +180,15 @@ interface CompactButton {
   disabled?: boolean
 }
 
+function dismissedIdsOf(res: unknown): string[] | null {
+  if (typeof res !== 'object' || res === null || !Array.isArray((res as { dismissed?: unknown }).dismissed)) return null
+  return (res as { dismissed: unknown[] }).dismissed.filter((id): id is string => typeof id === 'string')
+}
+
+function batchKeyOf(list: PendingItem[]): string {
+  return list.map(item => item.key).join('\0')
+}
+
 function CompactAction({ text, label, onPress, disabled = false, secondary, error, p }: {
   text: string
   label?: string
@@ -192,7 +201,7 @@ function CompactAction({ text, label, onPress, disabled = false, secondary, erro
   return (
     <View style={{ gap: 6 }}>
       <View style={styles.compactRow}>
-        <Text style={[typeScale.rowPreview, { color: p.ink, fontWeight: '500', flex: 1, minWidth: 0 }]}>{text}</Text>
+        <Text style={[typeScale.rowPreview, { color: p.ink, fontWeight: '500', flexGrow: 1, flexShrink: 1, minWidth: 140 }]}>{text}</Text>
         <View style={styles.compactActions}>
           {secondary ? (
             <Pressable
@@ -333,14 +342,20 @@ function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewB
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
-  const runAction = (fn: () => Promise<unknown>) => {
+  const runAction = (fn: () => Promise<unknown>, check?: (res: unknown) => string | null) => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     setError(null)
     void Promise.resolve()
       .then(fn)
-      .then(() => {
+      .then(res => {
+        const notice = check ? check(res) : null
+        if (notice !== null) {
+          setError(notice)
+          onSettled()
+          return
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
         onSettled()
       })
@@ -497,7 +512,15 @@ function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewB
           secondary={canDismiss ? {
             label: t('Dismiss'),
             disabled: locked,
-            onPress: () => runAction(() => call('dismiss-blocked', { botId, at: row.at })),
+            onPress: () => runAction(
+              () => call('dismiss-blocked', { botId, at: row.at }),
+              res => {
+                const dismissed = dismissedIdsOf(res)
+                return dismissed !== null && !dismissed.includes(botId)
+                  ? t('This item updated. Review it and try again.')
+                  : null
+              },
+            ),
           } : undefined}
           p={p}
         />
@@ -576,7 +599,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
   const [tab, setTab] = useState<Tab>('wait')
   const [who, setWho] = useState<string>('all')
   const [dismissingAll, setDismissingAll] = useState(false)
-  const [dismissAllError, setDismissAllError] = useState<string | null>(null)
+  const [dismissAllError, setDismissAllError] = useState<{ message: string; batchKey: string } | null>(null)
   const dismissingAllRef = useRef(false)
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
@@ -662,22 +685,44 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
     const room = roomById.get(id)
     return room ? roomTitle(room) : ''
   }
-  const onSettled = () => { refresh?.() }
+  const onSettled = () => {
+    setDismissAllError(null)
+    refresh?.()
+  }
   const count = items.length
   const canDismissBlocked = canCallEndpoint('dismiss-blocked', Platform.OS)
+  const fixDismissible = useMemo(() => {
+    const fixSection = sections.find(section => section.group === 'fix')
+    if (!fixSection) return []
+    return fixSection.data.filter(item => !gone.has(item.key) && item.kind === 'blocked' && item.botId !== undefined)
+  }, [sections, gone])
+  const fixDismissBatchKey = fixDismissible.length >= 2 && canDismissBlocked ? batchKeyOf(fixDismissible) : null
+  useEffect(() => {
+    if (dismissAllError !== null && (fixDismissBatchKey === null || dismissAllError.batchKey !== fixDismissBatchKey)) {
+      setDismissAllError(null)
+    }
+  }, [dismissAllError, fixDismissBatchKey])
   const dismissAllBlocked = (targets: PendingItem[]) => {
     if (dismissingAllRef.current || Boolean(team?.readOnly) || !canDismissBlocked || targets.length === 0) return
+    const batchKey = batchKeyOf(targets)
+    const expectedIds = [...new Set(targets.map(item => item.botId).filter((id): id is string => typeof id === 'string' && id !== ''))]
     dismissingAllRef.current = true
     setDismissingAll(true)
     setDismissAllError(null)
     void Promise.resolve()
       .then(() => call('dismiss-blocked', { items: targets.map(item => ({ botId: item.botId, at: item.at })) }))
-      .then(() => {
+      .then(res => {
+        const dismissed = dismissedIdsOf(res)
+        if (dismissed !== null && expectedIds.some(id => !dismissed.includes(id))) {
+          setDismissAllError({ message: t('Some items updated. Review them and try again.'), batchKey })
+          refresh?.()
+          return
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
         onSettled()
       })
       .catch((failure: unknown) => {
-        setDismissAllError(failure instanceof Error ? failure.message : String(failure))
+        setDismissAllError({ message: failure instanceof Error ? failure.message : String(failure), batchKey })
       })
       .finally(() => {
         dismissingAllRef.current = false
@@ -772,10 +817,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
           keyboardShouldPersistTaps="handled"
           keyExtractor={row => row.key}
           renderSectionHeader={({ section }) => {
-            const dismissible = section.group === 'fix'
-              ? section.data.filter(item => !gone.has(item.key) && item.kind === 'blocked' && item.botId !== undefined)
-              : []
-            const showDismissAll = dismissible.length >= 2 && canDismissBlocked
+            const dismissible = section.group === 'fix' ? fixDismissible : []
+            const showDismissAll = section.group === 'fix' && fixDismissBatchKey !== null
+            const activeDismissAllError = showDismissAll && dismissAllError !== null && dismissAllError.batchKey === fixDismissBatchKey
+              ? dismissAllError.message
+              : null
             return (
               <View style={styles.sectionHeadWrap}>
                 <View style={styles.sectionHead}>
@@ -802,9 +848,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
                     </Pressable>
                   ) : null}
                 </View>
-                {section.group === 'fix' && dismissAllError ? (
+                {activeDismissAllError !== null ? (
                   <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, paddingHorizontal: 2, paddingBottom: 6 }]}>
-                    {dismissAllError}
+                    {activeDismissAllError}
                   </Text>
                 ) : null}
               </View>
@@ -955,8 +1001,8 @@ const styles = StyleSheet.create({
   bodyStack: { gap: 4 },
   cardTitle: { fontSize: 15, lineHeight: 21, fontWeight: '600' },
   goneSummary: { paddingHorizontal: 14, paddingVertical: 10 },
-  compactRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  compactActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
+  compactRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', rowGap: 8, columnGap: 12 },
+  compactActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 1 },
   compactBtn: { minHeight: 34, paddingHorizontal: 14, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   goalActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 },
   repliesContent: { paddingHorizontal: 8, paddingTop: 8, gap: 2 },
