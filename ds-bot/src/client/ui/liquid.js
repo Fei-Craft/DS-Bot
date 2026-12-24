@@ -8,7 +8,7 @@
 // (`plain: true`) use a solid surface to avoid multi-megapixel backdrop-filter readback,
 // and reduced effects / Windows always use a plain card.
 import { createElement as h, useEffect, useLayoutEffect, useRef } from 'react'
-import { SPRING_SHAPE, SPRING_STRETCH, liveSprings, reducedEffects, reducedMotion } from '../motion.js'
+import { SPRING_SLIDE, liveSprings, reducedEffects, reducedMotion } from '../motion.js'
 
 // How far the rim bends light in, in px (retained for drawRimMap callers/tests).
 const RIM = 22
@@ -121,8 +121,9 @@ export function LiquidSurface({ width, height, radius, y = 0, follow, plain = fa
     if (tall === 0 && fixed === undefined) return
     const before = springs.current.target()
     if (before && before.w === w && before.h === tall && before.r === r && before.y === top) return
-    // Width leads loosely and height follows: the pane spreads first, then fills.
-    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_STRETCH, h: SPRING_SHAPE, r: SPRING_SHAPE, y: SPRING_SHAPE }, jump || before === null || reducedMotion() || reducedEffects())
+    // Critically damped glide (ζ=1, zero overshoot) so opening or expanding the Settings
+    // pane settles smoothly into place without rubber-band width/height bouncing.
+    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_SLIDE, h: SPRING_SLIDE, r: SPRING_SLIDE, y: SPRING_SLIDE }, jump || before === null || reducedMotion() || reducedEffects())
   }
   useLayoutEffect(() => { pour(snap) }, [width, height, radius, y, snap])
   // The element that follows can be a new one on any render.

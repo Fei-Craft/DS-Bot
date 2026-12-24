@@ -958,6 +958,10 @@ export function install(rt) {
       if (body.runningEnter === 'steer') state.prefs.runningEnter = 'steer'
       else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
     }
+    if (body.settingsExpanded !== undefined) {
+      if (body.settingsExpanded === true) state.prefs.settingsExpanded = true
+      else if (body.settingsExpanded === false || body.settingsExpanded === null) delete state.prefs.settingsExpanded
+    }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec
       if (seconds === null) delete state.prefs.backgroundAfterSec

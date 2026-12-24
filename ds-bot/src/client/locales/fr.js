@@ -127,6 +127,7 @@ export const FR = {
   'Session statistics': 'Statistiques de session',
   'System prompt': 'Prompt système',
   'Enter while running': 'Entrée en cours d’exécution',
+  'Always open full settings': 'Toujours ouvrir les paramètres complets',
   'Queue': 'File d’attente',
   'Steer': 'Intervenir',
   'Open a side chat': 'Ouvrir une discussion annexe',

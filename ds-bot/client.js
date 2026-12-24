@@ -3935,6 +3935,7 @@ var init_zh = __esm({
       "Open config file": "打开配置文件",
       "Open folder": "打开文件夹",
       "Enter while running": "运行中按 Enter",
+      "Always open full settings": "默认展开完整设置页",
       "Queue": "排队",
       "Steer": "插话",
       "Open a side chat": "打开侧边对话",
@@ -4477,6 +4478,7 @@ var init_ja = __esm({
       "Session statistics": "セッション統計",
       "System prompt": "システムプロンプト",
       "Enter while running": "実行中の Enter",
+      "Always open full settings": "常にフル設定を開く",
       "Queue": "キュー",
       "Steer": "割り込み",
       "Open a side chat": "サイドチャットを開く",
@@ -9178,6 +9180,7 @@ var init_ko = __esm({
       "Session statistics": "세션 통계",
       "System prompt": "시스템 프롬프트",
       "Enter while running": "실행 중 Enter",
+      "Always open full settings": "항상 전체 설정 열기",
       "Queue": "대기열",
       "Steer": "즉시 개입",
       "Open a side chat": "사이드 채팅 열기",
@@ -13924,6 +13927,7 @@ var init_es = __esm({
       "Session statistics": "Estadísticas de sesión",
       "System prompt": "Prompt del sistema",
       "Enter while running": "Enter al ejecutar",
+      "Always open full settings": "Abrir siempre la configuración completa",
       "Queue": "En cola",
       "Steer": "Intervenir",
       "Open a side chat": "Abrir chat lateral",
@@ -18670,6 +18674,7 @@ var init_fr = __esm({
       "Session statistics": "Statistiques de session",
       "System prompt": "Prompt système",
       "Enter while running": "Entrée en cours d’exécution",
+      "Always open full settings": "Toujours ouvrir les paramètres complets",
       "Queue": "File d’attente",
       "Steer": "Intervenir",
       "Open a side chat": "Ouvrir une discussion annexe",
@@ -23371,6 +23376,7 @@ var init_de = __esm({
       "Session statistics": "Sitzungsstatistik",
       "System prompt": "Systemprompt",
       "Enter while running": "Enter während der Ausführung",
+      "Always open full settings": "Immer vollständige Einstellungen öffnen",
       "Queue": "Warteschlange",
       "Steer": "Eingreifen",
       "Open a side chat": "Nebenchat öffnen",
@@ -33652,7 +33658,8 @@ var CACHED_PREF_KEYS = [
   "defaultBotModel",
   "defaultBotPreset",
   "enterToSend",
-  "runningEnter"
+  "runningEnter",
+  "settingsExpanded"
 ];
 function readSavedPrefs(storage = globalThis.localStorage) {
   try {
@@ -50781,7 +50788,7 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (tall === 0 && fixed === void 0) return;
     const before = springs.current.target();
     if (before && before.w === w && before.h === tall && before.r === r && before.y === top) return;
-    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_STRETCH, h: SPRING_SHAPE, r: SPRING_SHAPE, y: SPRING_SHAPE }, jump || before === null || reducedMotion() || reducedEffects());
+    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_SLIDE, h: SPRING_SLIDE, r: SPRING_SLIDE, y: SPRING_SLIDE }, jump || before === null || reducedMotion() || reducedEffects());
   };
   (0, import_react14.useLayoutEffect)(() => {
     pour(snap);
@@ -108252,7 +108259,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      (0, import_react107.createElement)(
+        SettingRow,
+        { label: t("Always open full settings"), settingId: "settings-expanded" },
+        (0, import_react107.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+      )
     ),
     (0, import_react107.createElement)(
       SettingSection,
@@ -110555,6 +110567,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -111103,6 +111116,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
+  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded === true }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -112047,11 +112061,11 @@ var SETTINGS_INTENT_CSS = `
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent-aura{display:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-pane{pointer-events:auto}
-.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out}
-.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.94;transition:scale .16s ease}
-@keyframes bt-intent-in{from{scale:.72 .5}}
-@keyframes bt-intent-rise{from{scale:.96}}
+.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.96;transition:scale .14s ease}
+@keyframes bt-intent-in{from{scale:.96}}
+@keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
@@ -112063,7 +112077,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent[data-phase=thinking] .bt-intent-input{color:transparent;background:linear-gradient(90deg,var(--bt-shimmer-base) 0% 25%,var(--bt-ink) 60%,var(--bt-shimmer-base) 75% 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s linear infinite}
 .bt-intent-kbd{flex:none;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:500 11px/20px var(--bt-mono)}
 .bt-intent-said{flex:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .2s ease-out}
-.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-intent .bt-intent-go:active{scale:.92}
@@ -112083,7 +112097,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent-drop{display:flex;align-items:center;gap:10px;position:absolute;left:50%;translate:-50% 0;width:max-content;height:48px;padding:0 20px;box-sizing:border-box;font-size:14px;line-height:20px;white-space:nowrap;animation:bt-veil-in .2s ease-out .06s backwards}
 .bt-intent-drop>.bt-shimmer{overflow:hidden;text-overflow:ellipsis}
 .bt-intent-drop>.bt-soft{margin-right:-8px}
-.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} .12s backwards}
+.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} .08s backwards}
 /* The settings pages in the pane: the rail lies on the glass, the page is a sheet of paper
    on it. What was found while typing is another sheet over that one, on the same spot. */
 .bt-intent-sheet.bt-settings{display:grid;grid-template:${INPUT_HEIGHT}px minmax(0,1fr) / var(--bt-set-nav-w) minmax(0,1fr);width:100%;padding:0;border:0;border-radius:0;background:none;box-shadow:none;animation:none}
@@ -112111,7 +112125,7 @@ var MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages);
 var isFrontPage = (page, id) => (page === void 0 || page === null || page === "overview" || page === "guide") && !id;
 function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id);
-  const [opened, setOpened] = (0, import_react112.useState)(direct);
+  const [opened, setOpened] = (0, import_react112.useState)(() => direct || roster?.prefs?.settingsExpanded === true);
   if (direct && !opened) setOpened(true);
   const [arrival, setArrival] = (0, import_react112.useState)(null);
   const frameRef = (0, import_react112.useRef)(null);

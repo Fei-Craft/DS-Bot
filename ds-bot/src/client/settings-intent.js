@@ -14,7 +14,7 @@ import { ModelMenu } from './model-menu.js'
 import { isImeComposing } from './enter-key.js'
 import { triggerColorMorph } from './appearance.js'
 import { hostText, t } from './i18n.js'
-import { SPRING_POP, SPRING_SHAPE, SPRING_TAP } from './motion.js'
+import { SPRING_SLIDE, SPRING_TAP } from './motion.js'
 import { changeNotify, useNotifyPrefs } from './notification-watcher.js'
 import { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { isShortcutRecording } from './shortcuts-model.js'
@@ -730,11 +730,11 @@ export const SETTINGS_INTENT_CSS = `
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent-aura{display:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-pane{pointer-events:auto}
-.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out}
-.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.94;transition:scale .16s ease}
-@keyframes bt-intent-in{from{scale:.72 .5}}
-@keyframes bt-intent-rise{from{scale:.96}}
+.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.96;transition:scale .14s ease}
+@keyframes bt-intent-in{from{scale:.96}}
+@keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
@@ -746,7 +746,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent[data-phase=thinking] .bt-intent-input{color:transparent;background:linear-gradient(90deg,var(--bt-shimmer-base) 0% 25%,var(--bt-ink) 60%,var(--bt-shimmer-base) 75% 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s linear infinite}
 .bt-intent-kbd{flex:none;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:500 11px/20px var(--bt-mono)}
 .bt-intent-said{flex:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .2s ease-out}
-.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-intent .bt-intent-go:active{scale:.92}
@@ -766,7 +766,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent-drop{display:flex;align-items:center;gap:10px;position:absolute;left:50%;translate:-50% 0;width:max-content;height:48px;padding:0 20px;box-sizing:border-box;font-size:14px;line-height:20px;white-space:nowrap;animation:bt-veil-in .2s ease-out .06s backwards}
 .bt-intent-drop>.bt-shimmer{overflow:hidden;text-overflow:ellipsis}
 .bt-intent-drop>.bt-soft{margin-right:-8px}
-.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} .12s backwards}
+.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} .08s backwards}
 /* The settings pages in the pane: the rail lies on the glass, the page is a sheet of paper
    on it. What was found while typing is another sheet over that one, on the same spot. */
 .bt-intent-sheet.bt-settings{display:grid;grid-template:${INPUT_HEIGHT}px minmax(0,1fr) / var(--bt-set-nav-w) minmax(0,1fr);width:100%;padding:0;border:0;border-radius:0;background:none;box-shadow:none;animation:none}

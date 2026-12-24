@@ -961,3 +961,40 @@ test('editing or pressing Escape during settleDevice aborts ask() and Escape pre
     delete globalThis.dsBotApp
   }
 })
+
+test('settingsExpanded pref opens Settings directly in full mode and is toggleable from General and intent search', async () => {
+  // Default (unset): opens compact input bar on overview.
+  const compact = await open({ page: 'overview' })
+  assert.equal(compact.$('.bt-settings'), null)
+  assert.equal(compact.$('.bt-intent').dataset.entry, 'input')
+  await compact.close()
+
+  // With settingsExpanded: true, overview opens directly into full expanded Settings.
+  const expanded = await open({
+    page: 'overview',
+    roster: makeRoster({ prefs: { appearance: { mode: 'light', fontSize: 14 }, settingsExpanded: true } }),
+  })
+  assert.ok(expanded.$('.bt-settings'), 'full settings pages render immediately when settingsExpanded is enabled')
+  assert.equal(expanded.$('.bt-intent').dataset.entry, 'pages')
+  assert.ok(expanded.$('.bt-intent').hasAttribute('data-pages'))
+  await expanded.close()
+
+  // Toggle from General -> Basics saves settingsExpanded without collapsing the open window.
+  const gen = await open({ page: 'general' })
+  const toggle = gen.$('[data-setting="settings-expanded"] [role="switch"]')
+  assert.ok(toggle, 'General page renders Always open full settings switch')
+  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  await act(async () => { toggle.click() })
+  assert.deepEqual(gen.saved, [{ settingsExpanded: true }])
+  assert.ok(gen.$('.bt-settings'), 'window stays open after toggling')
+  await act(async () => { toggle.click() })
+  assert.deepEqual(gen.saved.at(-1), { settingsExpanded: false })
+  assert.ok(gen.$('.bt-settings'), 'disabling does not collapse the currently open dialog')
+  await gen.close()
+
+  // Searchable via Settings Intent by English and Chinese keywords.
+  const search = await open({ page: 'overview' })
+  await search.type('传统模式')
+  await search.wait(220)
+  assert.ok(search.$('.bt-intent-found [role="switch"]'), 'intent search finds settings-expanded switch')
+})
