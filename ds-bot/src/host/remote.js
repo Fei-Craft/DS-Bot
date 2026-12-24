@@ -149,7 +149,11 @@ export function createRemoteService(rt) {
     }
 
     // Simple identifier parameters with no defaults match DSH Gateway source-mode parsing.
-    // Computer-only actions (phone pairing, the native desktop folder dialog, Session logs) stay local.
+    // DSH Typert Gateway serves DSH-authenticated native remote clients (e.g. dsh-go) with
+    // phone-grade parity (docs/plans/2026-10-24-mobile-api.md), NOT the low-trust `/web/`
+    // paired browser link (`phone.js` `device.kind === 'browser'`). Computer-only actions
+    // (phone pairing, native folder dialog, Session logs, always-allow, full computer access)
+    // stay local, while state/live responses share `remoteState()` sanitization with phone.js.
     async call(endpoint, payload, signal) {
       const name = typeof endpoint === 'string' ? endpoint : ''
       const denied = computerOnlyError(name) ?? unclassifiedRemoteError(name)

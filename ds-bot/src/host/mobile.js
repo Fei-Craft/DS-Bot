@@ -1922,6 +1922,7 @@ export function install(rt) {
             maxMessages: 500,
           }, signal)
         } catch (error) {
+          if (deadlineAt !== undefined && signal.aborted) return undefined
           if (isUnreadableHistoryPartError(error, signal, targetId)) {
             rt.warn?.('ds-bot: skipping unreadable history part %s while resolving file-text: %s', targetId, error?.message ?? error)
             break

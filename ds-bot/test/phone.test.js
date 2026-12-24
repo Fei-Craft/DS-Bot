@@ -2471,7 +2471,7 @@ test('remote file-text proves server-side attachment ownership and blocks spoofe
       [standaloneSessionId, [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: standaloneFile }] } } }]],
     ])
     ctx.sessionController = {
-      ...(ctx.sessionController ?? {}),
+      ...ctx.sessionController,
       page: async ({ address }) => ({
         records: transcripts.get(address?.sessionId) ?? [],
         hasMore: false,
