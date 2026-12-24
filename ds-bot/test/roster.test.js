@@ -733,6 +733,24 @@ test('work mode changes preflight private and member sessions before moving eith
   assert.equal(rt.roomOf('r1').sessions.m1, 'gm1')
 })
 
+test('worker-send requires a current revision even when an older client omits it after stop', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ botId: 'w1', title: 'Check', model: 'test/model' }, 'stale-client')
+  const target = { botId: worker.botId, workerId: worker.id }
+  await rt.stopWorker(worker.botId, worker.id)
+  for (const revision of [undefined, null, '2', worker.revision]) {
+    const res = await call('worker-send', { ...target, revision, message: 'Old answer' })
+    assert.equal(res.ok, false)
+    assert.match(JSON.stringify(res.error), /revision|Worker changed/)
+    assert.equal(journal.get(worker.id).status, 'stopped')
+  }
+})
+
 test('switching back to Direct keeps Worker history readable but prevents DM and group follow-ups', async t => {
   const state = structuredClone(TEAM_WITH_ROOM_PARTS)
   state.bots.w1.workMode = 'router'

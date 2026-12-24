@@ -312,6 +312,32 @@ test('a Worker decision wakes the Router once only after turn end; a late direct
   }
 })
 
+test('silent IM delivery suppresses only successful receipts, not failures or uncertainty', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const imOrigin = { connId: 'one', chatKey: 'from', binding: 'bot:b' }
+  const events = new Map()
+  const sent = []
+  for (const status of ['completed', 'reported', 'partial', 'failed', 'needs_verification', 'needs_input']) {
+    const { worker } = db.workers.accept({ ...brief, imOrigin, delivery: 'silent', answerOnly: status === 'completed' }, status)
+    db.workers.change(worker, ['queued'], {
+      sessionId: status, status: 'running', candidate: { status: status === 'reported' ? 'completed' : status, summary: status },
+    })
+    if (status !== 'needs_verification') events.set(status, [
+      { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ])
+  }
+  const rt = runtime(ctx, db, {
+    readSessionEvidence: async sid => ({ events: events.get(sid) }),
+    sendWorkerToIm: (target, text, w) => sent.push([target.chatKey, w.status]),
+  })
+  await rt.recoverWorkers()
+  await rt.recoverWorkers()
+  assert.deepEqual(sent.sort(), ['failed', 'needs_input', 'needs_verification', 'partial'].map(status => ['from', status]))
+})
+
 test('a replaced foreground receives direct, IM, question and batch receipts exactly once, even before its first turn', async () => {
   const ctx = new Context()
   const db = openCoordinationDb({ path: ':memory:' })
@@ -1022,6 +1048,25 @@ test('cold adoption shares one team budget across Bots, skipping a saturated own
   }
 })
 
+test('read-only group history pages by visible members, even with a full page of former members', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const room = { id: 'room', members: [bot.id] }
+  const rt = runtime(ctx, db, { readOnly: () => 'secondary', roomOf: () => room })
+  for (let i = 0; i < 51; i++) {
+    const { worker } = db.workers.accept({ ...brief, roomId: room.id, botId: i < 26 ? bot.id : 'removed' }, `row-${i}`)
+    db.workers.change(worker, ['queued'], { status: 'completed', finishedAt: i + 1, report: done })
+  }
+  const first = rt.publicWorkersOf(undefined, room.id)
+  assert.equal(first.length, 25)
+  assert.equal(first.at(-1).hasOlder, true)
+  const second = rt.publicWorkersOf(undefined, room.id, first.at(-1))
+  assert.equal(second.length, 1)
+  assert.equal(second[0].finishedAt, 1)
+  assert.equal(second[0].hasOlder, undefined)
+})
+
 test('read-only Worker history uses the existing journal and checks room membership after each read', async t => {
   const db = openCoordinationDb({ path: ':memory:' })
   const ctx = new Context()
@@ -1095,6 +1140,37 @@ test('cold adoption reclaims orphaned slots without waking a deleted Bot or form
     await ctx.fiber.dispose()
     db.close()
   }
+})
+
+for (const roomId of ['room', undefined]) test(`live retirement retains ownership through archive failures (${roomId ?? 'DM'})`, async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const attempts = []
+  const rt = runtime(ctx, db, { roomOf: () => ({ id: roomId, members: [bot.id] }) })
+  for (const sid of ['ok', 'missing', 'retry']) {
+    const { worker } = db.workers.accept({ ...brief, roomId, sessionId: sid }, `retire-${sid}`)
+    db.workers.settle(worker, done, () => {})
+  }
+  ctx.workspaceRegistry = {
+    async archiveSession(sid, options) {
+      attempts.push(sid)
+      assert.equal(options.stopActivity, true)
+      if (sid === 'missing') throw Object.assign(new Error('gone'), { name: 'WorkspaceUnknownSessionError' })
+      if (sid === 'retry' && attempts.length === 1) throw new Error('offline')
+    },
+  }
+  await rt.retireWorkers(bot.id, roomId)
+  assert.deepEqual(attempts, ['retry', 'missing', 'ok'])
+  assert.deepEqual(db.workers.list().map(w => [w.sessionId, w.status]), [['retry', 'retired']])
+  assert.equal(rt.workerOwners.get('retry').status, 'retired')
+  assert.equal(rt.workerToolAllowed('retry', 'delegate_work'), false)
+  assert.deepEqual(db.workers.pendingRooms(), [])
+  assert.deepEqual(rt.publicWorkersOf(bot.id, roomId), [])
+  await rt.recoverWorkers()
+  assert.equal(attempts.filter(sid => sid === 'retry').length, 2)
+  assert.equal(rt.workerOwners.size, 0)
+  assert.deepEqual(db.workers.list(), [])
 })
 
 test('group retirement accounts for late session binding and retains the room of earlier CLI parts', async () => {

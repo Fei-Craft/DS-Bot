@@ -282,8 +282,9 @@ export function install(rt) {
     if (settled.status !== 'queued') {
       if (settled.roomId) void postRoom(settled.id)
       else if (settled.batchClosed || settled.report.askRouter || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
+      const silentException = settled.delivery === 'silent' && !['completed', 'reported'].includes(settled.status)
       if (!settled.roomId && settled.imOrigin && !rt.deletingBots?.has(settled.botId)
-        && !settled.report.askRouter && (!settled.delivery || settled.delivery === 'direct' || waitingWorker(settled))) {
+        && !settled.report.askRouter && (!settled.delivery || settled.delivery === 'direct' || silentException || waitingWorker(settled))) {
         rt.sendWorkerToIm?.(settled.imOrigin, receiptText(settled), settled)
       }
       // The adapter owns ordinary idle eviction. Only discard an unsafe or stopped process.
@@ -441,19 +442,24 @@ export function install(rt) {
     const retired = []
     for (const w of ledger?.list() ?? []) {
       if (retiringOwner(w.botId, w.roomId) || (w.status !== 'retired' && hasOwner(w))) continue
-      const row = ledger.retireOrphan(w)
+      const row = ledger.retire(w)
       if (!row) continue
       remember(row)
       retired.push(row)
     }
+    await archiveRetired(ledger, retired)
+  }
+  async function archiveRetired(ledger, retired) {
     // Never resolve a cold orphan into a new Agent. Archive with stopActivity
     // and keep a failed cleanup invisible and retryable on the next adoption.
     const writable = () => !disposed && rt.readOnly() === undefined && rt.existingCoordDb()?.workers === ledger
     for (const w of retired) {
-      try {
-        const sessions = [w.sessionId, ...(w.previousSessions ?? [])].filter(Boolean)
-        for (const sid of sessions) {
-          if (!writable()) return
+      const sessions = [w.sessionId, ...(w.previousSessions ?? [])].filter(Boolean)
+      let complete = true
+      for (const sid of sessions) {
+        if (!writable()) return
+        try {
+          rt.cancelApprovals?.(sid)
           ctx.get('agents')?.get(sid)?.cancel?.({ kind: 'user' })
           await rt.stopSessionJobs?.(sid)
           if (!writable()) return
@@ -464,13 +470,15 @@ export function install(rt) {
           } catch (error) {
             if (error?.name !== 'WorkspaceUnknownSessionError') throw error
           }
+        } catch (error) {
+          complete = false
+          rt.warn('ds-bot: pending Worker retirement: %s', error.message)
         }
-        if (!writable()) return
-        ledger.forget(w.id)
-        for (const sid of sessions) owners.delete(sid)
-      } catch (error) {
-        rt.warn('ds-bot: pending Worker retirement: %s', error.message)
       }
+      if (!complete) continue
+      if (!writable()) return
+      ledger.forget(w.id)
+      for (const sid of sessions) owners.delete(sid)
     }
   }
   async function reconcileWorkers() {
@@ -517,33 +525,31 @@ export function install(rt) {
     return lines
   }
   async function retireWorkers(botId, roomId) {
-    const all = (rt.existingCoordDb?.()?.workers?.list(botId) ?? []).filter(w => !roomId || w.roomId === roomId)
+    const ledger = rt.existingCoordDb?.()?.workers
+    const all = (ledger?.list(botId) ?? []).filter(w => !roomId || w.roomId === roomId)
     if (!all.length) return []
     const scope = retiringScope(botId, roomId)
     retiring.add(scope)
-    const sessions = new Set()
+    const retired = []
     try {
       for (const { id } of all) {
-        const w = journal().get(id)
+        const w = ledger.get(id)
         if (!w) continue
         // Membership can disappear while another sibling awaits cancellation.
         // Use the captured owner, not the public access check for new requests.
         if (activeWorker(w)) await cancelWorker(w)
         // Another createSession may have bound its Session while a sibling
-        // stopped. Read ownership and remove the row without yielding.
-        const latest = journal().get(id)
+        // stopped. Keep its ownership until every Session is archived.
+        if (disposed || rt.readOnly() !== undefined || rt.existingCoordDb()?.workers !== ledger) throw new Error('Worker ownership changed')
+        const latest = ledger.get(id)
         if (!latest) continue
-        for (const sid of [...latest.previousSessions ?? [], latest.sessionId]) {
-          if (sid) sessions.add(sid)
-        }
-        journal().forget(id)
+        const row = ledger.retire(latest)
+        if (!row) continue
+        remember(row)
+        retired.push(row)
       }
-      for (const sid of sessions) owners.delete(sid)
-      for (const sid of sessions) {
-        await rt.closeLocalAgentSession?.(sid, 'Worker retired')
-        if (roomId) await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
-      }
-      return [...sessions]
+      await archiveRetired(ledger, retired)
+      return retired.flatMap(w => [w.sessionId, ...(w.previousSessions ?? [])]).filter(Boolean)
     } finally {
       retiring.delete(scope)
       schedule()
@@ -597,6 +603,7 @@ export function install(rt) {
     if (retiringOwner(botId, roomId)) throw new Error('Worker owner is being removed')
     const work = access(botId, id, roomId)
     requireRouter(botId)
+    if (!Number.isSafeInteger(expectedRevision)) throw new Error('Provide the Worker revision from its question or worker_list')
     if (!message?.trim()) throw new Error('Enter a Worker instruction')
     const { worker, created } = journal().amend(work, message.trim(), key, imOrigin, expectedRevision)
     if (created) {
@@ -669,7 +676,7 @@ export function install(rt) {
     deliverable: { type: 'string', description: 'Expected result and how to verify it' },
     answer_only: { type: 'boolean', description: 'Only when the answer itself is the entire deliverable, never for commands or external changes.' },
     profile: { type: 'string', description: 'Named team Worker profile id. Omit for the default executor.' },
-    delivery: { type: 'string', description: 'direct (default; required in groups), synthesize (wake me to interpret), or silent (record only).' },
+    delivery: { type: 'string', description: 'direct (default; required in groups), synthesize (wake me to interpret), or silent (only surface questions and exceptions).' },
     model: { type: 'string', description: 'Only if explicitly requested: one configured model ref' },
     include_attachments: { type: 'boolean', description: 'Include file and image attachments from the current request' },
   }, startWorker)
@@ -704,7 +711,6 @@ export function install(rt) {
     worker_id: workerId, message: required('Correction, answer or follow-up'),
     expected_revision: { type: 'integer', required: true, description: 'Revision from the question or latest Worker state. Never retry a stale answer against a newer revision.' },
   }, (bot, args, exec, key) => {
-    if (!Number.isSafeInteger(args.expected_revision)) throw new Error('Provide the Worker revision from its question or worker_list')
     const roomId = roomIdOf(exec.agent.id)
     return sendWorker(bot.id, args.worker_id, args.message, key, args.expected_revision, rt.captureImOrigin?.(exec.agent.id, roomId), roomId)
   })
@@ -724,9 +730,9 @@ export function install(rt) {
     context: { type: 'string', description: 'Only the facts needed to decide' },
   })
   function publicWorkersOf(botId, roomId, before) {
-    const page = rt.existingCoordDb?.()?.workers?.page(botId, roomId, before) ?? []
-    const room = roomId ? rt.roomOf(roomId) : undefined
-    return page.filter(w => !roomId || room?.members.includes(w.botId)).map(w => {
+    const members = roomId ? rt.roomOf(roomId)?.members ?? [] : undefined
+    const page = rt.existingCoordDb?.()?.workers?.page(botId, roomId, before, members) ?? []
+    return page.map(w => {
       const row = briefOf(w)
       // A turn may only become hidden at turn/end, after the receipt landed.
       if (!roomId && w.report) {

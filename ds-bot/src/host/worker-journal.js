@@ -58,15 +58,19 @@ export function workerJournal(db, transaction) {
     JOIN worker_sessions w ON w.id=a.worker_id WHERE a.request_id=?`).get(key))
   // The room drawer shows its whole team. A Router in that same room sees
   // only its own jobs, so apply the owner condition before the page limit.
-  const addressFilter = `${scope}=? AND (? IS NULL OR bot_id=?)`
+  // Apply current membership before LIMIT so a former member cannot consume
+  // the last visible row and take the page cursor with it.
+  const addressFilter = `${scope}=? AND (? IS NULL OR bot_id=?)
+    AND (? IS NULL OR bot_id IN (SELECT value FROM json_each(?)))`
   const pendingFor = available && db.prepare(`SELECT body FROM worker_sessions WHERE ${addressFilter} AND ${pending}`)
-  const pendingRoom = roomId => available ? pendingFor.all(`room:${roomId}`, null, null).map(read) : []
+  const pendingRoom = roomId => available ? pendingFor.all(`room:${roomId}`, null, null, null, null).map(read) : []
   const history = available && db.prepare(`SELECT body FROM worker_sessions
     WHERE ${addressFilter} AND NOT (${pending}) AND status <> 'retired' AND (${finished}, id) < (?, ?)
     ORDER BY ${finished} DESC, id DESC LIMIT ?`)
-  function page(botId, roomId, before) {
+  function page(botId, roomId, before, members) {
     if (!available) return []
-    const address = [roomId ? `room:${roomId}` : `dm:${botId}`, botId ?? null, botId ?? null]
+    const visible = members ? JSON.stringify(members) : null
+    const address = [roomId ? `room:${roomId}` : `dm:${botId}`, botId ?? null, botId ?? null, visible, visible]
     if (before && (!Number.isSafeInteger(before.finishedAt) || typeof before.id !== 'string')) throw new Error('Invalid Worker history cursor')
     const rows = history.all(...address, before?.finishedAt ?? Number.MAX_SAFE_INTEGER, before?.id ?? '', pageSize + 1)
     const recent = rows.slice(0, pageSize).map(read)
@@ -224,7 +228,7 @@ export function workerJournal(db, transaction) {
   // A roster change can reach disk before asynchronous Session retirement.
   // Release the slot and revoke delivery atomically, retaining only the
   // Session references needed to finish archiving after another interruption.
-  function retireOrphan(worker) {
+  function retire(worker) {
     return transaction(() => {
       const w = get(worker.id)
       if (!w || w.runId !== worker.runId) return
@@ -255,6 +259,6 @@ export function workerJournal(db, transaction) {
   const retryRoomIm = connId => db.prepare(`UPDATE worker_room_receipts SET body=json_remove(body, '$.imRetry')
     WHERE json_extract(body, '$.imRetry')=1 AND json_extract(body, '$.imOrigin.connId')=?`).run(connId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retireOrphan, forget,
+  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, forget,
     pendingRooms, nextRoom, stageRoomIm, pendingRoomIm, parkRoomIm, retryRoomIm, ackRoom }
 }
