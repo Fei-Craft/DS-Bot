@@ -158,11 +158,6 @@ export function matchesPushFilter(match, event) {
   return true
 }
 
-export function matchesSubscription(sub, event) {
-  const match = sub?.match ?? sub?.config?.match ?? sub?.config ?? {}
-  return matchesPushFilter(match, event)
-}
-
 function normalizeWatchRecord(raw) {
   if (!raw || typeof raw !== 'object') return null
   const kind = WATCH_KIND_SET.has(raw.kind) ? raw.kind : 'push'

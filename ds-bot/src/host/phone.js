@@ -70,7 +70,7 @@ const PUSH_TEXT_MAX_BYTES = 600
 const PUSH_NAME_MAX_BYTES = 120
 const PUSH_HOST_MAX_BYTES = 80
 export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
-export { BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
+export { BROWSER_ALLOWED, canSendCloudTokenToRelay }
 
 async function fetchIssuerTrustedRelays(authIssuer, { fetchFn = fetch, cache, now = () => Date.now() } = {}) {
   const key = `trusted:${authIssuer}`

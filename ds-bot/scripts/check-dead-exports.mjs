@@ -7,7 +7,7 @@
 //
 // Usage: node scripts/check-dead-exports.mjs
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transformSync } from 'esbuild'
 import { parseModule, walkAst } from './lib/acorn.mjs'
@@ -35,6 +35,10 @@ const ALLOWLIST_FILES = new Set([
   // Canonical UI primitives barrel (AGENTS.md): re-exports shared primitives
   // for ds-bot/src/client and app/ui/src.
   'ds-bot/src/client/ui/index.js',
+  // Canonical DSH primitives contract barrel: desktop app mirrors its exact
+  // export surface in app/ui/src/primitives.js (enforced by primitives-parity.test.mjs)
+  // and exposes it to third-party DSH plugins via dsh-client-bridge.js.
+  'ds-bot/src/client/dsh-primitives.js',
 ])
 
 const ALLOWLIST_PREFIXES = [
@@ -403,14 +407,259 @@ function collectImportsFromText(text, file, exportMap, add) {
   }
 }
 
-export function collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers = null) {
+function shadowMap(parent, boundNames) {
+  let next = parent
+  for (const name of boundNames) {
+    if (next.has(name)) {
+      if (next === parent) next = new Map(parent)
+      next.delete(name)
+    }
+  }
+  return next
+}
+
+function collectNamespaceAccesses(ast, nsTargets, add) {
+  if (nsTargets.size === 0) return
+
+  const nsArrays = new Map()
+  const nsArrayInits = new Set()
+  for (const stmt of ast.body) {
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+    if (decl?.type !== 'VariableDeclaration' || decl.kind !== 'const') continue
+    for (const item of decl.declarations) {
+      if (
+        item.id?.type === 'Identifier'
+        && item.init?.type === 'ArrayExpression'
+        && item.init.elements.length > 0
+        && item.init.elements.every(el => el?.type === 'Identifier' && nsTargets.has(el.name))
+      ) {
+        const targets = [...new Set(item.init.elements.map(el => nsTargets.get(el.name)))]
+        nsArrays.set(item.id.name, targets)
+        nsArrayInits.add(item.init)
+      }
+    }
+  }
+
+  const markEscape = (targets) => {
+    for (const target of targets) add(target, '*')
+  }
+
+  const visit = (node, nsEnv, arrEnv) => {
+    if (!node || typeof node !== 'object') return
+    if (
+      node.type === 'ImportDeclaration'
+      || node.type === 'ExportAllDeclaration'
+      || node.type === 'MetaProperty'
+      || node.type === 'BreakStatement'
+      || node.type === 'ContinueStatement'
+    ) {
+      return
+    }
+    if (node.type === 'LabeledStatement') {
+      if (node.body) visit(node.body, nsEnv, arrEnv)
+      return
+    }
+    if (node.type === 'ExportNamedDeclaration') {
+      if (!node.source) {
+        if (node.declaration) visit(node.declaration, nsEnv, arrEnv)
+        for (const spec of node.specifiers ?? []) {
+          const local = spec.local?.name
+          if (local && nsEnv.has(local)) markEscape(nsEnv.get(local))
+          if (local && arrEnv.has(local)) markEscape(arrEnv.get(local))
+        }
+      }
+      return
+    }
+    if (
+      node.type === 'FunctionDeclaration'
+      || node.type === 'FunctionExpression'
+      || node.type === 'ArrowFunctionExpression'
+    ) {
+      const bound = []
+      if (node.type === 'FunctionExpression' && node.id?.type === 'Identifier') {
+        bound.push(node.id.name)
+      }
+      for (const param of node.params ?? []) collectPatternNames(param, bound)
+      if (node.body) collectHoistedVarNames(node.body, bound)
+      const fnNsEnv = shadowMap(nsEnv, bound)
+      const fnArrEnv = shadowMap(arrEnv, bound)
+      for (const param of node.params ?? []) {
+        walkPatternExpressions(param, expr => visit(expr, fnNsEnv, fnArrEnv))
+      }
+      if (node.body) visit(node.body, fnNsEnv, fnArrEnv)
+      return
+    }
+    if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      if (node.superClass) visit(node.superClass, nsEnv, arrEnv)
+      const bound = node.type === 'ClassExpression' && node.id?.type === 'Identifier' ? [node.id.name] : []
+      const classNsEnv = shadowMap(nsEnv, bound)
+      const classArrEnv = shadowMap(arrEnv, bound)
+      if (node.body) visit(node.body, classNsEnv, classArrEnv)
+      return
+    }
+    if (node.type === 'CatchClause') {
+      const bound = []
+      if (node.param) collectPatternNames(node.param, bound)
+      const catchNsEnv = shadowMap(nsEnv, bound)
+      const catchArrEnv = shadowMap(arrEnv, bound)
+      if (node.param) walkPatternExpressions(node.param, expr => visit(expr, catchNsEnv, catchArrEnv))
+      if (node.body) visit(node.body, catchNsEnv, catchArrEnv)
+      return
+    }
+    if (node.type === 'BlockStatement') {
+      const bound = []
+      for (const stmt of node.body) {
+        if (stmt.type === 'VariableDeclaration') {
+          for (const item of stmt.declarations) collectPatternNames(item.id, bound)
+        } else if (
+          (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration')
+          && stmt.id?.type === 'Identifier'
+        ) {
+          bound.push(stmt.id.name)
+        }
+      }
+      const blockNsEnv = shadowMap(nsEnv, bound)
+      const blockArrEnv = shadowMap(arrEnv, bound)
+      for (const stmt of node.body) visit(stmt, blockNsEnv, blockArrEnv)
+      return
+    }
+    if (node.type === 'ForOfStatement') {
+      if (
+        node.right?.type === 'Identifier'
+        && arrEnv.has(node.right.name)
+        && node.left?.type === 'VariableDeclaration'
+        && node.left.declarations.length === 1
+        && node.left.declarations[0].id?.type === 'Identifier'
+      ) {
+        const loopVar = node.left.declarations[0].id.name
+        const targets = arrEnv.get(node.right.name)
+        const loopNsEnv = new Map(nsEnv)
+        loopNsEnv.set(loopVar, targets)
+        const loopArrEnv = shadowMap(arrEnv, [loopVar])
+        if (node.body) visit(node.body, loopNsEnv, loopArrEnv)
+        return
+      }
+      if (node.left?.type === 'VariableDeclaration') {
+        const bound = []
+        for (const item of node.left.declarations) collectPatternNames(item.id, bound)
+        const forNsEnv = shadowMap(nsEnv, bound)
+        const forArrEnv = shadowMap(arrEnv, bound)
+        visit(node.left, forNsEnv, forArrEnv)
+        if (node.right) visit(node.right, forNsEnv, forArrEnv)
+        if (node.body) visit(node.body, forNsEnv, forArrEnv)
+        return
+      }
+    }
+    if (
+      (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration')
+      || (node.type === 'ForInStatement' && node.left?.type === 'VariableDeclaration')
+    ) {
+      const decl = node.type === 'ForStatement' ? node.init : node.left
+      const bound = []
+      for (const item of decl.declarations) collectPatternNames(item.id, bound)
+      const forNsEnv = shadowMap(nsEnv, bound)
+      const forArrEnv = shadowMap(arrEnv, bound)
+      visit(decl, forNsEnv, forArrEnv)
+      if (node.type === 'ForStatement') {
+        if (node.test) visit(node.test, forNsEnv, forArrEnv)
+        if (node.update) visit(node.update, forNsEnv, forArrEnv)
+      } else if (node.right) {
+        visit(node.right, forNsEnv, forArrEnv)
+      }
+      if (node.body) visit(node.body, forNsEnv, forArrEnv)
+      return
+    }
+    if (node.type === 'VariableDeclarator') {
+      if (node.init && nsArrayInits.has(node.init)) return
+      if (
+        node.init?.type === 'Identifier'
+        && nsEnv.has(node.init.name)
+        && node.id?.type === 'ObjectPattern'
+      ) {
+        const targets = nsEnv.get(node.init.name)
+        let escaped = false
+        for (const prop of node.id.properties) {
+          if (prop.type === 'RestElement') {
+            escaped = true
+            break
+          }
+          if (prop.type === 'Property') {
+            if (!prop.computed && prop.key?.type === 'Identifier') {
+              for (const target of targets) add(target, prop.key.name)
+            } else if (prop.key?.type === 'Literal' && typeof prop.key.value === 'string') {
+              for (const target of targets) add(target, prop.key.value)
+            } else {
+              escaped = true
+              break
+            }
+          }
+        }
+        if (escaped) markEscape(targets)
+        walkPatternExpressions(node.id, expr => visit(expr, nsEnv, arrEnv))
+        return
+      }
+      walkPatternExpressions(node.id, expr => visit(expr, nsEnv, arrEnv))
+      if (node.init) visit(node.init, nsEnv, arrEnv)
+      return
+    }
+    if (node.type === 'MemberExpression') {
+      if (node.object?.type === 'Identifier' && nsEnv.has(node.object.name)) {
+        const targets = nsEnv.get(node.object.name)
+        if (!node.computed && node.property?.type === 'Identifier') {
+          for (const target of targets) add(target, node.property.name)
+          return
+        }
+        if (node.computed && node.property?.type === 'Literal' && typeof node.property.value === 'string') {
+          for (const target of targets) add(target, node.property.value)
+          return
+        }
+        markEscape(targets)
+        if (node.computed && node.property) visit(node.property, nsEnv, arrEnv)
+        return
+      }
+      visit(node.object, nsEnv, arrEnv)
+      if (node.computed && node.property) visit(node.property, nsEnv, arrEnv)
+      return
+    }
+    if (node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') {
+      if (node.computed && node.key) visit(node.key, nsEnv, arrEnv)
+      if (node.value) visit(node.value, nsEnv, arrEnv)
+      return
+    }
+    if (node.type === 'Identifier') {
+      if (nsEnv.has(node.name)) markEscape(nsEnv.get(node.name))
+      if (arrEnv.has(node.name)) markEscape(arrEnv.get(node.name))
+      return
+    }
+
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item === 'object' && typeof item.type === 'string') {
+            visit(item, nsEnv, arrEnv)
+          }
+        }
+      } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+        visit(value, nsEnv, arrEnv)
+      }
+    }
+  }
+
+  const initialNsEnv = new Map([...nsTargets.entries()].map(([name, target]) => [name, [target]]))
+  visit(ast, initialNsEnv, nsArrays)
+}
+
+export function collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers = null, onExportAll = null) {
+  const nsTargets = new Map()
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
       const target = resolveSpecifier(file, node.source.value, exportMap)
       if (!target) continue
       for (const spec of node.specifiers ?? []) {
         if (spec.type === 'ImportNamespaceSpecifier') {
-          add(target, '*')
+          if (spec.local?.name) nsTargets.set(spec.local.name, target)
+          else add(target, '*')
         } else if (spec.type === 'ImportDefaultSpecifier') {
           add(target, 'default')
         } else if (spec.type === 'ImportSpecifier') {
@@ -427,9 +676,14 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       }
     } else if (node.type === 'ExportAllDeclaration' && typeof node.source?.value === 'string') {
       const target = resolveSpecifier(file, node.source.value, exportMap)
-      if (target) add(target, '*')
+      if (target) {
+        if (!node.exported && onExportAll) onExportAll(file, target)
+        else add(target, '*')
+      }
     }
   }
+
+  collectNamespaceAccesses(ast, nsTargets, add)
 
   const { helpers: localParamHelpers } = collectParamTemplateHelpers(ast)
   const paramHelpers = new Map(localParamHelpers)
@@ -565,7 +819,40 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
   visit(ast, new Map())
 }
 
-function collectImports(allFiles, exportMap) {
+export function propagateExportAll(exportAllEdges, importedFrom, publicEntries = new Set()) {
+  const srcRoot = join(PLUGIN, 'src') + sep
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [fromFile, targets] of exportAllEdges) {
+      const relPath = relative(REPO, fromFile).replaceAll('\\', '/')
+      const isOpaqueSource = !fromFile.startsWith(srcRoot)
+        || publicEntries.has(fromFile)
+        || ALLOWLIST_FILES.has(relPath)
+        || ALLOWLIST_PREFIXES.some(prefix => relPath.startsWith(prefix))
+      const fromImps = importedFrom.get(fromFile)
+      const namesToPropagate = (isOpaqueSource || fromImps?.has('*'))
+        ? ['*']
+        : (fromImps ? [...fromImps] : [])
+      if (namesToPropagate.length === 0) continue
+      for (const target of targets) {
+        let targetSet = importedFrom.get(target)
+        if (!targetSet) {
+          targetSet = new Set()
+          importedFrom.set(target, targetSet)
+        }
+        for (const name of namesToPropagate) {
+          if (!targetSet.has(name)) {
+            targetSet.add(name)
+            changed = true
+          }
+        }
+      }
+    }
+  }
+}
+
+function collectImports(allFiles, exportMap, publicEntries = new Set()) {
   const importedFrom = new Map()
   const add = (target, name) => {
     let set = importedFrom.get(target)
@@ -574,6 +861,15 @@ function collectImports(allFiles, exportMap) {
       importedFrom.set(target, set)
     }
     set.add(name)
+  }
+  const exportAllEdges = new Map()
+  const addExportAll = (fromFile, toFile) => {
+    let set = exportAllEdges.get(fromFile)
+    if (!set) {
+      set = new Set()
+      exportAllEdges.set(fromFile, set)
+    }
+    set.add(toFile)
   }
 
   const parsedFiles = []
@@ -612,8 +908,11 @@ function collectImports(allFiles, exportMap) {
         }
       }
     }
-    collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers)
+    collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers, addExportAll)
   }
+
+  // Propagate `export * from` edges from internal src barrels to their targets.
+  propagateExportAll(exportAllEdges, importedFrom, publicEntries)
 
   return { importedFrom, astByFile }
 }
@@ -833,7 +1132,7 @@ export function findDeadExports() {
   const { entries: publicEntries, exportMap } = loadPublicEntrypoints()
   const scanFiles = walk(REPO, ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.html'])
     .filter(file => !GENERATED_FILES.has(file))
-  const { importedFrom, astByFile } = collectImports(scanFiles, exportMap)
+  const { importedFrom, astByFile } = collectImports(scanFiles, exportMap, publicEntries)
 
   const srcFiles = walk(join(PLUGIN, 'src'), SRC_EXTS)
     .filter(file => !file.endsWith('.d.ts'))

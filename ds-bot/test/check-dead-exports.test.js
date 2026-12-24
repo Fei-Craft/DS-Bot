@@ -11,6 +11,7 @@ import {
   findDeadExports,
   isDirectExecution,
   parseSourceToAst,
+  propagateExportAll,
   stripCommentsForRegex,
 } from '../scripts/check-dead-exports.mjs'
 import { parseModule } from '../scripts/lib/acorn.mjs'
@@ -304,6 +305,82 @@ test('isDirectExecution handles relative paths, absolute paths, and missing argv
     cwd: PLUGIN_DIR,
     stdio: 'pipe',
   })
+})
+
+test('collectImportsFromAst tracks namespace member accesses, destructuring, and const namespace arrays without wildcard skipping', () => {
+  const ast = parseModule(`
+    import * as semver from '../src/shared/semver.js'
+    import * as failure from '../src/shared/failure-reason.js'
+    import * as mentions from '../src/shared/mentions.js'
+
+    const { parseSemver: parse } = semver
+    const cmp = semver['compareSemver']
+    const MODULES = [failure, mentions]
+    for (const mod of MODULES) mod.install(rt)
+
+    function shadowed(semver) {
+      return Object.keys(semver)
+    }
+    export const ok = Boolean(parse && cmp && shadowed)
+  `, 'fixture.js')
+
+  const collected = collectNames(ast)
+  assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')) ?? [])].sort(), ['compareSemver', 'parseSemver'])
+  assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'failure-reason.js')) ?? [])], ['install'])
+  assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'mentions.js')) ?? [])], ['install'])
+})
+
+test('collectImportsFromAst conservatively falls back to wildcard when a namespace or namespace array escapes', () => {
+  const ast = parseModule(`
+    import * as semver from '../src/shared/semver.js'
+    import * as failure from '../src/shared/failure-reason.js'
+    import * as mentions from '../src/shared/mentions.js'
+
+    const keys = Object.keys(semver)
+    const { formatFailureReason, ...rest } = failure
+    const ARR = [mentions]
+    console.log(keys, formatFailureReason, rest, ARR)
+  `, 'fixture.js')
+
+  const collected = collectNames(ast)
+  assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js'))?.has('*'), true)
+  assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'failure-reason.js'))?.has('*'), true)
+  assert.equal(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'mentions.js'))?.has('*'), true)
+})
+
+test('propagateExportAll forwards only specifically imported names through internal src barrels', () => {
+  const barrel = resolve(PLUGIN_DIR, 'src', 'client', 'icons.js')
+  const leaf = resolve(PLUGIN_DIR, 'src', 'client', 'icons-more.js')
+  const ast = parseModule(`export * from './icons-more.js'`, barrel)
+
+  const importedFrom = new Map([[barrel, new Set(['ResetIcon', 'GearIcon'])]])
+  const exportAllEdges = new Map()
+  collectImportsFromAst(
+    ast,
+    barrel,
+    new Map(),
+    (target, name) => {
+      let set = importedFrom.get(target)
+      if (!set) {
+        set = new Set()
+        importedFrom.set(target, set)
+      }
+      set.add(name)
+    },
+    null,
+    (fromFile, toFile) => {
+      let set = exportAllEdges.get(fromFile)
+      if (!set) {
+        set = new Set()
+        exportAllEdges.set(fromFile, set)
+      }
+      set.add(toFile)
+    },
+  )
+
+  assert.equal(importedFrom.get(leaf), undefined)
+  propagateExportAll(exportAllEdges, importedFrom)
+  assert.deepEqual([...(importedFrom.get(leaf) ?? [])].sort(), ['GearIcon', 'ResetIcon'])
 })
 
 test('findDeadExports reports zero dead exports in the repository', () => {

@@ -42,7 +42,7 @@ import {
   sanitizeProbeError,
   statusFromError,
 } from './provider-probe.js'
-export { PROTOCOLS, maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
+export { maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
