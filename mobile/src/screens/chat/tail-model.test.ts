@@ -53,6 +53,19 @@ test('withTimeDividers adds desktop-style 30-minute time separators without dupl
     { kind: 'bot' as const, text: 'later', time: t0 + 45 * 60_000 },
   ])
   assert.deepEqual(afterIdle.map(item => item.kind), ['divider', 'bot'])
+  // A timeless host divider still lets the next timed row open with its clock.
+  const timeless = withTimeDividers([
+    { kind: 'divider' as const },
+    { kind: 'bot' as const, text: 'later', time: t0 },
+  ])
+  assert.deepEqual(timeless.map(item => item.kind), ['divider', 'divider', 'bot'])
+  // A non-rendering pending view does not own an orphan divider; the next visible row does.
+  const pending = withTimeDividers([
+    { kind: 'view' as const, pending: true, time: t0 },
+    { kind: 'user' as const, text: 'hi', time: t0 + 60_000 },
+  ])
+  assert.deepEqual(pending.map(item => item.kind), ['view', 'divider', 'user'])
+  assert.equal(pending[1].time, t0 + 60_000)
 })
 
 test('the empty state waits for messages, tail cards and the stream all to be empty', () => {

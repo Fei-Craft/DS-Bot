@@ -117,20 +117,45 @@ export type ChatRow<T = unknown> =
 // readable even inside a long single-part session.
 export const TIME_SEPARATOR_GAP_MS = 30 * 60 * 1000
 
+const RELAY_EVENT_VISIBLE = new Set(['failed', 'lookup', 'missed', 'admin-passed', 'resumed', 'cut', 'approval', 'working', 'stopped', 'done'])
+
+// Rows Item draws as null must not own a time separator; otherwise a divider
+// can hang above nothing (especially below the latest transcript row).
+function rendersInline(item: ChatItem): boolean {
+  if (item.kind === 'view') return item.pending !== true
+  if (item.kind === 'relay') {
+    const kind = item.reply?.kind ?? item.reply?.event
+    if (kind === 'paused') return true
+    if (kind === undefined) return false
+    if (kind === 'folder' || kind === 'schedule') return Boolean(item.reply?.text)
+    return RELAY_EVENT_VISIBLE.has(kind)
+  }
+  if (item.kind === 'bot' || item.kind === 'post') {
+    const hasText = (item.texts ?? []).some(text => typeof text === 'string' && text.trim() !== '') || (typeof item.text === 'string' && item.text !== '')
+    const hasImages = (item.imageRefs?.length ?? 0) > 0 || (item.images ?? 0) > 0
+    const hasChips = (item.fileRefs?.length ?? 0) > 0 || (item.files?.length ?? 0) > 0
+    const hasFullMessage = item.file?.attachmentId !== undefined || item.whole?.file?.attachmentId !== undefined
+    return hasText || hasImages || hasChips || hasFullMessage
+  }
+  return true
+}
+
 export function withTimeDividers(items: readonly ChatItem[], gapMs: number = TIME_SEPARATOR_GAP_MS): ChatItem[] {
   const out: ChatItem[] = []
   let before: number | undefined
   for (const item of items) {
-    const time = typeof item.time === 'number' && Number.isFinite(item.time) ? item.time : undefined
+    const visible = rendersInline(item)
+    const time = visible && typeof item.time === 'number' && Number.isFinite(item.time) ? item.time : undefined
     if (item.kind === 'divider') {
-      // A host part divider already prints its own clock label.
+      // A host part divider already prints its own clock label when it has time.
       before = time
       out.push(item)
       continue
     }
     if (time !== undefined) {
-      const afterDivider = out.length > 0 && out[out.length - 1]?.kind === 'divider'
-      if (!afterDivider && (before === undefined || time - before >= gapMs)) out.push({ kind: 'divider', time })
+      const prev = out[out.length - 1]
+      const afterTimedDivider = prev?.kind === 'divider' && typeof prev.time === 'number' && Number.isFinite(prev.time)
+      if (!afterTimedDivider && (before === undefined || time - before >= gapMs)) out.push({ kind: 'divider', time })
       before = time
     }
     out.push(item)

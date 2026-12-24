@@ -298,10 +298,8 @@ test('SessionTranscript folds consecutive events, attaches ChangesCard with unif
     const changesGroup = all(expandedTree, n => n.props?.className === 'dsb-changes-group')[0]
     assert.ok(changesGroup, 'changes row renders inside .dsb-changes-group')
     assert.equal(all(changesGroup, n => n.type === 'button' && n.props?.['data-bt-changes'] === '').length, 1)
-    const changeTime = all(changesGroup, n => n.props?.className === 'bt-utime')[0]
-    assert.ok(changeTime, 'changes row keeps the shared timestamp strip')
-    assert.equal(typeof changeTime.props.title, 'string', 'changes row keeps exact time as hover title')
-    assert.equal(textOf(changeTime), '', 'changes row shows no visible per-message clock')
+    assert.equal(typeof changesGroup.props.title, 'string', 'changes row keeps exact time as hover title')
+    assert.equal(all(changesGroup, n => n.props?.className === 'bt-utime').length, 0, 'changes row renders no trailing empty clock strip')
 
     // 3. Consecutive identical LOCAL_AGENT_SIGNIN errors merge into 1 .bt-fail with ×2 badge + .bt-sr text
     const fails = all(expandedTree, n => n.props?.className === 'bt-fail')

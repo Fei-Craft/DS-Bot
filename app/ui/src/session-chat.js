@@ -1352,7 +1352,7 @@ const AssistantRow = memo(function AssistantRow({
     })) : null,
     imageNodes ? h('div', {
       className: 'bt-astack dsb-asst-img-stack',
-      title: !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
+      title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
     },
       imageNodes,
       !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)

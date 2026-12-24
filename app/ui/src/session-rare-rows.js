@@ -409,12 +409,14 @@ export const SessionChangesRow = memo(function SessionChangesRow({ row, sessionI
     })
     return () => { alive = false }
   }, [cacheKey, sessionId, row.seq])
+  if (!changes) return null
   const hasGroupTime = showGroupTime && Number.isFinite(row.groupTime)
-  if (!changes && !hasGroupTime) return null
   if (!hasGroupTime) return h(ChangesCard, { changes, actions })
-  return h('div', { className: 'dsb-changes-group', 'data-attached': row.attachedToAssistant ? '' : undefined },
-    changes ? h(ChangesCard, { changes, actions }) : null,
-    h('div', { className: 'bt-utime', title: clockLabel(row.groupTime) }))
+  return h('div', {
+    className: 'dsb-changes-group',
+    title: clockLabel(row.groupTime),
+    'data-attached': row.attachedToAssistant ? '' : undefined,
+  }, h(ChangesCard, { changes, actions }))
 })
 
 export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) {

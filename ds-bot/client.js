@@ -83738,6 +83738,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
         mentions,
         fold: FOLD_HUGE,
         time: speaker === void 0 ? data.time : void 0,
+        tooltipTime: data.time,
         mentionTime: data.time,
         mentionRefsByText: mentionRefs,
         textInteractionSource
@@ -84481,6 +84482,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : void 0,
         fold: FOLD_HUGE,
+        tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
