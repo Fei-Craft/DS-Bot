@@ -3099,3 +3099,62 @@ test('R13-P1: syncExternalBundleToggle fails closed and keeps restart-required m
   assert.equal(h2.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'abort_guard_tool'), false)
 })
+
+test('R14-P1: re-enabling a live entry in a multi-row bundle unmasks cleanly when sibling entry was already disabled before this session', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r14-p1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'pre-disabled-sibling-pkg'
+  const entryA = 'entry:r14-a'
+  const entryB = 'entry:r14-b'
+  const calls = []
+  // entryB starts disabled (never loaded or pending restart); only entryA is enabled.
+  const rowStates = { [entryA]: true, [entryB]: false }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    return enabled
+      ? { changed: true, application: 'applied', target: id, enabled: true }
+      : { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r14_tool_a'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // 1. Disable entryA with restart-required (entryB was already disabled) -> masks immediately.
+  const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
+  assert.equal(disA.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r14_tool_a'), true)
+
+  // 2. Re-enable entryA live (`applied`) while entryB remains disabled -> MUST clear mask cleanly.
+  const enA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })
+  assert.equal(enA.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 're-enabling the sole restart-required entry must clear pendingRestart despite pre-disabled sibling')
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 're-enabling entryA must clear knownTools mask')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r14_tool_a'), false)
+})

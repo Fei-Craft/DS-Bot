@@ -3718,6 +3718,7 @@ function oversizedConsentMessage(hashError) {
     store = pluginStore(),
     extraPrefixes = [],
     extraTools = [],
+    bundleWide = true,
   } = {}) {
     if (!pkgName) return { storeMutated: false, hasKnownSurface: false }
     let storeMutated = false
@@ -3740,6 +3741,7 @@ function oversizedConsentMessage(hashError) {
     pendingRestartPackages.set(pkgName, {
       action,
       reason: reason ?? 'no-hmr',
+      bundleWide: bundleWide !== false,
     })
     if (mergedPrefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(mergedPrefixes)) {
       store.knownPrefixes[pkgName] = mergedPrefixes
@@ -3752,12 +3754,13 @@ function oversizedConsentMessage(hashError) {
     return { storeMutated, hasKnownSurface }
   }
 
-  async function applyRestartRequiredDisableMask(pkgName, reason, catalogEntries, store) {
+  async function applyRestartRequiredDisableMask(pkgName, reason, catalogEntries, store, { bundleWide = true } = {}) {
     recordRestartRequiredDisableMaskState(pkgName, {
       action: 'disable',
       reason,
       catalogEntries,
       store,
+      bundleWide,
     })
     // Reapply masks immediately from in-memory denial state so a transient
     // save failure cannot leave active Bot sessions unmasked.
@@ -8379,7 +8382,7 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
-  async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null, enforcementGenBefore = null } = {}) {
+  async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null, enforcementGenBefore = null, bundleWide = true } = {}) {
     return withHostMutation(async () => {
       if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanPkg = String(pkgName ?? '').trim()
@@ -8415,11 +8418,13 @@ function oversizedConsentMessage(hashError) {
           }
           if (discoveredChanged) {
             if (pendingRestartPackages.has(cleanPkg) || isBlocked || !enforcementVerified || current?.enabled === false) {
+              const prevPending = pendingRestartPackages.get(cleanPkg)
               recordRestartRequiredDisableMaskState(cleanPkg, {
-                action: pendingRestartPackages.get(cleanPkg)?.action ?? 'disable',
-                reason: pendingRestartPackages.get(cleanPkg)?.reason ?? 'no-hmr',
+                action: prevPending?.action ?? 'disable',
+                reason: prevPending?.reason ?? 'no-hmr',
                 catalogEntries: peekCatalog().entries,
                 store,
+                bundleWide: prevPending ? prevPending.bundleWide !== false : true,
               })
             }
             rt.reapplyToolMasks?.()
@@ -8431,8 +8436,10 @@ function oversizedConsentMessage(hashError) {
       } else if (enabled === false) {
         if (app === 'restart-required') {
           enforcementDisabled.delete(cleanPkg)
-          pendingRestartEntriesMapFor().delete(cleanPkg)
-          await applyRestartRequiredDisableMask(cleanPkg, res.restartReason ?? 'no-hmr', peekCatalog().entries, store)
+          if (bundleWide !== false) pendingRestartEntriesMapFor().delete(cleanPkg)
+          await applyRestartRequiredDisableMask(cleanPkg, res.restartReason ?? 'no-hmr', peekCatalog().entries, store, {
+            bundleWide: bundleWide !== false,
+          })
         } else if (app === 'applied') {
           enforcementDisabled.delete(cleanPkg)
         }
@@ -8542,20 +8549,16 @@ function oversizedConsentMessage(hashError) {
 
       if (enabled === false) {
         if (app === 'restart-required') {
+          let set = pendingEntries
+          if (!set) {
+            set = new Set()
+            entriesMap.set(resolvedPkg, set)
+          }
+          set.add(cleanEntryId)
           if (hasEnabledSibling) {
-            let set = pendingEntries
-            if (!set) {
-              set = new Set()
-              entriesMap.set(resolvedPkg, set)
-            }
-            set.add(cleanEntryId)
             return { maskCleared: false, discoveredChanged: false }
           }
-          if (pendingEntries) {
-            pendingEntries.delete(cleanEntryId)
-            if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
-          }
-          return await syncExternalBundleToggle(resolvedPkg, false, res)
+          return await syncExternalBundleToggle(resolvedPkg, false, res, { bundleWide: false })
         }
         if (app === 'applied') {
           if (pendingEntries) {
@@ -8567,7 +8570,7 @@ function oversizedConsentMessage(hashError) {
             const effectiveRes = hasRemainingPendingSibling
               ? { ...res, application: 'restart-required', restartReason: res?.restartReason ?? 'no-hmr' }
               : res
-            return await syncExternalBundleToggle(resolvedPkg, false, effectiveRes)
+            return await syncExternalBundleToggle(resolvedPkg, false, effectiveRes, { bundleWide: !hasRemainingPendingSibling })
           }
         }
         return { maskCleared: false, discoveredChanged: false }
@@ -8580,7 +8583,8 @@ function oversizedConsentMessage(hashError) {
             if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
           }
           const remainingPending = entriesMap.get(resolvedPkg)?.size ?? 0
-          if (remainingPending > 0 || (pendingRestartPackages.has(resolvedPkg) && hasDisabledSibling)) {
+          const pendingPkg = pendingRestartPackages.get(resolvedPkg)
+          if (remainingPending > 0 || (pendingPkg && pendingPkg.bundleWide !== false && hasDisabledSibling)) {
             const discoveredChanged = beforeTools
               ? await recordExternalBundleTools(resolvedPkg, beforeTools)
               : false
