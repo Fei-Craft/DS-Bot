@@ -277,14 +277,28 @@ test('host exportConversation preserves attachments/deliverables, errors on pagi
   }
   const mdRes = await exportConversation(attachRt, { targetId: 'bot-a', kind: 'bot', format: 'md' })
   const mdText = mdRes.bytes.toString('utf8')
-  assert.match(mdText, /mockup\.png/)
-  assert.match(mdText, /report\.pdf/)
+  assert.equal((mdText.match(/mockup\.png/g) ?? []).length, 1, 'image attachment must not be duplicated in Markdown')
+  assert.equal((mdText.match(/report\.pdf/g) ?? []).length, 1, 'deliverable attachment must not be duplicated in Markdown')
+  assert.match(mdText, /^- \[Image\] mockup\.png$/m)
+  assert.match(mdText, /^- \[Deliverable\] report\.pdf$/m)
+  assert.doesNotMatch(mdText, /\[Image: mockup\.png\]/)
+  assert.doesNotMatch(mdText, /\[Deliverable: report\.pdf\]/)
 
   const jsonRes = await exportConversation(attachRt, { targetId: 'bot-a', kind: 'bot', format: 'json' })
   const jsonParsed = JSON.parse(jsonRes.bytes.toString('utf8'))
   assert.equal(jsonParsed.messages.length, 2)
+  assert.equal(jsonParsed.messages[0].text, '')
   assert.equal(jsonParsed.messages[0].attachments[0].name, 'mockup.png')
+  assert.equal(jsonParsed.messages[1].text, '')
   assert.equal(jsonParsed.messages[1].attachments[0].name, 'report.pdf')
+
+  const docxRes = await exportConversation(attachRt, { targetId: 'bot-a', kind: 'bot', format: 'docx' })
+  const docxXml = readZipBuffer(docxRes.bytes).get('word/document.xml').toString('utf8')
+  assert.equal((docxXml.match(/mockup\.png/g) ?? []).length, 1, 'image attachment must appear once in DOCX')
+  assert.equal((docxXml.match(/report\.pdf/g) ?? []).length, 1, 'deliverable attachment must appear once in DOCX')
+  assert.match(docxXml, /\[Image\] mockup\.png/)
+  assert.match(docxXml, /\[Deliverable\] report\.pdf/)
+  assert.doesNotMatch(docxXml, /\(empty\)/)
 
   // 2. Pagination safety cap throws instead of silently truncating.
   let pageCount = 0

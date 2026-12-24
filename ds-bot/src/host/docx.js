@@ -306,10 +306,20 @@ export function buildConversationDocx(transcript) {
       ),
     )
     const contentBlocks = markdownToBlocks(msg?.text ?? '')
-    if (contentBlocks.length === 0) {
+    const attachments = Array.isArray(msg?.attachments) ? msg.attachments : []
+    const attachmentBlocks = attachments.map((att) => {
+      const label = att?.name || att?.path || att?.attachmentId || 'attachment'
+      const kindLabel = att?.kind === 'image' ? 'Image' : att?.kind === 'deliverable' ? 'Deliverable' : 'File'
+      return paragraph(`${textRun('• ')}${textRun(`[${kindLabel}] ${label}`, { color: '475569' })}`, {
+        indentLeft: 360,
+        spacingBefore: 20,
+        spacingAfter: 40,
+      })
+    })
+    if (contentBlocks.length === 0 && attachmentBlocks.length === 0) {
       bodyBlocks.push(paragraph(textRun('(empty)', { italic: true, color: '94A3B8' }), { spacingAfter: 100 }))
     } else {
-      bodyBlocks.push(...contentBlocks)
+      bodyBlocks.push(...contentBlocks, ...attachmentBlocks)
     }
   }
 

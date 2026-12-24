@@ -715,12 +715,6 @@ export async function main(argv) {
           return attachments
         }
 
-        const formatAttachmentsText = attachments => attachments.map((att) => {
-          const label = att.name || att.path || att.attachmentId || 'attachment'
-          const kindLabel = att.kind === 'image' ? 'Image' : att.kind === 'deliverable' ? 'Deliverable' : 'File'
-          return `[${kindLabel}: ${label}]`
-        }).join('\n')
-
         const isV4SessionLog = fname => (
           fname.endsWith('.v4.jsonl.zstd')
           || fname.endsWith('.v4.jsonl.zst')
@@ -856,7 +850,7 @@ export async function main(argv) {
                     role: 'user',
                     speaker: 'User',
                     timestamp: formatTimestamp(ev.time),
-                    text: text || formatAttachmentsText(attachments),
+                    text,
                     ...(attachments.length > 0 ? { attachments } : {}),
                   })
                 }
@@ -877,7 +871,7 @@ export async function main(argv) {
                     role: 'assistant',
                     speaker: bot.name || bot.id,
                     timestamp: formatTimestamp(ev.time),
-                    text: formatAttachmentsText(attachments),
+                    text: '',
                     attachments,
                   })
                 }

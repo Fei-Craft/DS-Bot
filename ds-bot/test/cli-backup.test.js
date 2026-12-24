@@ -300,6 +300,10 @@ test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersed
       // Turn 4: REPLY_KIND ('user-question-reply') structured reply.
       { seq: 10, type: 'turn/start', time: 1736931605500, data: { turn: 4 } },
       { seq: 11, type: 'user/message', time: 1736931606000, data: { source: { kind: 'user-question-reply' }, content: 'Selected Option A' } },
+      // Turn 5: attachment-only user message + deliverables/presented -> no duplicate fallback text in Markdown.
+      { seq: 12, type: 'turn/start', time: 1736931606500, data: { turn: 5 } },
+      { seq: 13, type: 'user/message', time: 1736931607000, data: { source: { kind: 'user' }, content: [{ type: 'image', attachment: { name: 'solo.png', mediaType: 'image/png' } }] } },
+      { seq: 14, type: 'deliverables/presented', time: 1736931608000, data: { turn: 5, files: [{ name: 'summary.pdf', path: 'out/summary.pdf', bytes: 512 }] } },
     ]
     writeFileSync(join(sessDir, 'session.v4.jsonl'), serializeSessionLogBuffer(header, v4Events, { compressed: false }))
 
@@ -316,12 +320,24 @@ test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersed
     const botOut = join(outDir, 'parity-bot.json')
     runCli(['export', '--home', home, '--bot', 'bot-p', '--format', 'json', '--out', botOut, '--json'])
     const botParsed = JSON.parse(readFileSync(botOut, 'utf8'))
-    assert.equal(botParsed.messages.length, 3)
+    assert.equal(botParsed.messages.length, 5)
     assert.equal(botParsed.messages[0].text, 'Real question')
     assert.equal(botParsed.messages[0].attachments?.[0]?.name, 'diagram.png')
     assert.equal(botParsed.messages[1].text, 'Clean answer')
     assert.equal(botParsed.messages[2].role, 'user')
     assert.equal(botParsed.messages[2].text, 'Selected Option A')
+    assert.equal(botParsed.messages[3].text, '')
+    assert.equal(botParsed.messages[3].attachments?.[0]?.name, 'solo.png')
+    assert.equal(botParsed.messages[4].text, '')
+    assert.equal(botParsed.messages[4].attachments?.[0]?.name, 'summary.pdf')
+
+    const botMdOut = join(outDir, 'parity-bot.md')
+    runCli(['export', '--home', home, '--bot', 'bot-p', '--format', 'md', '--out', botMdOut, '--json'])
+    const botMdText = readFileSync(botMdOut, 'utf8')
+    assert.equal((botMdText.match(/solo\.png/g) ?? []).length, 1)
+    assert.equal((botMdText.match(/summary\.pdf/g) ?? []).length, 1)
+    assert.match(botMdText, /^- \[Image\] solo\.png$/m)
+    assert.match(botMdText, /^- \[Deliverable\] summary\.pdf$/m)
 
     const grpOut = join(outDir, 'parity-group.json')
     runCli(['export', '--home', home, '--group', 'room-p', '--format', 'json', '--out', grpOut, '--json'])

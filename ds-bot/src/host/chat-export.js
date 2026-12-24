@@ -88,14 +88,6 @@ function extractAttachments(item) {
   return attachments
 }
 
-function formatAttachmentFallbackText(attachments) {
-  return attachments.map((att) => {
-    const label = att.name || att.path || att.attachmentId || 'attachment'
-    const kindLabel = att.kind === 'image' ? 'Image' : att.kind === 'deliverable' ? 'Deliverable' : 'File'
-    return `[${kindLabel}: ${label}]`
-  }).join('\n')
-}
-
 function extractAnswerText(item) {
   if (typeof item?.text === 'string' && item.text.trim() !== '') return item.text
   if (Array.isArray(item?.questions) && item.questions.length > 0) {
@@ -125,7 +117,7 @@ function normalizeBotItem(item, botName) {
       role: 'assistant',
       speaker: item.name || item.speaker || botName || 'Bot',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: formatAttachmentFallbackText(attachments),
+      text: '',
       attachments,
     }
   }
@@ -136,7 +128,7 @@ function normalizeBotItem(item, botName) {
       role: 'user',
       speaker: 'User',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      text,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
@@ -157,7 +149,7 @@ function normalizeBotItem(item, botName) {
       role: 'assistant',
       speaker: item.name || item.speaker || botName || 'Bot',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      text,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
@@ -175,7 +167,7 @@ function normalizeGroupItem(item, botsById) {
       role: 'assistant',
       speaker: String(item.name || bot?.name || item.botId || 'Bot'),
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: formatAttachmentFallbackText(attachments),
+      text: '',
       attachments,
     }
   }
@@ -186,7 +178,7 @@ function normalizeGroupItem(item, botsById) {
       role: 'user',
       speaker: 'User',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      text,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
@@ -199,7 +191,7 @@ function normalizeGroupItem(item, botsById) {
       role: 'assistant',
       speaker: String(speaker),
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      text,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
