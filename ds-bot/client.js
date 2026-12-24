@@ -83245,7 +83245,8 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
       const first = index === 0;
       const last = index === cleaned.length - 1;
       const textTime = mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex];
-      const bubbleTime = Number.isFinite(textTime) ? textTime : tooltipTime;
+      const perTextTime = mentionTimesByText?.[sourceIndex];
+      const bubbleTime = perTextTime !== void 0 && Number.isFinite(perTextTime) ? perTextTime : tooltipTime;
       return (0, import_react67.createElement)(Bubble, {
         key: index,
         text,

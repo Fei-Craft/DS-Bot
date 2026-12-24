@@ -515,10 +515,12 @@ function renderClassicGrouped(props, renderRows) {
     const rendered = renderRows({ ...props, rows: [row], initialPrevTime: prevTime, timeSeparators: false })
     prevTime = advanceClassicTime([row], prevTime, props.showThinking)
     if (rendered.length === 0) return []
-    return [
-      ...(pause ? [h('div', { key: `${rowKey}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime))] : []),
-      ...rendered,
-    ]
+    const separator = pause ? h('div', { key: `${rowKey}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime)) : null
+    if (separator === null) return rendered
+    const first = rendered[0]
+    const firstKey = first?.key ?? first?.props?.key
+    if (typeof firstKey === 'string' && firstKey.endsWith(':new')) return [first, separator, ...rendered.slice(1)]
+    return [separator, ...rendered]
   })
   return { elements, prevTime }
 }

@@ -73,6 +73,16 @@ test('a Bot\'s messages in a row are one block', () => {
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {} })), ['EarlierUser', 'bot:one+two', 'EarlierUser', 'bot:three'])
 })
 
+test('Bubbles sets each bubble title from per-text times or tooltipTime, never from mentionTime alone', () => {
+  const plain = Bubbles({ texts: ['hi'], roster, selfId: 'b', actions: {}, mentionTime: 123, tooltipTime: undefined })
+  assert.equal(plain.children.find(child => child?.type?.name === 'Bubble').props.time, undefined)
+  const stacked = Bubbles({
+    texts: ['first', 'second'], roster, selfId: 'b', actions: {}, time: 30, tooltipTime: 30, mentionTime: 30,
+    mentionTimesByText: [10, 20],
+  })
+  assert.deepEqual(stacked.children.filter(child => child?.type?.name === 'Bubble').map(child => child.props.time), [10, 20])
+})
+
 test('earlier Bot rows keep the hover corridor strip in bubble layout and skip it under the flat speaker head', () => {
   const items = [{ kind: 'bot', text: 'hi', time: 2 * MINUTE }]
   const [bubbleRow] = ChatRows({ items, sessionId: 'b', roster, actions: {} })

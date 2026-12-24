@@ -145,7 +145,8 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
       const first = index === 0
       const last = index === cleaned.length - 1
       const textTime = mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex]
-      const bubbleTime = Number.isFinite(textTime) ? textTime : tooltipTime
+      const perTextTime = mentionTimesByText?.[sourceIndex]
+      const bubbleTime = perTextTime !== undefined && Number.isFinite(perTextTime) ? perTextTime : tooltipTime
       return h(Bubble, {
         key: index, text, index, first, last, roster, selfId, actions, sessionId, imageSessionId: anchorSessionId ?? sessionId, msgKey, legacyMsgKeys, mentions, fold, textInteractionSource, lang,
         time: Number.isFinite(bubbleTime) ? bubbleTime : undefined,
