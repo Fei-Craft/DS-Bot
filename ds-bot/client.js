@@ -44163,6 +44163,7 @@ function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
   }
   const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
   const isNew = !entry;
+  const wasAfterLazy = Boolean(entry?.afterLazy);
   if (!entry) {
     let style = null;
     for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
@@ -44189,7 +44190,7 @@ function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
   if (!entry.style.isConnected) {
     document.head.appendChild(entry.style);
     syncTailOrder();
-  } else if (isNew && afterLazy) {
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
     syncTailOrder();
   }
   return entry.style;
@@ -111374,9 +111375,11 @@ function useWindowSize() {
 function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body);
   const read = (name) => Number.parseFloat(style.getPropertyValue(name)) || 0;
-  if (width <= PHONE) return { width, height: height - read("--bt-chrome-top"), y: 0, radius: 0 };
-  const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
-  return { width: Math.min(1100, width - 48), height: tall, y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
+  const chromeTop = read("--bt-chrome-top");
+  if (width <= PHONE) return { width, height: Math.max(120, height - chromeTop), y: 0, radius: 0 };
+  const margin2 = Math.max(32, read("--bt-overlay-top"));
+  const tall = Math.max(120, Math.min(820, height - chromeTop - 2 * margin2));
+  return { width: Math.min(1100, width - 48), height: tall, y: Math.max(0, Math.round((height - chromeTop - tall) / 2)), radius: 26 };
 }
 var sameFlat = (prev, next) => {
   if (prev === next) return true;

@@ -25,6 +25,7 @@ export function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
   }
   const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text)
   const isNew = !entry
+  const wasAfterLazy = Boolean(entry?.afterLazy)
   if (!entry) {
     let style = null
     for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID}"]`)) {
@@ -48,7 +49,7 @@ export function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
   if (!entry.style.isConnected) {
     document.head.appendChild(entry.style)
     syncTailOrder()
-  } else if (isNew && afterLazy) {
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
     syncTailOrder()
   }
   return entry.style

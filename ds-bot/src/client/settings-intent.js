@@ -83,9 +83,11 @@ function useWindowSize() {
 function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body)
   const read = name => Number.parseFloat(style.getPropertyValue(name)) || 0
-  if (width <= PHONE) return { width, height: height - read('--bt-chrome-top'), y: 0, radius: 0 }
-  const tall = Math.min(820, height - 2 * Math.max(32, read('--bt-overlay-top')))
-  return { width: Math.min(1100, width - 48), height: tall, y: Math.round((height - read('--bt-chrome-top') - tall) / 2), radius: 26 }
+  const chromeTop = read('--bt-chrome-top')
+  if (width <= PHONE) return { width, height: Math.max(120, height - chromeTop), y: 0, radius: 0 }
+  const margin = Math.max(32, read('--bt-overlay-top'))
+  const tall = Math.max(120, Math.min(820, height - chromeTop - 2 * margin))
+  return { width: Math.min(1100, width - 48), height: tall, y: Math.max(0, Math.round((height - chromeTop - tall) / 2)), radius: 26 }
 }
 
 // Shallow equality for small flat device snapshots (proxy / telemetry) so a re-read on
