@@ -116,61 +116,42 @@ test('with the clock, a time separator sits above the first entry and after each
 
 test('a reasoning row the reader opened stays open when the turn moves it to a later step', () => {
   const first = ThinkingRow({ text: 'one', live: true, viewKey: 's:7' })
-  first.children[0].props.onClick()
-  assert.equal(ThinkingRow({ text: 'one\n\ntwo', live: true, viewKey: 's:7' }).props['data-open'], '')
-  assert.equal(ThinkingRow({ text: 'other', viewKey: 's:8' }).props['data-open'], undefined)
+  first.props.onToggle({ currentTarget: { open: true } })
+  assert.equal(ThinkingRow({ text: 'one\n\ntwo', live: true, viewKey: 's:7' }).props.open, true)
+  assert.equal(ThinkingRow({ text: 'other', viewKey: 's:8' }).props.open, false)
 })
 
-test('the reasoning row is a closed disclosure with latest paragraph preview and renders Markdown when opened', () => {
+test('the reasoning row is a closed details with latest paragraph preview and renders Markdown when opened', () => {
   const row = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line' })
-  assert.equal(row.type, 'div')
+  assert.equal(row.type, 'details')
   assert.equal(row.props.className, 'bt-think')
-  assert.equal(row.props['data-open'], undefined)
-  const [head, collapse] = row.children
-  assert.equal(head.type, 'button')
-  assert.equal(head.props.className, 'bt-think-head')
-  assert.equal(head.props['aria-expanded'], false)
-  assert.equal(typeof head.props.onClick, 'function')
-  const lead = head.children.find(child => child?.props?.className === 'bt-think-lead')
-  assert.equal(lead.children[0].children.join(''), 'Thought it through')
-  const preview = head.children.find(child => child?.props?.className === 'bt-think-preview')
+  assert.equal(row.props.open, false)
+  assert.equal(typeof row.props.onToggle, 'function')
+  const [title, box] = row.children
+  assert.equal(title.type, 'summary')
+  assert.equal(title.children[0], 'Thought it through')
+  const preview = title.children.find(child => child?.props?.className === 'bt-think-preview')
   assert.equal(preview?.children.join(''), 'Latest reasoning')
-  assert.equal(preview?.props?.title, undefined, 'collapsed preview avoids OS-native duplicate title tooltip')
-  assert.equal(collapse.props.open, false)
-  const box = collapse.children[0]
   assert.equal(box.props.className, 'bt-think-text')
   assert.equal(box.children.filter(Boolean).length, 0, 'collapsed reasoning defers Markdown rendering until expanded')
 
   // Opening hides the collapsed preview and renders MarkdownText inside .bt-think-text.
   const opened = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' })
-  opened.children[0].props.onClick()
+  opened.props.onToggle({ currentTarget: { open: true } })
   const expanded = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' })
-  assert.equal(expanded.props['data-open'], '')
-  const [openHead, openCollapse] = expanded.children
-  assert.equal(openHead.props['aria-expanded'], true)
-  assert.equal(openHead.children.find(child => child?.props?.className === 'bt-think-preview'), undefined)
-  assert.equal(openCollapse.props.open, true)
-  const openBox = openCollapse.children[0]
+  assert.equal(expanded.props.open, true)
+  const [openTitle, openBox] = expanded.children
+  assert.equal(openTitle.children.find(child => child?.props?.className === 'bt-think-preview'), undefined)
   assert.equal(openBox.children.filter(Boolean).length, 1)
   assert.equal(openBox.children[0]?.props?.text, 'first paragraph\n\n**Latest** reasoning\nsecond line')
-
-  // Escape while open collapses the disclosure cleanly.
-  let prevented = false
-  let stopped = false
-  expanded.props.onKeyDown({ key: 'Escape', preventDefault() { prevented = true }, stopPropagation() { stopped = true } })
-  assert.equal(prevented, true)
-  assert.equal(stopped, true)
-  assert.equal(ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' }).props['data-open'], undefined)
 })
 
-test('a live reasoning row titles "Thinking" with shimmer and a ticking clock', () => {
+test('a live reasoning row titles "Thinking" with a ticking clock', () => {
   const row = ThinkingRow({ text: 'one\ntwo', live: true, at: Date.now() - 4000 })
-  assert.equal(row.props['data-live'], '')
-  const lead = row.children[0].children.find(child => child?.props?.className === 'bt-think-lead')
-  assert.equal(lead.children[0].children.join(''), 'Thinking')
-  assert.match(lead.children[0].props.className, /\bbt-shimmer\b/)
-  assert.equal(lead.children[1]?.type?.name, 'Elapsed')
-  assert.equal(lead.children[1]?.props.at <= Date.now() - 4000, true)
+  const title = row.children[0]
+  assert.equal(title.children[0], 'Thinking')
+  assert.equal(title.children[1]?.type?.name, 'Elapsed')
+  assert.equal(title.children[1]?.props.at <= Date.now() - 4000, true)
   // liveThinkingAt subtracts settled ms from valid step.time and falls back to server turnAt when step.time is 0/missing.
   assert.equal(liveThinkingAt({ thinking: { time: 20_000 }, ms: 3_000, turnAt: 10_000 }), 17_000)
   assert.equal(liveThinkingAt({ thinking: { time: 0 }, ms: 3_000, turnAt: 10_000 }), 10_000)
@@ -181,14 +162,13 @@ test('a live reasoning row titles "Thinking" with shimmer and a ticking clock', 
 
 test('a settled reasoning row shows the turn’s thinking time when known', () => {
   const timed = ThinkingRow({ text: 'one\ntwo', ms: 12_000 })
-  const lead = timed.children[0].children.find(child => child?.props?.className === 'bt-think-lead')
-  assert.equal(lead.children[0].children.join(''), 'Thought it through')
-  const time = lead.children.find(child => child?.props?.className === 'bt-think-time')
+  const [title] = timed.children
+  assert.equal(title.children[0], 'Thought it through')
+  const time = title.children.find(child => child?.props?.className === 'bt-think-time')
   assert.equal(time?.children.join(''), '· 12s')
   const untimed = ThinkingRow({ text: 'one\ntwo' })
-  const untimedLead = untimed.children[0].children.find(child => child?.props?.className === 'bt-think-lead')
-  assert.equal(untimedLead.children[0].children.join(''), 'Thought it through')
-  assert.equal(untimedLead.children.find(child => child?.props?.className === 'bt-think-time'), undefined)
+  assert.equal(untimed.children[0].children[0], 'Thought it through')
+  assert.equal(untimed.children[0].children.find(child => child?.props?.className === 'bt-think-time'), undefined)
 })
 
 test('consecutive group messages from the same Bot chain together, and cards or user rows break the chain', () => {

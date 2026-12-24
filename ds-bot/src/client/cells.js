@@ -1,10 +1,10 @@
-import { createElement as h, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, clockTitle, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
-import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, ChevronDownIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
+import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
@@ -29,7 +29,7 @@ import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
-import { Collapse, SPRING_SLIDE, noHover, useLinger, useViewport, viewBottom } from './motion.js'
+import { noHover, useViewport, viewBottom } from './motion.js'
 import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
@@ -472,36 +472,25 @@ export function thinkingPreviewLine(text) {
 
 const MAX_ROW_VIEWS = 200
 export const rowViews = new Map()
-function useDisclosureBox(viewKey, contentDep, { followEnd = false } = {}) {
-  const head = useRef(null)
+function useDisclosureBox(viewKey, contentDep) {
   const box = useRef(null)
   const view = useRef(lruGet(rowViews, viewKey))
-  const atEnd = useRef(view.current?.atEnd ?? followEnd)
+  const atEnd = useRef(view.current?.atEnd ?? true)
   const [open, setOpen] = useState(view.current?.open ?? false)
-  const [shown] = useLinger(open, SPRING_SLIDE.duration)
   const [fade, setFade] = useState(undefined)
   const remember = patch => { if (viewKey !== undefined) lruSet(rowViews, viewKey, { ...rowViews.get(viewKey), ...patch }, MAX_ROW_VIEWS) }
   const measure = () => {
     const el = box.current
     if (!el) return
-    if (el.clientHeight > 0) {
-      atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
-      remember({ atEnd: atEnd.current, top: el.scrollTop })
-    }
+    atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
+    remember({ atEnd: atEnd.current, top: el.scrollTop })
     setFade(measureScrollFade(el, 'y', 2) || undefined)
   }
-  const setExpanded = next => {
-    if (next) atEnd.current = followEnd
+  const toggle = event => {
+    const next = event.currentTarget.open
+    if (next) atEnd.current = true
     remember({ open: next })
     setOpen(next)
-  }
-  const toggle = () => setExpanded(!open)
-  const onKeyDown = event => {
-    if (!open || event.key !== 'Escape' || event.defaultPrevented) return
-    event.preventDefault()
-    event.stopPropagation()
-    setExpanded(false)
-    head.current?.focus()
   }
   useLayoutEffect(() => {
     if (!open) return
@@ -509,102 +498,38 @@ function useDisclosureBox(viewKey, contentDep, { followEnd = false } = {}) {
     if (!el) return
     const restore = view.current
     view.current = undefined
-    if (followEnd && atEnd.current) el.scrollTop = el.scrollHeight
+    if (atEnd.current) el.scrollTop = el.scrollHeight
     else if (restore?.top !== undefined) el.scrollTop = restore.top
     measure()
-  }, [contentDep, followEnd, open])
-  useEffect(() => {
-    if (!open) return undefined
-    const el = box.current
-    if (!el || typeof ResizeObserver !== 'function') return undefined
-    const observer = new ResizeObserver(() => {
-      if (followEnd && atEnd.current) el.scrollTop = el.scrollHeight
-      measure()
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [followEnd, open])
-  return { head, box, open, shown, fade, measure, toggle, onKeyDown }
+  }, [contentDep, open])
+  return { box, open, fade, measure, toggle }
 }
 export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
-  const { head, box, open, shown, fade, measure, toggle, onKeyDown } = useDisclosureBox(viewKey, text, { followEnd: Boolean(live) })
-  const panelId = useId()
+  const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text)
   const title = live ? t('Thinking') : t('Thought it through')
   const preview = useMemo(() => (open ? '' : thinkingPreviewLine(text)), [open, text])
   const safeText = typeof text === 'string' ? text : ''
-  return h('div', {
-    className: 'bt-think',
-    'data-open': open ? '' : undefined,
-    'data-card': open || shown ? '' : undefined,
-    'data-live': live ? '' : undefined,
-    onKeyDown,
-  },
-    h('button', {
-      ref: head,
-      type: 'button',
-      className: 'bt-think-head',
-      'aria-expanded': open,
-      'aria-controls': open ? panelId : undefined,
-      onClick: toggle,
-    },
-      h('span', { className: 'bt-think-lead' },
-        h('span', { className: live ? 'bt-think-title bt-shimmer' : 'bt-think-title' }, title),
-        live && at !== undefined ? h(Elapsed, { at, className: 'bt-think-time' }) : null,
-        !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null,
-        h('span', { className: 'bt-think-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
-      !open && preview !== '' ? h('span', { className: 'bt-think-sep', 'aria-hidden': true }) : null,
-      !open && preview !== '' ? h('span', { className: 'bt-think-preview' }, preview) : null),
-    h(Collapse, { open, className: 'bt-think-collapse' },
-      h('div', {
-        id: panelId,
-        ref: box,
-        className: 'bt-think-text',
-        role: 'region',
-        'aria-label': title,
-        tabIndex: 0,
-        'data-fade': fade,
-        'data-text-interaction-source': textInteractionSource && !live ? '' : undefined,
-        onScroll: measure,
-      }, open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null)))
+  return h('details', { className: 'bt-think', open, onToggle: toggle },
+    h('summary', null, title,
+      live && at !== undefined ? h(Elapsed, { at, className: 'bt-think-time' }) : null,
+      !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null,
+      !open && preview !== '' ? h('span', { className: 'bt-think-preview', title: preview }, preview) : null),
+    h('div', { ref: box, className: 'bt-think-text', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, 'data-text-interaction-source': textInteractionSource && !live ? '' : undefined, onScroll: measure },
+      open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
 }
 
 // Local-agent CLI actions for a Turn, collapsed by default under the same quiet
 // disclosure styling as ThinkingRow so raw CLI steps never flood the chat.
 export function AgentActivityRow({ lines, viewKey }) {
   const signature = lines.join('\n')
-  const { head, box, open, shown, fade, measure, toggle, onKeyDown } = useDisclosureBox(viewKey, signature)
-  const panelId = useId()
+  const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature)
   const title = lines.length === 1 ? t('1 action') : t('{count} actions', { count: lines.length })
-  return h('div', {
-    className: 'bt-think bt-agent-acts',
-    'data-open': open ? '' : undefined,
-    'data-card': open || shown ? '' : undefined,
-    onKeyDown,
-  },
-    h('button', {
-      ref: head,
-      type: 'button',
-      className: 'bt-think-head',
-      'aria-expanded': open,
-      'aria-controls': open ? panelId : undefined,
-      onClick: toggle,
-    },
-      h('span', { className: 'bt-think-lead' },
-        h('span', { className: 'bt-think-title' }, title),
-        h('span', { className: 'bt-think-chev', 'aria-hidden': true }, h(ChevronDownIcon)))),
-    h(Collapse, { open, className: 'bt-think-collapse' },
-      h('div', {
-        id: panelId,
-        ref: box,
-        className: 'bt-think-text bt-agent-activity',
-        role: 'region',
-        'aria-label': title,
-        tabIndex: 0,
-        'data-fade': fade,
-        onScroll: measure,
-      }, lines.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
+  return h('details', { className: 'bt-think bt-agent-acts', open, onToggle: toggle },
+    h('summary', null, title),
+    h('div', { ref: box, className: 'bt-think-text bt-agent-activity', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, onScroll: measure },
+      lines.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
         h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
-        h('span', { className: 'bt-agent-act-text' }, activityParts(line)))))))
+        h('span', { className: 'bt-agent-act-text' }, activityParts(line))))))
 }
 
 // The files a finished turn changed or delivered, linked from inline code in its

@@ -1802,44 +1802,23 @@ export const CONVERSATION_CSS = `
 .bt-message-jump{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:8px}
 @media(prefers-reduced-motion:no-preference){.bt-message-jump{animation:bt-message-jump-fade 1.8s both}}
 @keyframes bt-message-jump-fade{75%{outline-color:var(--bt-accent)}to{outline-color:transparent}}
-.bt-think{display:flex;flex-direction:column;align-items:flex-start;font-size:13px;line-height:18px;color:var(--bt-ink-2);margin:2px 0 6px;max-width:calc(var(--bt-msg-w) * 100%);border-radius:12px;background:transparent;box-shadow:inset 0 0 0 .5px transparent;box-sizing:border-box;transition:background-color .18s ease,box-shadow .18s ease,margin .18s ease}
+.bt-think{font-size:13px;line-height:18px;color:var(--bt-ink-2);margin:2px 0 4px;max-width:calc(var(--bt-msg-w) * 100%)}
 body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
-.bt-think[data-card]{width:100%}
-.bt-think[data-open]{margin:4px 0 10px;background:color-mix(in srgb,var(--bt-ink) 2.6%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line)}
-.bt-think-head{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;min-height:28px;padding:4px 10px 4px 8px;margin-left:-8px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease,color .14s ease,padding .18s ease,margin-left .18s ease,border-radius .18s ease}
-.bt-think-head:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-think-head:active{background:var(--bt-active)}
-.bt-think-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-think[data-card]>.bt-think-head{display:flex;width:100%}
-.bt-think[data-open]>.bt-think-head{min-height:34px;margin-left:0;padding:7px 12px;border-radius:12px 12px 0 0;color:var(--bt-ink-2)}
-.bt-think[data-open]>.bt-think-head:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-think[data-open]>.bt-think-head:focus-visible{outline-offset:-2px}
-.bt-think-lead{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
-.bt-think-title{font-weight:500;color:inherit}
-.bt-think-time{flex:none;color:var(--bt-ink-3);font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-think-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);margin-left:1px;transition:${spring(SPRING_SLIDE, 'transform')},color .14s ease}
-.bt-think-chev svg{width:12px;height:12px}
-.bt-think-head:hover .bt-think-chev{color:var(--bt-ink-2)}
-.bt-think[data-open] .bt-think-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
-.bt-think-sep{flex:none;width:1px;height:11px;margin:0 2px;background:var(--bt-line-2);animation:bt-think-preview-in .18s ease-out}
-.bt-think-preview{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3);font-size:12.5px;font-weight:400;animation:bt-think-preview-in .18s ease-out}
-@keyframes bt-think-preview-in{from{opacity:0}}
-.bt-think-collapse{width:100%}
-/* Expanded reasoning scrolls inside a calm hairline-bordered panel rendered as Markdown. */
-.bt-think-text{position:relative;overflow-wrap:anywhere;padding:10px 14px 12px;border-top:.5px solid var(--bt-line);max-height:min(440px,50vh);overflow-y:auto;overscroll-behavior-y:auto;scrollbar-width:thin;outline:none;box-sizing:border-box}
-.bt-think[data-live] .bt-think-text{max-height:260px}
-@keyframes bt-disclosure-in{from{opacity:0;translate:0 -4px}}
-.bt-think-text .md_markdown{font-size:13px;line-height:21px;color:var(--bt-ink-2)}
+.bt-think summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;max-width:100%;min-width:0}
+.bt-think summary::-webkit-details-marker{display:none}
+.bt-think-time{flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-think-preview{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+/* Expanded reasoning scrolls inside a compact bordered panel rendered as Markdown. */
+.bt-think-text{overflow-wrap:anywhere;margin-top:6px;padding-left:10px;border-left:2px solid var(--bt-line-2);max-height:140px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;outline:none}
+.bt-think-text .md_markdown{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-think-text .md_markdown>:first-child{margin-top:0}
 .bt-think-text .md_markdown>:last-child{margin-bottom:0}
-.bt-think-text .md_markdown p{margin:7px 0}
-.bt-think-text .md_markdown :is(ul,ol){margin:6px 0;padding-left:18px}
-.bt-think-text .md_markdown li+li{margin-top:3px}
-.bt-think-text .md_markdown code{font-size:12px}
-.bt-think-text:focus-visible{box-shadow:inset 0 0 0 1.5px var(--bt-accent);border-radius:0 0 12px 12px}
-.bt-think-text[data-fade=top]{mask-image:linear-gradient(to bottom,transparent,#000 22px)}
-.bt-think-text[data-fade=bottom]{mask-image:linear-gradient(to top,transparent,#000 22px)}
-.bt-think-text[data-fade=both]{mask-image:linear-gradient(to bottom,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
+.bt-think-text .md_markdown p{margin:4px 0}
+.bt-think-text:focus-visible{border-left-color:var(--bt-ink-2)}
+.bt-think-text[data-fade=top]{mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+.bt-think-text[data-fade=bottom]{mask-image:linear-gradient(to top,transparent,#000 18px)}
+.bt-think-text[data-fade=both]{mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+@keyframes bt-disclosure-in{from{opacity:0;translate:0 -4px}}
 .bt-event:not(.dsb-tool){display:flex;justify-content:center;align-items:center;gap:2px;min-height:24px;margin:2px 0;font-size:12px;line-height:16px;color:var(--bt-ink-2);flex-wrap:wrap}
 .bt-event:not(.dsb-tool)>span{padding:0 2px}
 .bt-event:not(.dsb-tool) button:not(.bt-soft){border:0;background:none;color:inherit;font:inherit;display:inline-flex;align-items:center;gap:4px;cursor:pointer;height:24px;padding:4px 6px 4px 4px;border-radius:999px;box-sizing:border-box;transition:background-color .12s ease}
@@ -2062,7 +2041,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-news-x::after{content:"";position:absolute;inset:-4px}
 .bt-news-x svg{width:12px;height:12px}
 .bt-news-x:hover{opacity:1;background:color-mix(in srgb,currentColor 18%,transparent)}
-@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom,.bt-event-group-panel,.bt-think-sep,.bt-think-preview{animation:none}.bt-event-group-chev,.bt-think,.bt-think-head,.bt-think-chev,.bt-collapse-chevron{transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom,.bt-event-group-panel{animation:none}.bt-event-group-chev,.bt-collapse-chevron{transition:none}}
 /* The pill over a long reply whose start has scrolled away (reading.js). */
 .bt-reading{position:fixed;z-index:24;display:inline-flex;align-items:center;--bt-reading-max-w:min(360px,calc(100vw - 32px));max-width:var(--bt-reading-max-w);height:28px;padding:0 2px;box-sizing:border-box;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 .5px var(--bt-glass-rim),var(--bt-glass-shadow);font-family:var(--bt-font);transform-origin:top left;animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
 .bt-reading[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
@@ -2096,8 +2075,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
 .bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-earlier .bt-event{margin:4px 0}
-.bt-agent-activity{display:flex;flex-direction:column;gap:3px;margin:4px 0 6px;max-width:100%}
-.bt-agent-acts .bt-agent-activity{margin:0;padding:8px 12px 10px;white-space:normal;max-height:min(320px,40vh)}
+.bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
+.bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
 .bt-agent-act{display:flex;align-items:center;gap:8px;min-height:22px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);min-width:0}
 .bt-agent-act-mark{flex:0 0 6px;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.55}
 .bt-agent-act-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -2114,11 +2093,11 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-btw-answer{font-size:14px;line-height:20px}
 .bt-btw-answer p{margin:0}
 .bt-btw-fail{margin:0 0 6px;color:var(--bt-danger);font-size:13px;line-height:18px}
-body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-chev,.bt-think,.bt-think-head,.bt-think-chev,.bt-collapse-chevron){transition:none!important}
+body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-chev,.bt-collapse-chevron){transition:none!important}
 body[data-bt-effects=off] :is(.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-bg:hover:not(:disabled) .bt-typing-bg-ico){transform:none!important}
 body[data-bt-effects=off] .bt-typing-bg:active:not(:disabled){scale:none!important}
 body[data-bt-effects=off] .bt-typing-task:active:not(:disabled){scale:none!important}
-body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label,.bt-event-group-panel,.bt-think-sep,.bt-think-preview){animation:none!important}
+body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label,.bt-event-group-panel){animation:none!important}
 `
 
 // -------------------------------------------------------------------------

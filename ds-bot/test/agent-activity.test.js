@@ -163,15 +163,14 @@ test('the sidebar work phrase masks a meta-tool note instead of leaking it', () 
 test('the actions of a turn collapse into one quiet disclosure row', () => {
   const lines = ['read `a.js`', 'edit `b.js`']
   const row = AgentActivityRow({ lines, viewKey: 'test:1' })
-  assert.equal(row.type, 'div')
-  assert.equal(row.props['data-open'], undefined)
+  assert.equal(row.type, 'details')
   // Collapsed by default: nothing is remembered as open on a first view.
-  const [head] = findAll(row, node => node.type === 'button' && node.props?.className === 'bt-think-head')
-  assert.equal(head.props['aria-expanded'], false)
-  assert.equal(text(head), '2 actions')
+  assert.equal(row.props.open, false)
+  const [summary] = findAll(row, node => node.type === 'summary')
+  assert.equal(text(summary), '2 actions')
   const single = AgentActivityRow({ lines: ['read `a.js`'], viewKey: 'test:2' })
-  const [oneHead] = findAll(single, node => node.type === 'button' && node.props?.className === 'bt-think-head')
-  assert.equal(text(oneHead), '1 action')
+  const [oneSummary] = findAll(single, node => node.type === 'summary')
+  assert.equal(text(oneSummary), '1 action')
   // The lines ride inside the scroll region, each on its own compact row.
   const items = findAll(row, node => node.props?.className === 'bt-agent-act-text')
   assert.deepEqual(items.map(text), ['read a.js', 'edit b.js'])
