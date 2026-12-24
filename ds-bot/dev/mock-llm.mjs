@@ -858,7 +858,7 @@ function resolveCatalogSkills(messages) {
         if (match[1] !== undefined) {
           skills.clear()
           for (const line of match[1].split(/\r?\n/)) {
-            const entry = /^- `([^`]+)`: (.*)$/.exec(line)
+            const entry = /^- `([^`]+)`: ?(.*)$/.exec(line.trim())
             if (entry) skills.set(entry[1], entry[2])
           }
           continue
@@ -877,7 +877,7 @@ function resolveCatalogSkills(messages) {
             continue
           }
           if (section === 'entries') {
-            const entry = /^- `([^`]+)`: (.*)$/.exec(line)
+            const entry = /^- `([^`]+)`: ?(.*)$/.exec(line)
             if (entry) {
               skills.set(entry[1], entry[2])
               continue

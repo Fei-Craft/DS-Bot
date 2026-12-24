@@ -211,6 +211,16 @@ test('mock-llm capabilityReport applies compact skill-catalog diffs and full rep
     { role: 'user', content: '查能力 smoke\n<system-reminder>\n<available_skills>\n- `base-skill`: Base skill\n</available_skills>\n</system-reminder>' },
   ], [])
   assert.equal(replaced.text, 'Bot 能力：工具 无；技能 无')
+
+  // An empty-description entry in Added/Updated skills must be preserved and must not reset
+  // section parsing and drop subsequent entries in the same section.
+  const emptyDescDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nAdded skills:\n- `smoke-empty`: \n- `smoke-after`: Follows empty description\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+  const withEmptyDesc = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${emptyDescDiff}` },
+  ], [])
+  assert.equal(withEmptyDesc.text, 'Bot 能力：工具 无；技能 smoke-empty（）, smoke-after（Follows empty description）')
 })
 
 test('mock-llm capabilityReport lets deferred MCP catalog replace pinned baseline system catalog', async (t) => {

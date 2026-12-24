@@ -326,6 +326,10 @@ jobs:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
+        env:
+          # Cap each batch at 8m inside the 15m Linux job timeout so a hung clean batch
+          # still leaves headroom for the allowlisted batch and lint step.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '480000'
         run: node scripts/run-tests.mjs --test-shard=${{ matrix.shard }}/3 --timeout=120000
       - name: Lint
         if: matrix.shard == 1
