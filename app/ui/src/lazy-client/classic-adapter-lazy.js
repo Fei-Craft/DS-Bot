@@ -12,6 +12,9 @@ const loadClassicAdapterChunk = createChunkLoader(
 let cachedModule = null
 let inflightModule = null
 let loadAttempt = 0
+const ownValue = (object, key) => object !== null && typeof object === 'object' && Object.hasOwn(object, key)
+  ? object[key]
+  : undefined
 
 function loadClassicAdapterModule() {
   if (cachedModule !== null) return Promise.resolve(cachedModule)
@@ -126,23 +129,23 @@ export function createClassicAdapter(options) {
     return initPromise
   }
 
-  const isAgentSession = id => Boolean(id && roster.getSnapshot().agentOf?.[id] !== undefined)
+  const isAgentSession = id => Boolean(id && ownValue(roster.getSnapshot().agentOf, id) !== undefined)
 
   const latestAgentSession = (agentId) => {
     if (real !== null) return real.latestAgentSession(agentId)
-    const agent = roster.getSnapshot().agentsById?.[agentId]
+    const agent = ownValue(roster.getSnapshot().agentsById, agentId)
     const ids = agent?.sessions ?? []
     if (ids.length === 0) return undefined
     const list = sessions.getSnapshot().byId
     return [...ids].sort((a, b) => {
-      const diff = activityTime(list[b]?.updatedAt) - activityTime(list[a]?.updatedAt)
+      const diff = activityTime(ownValue(list, b)?.updatedAt) - activityTime(ownValue(list, a)?.updatedAt)
       return diff || ids.indexOf(b) - ids.indexOf(a)
     })[0]
   }
 
   const noteShown = (id, snap) => {
-    if (snap.agentOf?.[id] !== undefined) lastAgentSession = id
-    else if (snap.byId?.[id] !== undefined || snap.roomsById?.[id] !== undefined) lastTeamSession = id
+    if (ownValue(snap.agentOf, id) !== undefined) lastAgentSession = id
+    else if (ownValue(snap.byId, id) !== undefined || ownValue(snap.roomsById, id) !== undefined) lastTeamSession = id
     real?.noteShown(id, snap)
   }
 
@@ -172,7 +175,7 @@ export function createClassicAdapter(options) {
 
   const initialLandingSession = (indexed, remembered = null) => {
     if (real !== null) return real.initialLandingSession(indexed, remembered)
-    if (remembered && indexed.agentOf?.[remembered] !== undefined) return remembered
+    if (remembered && ownValue(indexed.agentOf, remembered) !== undefined) return remembered
     const firstAgent = (indexed.agents ?? [])[0]
     return firstAgent ? (latestAgentSession(firstAgent.id) ?? firstAgent.sessions?.[0]) : undefined
   }

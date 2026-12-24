@@ -47,6 +47,16 @@ function makeMouseEvent(button, extra = {}) {
 }
 
 describe('canonicalNavigationTarget & isNavigationTargetReachable', () => {
+  it('ignores inherited object keys when resolving session ids', () => {
+    const roster = makeRoster()
+    for (const key of ['constructor', 'toString', 'valueOf', '__proto__']) {
+      assert.equal(canonicalNavigationTarget({ shownId: key, roster, ui: { inbox: false }, surfaceMode: 'bot' }), null)
+      assert.equal(canonicalNavigationTarget({ shownId: key, roster, ui: { inbox: false }, surfaceMode: 'agent' }), null)
+      assert.equal(isNavigationTargetReachable({ kind: 'session', id: key, surface: 'bot' }, { roster }), false)
+      assert.equal(isNavigationTargetReachable({ kind: 'session', id: key, surface: 'agent' }, { roster }), false)
+    }
+  })
+
   it('normalizes Bot and room part ids to stable entity ids and distinguishes Inbox / Classic sessions', () => {
     const roster = makeRoster()
     assert.deepEqual(

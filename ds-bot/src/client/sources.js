@@ -170,7 +170,7 @@ export function indexRoster(value, prev = null) {
 // arrives, the ids cached from the last pull answer.
 export function isAgentSession(roster, cache, sessionId) {
   if (sessionId === undefined || sessionId === null || sessionId === '') return false
-  if (roster.ready) return roster.agentOf[sessionId] !== undefined
+  if (roster.ready) return roster.agentOf !== null && typeof roster.agentOf === 'object' && Object.hasOwn(roster.agentOf, sessionId)
   return cache.has(sessionId)
 }
 

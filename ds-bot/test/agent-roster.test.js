@@ -52,6 +52,9 @@ test('isAgentSession follows the roster first, the cache before it is ready', ()
   assert.equal(isAgentSession(roster, new Set(['m1']), 'm1'), false)
   assert.equal(isAgentSession(EMPTY_ROSTER, new Set(), ''), false)
   assert.equal(isAgentSession(EMPTY_ROSTER, new Set(), undefined), false)
+  for (const key of ['constructor', 'toString', 'valueOf', '__proto__']) {
+    assert.equal(isAgentSession(roster, new Set(), key), false, `${key} is not an Agent session`)
+  }
 })
 
 test('the plain flag maps to the mounted groups', () => {

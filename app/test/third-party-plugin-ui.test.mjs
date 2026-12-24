@@ -42,7 +42,7 @@ const entryCode = `
   } from './ui/src/slots.js'
   export { createLocale, setAppLocaleService } from './ui/src/locale.js'
   export { useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
-  export { engineCaches, publishEngineSettings, syncEngineSettingsView, updateEngineSettingsNamespace } from './ui/src/engine-settings/state.js'
+  export { beginEngineSettingsList, engineCaches, publishEngineSettings, syncEngineSettingsView, updateEngineSettingsNamespace } from './ui/src/engine-settings/state.js'
   export {
     MAX_SIDEBAR_PINNED_ENTRIES,
     SidebarFooterActions,
@@ -1685,6 +1685,23 @@ test('conversation bindings follow view lifetime and resolve attachment and work
   conversation.binding('lru-extra')
   assert.equal(conversation.binding('lru-hot'), hotBinding, 'touching a binding refreshes its LRU position')
   assert.notEqual(conversation.binding('lru-0'), evictedBinding, 'dormant bindings are bounded and can be recreated')
+  const disposePinnedView = conversation.views.register({ target: 'pinned-view', create: () => ({ empty }) })
+  const pinnedString = conversation.binding('lru-pinned')
+  pinnedString.activate('pinned-view')
+  bindingA.activate('pinned-view')
+  const subscribedBinding = conversation.binding('lru-subscribed')
+  const offSubscribed = subscribedBinding.snapshot.subscribe(() => {})
+  for (let index = 0; index < 100; index += 1) conversation.binding(`lru-churn-${index}`)
+  assert.equal(conversation.binding('lru-pinned'), pinnedString, 'active string bindings survive cache churn')
+  assert.equal(pinnedString.snapshot.getSnapshot().activeTargets.has('pinned-view'), true)
+  assert.equal(conversation.binding('lru-subscribed'), subscribedBinding, 'subscribed string bindings survive cache churn')
+  assert.equal(conversation.binding(sourceA), bindingA, 'object bindings remain identity-stable while their source lives')
+  assert.equal(bindingA.snapshot.getSnapshot().activeTargets.has('pinned-view'), true)
+  disposePinnedView()
+  for (const binding of [pinnedString, bindingA]) {
+    assert.equal(binding.snapshot.getSnapshot().activeTargets.has('pinned-view'), false, 'view removal clears state on every live binding')
+  }
+  offSubscribed()
 
   const attachment = { attachmentId: 'att-1', mediaType: 'image/png' }
   const first = conversation.imageUrl('s1', attachment)
@@ -1754,8 +1771,16 @@ test('pinned rows route by slot key, preserve memo icons, resolve raw aliases an
     options: { label: 'Missing', icon: MemoIcon, botId: 'does-not-exist' },
     component: props => h(props.PinnedRow, props),
   })
+  for (const key of ['constructor', 'toString', '__proto__']) {
+    slots.register({
+      name: mod.SIDEBAR_PINNED_SLOT,
+      id: `proto-${key}`, key: `proto-${key}`,
+      options: { label: key, icon: MemoIcon, botId: key },
+      component: props => h('span', { 'data-proto-bot': props.bot === undefined ? 'undefined' : typeof props.bot }),
+    })
+  }
   const html = mod.renderToStaticMarkup(h(mod.SidebarPinnedRows, {
-    registry: slots, wide: true, roster: rawRoster, activePanel: 'hub', onSelectPanel: id => { selected = id },
+    registry: slots, wide: true, roster: rawRoster, activePanel: 'hub', onSelectPanel: id => { selected = id }, limit: 10,
   }))
   assert.match(html, /data-plugin-pinned-id="hub-row"/)
   assert.match(html, /data-memo-icon="1"/)
@@ -1763,6 +1788,7 @@ test('pinned rows route by slot key, preserve memo icons, resolve raw aliases an
   assert.match(html, /bt-mark-img"[^>]*src="data:image\/png;base64,AAAA"/)
   assert.match(html, /data-plugin-pinned-id="missing-bot"/)
   assert.equal((html.match(/data-shape=/g) ?? []).length, 1, 'an unresolved explicit botId does not fall back to the Main Bot')
+  assert.equal((html.match(/data-proto-bot="undefined"/g) ?? []).length, 3, 'prototype keys never resolve to inherited members')
   const entry = slots.list(mod.SIDEBAR_PINNED_SLOT).find(item => item.id === 'hub-row')
   assert.ok(entry)
   const row = mod.PinnedPluginRow({
@@ -1892,4 +1918,211 @@ test('configForms waits for namespace secret metadata before allowing parent-fie
   assert.equal(current.value.label, 'renamed')
   assert.equal(current.value.key.apiKey, 'redacted-placeholder')
   await form.dispose()
+})
+
+test('engine settings cache rejects stale list responses and removes freshly missing namespaces', () => {
+  const { mod } = loadBundleModule()
+  const view = (ns, revision, value = ns) => ({
+    ns, revision, value: { name: value }, base: {}, user: { name: value }, writable: true,
+    schema: {}, autoGenerate: true, applies: 'live', secrets: [],
+  })
+  const snapshot = (namespaces) => ({ available: true, writable: true, documentPath: 'C:/t114-demo/settings.yml', namespaces })
+
+  mod.publishEngineSettings(snapshot([view('a', 1), view('b', 1)]))
+  const freshToken = mod.beginEngineSettingsList()
+  const fresh = mod.publishEngineSettings(snapshot([view('a', 2)]), freshToken)
+  assert.deepEqual(JSON.parse(JSON.stringify(fresh.namespaces.map(row => row.ns))), ['a'])
+  assert.equal(mod.engineCaches.settings.namespaces.some(row => row.ns === 'b'), false,
+    'a fresh full list removes a namespace the host no longer serves')
+
+  mod.publishEngineSettings(snapshot([view('a', 2), view('b', 1)]))
+  const olderToken = mod.beginEngineSettingsList()
+  const newerToken = mod.beginEngineSettingsList()
+  mod.publishEngineSettings(snapshot([view('a', 3)]), newerToken)
+  const stale = mod.publishEngineSettings(snapshot([view('a', 2), view('b', 1)]), olderToken)
+  assert.deepEqual(JSON.parse(JSON.stringify(stale.namespaces.map(row => row.ns))), ['a'])
+  assert.equal(stale.namespaces[0].revision, 3, 'an older list response cannot resurrect removed namespaces or roll back revision')
+
+  mod.publishEngineSettings(snapshot([view('a', 3), view('b', 1)]))
+  const racedToken = mod.beginEngineSettingsList()
+  mod.updateEngineSettingsNamespace(view('b', 2))
+  const raced = mod.publishEngineSettings(snapshot([view('a', 4)]), racedToken)
+  assert.deepEqual(JSON.parse(JSON.stringify(raced.namespaces.map(row => row.ns).sort())), ['a', 'b'],
+    'a namespace updated after the list request began survives the stale omission')
+  assert.equal(raced.namespaces.find(row => row.ns === 'b').revision, 2)
+  assert.equal(raced.namespaces.find(row => row.ns === 'a').revision, 4)
+})
+
+test('host-backed configForms settles without reread loops and syncs document availability', async () => {
+  const { mod } = loadBundleModule()
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const waitFor = async (predicate) => {
+    for (let index = 0; index < 300; index += 1) {
+      if (predicate()) return
+      await delay(5)
+    }
+    throw new Error('timed out waiting for settings state')
+  }
+  const view = (ns, revision, value) => ({
+    ns, revision, value, base: {}, user: value, writable: true, schema: {}, autoGenerate: true,
+    applies: 'live', secrets: [],
+  })
+  const chatView = view('ui-chat', 1, { enterToSend: true })
+  const removedView = view('removed', 1, { stale: true })
+  mod.publishEngineSettings({
+    available: true, writable: true, documentPath: 'C:/stale/settings.yml', namespaces: [clone(chatView), clone(removedView)],
+  })
+  let listCalls = 0
+  const service = mod.createDshConfigFormsService({
+    refreshMs: 60000,
+    call: async (endpoint) => {
+      if (endpoint !== 'engine-settings-list') throw new Error(`unexpected ${endpoint}`)
+      listCalls += 1
+      return { available: true, writable: true, namespaces: [clone(chatView)] }
+    },
+  })
+  const chat = service.get('ui-chat')
+  const removed = service.get('removed')
+  await waitFor(() => chat.getSnapshot().status === 'ready' && removed.getSnapshot().status === 'unavailable')
+  assert.equal(listCalls, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(mod.engineCaches.settings.namespaces.map(row => row.ns))), ['ui-chat'])
+  assert.equal(Object.hasOwn(mod.engineCaches.settings, 'documentPath'), false, 'stale documentPath is cleared when host has no document')
+  assert.equal(mod.engineCaches.settings.hasDocument, false)
+  let served = 0
+  const stopRemoved = service.whileServed(['removed'], () => { served += 1 })
+  const stopChat = service.whileServed(['ui-chat'], () => { served += 1 })
+  assert.equal(served, 1, 'removed namespace is no longer served to whileServed watchers')
+  await delay(30)
+  assert.equal(listCalls, 1, 'cache and mirror converge after one describe instead of rereading in a loop')
+  stopRemoved(); stopChat()
+  await chat.dispose(); await removed.dispose()
+
+  mod.publishEngineSettings({
+    available: true, writable: true, documentPath: 'C:/t114/settings.yml', namespaces: [clone(chatView)],
+  })
+  let unavailableCalls = 0
+  const unavailable = mod.createDshConfigFormsService({
+    refreshMs: 60000,
+    call: async (endpoint) => {
+      if (endpoint !== 'engine-settings-list') throw new Error(`unexpected ${endpoint}`)
+      unavailableCalls += 1
+      return { available: false, writable: false, namespaces: [] }
+    },
+  })
+  const gone = unavailable.get('ui-chat')
+  await waitFor(() => gone.getSnapshot().status === 'unavailable')
+  await delay(30)
+  assert.equal(unavailableCalls, 1, 'available:false converged without an engine-settings-list feedback loop')
+  assert.equal(mod.engineCaches.settings.namespaces.length, 0)
+  assert.equal(mod.engineCaches.settings.hasDocument, false)
+  assert.equal(Object.hasOwn(mod.engineCaches.settings, 'documentPath'), false)
+  await gone.dispose()
+})
+
+test('configForms concurrent writes ignore a stale pending revision after host refresh', async () => {
+  const { mod } = loadBundleModule()
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const ns = 'ui-chat'
+  let host = { ns, revision: 1, value: { enabled: true, limit: 1 }, base: {}, user: { enabled: true, limit: 1 }, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [] }
+  let releaseFirst
+  let firstCommitted
+  const firstGate = new Promise(resolve => { firstCommitted = resolve })
+  let writes = 0
+  const callImpl = async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') {
+      return { available: true, writable: true, documentPath: 'C:/t114/settings.yml', namespaces: [clone(host)] }
+    }
+    if (endpoint !== 'engine-settings-mutate') throw new Error(`unexpected ${endpoint}`)
+    if (payload.expectedRevision !== host.revision) throw Object.assign(new Error('stale revision'), { code: 'bot/stale' })
+    writes += 1
+    const value = clone(host.value)
+    for (const op of payload.ops ?? []) {
+      if (op.op === 'set') value[op.path[0]] = op.value
+      else if (op.op === 'unset') delete value[op.path[0]]
+    }
+    host = { ...host, revision: host.revision + 1, value, user: value }
+    const response = clone(host)
+    if (writes === 1) {
+      firstCommitted()
+      await new Promise(resolve => { releaseFirst = resolve })
+    }
+    return response
+  }
+  const service = mod.createDshConfigFormsService({ call: callImpl, refreshMs: 60000 })
+  const form = service.get(ns)
+  for (let index = 0; index < 200 && form.getSnapshot().status !== 'ready'; index += 1) await delay(5)
+  assert.equal(form.getSnapshot().revision, 1)
+  const first = form.set('enabled', false)
+  await firstGate
+  const second = form.set('limit', 5)
+  // External settings change lands after the second write was queued but before the first response arrives.
+  host = { ...host, revision: 3, value: { enabled: false, limit: 77, external: true }, user: { enabled: false, limit: 77, external: true } }
+  releaseFirst()
+  assert.equal(await first, true)
+  assert.equal(await second, true, 'second write uses the freshly refreshed revision, not the stale pending one')
+  assert.equal(host.revision, 4)
+  assert.deepEqual(JSON.parse(JSON.stringify(host.value)), { enabled: false, limit: 5, external: true })
+  assert.equal(form.getSnapshot().revision, 4)
+  assert.equal(form.getSnapshot().value.limit, 5)
+  await form.dispose()
+})
+
+test('bridge-bound developerTools stops refreshing settings after the plugin unloads', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+  let listCalls = 0
+  const service = mod.createDshConfigFormsService({
+    refreshMs: 20,
+    call: async (endpoint) => {
+      if (endpoint === 'engine-settings-list') {
+        listCalls += 1
+        return {
+          available: true, writable: true, documentPath: 'C:/t114/settings.yml',
+          namespaces: [{ ns: 'ui-settings', revision: 1, value: { enabled: false }, base: {}, user: {}, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [] }],
+        }
+      }
+      throw new Error(`unexpected ${endpoint}`)
+    },
+  })
+  runtime.provide('configForms', service)
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'developer-tools-leak',
+      factory: () => ({
+        apply(ctx) {
+          ctx.inject(['configForms'], (scope) => {
+            scope.configForms.developerTools.enabled.getSnapshot()
+            scope.configForms.developerTools.enabled.subscribe(() => {})
+          })
+        },
+      }),
+    }),
+  })
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:developer-tools-leak', name: 'Developer tools leak', kind: 'dsh-client', packageName: 'developer-tools-leak',
+          url: '/api/ui-plugins/files/developer-tools-leak/client.js', assetsBase: '/api/ui-plugins/files/developer-tools-leak/',
+        }],
+      }),
+    }),
+  })
+  await delay(70)
+  assert.ok(listCalls > 0, 'bound developerTools form loaded the namespace')
+  mod.resetExternalUiPluginsForTest()
+  await delay(30)
+  const afterUnload = listCalls
+  await delay(120)
+  assert.equal(listCalls, afterUnload, 'no periodic refresh remains after the plugin fiber disposes its developerTools form')
 })

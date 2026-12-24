@@ -6,6 +6,7 @@
 import { createSource, deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { call as hostCall } from '../../../ds-bot/src/client/api.js'
 import {
+  beginEngineSettingsList,
   engineCaches,
   subscribeEngineSettings,
   syncEngineSettingsView,
@@ -17,6 +18,7 @@ const MAX_CONVERSATION_BINDINGS = 64
 const MAX_IMAGE_CACHE_ENTRIES = 32
 const MAX_IMAGE_CACHE_CHARS = 8 * 1024 * 1024
 const DEFAULT_SETTINGS_REFRESH_MS = 5000
+const MAX_SETTINGS_READ_PASSES = 8
 
 function unsupported(action) {
   const error = new Error(`uiWorkspace.${action} is not available in DS Bot desktop`)
@@ -60,19 +62,42 @@ function createDefinitionRegistry() {
   }
 }
 
-function createConversationBinding(views) {
+function createConversationBinding(views, onStateChange) {
   const activeTargets = new Set()
   const viewSnapshots = new Map()
+  let subscriptions = 0
+  const observable = (initial) => {
+    const source = createSource(initial)
+    return {
+      getSnapshot: source.getSnapshot,
+      set: source.set,
+      setBatched: source.setBatched,
+      subscribe(listener) {
+        subscriptions += 1
+        onStateChange?.()
+        const stop = source.subscribe(listener)
+        let active = true
+        return () => {
+          if (!active) return
+          active = false
+          subscriptions -= 1
+          stop()
+          onStateChange?.()
+        }
+      },
+    }
+  }
   const viewStore = Object.freeze({
     get(target) {
       const definition = views.get(target)
       if (!definition) {
-        viewSnapshots.delete(target)
+        if (viewSnapshots.delete(target)) onStateChange?.()
         return undefined
       }
       if (!viewSnapshots.has(target)) {
         try {
           viewSnapshots.set(target, definition.create()?.empty)
+          onStateChange?.()
         } catch {
           return undefined
         }
@@ -85,8 +110,8 @@ function createConversationBinding(views) {
     views: viewStore,
     activeTargets: Object.freeze(new Set(activeTargets)),
   }))
-  const snapshot = createSource(Object.freeze({ views: viewStore, activeTargets: Object.freeze(new Set()) }))
-  const openTurn = createSource(undefined)
+  const snapshot = observable(Object.freeze({ views: viewStore, activeTargets: Object.freeze(new Set()) }))
+  const openTurn = observable(undefined)
   const targets = new Map()
   const binding = Object.freeze({
     snapshot,
@@ -95,13 +120,15 @@ function createConversationBinding(views) {
       if (typeof name !== 'string' || name === '' || activeTargets.has(name)) return
       activeTargets.add(name)
       publish()
+      onStateChange?.()
     },
     target(name) {
       const key = typeof name === 'string' ? name : String(name ?? '')
       let source = targets.get(key)
       if (!source) {
-        source = createSource(undefined)
+        source = observable(undefined)
         targets.set(key, source)
+        onStateChange?.()
       }
       return source
     },
@@ -109,11 +136,19 @@ function createConversationBinding(views) {
   return {
     binding,
     deactivate(name) {
-      if (activeTargets.delete(name)) publish()
+      if (activeTargets.delete(name)) {
+        publish()
+        onStateChange?.()
+      }
     },
     dropView(name) {
-      viewSnapshots.delete(name)
-      if (activeTargets.delete(name)) publish()
+      const droppedSnapshot = viewSnapshots.delete(name)
+      const droppedActive = activeTargets.delete(name)
+      if (droppedActive) publish()
+      if (droppedSnapshot || droppedActive) onStateChange?.()
+    },
+    hasState() {
+      return activeTargets.size > 0 || targets.size > 0 || viewSnapshots.size > 0 || subscriptions > 0
     },
   }
 }
@@ -141,27 +176,58 @@ export function createDshConversationService({ call = hostCall } = {}) {
       try { listener() } catch { /* listener isolation */ }
     }
   }
-  // Bindings are identity-stable per source (objects by identity, strings by id).
-  // Bound the dormant cache so long-lived plugin panels cannot accumulate sessions.
-  const bindings = new Map()
+  // Object bindings live as long as their source object. String-id bindings are
+  // kept in an LRU that only evicts dormant records; any binding that gained
+  // active targets, target sources, view snapshots or subscribers stays stable.
+  const objectBindings = new WeakMap()
+  const stringBindings = new Map()
+  const trackedRecords = new Set()
+  const syncTracked = (record) => {
+    if (record.hasState()) trackedRecords.add(record)
+    else trackedRecords.delete(record)
+  }
+  const createRecord = () => {
+    let record
+    record = createConversationBinding(views, () => syncTracked(record))
+    return record
+  }
+  const trimDormantStringBindings = (keep) => {
+    while (stringBindings.size > MAX_CONVERSATION_BINDINGS) {
+      let victim
+      for (const [key, entry] of stringBindings) {
+        if (entry.record === keep) continue
+        if (!entry.record.hasState()) {
+          victim = key
+          break
+        }
+      }
+      if (victim === undefined) break
+      stringBindings.delete(victim)
+    }
+  }
 
   const binding = (source) => {
     if (typeof source !== 'string' && (!source || typeof source !== 'object')) {
       throw new TypeError('uiConversation.binding requires a session id or binding')
     }
-    let existing = bindings.get(source)
-    if (existing) {
-      bindings.delete(source)
-      bindings.set(source, existing)
+    if (typeof source === 'object') {
+      let existing = objectBindings.get(source)
+      if (!existing) {
+        existing = { record: createRecord() }
+        objectBindings.set(source, existing)
+      }
       return existing.record.binding
     }
-    const record = createConversationBinding(views)
-    existing = { record }
-    bindings.set(source, existing)
-    while (bindings.size > MAX_CONVERSATION_BINDINGS) {
-      bindings.delete(bindings.keys().next().value)
+    let existing = stringBindings.get(source)
+    if (existing) {
+      stringBindings.delete(source)
+      stringBindings.set(source, existing)
+      return existing.record.binding
     }
-    return record.binding
+    existing = { record: createRecord() }
+    stringBindings.set(source, existing)
+    trimDormantStringBindings(existing.record)
+    return existing.record.binding
   }
 
   const imageUrls = new Map()
@@ -295,7 +361,7 @@ export function createDshConversationService({ call = hostCall } = {}) {
           if (!active) return
           active = false
           dispose()
-          for (const entry of bindings.values()) entry.record.dropView(key)
+          for (const record of Array.from(trackedRecords)) record.dropView(key)
         }
       },
     }),
@@ -486,12 +552,16 @@ export function createDshWorkspaceService({ openSession, sessions, roster } = {}
 
 function normalizeSettingsView(raw) {
   const value = raw && typeof raw === 'object' ? raw : {}
+  const documentPath = typeof value.documentPath === 'string' && value.documentPath !== ''
+    ? value.documentPath
+    : undefined
   return Object.freeze({
     namespaces: Object.freeze(Array.isArray(value.namespaces)
       ? value.namespaces.filter(item => item && typeof item.ns === 'string').map(item => Object.freeze({ ...item }))
       : []),
     writable: value.writable === true,
-    hasDocument: value.hasDocument === true,
+    hasDocument: value.hasDocument === true || documentPath !== undefined,
+    ...(documentPath === undefined ? {} : { documentPath }),
   })
 }
 
@@ -545,7 +615,7 @@ function dropsConfiguredSecret(ops, secrets) {
   return false
 }
 
-function createSettingsMirror(settings, { onView, refreshMs = 0 } = {}) {
+function createSettingsMirror(settings, { onView, refreshMs = 0, beginRead } = {}) {
   let snapshot = Object.freeze({ status: 'idle', view: undefined, error: null })
   const listeners = new Set()
   let inFlight
@@ -554,6 +624,7 @@ function createSettingsMirror(settings, { onView, refreshMs = 0 } = {}) {
   let retryTimer
   let retryAttempts = 0
   let refreshTimer
+  let syncingView = false
 
   const clearRetry = () => {
     if (retryTimer === undefined) return
@@ -598,15 +669,25 @@ function createSettingsMirror(settings, { onView, refreshMs = 0 } = {}) {
       throw new Error('DSH settings RPC is unavailable')
     }
     const started = generation
+    const readToken = beginRead?.()
     const raw = await unwrapSettings(() => settings.describe())
     if (started !== generation) {
       rerun = true
       return
     }
     const view = normalizeSettingsView(raw)
+    let finalView = view
+    if (onView) {
+      syncingView = true
+      try {
+        const synced = onView(view, readToken)
+        if (synced) finalView = normalizeSettingsView(synced)
+      } finally {
+        syncingView = false
+      }
+    }
     retryAttempts = 0
-    publish({ status: 'ready', view, error: null })
-    onView?.(view)
+    publish({ status: 'ready', view: finalView, error: null })
   }
 
   function load() {
@@ -618,10 +699,16 @@ function createSettingsMirror(settings, { onView, refreshMs = 0 } = {}) {
     const run = Promise.resolve().then(async () => {
       if (snapshot.view === undefined) publish({ status: 'loading', view: undefined, error: null })
       try {
+        let passes = 0
         do {
           rerun = false
           await read()
-        } while (rerun)
+          passes += 1
+        } while (rerun && passes < MAX_SETTINGS_READ_PASSES)
+        if (rerun) {
+          rerun = false
+          scheduleRetry()
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         publish({ status: snapshot.view === undefined ? 'idle' : 'ready', view: snapshot.view, error: message })
@@ -668,6 +755,7 @@ function createSettingsMirror(settings, { onView, refreshMs = 0 } = {}) {
       return true
     },
     hydrateView(view) {
+      if (syncingView) return false
       if (!view || deepEqual(snapshot.view, view)) return false
       generation += 1
       if (inFlight !== undefined) rerun = true
@@ -784,7 +872,10 @@ function createConfigForm(mirror, settings, namespace, { onAccepted, refreshBefo
       // Host-side mutations (Privacy, providers, credentials) bypass engineCaches.
       // Refresh before writing and check redacted secrets only after the namespace
       // (including its `secrets` metadata) is actually available.
-      if (refreshBeforeWrite) await mirror.load().catch(() => {})
+      if (refreshBeforeWrite) {
+        await mirror.load().catch(() => {})
+        pendingRevision = undefined
+      }
       if (disposed) return false
       const currentView = mirror.getSnapshot().view
       if (!currentView) return false
@@ -795,7 +886,9 @@ function createConfigForm(mirror, settings, namespace, { onAccepted, refreshBefo
       if (!settings || typeof settings.mutate !== 'function') {
         throw new Error('DSH settings RPC is unavailable')
       }
-      const revision = expectedRevision ?? pendingRevision ?? store.getSnapshot().revision
+      const revision = expectedRevision ?? (refreshBeforeWrite && Number.isInteger(currentNamespace.revision)
+        ? currentNamespace.revision
+        : (pendingRevision ?? store.getSnapshot().revision))
       let response
       try {
         response = await unwrapSettings(() => settings.mutate(namespace, ownedOps, revision))
@@ -868,24 +961,32 @@ export function createDshConfigFormsService({ settings, call = hostCall, refresh
     async describe() {
       const result = await call('engine-settings-list')
       if (!result || result.available === false) return { writable: false, hasDocument: false, namespaces: [] }
+      const documentPath = typeof result.documentPath === 'string' && result.documentPath !== ''
+        ? result.documentPath
+        : undefined
       return {
         writable: result.writable === true,
-        hasDocument: typeof result.documentPath === 'string' && result.documentPath !== '',
+        hasDocument: documentPath !== undefined,
+        ...(documentPath === undefined ? {} : { documentPath }),
         namespaces: Array.isArray(result.namespaces) ? result.namespaces : [],
       }
     },
     mutate: (ns, ops, expectedRevision) => call('engine-settings-mutate', { ns, ops, expectedRevision }),
   }
   const mirror = createSettingsMirror(namespace, hostBacked
-    ? { onView: view => syncEngineSettingsView(view), refreshMs }
+    ? { onView: (view, token) => syncEngineSettingsView(view, token), refreshMs, beginRead: beginEngineSettingsList }
     : {})
   if (hostBacked) {
     subscribeEngineSettings((cached) => {
       if (!cached || !Array.isArray(cached.namespaces)) return
+      const documentPath = typeof cached.documentPath === 'string' && cached.documentPath !== ''
+        ? cached.documentPath
+        : undefined
       mirror.hydrateView(normalizeSettingsView({
         namespaces: cached.namespaces,
         writable: cached.writable === true,
-        hasDocument: typeof cached.documentPath === 'string' ? cached.documentPath !== '' : cached.hasDocument === true,
+        hasDocument: documentPath !== undefined || cached.hasDocument === true,
+        ...(documentPath === undefined ? {} : { documentPath }),
       }))
     })
   }

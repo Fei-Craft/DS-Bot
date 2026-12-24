@@ -11,8 +11,19 @@ export const engineCaches = {
 const settingsListeners = new Set()
 
 const revisionOf = view => Number.isInteger(view?.revision) ? view.revision : -1
+let settingsClock = 0
+let listOrder = 0
+let lastAppliedListOrder = 0
+const namespaceTouchedAt = new Map()
 
-const mergeSettingsSnapshots = (previous, next) => {
+/** Ticket for an in-flight full-list read, used to reject stale or removed namespaces. */
+export function beginEngineSettingsList() {
+  return Object.freeze({ order: ++listOrder, startedAt: settingsClock })
+}
+
+const isListTicket = token => Boolean(token && Number.isInteger(token.order) && Number.isInteger(token.startedAt))
+
+const mergeSettingsSnapshots = (previous, next, token) => {
   if (!previous || !Array.isArray(previous.namespaces) || !next || !Array.isArray(next.namespaces)) return next
   const prior = new Map(previous.namespaces.filter(view => view && typeof view.ns === 'string').map(view => [view.ns, view]))
   const present = new Set()
@@ -20,23 +31,52 @@ const mergeSettingsSnapshots = (previous, next) => {
     if (!view || typeof view.ns !== 'string') return view
     present.add(view.ns)
     const old = prior.get(view.ns)
-    return old && revisionOf(old) > revisionOf(view) ? old : view
+    if (!old) return view
+    if (revisionOf(old) > revisionOf(view)) return old
+    // A namespace written after this list request began knows newer host state.
+    if ((namespaceTouchedAt.get(view.ns) ?? -Infinity) > token.startedAt) return old
+    return view
   })
-  // Keep a namespace that a delayed full-list response no longer knows about.
   for (const old of previous.namespaces) {
-    if (old && typeof old.ns === 'string' && !present.has(old.ns)) namespaces.push(old)
+    // Keep only namespaces updated after the request began; a fresh list that
+    // omits an untouched namespace reflects its removal on the host.
+    if (old && typeof old.ns === 'string' && !present.has(old.ns)
+      && (namespaceTouchedAt.get(old.ns) ?? -Infinity) > token.startedAt) namespaces.push(old)
   }
   return { ...next, namespaces }
 }
 
-/** Publish one host settings snapshot to every mounted Engine settings view and shared facade. */
-export function publishEngineSettings(next) {
-  const merged = mergeSettingsSnapshots(engineCaches.settings, next)
+function applyEngineSettings(next, { token = null, list = true } = {}) {
+  const effective = list
+    ? (isListTicket(token) ? token : beginEngineSettingsList())
+    : Object.freeze({ order: 0, startedAt: settingsClock })
+  if (list && effective.order < lastAppliedListOrder) return engineCaches.settings ?? next
+  const previous = engineCaches.settings
+  const merged = mergeSettingsSnapshots(previous, next, effective)
+  const previousById = new Map((previous?.namespaces ?? [])
+    .filter(view => view && typeof view.ns === 'string')
+    .map(view => [view.ns, view]))
+  const appliedAt = ++settingsClock
+  const present = new Set()
+  for (const view of merged?.namespaces ?? []) {
+    if (!view || typeof view.ns !== 'string') continue
+    present.add(view.ns)
+    if (previousById.get(view.ns) !== view) namespaceTouchedAt.set(view.ns, appliedAt)
+  }
+  for (const ns of Array.from(namespaceTouchedAt.keys())) {
+    if (!present.has(ns)) namespaceTouchedAt.delete(ns)
+  }
+  if (list) lastAppliedListOrder = Math.max(lastAppliedListOrder, effective.order)
   engineCaches.settings = merged
   for (const listener of Array.from(settingsListeners)) {
     try { listener(merged) } catch { /* listener isolation */ }
   }
   return merged
+}
+
+/** Publish one host settings snapshot to every mounted Engine settings view and shared facade. */
+export function publishEngineSettings(next, token) {
+  return applyEngineSettings(next, { token, list: true })
 }
 
 export function subscribeEngineSettings(listener) {
@@ -52,16 +92,26 @@ export function updateEngineSettingsNamespace(view) {
   const namespaces = existing
     ? engineCaches.settings.namespaces.map(entry => (entry.ns === view.ns ? view : entry))
     : [...engineCaches.settings.namespaces, view]
-  return publishEngineSettings({ ...engineCaches.settings, namespaces })
+  return applyEngineSettings({ ...engineCaches.settings, namespaces }, { list: false })
 }
 
-export function syncEngineSettingsView(view) {
+export function syncEngineSettingsView(view, token) {
   if (!engineCaches.settings || !view) return engineCaches.settings
-  return publishEngineSettings({
+  const next = {
     ...engineCaches.settings,
-    writable: view.writable,
+    writable: view.writable === true,
     namespaces: view.namespaces,
-  })
+  }
+  if (typeof view.documentPath === 'string' && view.documentPath !== '') {
+    next.documentPath = view.documentPath
+    next.hasDocument = true
+  } else if (view.hasDocument === true) {
+    next.hasDocument = true
+  } else {
+    delete next.documentPath
+    next.hasDocument = false
+  }
+  return applyEngineSettings(next, { token, list: true })
 }
 
 export function createEngineSettingsHandlers({
@@ -169,12 +219,13 @@ export function useEngineSettingsState({ active = true, readOnly = false } = {})
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
+    const listTicket = beginEngineSettingsList()
     if (!engineCaches.settings) setLoading(true)
     setError('')
     try {
       const res = await call('engine-settings-list')
       if (seq !== loadSeq.current) return
-      const merged = publishEngineSettings(res)
+      const merged = publishEngineSettings(res, listTicket)
       if (mounted.current) setSettingsData(merged)
     } catch (failure) {
       if (mounted.current && seq === loadSeq.current) setError(hostText(failure?.message ?? String(failure)))

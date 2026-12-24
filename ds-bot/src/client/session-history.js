@@ -3,6 +3,9 @@
 import { isShortcutRecording } from './shortcuts-model.js'
 
 export const DEFAULT_MAX_HISTORY = 100
+const ownValue = (object, key) => object !== null && typeof object === 'object' && Object.hasOwn(object, key)
+  ? object[key]
+  : undefined
 
 export function sameNavigationTarget(a, b) {
   if (a === b) return true
@@ -29,11 +32,11 @@ export function canonicalNavigationTarget({
     return { kind: 'inbox', surface: 'bot' }
   }
   if (typeof shownId !== 'string' || shownId === '') return null
-  const bot = roster.byId?.[shownId]
+  const bot = ownValue(roster.byId, shownId)
   if (bot) return { kind: 'session', id: bot.id, surface: 'bot' }
-  const room = roster.roomsById?.[shownId]
+  const room = ownValue(roster.roomsById, shownId)
   if (room) return { kind: 'session', id: room.id, surface: 'bot' }
-  const agentOwned = roster.agentOf?.[shownId] !== undefined || Boolean(isAgentSession?.(shownId))
+  const agentOwned = ownValue(roster.agentOf, shownId) !== undefined || Boolean(isAgentSession?.(shownId))
   if (agentOwned) {
     return { kind: 'session', id: shownId, surface: mode }
   }
@@ -52,12 +55,12 @@ export function isNavigationTargetReachable(entry, {
   if (entry.kind === 'inbox') return Boolean(canOpenInbox)
   if (entry.kind !== 'session' || typeof entry.id !== 'string' || entry.id === '') return false
   if (entry.surface === 'agent') {
-    return roster.agentOf?.[entry.id] !== undefined || Boolean(isAgentSession?.(entry.id))
+    return ownValue(roster.agentOf, entry.id) !== undefined || Boolean(isAgentSession?.(entry.id))
   }
   return Boolean(
-    roster.byId?.[entry.id]
-    || roster.roomsById?.[entry.id]
-    || roster.agentOf?.[entry.id] !== undefined
+    ownValue(roster.byId, entry.id)
+    || ownValue(roster.roomsById, entry.id)
+    || ownValue(roster.agentOf, entry.id) !== undefined
     || isAgentSession?.(entry.id),
   )
 }

@@ -30963,7 +30963,7 @@ function indexRoster(value, prev = null) {
 }
 function isAgentSession(roster, cache2, sessionId) {
   if (sessionId === void 0 || sessionId === null || sessionId === "") return false;
-  if (roster.ready) return roster.agentOf[sessionId] !== void 0;
+  if (roster.ready) return roster.agentOf !== null && typeof roster.agentOf === "object" && Object.hasOwn(roster.agentOf, sessionId);
   return cache2.has(sessionId);
 }
 var heldCardKey = (kind, requestId) => JSON.stringify([kind, requestId]);
@@ -87800,23 +87800,24 @@ function glideOnto(mark2, from) {
 }
 function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }) {
   if (!roster.ready || !roster.mainBotId) return { kind: "wait", key: "wait", nextLast: last };
+  const ownValue2 = (object, key) => object !== null && typeof object === "object" && Object.hasOwn(object, key) ? object[key] : void 0;
   const [id, blank3] = mainView.split("|");
-  const bot = id === "" ? void 0 : roster.byId[id];
+  const bot = id === "" ? void 0 : ownValue2(roster.byId, id);
   if (bot !== void 0) {
     const target = currentPart(bot);
     const nextLast = { kind: "bot", id: bot.id, botId: bot.id, sessionId: id };
     return target !== id ? { kind: "follow-bot", id: bot.id, key: `follow-bot:${bot.id}:${id}:${target}`, nextLast } : { kind: "stay", key: `stay-bot:${bot.id}:${id}`, nextLast };
   }
-  const room2 = id === "" ? void 0 : roster.roomsById[id];
+  const room2 = id === "" ? void 0 : ownValue2(roster.roomsById, id);
   if (room2 !== void 0) {
     const target = room2.sessionId ?? room2.id;
     const nextLast = { kind: "room", id: room2.id, roomId: room2.id, sessionId: id };
     return target !== id ? { kind: "follow-room", id: room2.id, key: `follow-room:${room2.id}:${id}:${target}`, nextLast } : { kind: "stay", key: `stay-room:${room2.id}:${id}`, nextLast };
   }
-  if (id !== "" && ((isAgentSession2?.(id) ?? roster.agentOf[id] !== void 0) || blank3 !== "1")) {
+  if (id !== "" && ((isAgentSession2?.(id) ?? ownValue2(roster.agentOf, id) !== void 0) || blank3 !== "1")) {
     return { kind: "stay", key: `stay-other:${id}`, nextLast: null };
   }
-  const lastOwner = last?.kind === "room" ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : void 0;
+  const lastOwner = last?.kind === "room" ? ownValue2(roster.roomsById, last.id) : last ? ownValue2(roster.byId, last.botId ?? last.id) : void 0;
   const lastTarget = lastOwner === void 0 ? "" : last.kind === "room" ? lastOwner.sessionId ?? lastOwner.id : currentPart(lastOwner);
   return {
     kind: "home",
@@ -130441,6 +130442,7 @@ function attachMouseNavigation({
 
 // src/client/session-history.js
 var DEFAULT_MAX_HISTORY = 100;
+var ownValue = (object, key) => object !== null && typeof object === "object" && Object.hasOwn(object, key) ? object[key] : void 0;
 function sameNavigationTarget(a, b2) {
   if (a === b2) return true;
   if (!a || !b2 || a.kind !== b2.kind) return false;
@@ -130460,11 +130462,11 @@ function canonicalNavigationTarget({
     return { kind: "inbox", surface: "bot" };
   }
   if (typeof shownId !== "string" || shownId === "") return null;
-  const bot = roster.byId?.[shownId];
+  const bot = ownValue(roster.byId, shownId);
   if (bot) return { kind: "session", id: bot.id, surface: "bot" };
-  const room2 = roster.roomsById?.[shownId];
+  const room2 = ownValue(roster.roomsById, shownId);
   if (room2) return { kind: "session", id: room2.id, surface: "bot" };
-  const agentOwned = roster.agentOf?.[shownId] !== void 0 || Boolean(isAgentSession2?.(shownId));
+  const agentOwned = ownValue(roster.agentOf, shownId) !== void 0 || Boolean(isAgentSession2?.(shownId));
   if (agentOwned) {
     return { kind: "session", id: shownId, surface: mode };
   }
@@ -130479,10 +130481,10 @@ function isNavigationTargetReachable(entry, {
   if (entry.kind === "inbox") return Boolean(canOpenInbox);
   if (entry.kind !== "session" || typeof entry.id !== "string" || entry.id === "") return false;
   if (entry.surface === "agent") {
-    return roster.agentOf?.[entry.id] !== void 0 || Boolean(isAgentSession2?.(entry.id));
+    return ownValue(roster.agentOf, entry.id) !== void 0 || Boolean(isAgentSession2?.(entry.id));
   }
   return Boolean(
-    roster.byId?.[entry.id] || roster.roomsById?.[entry.id] || roster.agentOf?.[entry.id] !== void 0 || isAgentSession2?.(entry.id)
+    ownValue(roster.byId, entry.id) || ownValue(roster.roomsById, entry.id) || ownValue(roster.agentOf, entry.id) !== void 0 || isAgentSession2?.(entry.id)
   );
 }
 function isSessionNavigationBlocked({

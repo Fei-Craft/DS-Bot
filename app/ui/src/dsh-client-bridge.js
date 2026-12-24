@@ -754,21 +754,7 @@ export function createDshClientLoader({
 
   const bindConfigFormsService = (ctx, service, isActive) => {
     const forms = new Map()
-    const rawDeveloperTools = service.developerTools
     const overrides = Object.create(null)
-    if (rawDeveloperTools?.enabled) {
-      const developerOverrides = Object.create(null)
-      developerOverrides.enabled = withOverrides(rawDeveloperTools.enabled, {
-        subscribe: (listener) => isActive()
-          ? trackDisposer(ctx, rawDeveloperTools.enabled.subscribe(listener))
-          : () => {},
-      })
-      developerOverrides.setEnabled = (...args) => {
-        if (!isActive()) return Promise.reject(Object.assign(new Error('Plugin context is disposed'), { code: 'DSBOT_DISPOSED' }))
-        return rawDeveloperTools.setEnabled(...args)
-      }
-      overrides.developerTools = withOverrides(rawDeveloperTools, developerOverrides)
-    }
     overrides.describe = () => {
       const face = service.describe()
       return withOverrides(face, {
@@ -777,7 +763,7 @@ export function createDshClientLoader({
           : () => {},
       })
     }
-    overrides.get = (id) => {
+    const getBoundForm = (id) => {
       if (!isActive()) return inertConfigForm
       let form = forms.get(id)
       if (!form) {
@@ -797,9 +783,49 @@ export function createDshClientLoader({
       }
       return form
     }
+    overrides.get = getBoundForm
     overrides.whileServed = (namespaces, register) => {
       if (!isActive()) return () => {}
       return trackDisposer(ctx, service.whileServed(namespaces, register))
+    }
+    const rawDeveloperTools = service.developerTools
+    if (rawDeveloperTools?.enabled) {
+      // The raw helper owns an untracked singleton form. Back the enabled flag
+      // with this plugin's bound ui-settings form instead so unloading releases
+      // its mirror subscription and lets periodic refresh stop.
+      let developerForm
+      const developerFormOf = () => {
+        developerForm ??= getBoundForm('ui-settings')
+        return developerForm
+      }
+      const developerOverrides = Object.create(null)
+      const enabledOverrides = Object.create(null)
+      enabledOverrides.getSnapshot = () => {
+        if (!isActive()) return undefined
+        const snapshot = developerFormOf().getSnapshot()
+        return snapshot.status === 'ready' && typeof snapshot.value?.enabled === 'boolean'
+          ? snapshot.value.enabled
+          : undefined
+      }
+      enabledOverrides.subscribe = (listener) => {
+        if (!isActive() || typeof listener !== 'function') return () => {}
+        const form = developerFormOf()
+        let previous = enabledOverrides.getSnapshot()
+        return trackDisposer(ctx, form.subscribe(() => {
+          const next = enabledOverrides.getSnapshot()
+          if (next === previous) return
+          previous = next
+          listener()
+        }))
+      }
+      developerOverrides.enabled = withOverrides(rawDeveloperTools.enabled, enabledOverrides)
+      developerOverrides.setEnabled = async (enabled) => {
+        if (!isActive()) throw Object.assign(new Error('Plugin context is disposed'), { code: 'DSBOT_DISPOSED' })
+        if (!await developerFormOf().set('enabled', Boolean(enabled))) {
+          throw new Error('Developer tools preference was not saved')
+        }
+      }
+      overrides.developerTools = withOverrides(rawDeveloperTools, developerOverrides)
     }
     return withOverrides(service, overrides)
   }
