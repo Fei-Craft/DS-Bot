@@ -3759,3 +3759,141 @@ test('R18-P1: Engine Settings enable/upgrade of @deepseek-ai/dsh-cua-bundle neve
   assert.equal(killedRes.error?.code, 'bot/refused')
   assert.deepEqual(calls.slice(callsBeforeKill), [], 'killed @deepseek-ai/dsh-cua-bundle must still be blocked pre-enable')
 })
+
+test('R19-P1: multi-key pre-enable gate detects consent drift stored under non-dsh:<pkg> slug key and never launders tampered bytes', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r19-p1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r19-alias-pkg'
+  const slugId = 'custom-r19-slug'
+  const entryA = 'entry:r19-a'
+  const calls = []
+  let rowEnabled = true
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [{ entryId: entryA, moduleName: `${pkg}/a` }],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [{ entryId: entryA, moduleName: `${pkg}/a`, enabled: rowEnabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id === entryA) rowEnabled = Boolean(enabled)
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      custom: {
+        [slugId]: {
+          id: slugId,
+          name: 'Custom Slug Plugin',
+          kind: 'dsh',
+          toolPrefixes: ['r19sl_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['r19sl_op'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.call('plugins-consent', { id: slugId })
+  // Consent baseline was recorded under slugId (not dsh:<pkg>).
+  assert.ok(h.rt.state.plugins.consent[slugId], 'consent baseline must exist under custom slugId')
+  delete h.rt.state.plugins.consent[`dsh:${pkg}`]
+
+  // Tamper bytes -> enforcement disables with restart-required and masks tools.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19sl_op'), true)
+
+  // Toggling bundle or entry ON via Engine Settings MUST refuse (never laundering drift into dsh:<pkg>).
+  const callsBefore = calls.length
+  const bundleRes = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(bundleRes.ok, false, 'engine-plugins-toggle-bundle must refuse consent drift stored under slugId')
+  assert.equal(bundleRes.error?.code, 'bot/refused')
+  const rowRes = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: true })
+  assert.equal(rowRes.ok, false, 'engine-plugins-toggle-plugin must refuse consent drift stored under slugId')
+  assert.equal(rowRes.error?.code, 'bot/refused')
+  assert.deepEqual(calls.slice(callsBefore), [], 'no enable mutation may execute for drifted multi-key bundle')
+  assert.equal(h.rt.state.plugins.consent[`dsh:${pkg}`], undefined, 'must never write laundered consent baseline under dsh:<pkg>')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19sl_op'), true)
+})
+
+test('R19-P2-1: enforceBundleGateAlignment masks tools of a blocked bundle even when setBundleEnabled(false) is overridden', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r19-p2-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r19-overridden-blocked-pkg'
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'applied',
+  })
+  // Override setBundleEnabled(false) to return overridden and leave bundle.enabled === true.
+  pm.setBundleEnabled = async (name, enabled) => {
+    calls.push(['setBundleEnabled', name, enabled])
+    return { changed: false, application: 'overridden', target: name, enabled: true }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r19_overridden_tool'] },
+    }),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: `dsh:${pkg}`, reason: 'revoked while preset-locked' }],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  const reapplySpy = spyReapply(h.rt)
+  await h.call('plugins-list', { refresh: true })
+  assert.equal(pm._bundles.get(pkg).enabled, true, 'bundle stayed enabled due to overridden disable')
+  assert.equal(reapplySpy.calls > 0, true, 'reapplyToolMasks must run after setting blocked status on enabled bundle')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_overridden_tool'), true, 'blocked enabled bundle tools must still be masked in pluginDeniedRules')
+})
+
+test('R19-P2-2: standalone loader entry absent from listBundles unmasks cleanly on live re-enable via Engine Settings', async (t) => {
+  const pkg = 'r19-standalone-loader-pkg'
+  const entryId = 'entry:r19-standalone'
+  const calls = []
+  let rowEnabled = true
+  const pm = makePluginManager([], calls, {})
+  pm.listPlugins = async () => [{ entryId, moduleName: `${pkg}/index`, enabled: rowEnabled }]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id === entryId) rowEnabled = Boolean(enabled)
+    if (!enabled) {
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+    }
+    return { changed: true, application: 'applied', target: id, enabled: true }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r19_standalone_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  // Simulate tools captured in-session for the standalone loader entry before disabling it.
+  h.rt.state.plugins.bundleTools[pkg] = ['r19_standalone_tool']
+  await h.rt.save()
+
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: false })).ok, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_standalone_tool'), true)
+
+  assert.equal((await h.call('engine-plugins-toggle-plugin', { id: entryId, enabled: true })).ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r19_standalone_tool'), false)
+})
