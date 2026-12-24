@@ -18,7 +18,6 @@ import {
 } from './code-mode/discovery.js'
 import {
   CONTROL_PLANE_TOOLS,
-  HOT_DATA_PLANE_TOOLS,
   SessionCatalogLock,
   buildSoftDirectCallNudge,
   classifyToolTier,
@@ -30,6 +29,7 @@ import {
   isDirectTool,
   isProgramTool,
   renderAddedTools,
+  renderRemovedTools,
   renderDeltaBindings,
   renderScriptSdk,
 } from './code-mode/sdk-gen.js'
@@ -72,6 +72,8 @@ export const Config = z.object({
   dryRunPreflight: z.boolean().default(true),
   dryRunTimeoutMs: z.natural().min(50).default(500),
   strictScriptDirectCalls: z.boolean().default(false),
+  // For an executor that serves one Session, as DS Bot mounts it: DSH renders the prompt section
+  // from the tools alone, so the lock cannot tell Sessions apart. Turn it off for a shared one.
   lockPrefixInLayered: z.boolean().default(true),
   heapBytes: z.natural().min(8 * 1024 * 1024).default(DEFAULT_HEAP_BYTES),
   cpuMs: z.natural().min(50).default(DEFAULT_CPU_MS),
@@ -150,13 +152,13 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
       if (scope !== input.agent) return new Map()
       let admitted = input.toolSet?.view(scope)
       if (admitted === undefined) {
-        // DSH 0.2.2 fallback when `input.toolSet` is omitted. DSH 0.2.3 replaces
-        // `definitions`/`executable`/`toolSet` with composable roots and `toolStep`,
-        // where `tools.getAll(scope)` returns only the selected root's model-facing
-        // entries (e.g. `run_code`), not program bindings. Fail closed rather than
-        // approximating bindings from `getAll()` until code-mode migrates to 0.2.3 roots.
+        // DSH 0.2.2 may leave `input.toolSet` out. DSH 0.3.0 replaces `definitions`,
+        // `executable` and `toolSet` with composable roots and `toolStep`, where
+        // `tools.getAll(scope)` holds what the model sees (`run_code`), not what a script
+        // may call. plugin.js does not mount Code Mode there. Whoever does is told so: with
+        // no tools at all, a script would fail for no visible reason.
         if (typeof tools?.definitions !== 'function' || typeof tools?.executable !== 'function') {
-          return new Map()
+          throw new Error('Code Mode cannot read the tools of this DSH version: its registry has no definitions() or executable()')
         }
         admitted = new Map(
           tools.definitions(scope)
@@ -254,6 +256,10 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
     this._disposed = false
+    // Resolves once this executor is disposed and its last script has ended.
+    const settled = Promise.withResolvers()
+    this.settled = settled.promise
+    this._settle = settled.resolve
 
     this.nonEnumerableToolSurface = true
     this.runCodeTool = this.#createRunCodeTool()
@@ -419,16 +425,23 @@ export class CodeModeExecutor {
       },
     }]
     if (this.config.mode === 'layered' && this.config.lockPrefixInLayered) {
-      // Without this a Bot would not hear of an MCP server attached mid-chat until the next
-      // summary. The text is empty at first. createSystemPromptPinner() keeps `mcp:` sections as
+      // Without this a Bot would not hear of an MCP server attached or lost mid-chat until the
+      // next summary. The text is empty at first. createSystemPromptPinner() keeps `mcp:` sections as
       // they were and sends a later change after the history, so the cached prompt stays valid.
       this.sections.push({
         name: 'mcp:__dsbot_added_tools__',
         order: sectionOrder + 1,
         interpolate: false,
-        text: tools => renderAddedTools(filterVisibleTools(this, tools).filter(tool => {
-          return this._lockedToolNames?.has(typeof tool === 'string' ? tool : tool?.name) === false
-        })),
+        text: tools => {
+          const locked = this._lockedToolNames
+          if (locked === null || locked === undefined) return ''
+          const visible = filterVisibleTools(this, tools)
+          const names = new Set(visible.map(tool => (typeof tool === 'string' ? tool : tool?.name)))
+          return [
+            renderAddedTools(visible.filter(tool => !locked.has(typeof tool === 'string' ? tool : tool?.name))),
+            renderRemovedTools([...locked].filter(name => !names.has(name)), visible),
+          ].filter(Boolean).join('\n\n')
+        },
       })
     }
   }
@@ -440,7 +453,7 @@ export class CodeModeExecutor {
     const tier12 = visibleTools
       .filter(tool => {
         const name = typeof tool === 'string' ? tool : tool?.name
-        return typeof name === 'string' && (CONTROL_PLANE_TOOLS.has(name) || HOT_DATA_PLANE_TOOLS.has(name) || classifyToolTier(tool) !== 'long-tail')
+        return typeof name === 'string' && classifyToolTier(tool) !== 'long-tail'
       })
       .map(tool => (typeof tool === 'string' ? tool : tool?.name))
       .sort()
@@ -562,9 +575,10 @@ export class CodeModeExecutor {
     return { snapshot, baseRevisions }
   }
 
+  /** Returns `rolledBack` when nothing changed, `unsaved` when the change is only in memory. */
   #commitStoreOps(sessionId, ops, baseRevisions) {
     const store = this.#storeFor(sessionId)
-    if (!store || !Array.isArray(ops) || ops.length === 0) return null
+    if (!store || !Array.isArray(ops) || ops.length === 0) return {}
     const expectedRevisions = new Map()
     for (const op of ops) {
       if (!op || typeof op.key !== 'string') continue
@@ -585,11 +599,10 @@ export class CodeModeExecutor {
           tx.set(op.key, val, op.desc)
         }
       }
-      tx.commit()
-      return null
+      return tx.commit()
     } catch (error) {
       try { tx.rollback() } catch {}
-      return error instanceof Error ? error.message : String(error)
+      return { rolledBack: error instanceof Error ? error.message : String(error) }
     }
   }
 
@@ -1012,14 +1025,15 @@ export class CodeModeExecutor {
                 if (outcome.storeOpsError) {
                   ledger.recordStoreWarning(outcome.storeOpsError)
                 } else {
-                  const storeCommitErr = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
-                  if (storeCommitErr) {
-                    // Record on ledger's unbudgeted closingLine channel so the warning is never
-                    // dropped even if outcome.returnValue already filled sharedTextBudget.
-                    ledger.recordStoreWarning(storeCommitErr)
-                  }
+                  // Record on ledger's unbudgeted closingLine channel so the warning is never
+                  // dropped even if outcome.returnValue already filled sharedTextBudget.
+                  const { rolledBack, unsaved } = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
+                  if (rolledBack) ledger.recordStoreWarning(rolledBack)
+                  if (unsaved) ledger.recordStoreUnsaved(unsaved)
                 }
                 const stats = dispatcher.stats()
+                // exit() cancels the open calls, and they may have ended by now.
+                if (outcome.status === 'exited') stats.inFlightCalls = Math.max(stats.inFlightCalls, outcome.inFlightCount ?? 0)
                 return { status: 'completed', ...stats }
               }
               if (wallTimedOut && outcome.status === 'cancelled') {
@@ -1310,6 +1324,7 @@ export class CodeModeExecutor {
     this.activeApprovalHooks.clear()
     this.activeCallApprovalHooks.clear()
     this.activeSignalApprovalHooks.clear()
+    this._settle()
   }
 
   dispose() {
@@ -1319,6 +1334,7 @@ export class CodeModeExecutor {
     // If active runs survive a hot mode switch (because the session's ScriptRunManager is
     // preserved), keep approval pause listeners attached until the last live run settles so
     // surviving runs never unpause or time out prematurely while awaiting user approval.
+    // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
     if (this.liveApprovalHooks.size === 0) {
       this.#finalizeApprovalDisposal()
     }

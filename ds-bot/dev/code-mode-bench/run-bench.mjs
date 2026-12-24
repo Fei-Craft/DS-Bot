@@ -9,7 +9,9 @@
 //   Variant D:  DS-Bot Layered Concurrent Code Mode v3 (3-tier + prefix lock + TS strip + store/load + adaptive funnel)
 //
 // Rules enforced by this benchmark:
-//   1. ZERO hardcoded capability scores by variant ID: every test executes real variant code.
+//   1. No capability score is written down by variant: each comes from running code. The DSH and Pi
+//      styles have no runtime of their own here, so DS Bot's script check and store stand in for
+//      what their prompts offer. That can only favour them.
 //   2. ZERO fabricated multi-turn workload constants (no guessed turn counts or synthetic history tokens).
 //   3. Built-in tools are captured from a real host; MCP servers are made up (see fixtures.mjs).
 

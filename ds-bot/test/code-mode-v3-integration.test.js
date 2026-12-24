@@ -10,7 +10,7 @@
 //   - Default-ON layered activation via cordis.patch.yml
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
@@ -164,6 +164,12 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   assert.match(addedNote(defsAfter), /mcp\.sentry \(1 tool\): list_errors/, 'the Bot hears of the late server')
   assert.doesNotMatch(addedNote(defsAfter), /mcp\.github/, 'and of nothing it already knew')
   assert.equal(isCoreMutablePromptSection(executor.sections[1].name), false, 'the pinner sends it after the history instead of changing the cached prompt')
+
+  // An MCP server that is gone leaves the locked prompt alone too, and the Bot is told.
+  const without = name => defsBefore.filter(tool => tool.name !== name)
+  assert.equal(executor.sections[0].text(without('mcp__github__list_issues')), sdkBefore, 'nor when a server is lost')
+  assert.equal(addedNote(without('mcp__github__list_issues')), 'These tools are not available at the moment, so do not call them:\n- mcp.github: all of them')
+  assert.equal(addedNote(defsBefore), '', 'and nothing is left to say once it is back')
 
   // Mid-session control-plane tool addition (e.g. use_pack enabling browser_handoff) MUST appear immediately!
   register({
@@ -658,6 +664,53 @@ test('store() batch commit handles delete-then-grow and shrink-then-grow under t
   }
 })
 
+test('a script hears that what it stored did not reach the disk', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-unsaved-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const errors = []
+  let writable = true
+  // A file stands where the folder of the store would be.
+  writeFileSync(join(dir, 'blocked'), '')
+  const sessionStore = new ScriptSessionStore({
+    filePath: join(dir, 'blocked', 'bot-m1.json'),
+    canPersist: () => writable,
+    onPersistError: op => errors.push(op),
+  })
+  const { runCall } = await bootLayered(t, {}, { sessionStore })
+  const run = async code => (await runCall('run_code', { code, description: 'store' })).content.map(b => b.text).join('\n')
+
+  assert.match(await run("store('step', 3); return 'done'"), /done[^]*stored values are not on the disk and are lost when DS Bot restarts: [A-Z]+/)
+  assert.deepEqual(errors, ['save'], 'the host log has it too')
+  assert.match(await run("return load('step')"), /^3\n/, 'the value is there until then')
+  assert.doesNotMatch(await run("return load('step')"), /not on the disk/, 'a script that stores nothing is not told')
+
+  writable = false
+  assert.match(await run("store('step', 4)"), /lost when DS Bot restarts: another DS Bot holds the team/)
+  writable = true
+  rmSync(join(dir, 'blocked'))
+  assert.doesNotMatch(await run("store('next', 1)"), /not on the disk/)
+  assert.deepEqual(new ScriptSessionStore({ filePath: sessionStore.filePath }).keys().map(item => item.key), ['next', 'step'], 'the next save has all of it')
+})
+
+test('a returned image does not reach the model as text', async (t) => {
+  const { runCall } = await bootLayered(t)
+  const code = "return { shot: { type: 'image', data: 'iVBORw0KGgo='.repeat(400), mimeType: 'image/png' }, size: 3 }"
+  const text = (await runCall('run_code', { code })).content.map(block => block.text).join('\n')
+  assert.match(text, /pass this image block to image\(\) to view it/)
+  assert.match(text, /"size": ?3/)
+  assert.doesNotMatch(text, /iVBOR/)
+})
+
+test('a lost tool is named when others of its kind are left', async () => {
+  const { renderRemovedTools } = await import('../src/host/code-mode/sdk-gen.js')
+  const present = [{ name: 'mcp__github__get_issue' }, { name: 'read' }]
+  assert.equal(
+    renderRemovedTools(['mcp__github__list_issues', 'mcp__sentry__a', 'mcp__sentry__b', 'read_browser', 'ask_user', 'run_code'], present),
+    'These tools are not available at the moment, so do not call them:\n- browser: all of them\n- mcp.github: mcp__github__list_issues\n- mcp.sentry: all of them',
+  )
+  assert.equal(renderRemovedTools([], present), '')
+})
+
 test('layered never lists browser_exec, which it refuses', async () => {
   const { renderAddedTools, renderScriptSdk } = await import('../src/host/code-mode/sdk-gen.js')
   const tool = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
@@ -751,7 +804,7 @@ test('layered multi-tool root is treated as non-enumerable in tools.js, tool_sea
 })
 
 test('a script finishes the calls it did not await, and its closing line names what failed or was cancelled', async (t) => {
-  const { register, runCall } = await bootLayered(t)
+  const { root, register, runCall } = await bootLayered(t)
   const written = []
   register({
     name: 'write',
@@ -775,10 +828,23 @@ test('a script finishes the calls it did not await, and its closing line names w
   assert.match(await run("tools.write({ path: 'full' })\nreturn 'ok'"), /^ok\n\[Script completed · .*1 call · failed after the script returned: tools\.write: disk full/)
   assert.match(await run("tools.write({ path: 'c' })\nexit()"), /\[Script completed · .*1 call · 1 unfinished call cancelled/)
   assert.ok(!written.includes('c'))
+  // One that is over before the log of an earlier call is written counts too.
+  register({
+    name: 'grep',
+    description: 'Search.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: (_args, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))),
+  })
+  root.on('tools/ptc-dispatch-log', async (_payload, next) => {
+    await new Promise(resolve => setTimeout(resolve, 80))
+    return next()
+  })
+  assert.match(await run("await tools.write({ path: 'd' })\ntools.grep({})\nexit()"), /2 calls · 1 unfinished call cancelled/)
 
-  const late = await run("setTimeout(() => tools.write({ path: 'd' }), 5000)\nsetInterval(() => {}, 5000)\nreturn 'soon'")
+  const late = await run("setTimeout(() => tools.write({ path: 'late' }), 5000)\nsetInterval(() => {}, 5000)\nreturn 'soon'")
   assert.match(late, /^soon\n\[Script completed · .* · 0 calls · 2 pending timers cancelled · /)
-  assert.ok(!written.includes('d'))
+  assert.ok(!written.includes('late'))
   const awaited = await run("await new Promise(done => setTimeout(done, 5))\nconst id = setTimeout(() => {}, 5000)\nclearTimeout(id)\nreturn 'waited'")
   assert.doesNotMatch(awaited, /pending/)
   // A timer that fires while the script waits for a call it did not await has run.

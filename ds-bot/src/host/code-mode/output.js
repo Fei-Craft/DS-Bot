@@ -13,7 +13,7 @@ export const MAX_SESSION_LOG_BYTES = 64 * 1024 * 1024
 
 function sanitizeSegment(value, fallback = 'default') {
   const clean = String(value ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-  return clean || fallback
+  return /^\.*$/.test(clean) ? fallback : clean
 }
 
 function sha1Hex(text) {
@@ -147,6 +147,7 @@ export class ScriptOutputLedger {
     this.textAfterCap = 0
     this.compactedPointers = []
     this.storeWarnings = []
+    this.storeUnsaved = ''
     this.droppedTimers = 0
     this.modelTextBytes = 0
     this.modelOutputCut = false
@@ -431,6 +432,10 @@ export class ScriptOutputLedger {
     this.storeWarnings.push(clean.length > 240 ? `${clean.slice(0, 239)}…` : clean)
   }
 
+  recordStoreUnsaved(reason) {
+    this.storeUnsaved = this.redact(String(reason).replace(/\s+/g, ' ').trim()).slice(0, 240)
+  }
+
   recordOverflowError(errorText) {
     const redacted = this.redact(String(errorText ?? ''))
     if (Buffer.byteLength(redacted, 'utf8') <= this.toolEchoBudget) return redacted
@@ -481,6 +486,7 @@ export class ScriptOutputLedger {
       if (this.storeWarnings.length > 0) {
         parts.push(`store commit failed (rolled back): ${this.storeWarnings.join('; ')}`)
       }
+      if (this.storeUnsaved) parts.push(`stored values are not on the disk and are lost when DS Bot restarts: ${this.storeUnsaved}`)
       if (this.textAfterCap > 0) {
         parts.push(`${this.textAfterCap} text() after budget in log`)
       }

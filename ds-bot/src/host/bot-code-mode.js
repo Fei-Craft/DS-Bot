@@ -80,6 +80,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const scopes = new Map()
   const managers = new Map()
   const sessionStores = new Map()
+  const storeKeys = new Map()
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
@@ -236,7 +237,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     && (typeof rt.teamWriteLease !== 'function' || rt.teamWriteLease() !== undefined)
 
   const evictEphemeralStoreFor = id => {
-    const key = storeKeyFor(id)
+    // By now the task may be gone from the team, and with it what storeKeyFor() goes by.
+    const key = storeKeys.get(id) ?? storeKeyFor(id)
+    storeKeys.delete(id)
     if (!isDurableStoreKey(key)) sessionStores.delete(key)
   }
 
@@ -294,7 +297,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const deliverBackgroundNotice = (sessionId, text) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
-    return deliverCodeModeNotice(agent, text, (_fmt, error) => {
+    // A tool result is masked on its way to the model. A notice does not go that way.
+    return deliverCodeModeNotice(agent, rt.redactSecrets?.(text) ?? text, (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
     })
   }
@@ -315,6 +319,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const getSessionStore = id => {
     const key = storeKeyFor(id)
+    storeKeys.set(id, key)
     let store = sessionStores.get(key)
     if (store === undefined) {
       store = new ScriptSessionStore({
@@ -377,10 +382,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       scopes.delete(id)
       try {
         held.executor?.disposeSync?.()
-        void held.scope.dispose()
       } catch (error) {
-        rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+        rt.warn?.('ds-bot: detaching replaced code-mode executor for %s failed: %s', id, error)
       }
+      // A script that outlives the switch calls tools and hears of approvals through this scope.
+      void Promise.resolve(held.executor?.settled).then(() => held.scope.dispose()).catch(error => {
+        rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+      })
     }
     const key = scopeOf(agent.ctx)
     if (key === undefined) throw new Error('DS Bot code-mode requires an Agent registration scope')

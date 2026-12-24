@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { TEAM_TOOLS } from '../src/host/constants.js'
+import { TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import * as codeModePlugin from '../src/host/code-mode.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import {
@@ -20,7 +20,7 @@ import {
   buildBindings,
   renderScriptSdk,
 } from '../src/host/code-mode/sdk-gen.js'
-import { buildToolCatalog, searchToolCatalog } from '../src/host/code-mode/discovery.js'
+import { buildToolCatalog, classifyToolNamespace, searchToolCatalog } from '../src/host/code-mode/discovery.js'
 import { compactStructuredValue } from '../src/host/code-mode/structured-truncate.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 import { ScriptOutputLedger } from '../src/host/code-mode/output.js'
@@ -39,7 +39,7 @@ function walkFiles(dir, out = []) {
 }
 
 function collectDefinedRealToolNames() {
-  const names = new Set(TEAM_TOOLS)
+  const names = new Set()
   // Scan DS-Bot host sources and pinned DSH packages for real defineTool registrations.
   const scanDirs = [
     join(DS_BOT_DIR, 'src', 'host'),
@@ -47,7 +47,8 @@ function collectDefinedRealToolNames() {
   ]
   for (const dir of scanDirs) {
     for (const file of walkFiles(dir)) {
-      const src = readFileSync(file, 'utf8')
+      // A tool that only a comment still names is not registered.
+      const src = readFileSync(file, 'utf8').replace(/^\s*(?:\/\/|\/\*|\*).*$/gm, '')
       for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*['"]([a-z0-9_-]+)['"]/g)) {
         names.add(m[1])
       }
@@ -66,6 +67,11 @@ function collectDefinedRealToolNames() {
         names.add('drop_pack')
       }
       if (src.includes("name: 'cua'") || src.includes('name: "cua"')) names.add('cua')
+      if (/for\s*\(\s*const\s*\[name[^\]]*\]\s*of\s*\[\s*\[\s*'attach_capability'[^\]]*\]\s*,\s*\[\s*'detach_capability'/.test(src)) {
+        names.add('attach_capability')
+        names.add('detach_capability')
+      }
+      if (/defineTool\s*\(\s*\{\s*name\s*:\s*VAULT_SHELL_TOOL\b/.test(src)) names.add(VAULT_SHELL_TOOL)
     }
   }
   return names
@@ -77,6 +83,7 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
   assert.ok(realTools.has('delegate_work'), 'real scan must discover delegate_work')
   assert.ok(realTools.has('read'), 'real scan must discover DSH read')
   assert.ok(realTools.has('job_output'), 'real scan must discover DSH job_output')
+  assert.deepEqual(TEAM_TOOLS.filter(name => !realTools.has(name)), [], 'every team tool is registered somewhere in the source')
 
   const ghostControl = [...CONTROL_PLANE_TOOLS].filter(name => !realTools.has(name))
   const ghostHot = [...HOT_DATA_PLANE_TOOLS].filter(name => !realTools.has(name))
@@ -93,6 +100,7 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
     'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
     'list_connectors', 'retry_connector', 'list_secrets',
     'group_schedule_create', 'schedule_script', 'prepare_ds_bot_issue',
+    'unwatch', 'list_watches', 'read_event',
     // Never shown with Code Mode on: `tool_search` and `tools.mcp.*` take their place.
     'mcp_search', 'mcp_call',
   ])
@@ -104,6 +112,9 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
     [],
     `Real DS-Bot TEAM_TOOLS fell into long-tail/other unexpectedly: ${unclassifiedTeamTools.join(', ')}`,
   )
+  // The prompt lists long-tail tools by namespace, and `other` is for tools that a plugin added.
+  const indexed = TEAM_TOOLS.filter(name => classifyToolTier(name) === 'long-tail' && !['mcp_search', 'mcp_call'].includes(name))
+  assert.deepEqual(indexed.filter(name => classifyToolNamespace(name) === 'other'), [])
 })
 
 test('contract: layered prompt never recommends nonexistent tools and exposes real dispatch tools at top level', () => {
@@ -428,8 +439,14 @@ test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync dis
   tx.set('tmp', { x: 1 })
   tx.commit()
   assert.equal(taskStore.filePath, null)
+  // The task has left the team before its Session is released.
+  const owner = rt.taskOwners.get('sess-task')
+  rt.taskOwners.delete('sess-task')
   await releaseCb('sess-task', { agent: taskAgent })
   assert.equal(existsSync(join(dir, 'script-stores')), false, 'a task store must not write a file')
+  rt.taskOwners.set('sess-task', owner)
+  rt.scopeCodeMode(makeAgent('sess-task'))
+  assert.deepEqual(storesBySid.get(3).keys(), [], 'nothing keeps the store of a task that is gone')
 })
 
 test('a larger maxResultChars never leaves less room for the text', async (t) => {

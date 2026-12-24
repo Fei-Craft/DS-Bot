@@ -184,6 +184,8 @@ function collectValueNames(node, names) {
   if (node.type === 'VariableDeclarator') collectBoundNames(node.id, names)
   else if (node.type === 'CatchClause') collectBoundNames(node.param, names)
   else if (Array.isArray(node.params)) for (const param of node.params) collectBoundNames(param, names)
+  // The name of a class is a type too, so only a function's name is surely a value.
+  if (/^Function(?:Declaration|Expression)$/.test(node.type)) collectBoundNames(node.id, names)
   for (const key in node) if (typeof node[key] === 'object') collectValueNames(node[key], names)
   return names
 }

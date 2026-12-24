@@ -50,6 +50,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'schedule_script',
   'schedule_create',
   'schedule_edit',
+  'watch',
   'todo_write',
   'create_goal',
   'update_goal',
@@ -145,7 +146,7 @@ export function safeIdent(raw) {
 
 export function isProgramTool(tool, mode = 'script') {
   const name = toolNameOf(tool)
-  if (!name || name === 'run_code' || name === 'wait_for_script' || name === 'browser_exec') return false
+  if (!name || name === 'run_code' || name === 'wait_for_script' || name === 'tool_search' || name === 'browser_exec') return false
   if (mode === 'off') return false
   if (mode === 'code-only') return true
   if (mode === 'layered') return !CONTROL_PLANE_TOOLS.has(name)
@@ -229,6 +230,7 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'open_canvas',
   'open_reader',
   'approve_agent_action',
+  'prepare_ds_bot_issue',
   'team_task_create',
   'team_task_get',
   'team_task_list',
@@ -247,6 +249,7 @@ const NAMESPACE_CONNECTOR_TOOLS = new Set([
 ])
 const NAMESPACE_BROWSER_EXTRAS = new Set(['read_browser', 'open_browser'])
 const NAMESPACE_OFFICE_EXTRAS = new Set(['read_document'])
+const NAMESPACE_WATCH_TOOLS = new Set(['watch', 'unwatch', 'list_watches', 'read_event'])
 
 export function classifyToolNamespace(toolName) {
   const name = String(toolName ?? '')
@@ -264,6 +267,7 @@ export function classifyToolNamespace(toolName) {
   if (name.startsWith('terminal_') || name.startsWith('user_terminal_')) return 'terminal'
   if (name.startsWith('session_')) return 'session'
   if (name.startsWith('schedule_') || name === 'group_schedule_create') return 'schedule'
+  if (NAMESPACE_WATCH_TOOLS.has(name)) return 'watches'
   if (name.startsWith('job_')) return 'jobs'
   if (name.startsWith('plugin_')) return 'plugins'
   if (name.startsWith('cordis_')) return 'cordis'
@@ -838,6 +842,21 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
 export function renderAddedTools(tools) {
   const indexText = renderCompactNamespaceIndex((Array.isArray(tools) ? tools : []).filter(tool => isProgramTool(tool, 'layered') && classifyToolTier(tool) === 'long-tail'))
   return indexText ? `More tools are now available inside \`run_code\`. Get their parameters with \`tool_search\`:\n${indexText}` : ''
+}
+
+/** What the locked index still lists and `present` no longer has. */
+export function renderRemovedTools(names, present) {
+  const groups = new Map()
+  for (const name of [...names].sort(cmpCodeUnit)) {
+    if (!isProgramTool(name, 'layered') || classifyToolTier(name) !== 'long-tail') continue
+    const ns = classifyToolNamespace(name)
+    groups.set(ns, [...(groups.get(ns) ?? []), name])
+  }
+  if (groups.size === 0) return ''
+  const left = new Set(present.map(tool => classifyToolNamespace(toolNameOf(tool))))
+  const lines = [...groups].sort(([a], [b]) => cmpCodeUnit(a, b))
+    .map(([ns, gone]) => `- ${ns}: ${left.has(ns) ? gone.join(', ') : 'all of them'}`)
+  return `These tools are not available at the moment, so do not call them:\n${lines.join('\n')}`
 }
 
 export function renderDeltaBindings(newTools, mode = 'script', explicitBindings) {

@@ -620,6 +620,63 @@ describe('code-mode sandbox host and worker', () => {
     assert.deepEqual([stored.returnValue, stored.storeOps?.length, stored.storeOpsError], [{ ok: true }, 1, undefined])
   })
 
+  it('does not run out of memory by calling many tools, and returns an object as often as a value refers to it', async () => {
+    const inputs = []
+    const lines = []
+    const res = await pool.run({
+      code: `
+        for (let i = 0; i < 6000; i++) await tools.read({ file_path: 'f' + i })
+        for (let i = 0; i < 3000; i++) text({ line: i })
+        const shared = { a: 1, tags: ['x'] }
+        return Array.from({ length: 6000 }, () => shared)
+      `,
+      bindings: [{ path: ['read'], toolName: 'read' }],
+      onText: ev => lines.push(ev.value.line),
+      onToolCall: async ({ input }) => { inputs.push(input.file_path); return { value: 'ok' } },
+    }).result
+    assert.equal(res.status, 'completed', JSON.stringify(res.error))
+    assert.deepEqual(inputs, Array.from({ length: 6000 }, (_, i) => `f${i}`))
+    assert.deepEqual(lines, Array.from({ length: 3000 }, (_, i) => i))
+    assert.equal(res.returnValue.length, 6000)
+    assert.ok(res.returnValue.every(item => item.a === 1 && item.tags[0] === 'x'))
+  })
+
+  it('refuses a small value that needs gigabytes as JSON, wherever it leaves the script', async () => {
+    const make = 'let x = { v: 1 }; for (let i = 0; i < 40; i++) x = { l: x, r: x }; '
+    const run = (code, limits) => pool.run({
+      code: make + code,
+      bindings: [{ path: ['send'], toolName: 'send' }],
+      limits,
+      storeLimits: { maxEntryBytes: 64 * 1024 },
+      onToolCall: async () => assert.fail('the call must not be sent'),
+    }).result
+    const refused = `const of = fn => { try { fn(); return 'passed' } catch (e) { return e.name + ': ' + e.message } }; `
+    const [inside, returned] = await Promise.all([
+      run(refused + "return { tool: of(() => tools.send(x)), store: of(() => store('k', x)) }", { maxInflightInputBytes: 64 * 1024 }),
+      // Up to 64 MB may leave as a result, so on most machines the time limit comes first.
+      run('return x', { cpuMs: 1000 }),
+    ])
+    assert.equal(inside.status, 'completed', JSON.stringify(inside.error))
+    assert.match(inside.returnValue.tool, /^RangeError: In-flight tool input size \(more than 65536 bytes\) exceeds limit/)
+    assert.match(inside.returnValue.store, /^RangeError: Store entry "k" exceeds maxEntryBytes \(more than 65536\)/)
+    assert.equal(inside.storeOps?.length ?? 0, 0)
+    assert.equal(returned.status, 'failed')
+    assert.match(returned.error.message, /too large to leave the script|CPU step limit/)
+
+    const again = await run('return 1')
+    assert.equal(again.returnValue, 1)
+  })
+
+  it('takes a store entry of exactly the largest size', async () => {
+    const limits = { store: { maxEntryBytes: 64 } }
+    const size = value => Buffer.byteLength(JSON.stringify(value))
+    for (const value of ['a'.repeat(62), { k: 'b'.repeat(56) }, Array.from({ length: 21 }, () => 11), { fn: undefined, list: [null, true, { x: 'é'.repeat(20) }] }]) {
+      const fits = size(value) <= 64
+      const res = await pool.run({ code: `store('k', ${JSON.stringify(value)}); return 1`, storeLimits: limits.store, limits }).result
+      assert.equal(res.status, fits ? 'completed' : 'failed', `${size(value)} bytes: ${JSON.stringify(res.error)}`)
+    }
+  })
+
   it('keeps store() writes of a script that ends near the heap limit', async () => {
     const heapBytes = 8 * 1024 * 1024
     let nearLimit = 0

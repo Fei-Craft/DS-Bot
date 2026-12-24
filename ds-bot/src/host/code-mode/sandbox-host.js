@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { probePermissionFlag as probePermissionWithEnv, workerReadAllowArgs } from '../sandbox-permission.js'
 import {
+  DEFAULT_HEAP_BYTES,
   PROTOCOL_VERSION,
   createFrameReader,
   encodeFrame,
@@ -353,6 +354,7 @@ export class ScriptWorkerPool {
     onImage,
     onNotify,
   }) {
+    const heapBytes = Number.isFinite(limits?.heapBytes) ? limits.heapBytes : DEFAULT_HEAP_BYTES
     let resolveStarted
     const started = new Promise(r => { resolveStarted = r })
     let startedResolved = false
@@ -380,6 +382,9 @@ export class ScriptWorkerPool {
       }
 
       let worker = null
+      // What was sent to the script, but never more than its heap can hold. A long script that
+      // reads a lot and keeps little is not to be stopped for what it let go of.
+      const hold = bytes => { worker.heldBytes = Math.min(worker.heldBytes + bytes, heapBytes) }
       let finished = false
       let cancelled = false
       let killTimer = null
@@ -542,7 +547,7 @@ export class ScriptWorkerPool {
                   })
                   return
                 }
-                worker.heldBytes += payloadBytes
+                hold(payloadBytes)
                 const header = {
                   type: 'tool_result',
                   id: callId,
@@ -573,7 +578,7 @@ export class ScriptWorkerPool {
                   })
                   return
                 }
-                worker.heldBytes += payloadBytes
+                hold(payloadBytes)
                 const header = {
                   type: 'tool_result',
                   id: callId,
@@ -704,7 +709,7 @@ export class ScriptWorkerPool {
           }, true)
           return
         }
-        worker.heldBytes += inputBytes
+        hold(inputBytes)
 
         const evalHeader = {
           type: 'eval',
