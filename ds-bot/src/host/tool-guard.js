@@ -296,19 +296,46 @@ const impactOf = (rt, tool, args, exec) => {
 
 export const describeImpact = (rt, tool, args, exec) => impactOf(rt, tool, args, exec).lines
 
-// What a call is aimed at, so a receipt can tell two calls apart. The impact list
-// alone does not change when the target does: `cancel_work` describes itself the same
-// way whichever work it cancels, and `group_goal`'s list for a quiet room says only
-// "nothing is running". A receipt issued while the caller looked at one group would
-// otherwise stop the next one.
-//
-// `confirm` is left out: it is the receipt being presented, not part of the target.
-// Keys are sorted so the same call hashes the same way however its arguments were
-// written.
-export const targetOf = (args) => {
-  const rest = { ...args }
-  delete rest.confirm
-  return JSON.stringify(Object.keys(rest).sort().map(key => [key, rest[key]]))
+// What a call is aimed at, so a receipt can tell two calls apart. Only the fields that
+// choose the target take part: prose (`reason`, `title`, `summary`) and layout fields
+// (`stages`, `constraints`) describe the request, not what the call would destroy, so
+// changing them between the two calls must not void the receipt.
+const TARGET_FIELDS = {
+  group_goal: ['group'],
+  stop_bot: ['bot'],
+  delete_group: ['group'],
+  cancel_work: ['target'],
+}
+
+// Recursively sort object keys while keeping array order; undefined members are left
+// out so an omitted field and an explicit `undefined` hash the same. Arguments are JSON
+// values, so there are no cycles to guard against.
+const canonicalTarget = (value) => {
+  if (Array.isArray(value)) return value.map(canonicalTarget)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) out[key] = canonicalTarget(value[key])
+    }
+    return out
+  }
+  return value
+}
+
+export const targetOf = (tool, args) => {
+  const fields = Object.hasOwn(TARGET_FIELDS, tool) ? TARGET_FIELDS[tool] : undefined
+  const pick = {}
+  if (fields !== undefined) {
+    for (const key of fields) {
+      if (args?.[key] !== undefined) pick[key] = canonicalTarget(args[key])
+    }
+  } else {
+    // A policy without a whitelist keeps every non-confirm argument, canonicalised.
+    for (const key of Object.keys(args ?? {})) {
+      if (key !== 'confirm' && args[key] !== undefined) pick[key] = canonicalTarget(args[key])
+    }
+  }
+  return JSON.stringify(Object.keys(pick).sort().map(key => [key, pick[key]]))
 }
 
 // Authorization comes before the impact list, never after it. The impact list names
@@ -489,7 +516,7 @@ export const guardTool = (rt, def) => {
       // moves while the caller reads (a member's current step) is shown above and
       // deliberately excluded, or a receipt would expire under a caller who read it
       // correctly and merely took their time.
-      const snapshot = hashImpact([def.name, impactScope(rt, def.name, args, exec), ...facts, targetOf(args)])
+      const snapshot = hashImpact([def.name, impactScope(rt, def.name, args, exec), ...facts, targetOf(def.name, args)])
       if (given === undefined) {
         // A receipt has to be unguessable: the impact list is public to anyone who can
         // call the tool, so a derived id could be computed instead of read.

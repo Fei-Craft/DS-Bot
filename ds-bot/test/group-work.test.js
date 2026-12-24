@@ -9,7 +9,7 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { HANDOFF_ACK, LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND } from '../src/host/constants.js'
 import { lineWriteKeyOf } from '../src/host/groups.js'
-import { NEEDS_RECEIPT, unguarded } from '../src/host/tool-guard.js'
+import { NEEDS_RECEIPT, targetOf, unguarded } from '../src/host/tool-guard.js'
 import { plainToolSchema } from '../src/host/tool-schema.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
@@ -11358,4 +11358,53 @@ test('a same-tool receipt for another target is still stale and consumed', async
   assert.match(String(stale), /The group changed since you read the list/, 'the same tool on another target is stale')
   const replay = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy', confirm: receipt }, 'a')
   assert.match(String(replay), /not valid for this call/, 'the stale attempt consumed the receipt')
+})
+
+
+// The optional prose arguments are not part of what the call destroys. Changing the
+// reason between the receipt and the confirmation must not void a receipt for the same
+// target; old code hashed every argument and called the receipt stale.
+test('changing the reason between the receipt and the confirmation does not void it', async (t) => {
+  const host = await start(t)
+  const goal = async () => host.tool('group_goal', {
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  await goal()
+  const stopSeen = await host.tool('group_goal', { action: 'stop', reason: 'first' }, 'ga')
+  const stopReceipt = String(stopSeen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(stopReceipt, 'a stop receipt is issued')
+  const stopDone = await host.tool('group_goal', { action: 'stop', reason: 'second', confirm: stopReceipt }, 'ga')
+  assert.doesNotMatch(String(stopDone), /The group changed since you read the list/, 'a different reason does not void a stop receipt')
+  assert.equal(rt.roomOf('r1').goal.status, 'stopped')
+
+  // cancel_work: a real open work, reason changes between the two calls.
+  const opened = rt.openRoomCall(rt.roomOf('r1'), 'a', [rt.botOf('b')])
+  const workId = opened.children[0].work.workId
+  const cancelSeen = await host.tool('cancel_work', { target: workId, reason: 'first' }, 'ga')
+  const cancelReceipt = String(cancelSeen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(cancelReceipt, 'a cancel receipt is issued')
+  const cancelDone = await host.tool('cancel_work', { target: workId, reason: 'second', confirm: cancelReceipt }, 'ga')
+  assert.doesNotMatch(String(cancelDone), /The group changed since you read the list/, 'a different reason does not void a cancel receipt')
+
+  // stop_bot: Writer is running; only the reason text changes.
+  rt.live.set('gb', { turn: 1 })
+  t.after(() => rt.live.delete('gb'))
+  const stopBotSeen = await host.tool('stop_bot', { bot: 'Writer', reason: 'first' }, 'ga')
+  const stopBotReceipt = String(stopBotSeen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(stopBotReceipt, 'a stop_bot receipt is issued')
+  const stopBotDone = await host.tool('stop_bot', { bot: 'Writer', reason: 'second', confirm: stopBotReceipt }, 'ga')
+  assert.doesNotMatch(String(stopBotDone), /The group changed since you read the list/, 'a different reason does not void a stop_bot receipt')
+  assert.match(String(stopBotDone), /Stopped Writer/)
+})
+
+test('nested field key order does not change targetOf', () => {
+  assert.equal(
+    targetOf('x', { a: { b: 1, c: 2 }, d: [{ e: 1, f: 2 }] }),
+    targetOf('x', { a: { c: 2, b: 1 }, d: [{ f: 2, e: 1 }] }),
+    'an unknown policy falls back to all non-confirm arguments, canonicalised recursively')
+  assert.equal(targetOf('stop_bot', { bot: 'Writer', reason: 'a' }), targetOf('stop_bot', { bot: 'Writer', reason: 'b' }))
+  assert.equal(targetOf('group_goal', { group: 'Ops', stages: [{ title: 'S' }] }), targetOf('group_goal', { group: 'Ops' }))
+  assert.notEqual(targetOf('stop_bot', { bot: 'Writer' }), targetOf('stop_bot', { bot: 'Chief' }), 'the target itself still distinguishes')
+  assert.equal(targetOf('group_goal', { confirm: 'receipt-1', group: 'Ops' }), targetOf('group_goal', { group: 'Ops' }), 'confirm is never part of the target')
 })
