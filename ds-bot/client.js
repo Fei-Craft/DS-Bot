@@ -45218,13 +45218,14 @@ var AGENT_PRESET_CSS = `
 var import_react47 = require("react");
 var import_react_dom9 = require("react-dom");
 init_i18n();
-var VALID_MODES = /* @__PURE__ */ new Set(["off", "hybrid", "script", "code-only"]);
+var VALID_MODES = /* @__PURE__ */ new Set(["off", "layered", "hybrid", "script", "code-only"]);
 var CODE_MODE_OPTIONS = Object.freeze([
-  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (off unless enabled)." }),
-  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." }),
+  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (Layered by default)." }),
+  Object.freeze({ id: "layered", label: "Layered", desc: "Batch core tools in run_code; discover MCP on demand." }),
   Object.freeze({ id: "hybrid", label: "Hybrid", desc: "Direct tools plus run_code; MCP tools run inside scripts." }),
   Object.freeze({ id: "script", label: "Script", desc: "Orchestrate tools via run_code; interactive tools stay direct." }),
-  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." })
+  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." }),
+  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." })
 ]);
 var normalizeCodeMode = (value) => VALID_MODES.has(value) ? value : null;
 var optionOf = (value) => {
@@ -52719,7 +52720,7 @@ function peekEarlierPage(sessionId) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
@@ -53709,6 +53710,11 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
         const res = contentText(call2.content);
         const entryKey2 = `${call2.callId ?? item.key ?? idx}:${itemCalls}`;
         switch (tool) {
+          case "tool_search": {
+            const q2 = arg("query");
+            preview = q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools");
+            break;
+          }
           case "wait_for_script":
             homogeneous = false;
             preview = arg("action") === "kill" ? t("Stopped script") : arg("action") === "status" ? t("Checked script status") : t("Script finished");
@@ -55942,6 +55948,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   );
 }
 var activityParts = (line) => line.split("`").map((part, index) => index % 2 === 1 ? (0, import_react67.createElement)("code", { key: index }, part) : part);
+var eventText = (text) => (0, import_react67.createElement)("div", { className: "bt-event" }, text);
 function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
   if (whole2 && bots.length === 1) {
     return (0, import_react67.createElement)(
@@ -55967,7 +55974,7 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
       bot.name
     ));
   });
-  return (0, import_react67.createElement)("div", { className: "bt-event" }, parts);
+  return eventText(parts);
 }
 function SpeakerHead({ bot, time }) {
   return (0, import_react67.createElement)(
@@ -56875,7 +56882,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
 }
 function ProfileUpdateCell({ node }) {
   const source = node?.data?.source;
-  return source?.kind === "bot" && source.role === "update" ? (0, import_react67.createElement)("div", { className: "bt-event" }, t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
+  return source?.kind === "bot" && source.role === "update" ? eventText(t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
 }
 function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTurnClock, useUi, actions }) {
   const roster = useRosterPick(useRoster, TRIGGER_ROSTER_FIELDS);
@@ -56963,9 +56970,9 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react67.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
-      if (source.role === "resume" || source.resumed === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
-      if (source.role === "retry" || source.retried === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
-      if (source.role === "continue") return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
+      if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
+      if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
+      if (source.role === "continue") return eventText(t("Went on after the failed turn"));
       const run2 = relayed ? commRunOf(
         order.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
@@ -56989,10 +56996,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
     if (source.kind === "schedule") {
       if (isScheduleChangeText(contentText(data.content))) return null;
       const prompts = reminderPrompts(contentText(data.content));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
+      return eventText(prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
     }
     if (source.kind === "user-question-reply" || source.kind === "goal") return null;
-    return (0, import_react67.createElement)("div", { className: "bt-event" }, contentText(data.content).slice(0, 80) || t("Update"));
+    return eventText(contentText(data.content).slice(0, 80) || t("Update"));
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
@@ -57152,6 +57159,7 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "request_secret":
       return null;
+    case "tool_search":
     case "capabilities":
       return { label: t("Preparing tools"), state: "working" };
     case "list_secrets":
@@ -57284,54 +57292,48 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
   const { text: arg, value: argValue } = toolArgs(call2);
   const self = roster.byId[sessionId];
   switch (tool) {
+    case "tool_search":
     case "wait_for_script": {
       const action = arg("action");
-      if (action === "kill") {
-        const label2 = done ? call2.isError ? t("Couldn't stop script") : t("Stopped script") : t("Stopping script…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      if (action === "status") {
-        const label2 = done ? call2.isError ? t("Couldn't check script") : t("Checked script status") : t("Checking script status…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      const label = done ? call2.isError ? t("Script failed") : t("Script finished") : t("Waiting for script…");
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, label);
+      const query = arg("query");
+      const [running, finished, failed] = tool === "tool_search" ? [t("Preparing tools"), query ? t("Searched tools: {query}", { query }) : t("Searched tools"), t("Couldn't search tools")] : action === "kill" ? [t("Stopping script…"), t("Stopped script"), t("Couldn't stop script")] : action === "status" ? [t("Checking script status…"), t("Checked script status"), t("Couldn't check script")] : [t("Waiting for script…"), t("Script finished"), t("Script failed")];
+      return eventText(!done ? running : call2.isError ? failed : finished);
     }
     case "message_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't message {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't message {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Messaged"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "delegate_work": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't delegate to {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }));
       const result = done ? contentText(call2.content) : "";
       const paused = /^Paused work\b/.test(result);
       return (0, import_react67.createElement)(EventLine, { prefix: paused ? t("Paused delegation to") : t("Delegated to"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "note_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't leave a note for {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Left a note for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "cancel_work": {
       const rawTarget = arg("target");
       const target = findBot2(rawTarget);
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't cancel work"));
+      if (done && call2.isError) return eventText(t("Couldn't cancel work"));
       if (target) return (0, import_react67.createElement)(EventLine, { prefix: t("Cancelled work for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
+      return eventText(rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
     }
     case "ask_back": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't ask back"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked caller for input"));
+      if (done && call2.isError) return eventText(t("Couldn't ask back"));
+      return eventText(t("Asked caller for input"));
     }
     case "answer_work": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't answer work"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Answered teammate"));
+      if (done && call2.isError) return eventText(t("Couldn't answer work"));
+      return eventText(t("Answered teammate"));
     }
     case "stop_bot": {
       const target = findBot2(arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't stop {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't stop {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Stopped"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "create_bot": {
