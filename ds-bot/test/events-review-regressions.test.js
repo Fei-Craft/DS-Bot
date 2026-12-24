@@ -1349,7 +1349,7 @@ test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bo
       await ctx.dispose()
     }
     trackHostDispose(t, dispose)
-  t.after(dispose)
+    t.after(dispose)
     return { ctx, rt, call, dispose }
   }
 
