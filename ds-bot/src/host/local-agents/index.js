@@ -392,11 +392,12 @@ export function install(rt, {
     if (disposed || rt.readOnly?.() !== undefined) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
+    const exact = exactRoute || isCustomProxyCodexRoute(route)
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null) return false
       if (blocked.code === 'LOCAL_AGENT_QUOTA') {
-        if (exactRoute ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute) return true
+        if (exact ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute) return true
       }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false

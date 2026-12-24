@@ -600,3 +600,24 @@ test('#3944 R2 an official ChatGPT 429 never fails over to a proxy sibling profi
   assert.equal(counts[host.codexHome] ?? 0, 1, 'one turn ran on the official route')
   assert.equal(counts[proxyHome] ?? 0, 0, 'zero turns failed over to the proxy profile')
 })
+
+test('#3944 R2b adding a custom proxy profile never lifts official or sibling LOCAL_AGENT_QUOTA blocks', async t => {
+  const host = await setupHomeIsolationHost(t, {
+    profiles: [{ id: 'work', configToml: undefined }],
+  })
+  host.rt.state.bots.bOfficial = { id: 'bOfficial', name: 'OfficialBot', model: 'local-codex-cli/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' } }
+  host.rt.state.bots.bWork = { id: 'bWork', name: 'WorkBot', model: 'local-codex-cli@work/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work' } }
+
+  const newProxyDir = join(host.rt.home, 'new-proxy-codex-home')
+  mkdirSync(newProxyDir, { recursive: true })
+  writeFileSync(join(newProxyDir, 'config.toml'), PROXY_CONFIG)
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', {
+    id: 'newproxy',
+    name: 'New Proxy',
+    baseRoute: 'local-codex-cli',
+    configDir: newProxyDir,
+  })
+  assert.equal(added.route, 'local-codex-cli@newproxy')
+  assert.ok(host.rt.state.bots.bOfficial.blocked, 'profile-add of a custom proxy profile must NOT release the official route quota block')
+  assert.ok(host.rt.state.bots.bWork.blocked, 'profile-add of a custom proxy profile must NOT release a sibling profile quota block')
+})
