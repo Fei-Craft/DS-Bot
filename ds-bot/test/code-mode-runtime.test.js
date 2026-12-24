@@ -536,6 +536,11 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     assert.equal(blocks[2].type, 'text')
     assert.equal(blocks[2].text, 'ping [REDACTED]')
     assert.deepEqual(ledger.drainBufferedBlocks(), [])
+    // Cancelled while an image is being stored: what is left does not wait for it.
+    const cut = new ScriptOutputLedger({ storeImage: () => new Promise(() => {}) })
+    cut.admitImage({ source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } })
+    assert.deepEqual(cut.drainBufferedBlocks({ running: true }), [])
+    assert.deepEqual(cut.drainBufferedBlocks(), [{ type: 'text', text: '[Image not shown: the script ended before it was saved]' }])
 
     // Verify log contents: secret redacted, read stub present, r1/text/error sections present
     const logContent = readFileSync(ledger.logPath, 'utf8')

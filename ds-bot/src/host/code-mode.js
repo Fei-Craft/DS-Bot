@@ -1018,8 +1018,9 @@ export class CodeModeExecutor {
               // The time limit is the script's, so starting its sandbox does not count.
               armWallTimer()
               const outcome = await run.result
+              clearWallTimer() // Nor does saving its images.
               if (logWork.size > 0) await Promise.allSettled(logWork)
-              await ledger.imagesStored()
+              await ledger.imagesStored(runSignal)
 
               if (outcome.status === 'completed' || outcome.status === 'exited') {
                 // Cancelled during the waits above: a cancelled run leaves nothing in the store.
@@ -1072,7 +1073,7 @@ export class CodeModeExecutor {
                 self.#finalizeApprovalDisposal()
               }
               if (logWork.size > 0) await Promise.allSettled(logWork)
-              await ledger.imagesStored()
+              await ledger.imagesStored(runSignal)
               ledger.close()
             }
           },
@@ -1176,12 +1177,12 @@ export class CodeModeExecutor {
         : (await attachments.readImage(block.attachment)).ref
       return { type: 'image', attachment }
     } catch (error) {
-      return { type: 'text', text: `[Image not shown: ${error?.message ?? error}]` }
+      return { type: 'text', text: `[Image not shown: ${String(error?.message ?? error).slice(0, 240)}]` }
     }
   }
 
-  async #formatSnapshotResult(snapshot) {
-    const blocks = await Promise.all(snapshot.blocks ?? [])
+  #formatSnapshotResult(snapshot) {
+    const blocks = [...(snapshot.blocks ?? [])]
     if (snapshot.status === 'running') {
       const summary = JSON.stringify({
         toolCallId: snapshot.toolCallId,
@@ -1206,7 +1207,8 @@ export class CodeModeExecutor {
     }
     if (snapshot.status === 'failed') {
       const parts = [
-        ...blocks.filter(b => b.type === 'text').map(b => b.text),
+        // An error is text only.
+        ...blocks.map(b => (b.type === 'text' ? b.text : '[Image not shown: the script failed]')),
         snapshot.error ? `Error: ${snapshot.error}` : 'Error: Script execution failed',
       ].filter(Boolean)
       throw new Error(parts.join('\n\n'))

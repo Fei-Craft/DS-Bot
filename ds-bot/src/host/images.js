@@ -579,7 +579,14 @@ export function install(rt) {
     // of the provider name), so the offloaded-image case can still be filtered
     // here; the bot/team checks run after the load below.
     const notLocalAgent = rt.isLocalAgentRef?.(`${options.provider}/${options.model}`) !== true
-    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || rt.ownRequest(options)
+    // A side chat sends the history of its chat as a request of DS Bot's own.
+    if (options.sessionId !== undefined && rt.ownRequest(options)) {
+      const saved = withoutUnsavedImages(incoming)
+      if (saved === incoming) return next()
+      rt.carryUsageTag?.(incoming, saved)
+      return ctx.llm.stream({ ...options, messages: saved })
+    }
+    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined
       || !(incoming.some(liveImages) || incoming.some(liveFiles) || (notLocalAgent && incoming.some(hasOffloadedImage)))) return next()
     return (async function* imagesAsTextOrPass() {
       await rt.load()

@@ -710,44 +710,45 @@ test('a background script hands over its images as stored ones, whoever takes it
   assert.deepEqual(imagesOf([...started.content, ...waited.content]), ['string'])
 })
 
-test('what a script printed and showed is still there after Code Mode is switched off', async (t) => {
-  const { root, session, register, runCall } = await bootLayered(t)
-  await root.plugin(LocalAttachmentStore, { dshHome: session.header.cwd })
-  register({
-    name: 'mcp__test__late',
-    description: 'Fails late',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
-    async execute() { throw new Error('first line\nsecond line') },
+test('images of a script are checked one after the other, and each stored one once', async (t) => {
+  const { root, runCall } = await bootLayered(t)
+  const reads = []
+  let open = 0
+  let most = 0
+  root.provide('attachments')
+  root.set('attachments', {
+    async readImage(ref) {
+      reads.push(ref.attachmentId)
+      most = Math.max(most, ++open)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      open -= 1
+      return { ref }
+    },
   })
-  const code = `text('two rows')\nimage('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')\ntools.mcp.test.late({})`
-  const { content } = await runCall('run_code', { code }, 'off-1')
-  assert.match(content.at(-1).text, /^\[Script completed · [^\n]*failed after the script returned: [^\n]*first line second line[^\n]*\]$/)
-  const user = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'human' } })
-  const projected = projectMessagesFromScriptRuns([
-    user('go'),
-    createAssistantMessage({ content: [{ type: 'tool-call', id: 'off-1', name: 'run_code', arguments: JSON.stringify({ code }) }] }),
-    createToolResultMessage({ callId: 'off-1', content, isError: false }),
-    user('and?'),
-  ], [])
-  assert.deepEqual(projected[1].content, [{ type: 'text', text: '[Script output] two rows' }])
-  const [label, shown] = projected[2].content
-  assert.equal(label.text, '[Shown by your script]')
-  assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
+  const { content } = await runCall('run_code', { code: `for (let i = 0; i < 60; i++) image({ type: 'image', attachment: { attachmentId: 'sha256:' + i % 3 } })` })
+  assert.equal(content.filter(block => block.type === 'image').length, 60)
+  assert.deepEqual(reads, ['sha256:0', 'sha256:1', 'sha256:2'])
+  assert.equal(most, 1)
+  // An error is text only, so it says what is missing.
+  const failed = await runCall('run_code', { code: `image({ type: 'image', attachment: { attachmentId: 'sha256:0' } })\nthrow new Error('late')` })
+  assert.match(failed.content[0].text, /\[Image not shown: the script failed\]\n\n\[Script failed · [^\n]*\]\n\nError: late/)
 })
 
-test('a small cap keeps the path of the log whole or leaves it out', async (t) => {
-  const paths = []
-  for (const maxResultChars of [256, 400, 500, 600, 700, 1200]) {
-    const { runCall } = await bootLayered(t, { maxResultChars })
-    const { content } = await runCall('run_code', { code: `return { rows: Array.from({ length: 900 }, (_, i) => 'row ' + i) }` })
-    const text = content.map(block => block.text).join('\n')
-    assert.ok(Array.from(text).length <= maxResultChars)
-    const path = / · log: (.*)\]$/.exec(text)?.[1]
-    if (path !== undefined) assert.ok(existsSync(path), text)
-    paths.push(path)
-  }
-  assert.notEqual(paths.at(-1), undefined)
+test('an image that is still being saved does not hold up the status of its script', async (t) => {
+  const { root, runCall } = await bootLayered(t)
+  const saving = Promise.withResolvers()
+  const saved = Promise.withResolvers()
+  root.provide('attachments')
+  root.set('attachments', { saveImage: () => (saving.resolve(), saved.promise) })
+  await runCall('run_code', { code: `// @script: {"startInBackground": true}\ntext('before')\nimage('data:image/png;base64,AAAA')\ntext('after')\nawait new Promise(resolve => setTimeout(resolve, 600))` }, 'slow-image')
+  await saving.promise
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const status = await runCall('wait_for_script', { toolCallId: 'slow-image', action: 'status' })
+  assert.equal(status.content[0].text, 'before')
+  assert.match(status.content[1].text, /^\[Script running/)
+  saved.resolve({ attachmentId: 'sha256:a' })
+  const { content } = await runCall('wait_for_script', { toolCallId: 'slow-image', action: 'wait' })
+  assert.deepEqual(content.slice(0, 2), [{ type: 'image', attachment: { attachmentId: 'sha256:a' } }, { type: 'text', text: 'after' }])
 })
 
 test('a script that is cancelled while its image is being saved stores nothing', async (t) => {
@@ -983,4 +984,44 @@ test('a script finishes the calls it did not await, and its closing line names w
   const unknown = await run(`${lead}return n.length`)
   assert.match(unknown, /of null/)
   assert.doesNotMatch(unknown, /at: /)
+})
+
+test('what a script printed and showed is still there after Code Mode is switched off', async (t) => {
+  const { root, session, register, runCall } = await bootLayered(t)
+  await root.plugin(LocalAttachmentStore, { dshHome: session.header.cwd })
+  register({
+    name: 'mcp__test__late',
+    description: 'Fails late',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { throw new Error('first line\nsecond line') },
+  })
+  const code = `text('two rows')\nimage('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')\ntools.mcp.test.late({})`
+  const { content } = await runCall('run_code', { code }, 'off-1')
+  assert.match(content.at(-1).text, /^\[Script completed · [^\n]*failed after the script returned: [^\n]*first line second line[^\n]*\]$/)
+  const user = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'human' } })
+  const projected = projectMessagesFromScriptRuns([
+    user('go'),
+    createAssistantMessage({ content: [{ type: 'tool-call', id: 'off-1', name: 'run_code', arguments: JSON.stringify({ code }) }] }),
+    createToolResultMessage({ callId: 'off-1', content, isError: false }),
+    user('and?'),
+  ], [])
+  assert.deepEqual(projected[1].content, [{ type: 'text', text: '[Script output] two rows' }])
+  const [label, shown] = projected[2].content
+  assert.equal(label.text, '[Shown by your script]')
+  assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
+})
+
+test('a small cap keeps the path of the log whole or leaves it out', async (t) => {
+  const paths = []
+  for (const maxResultChars of [256, 400, 500, 600, 700, 1200]) {
+    const { runCall } = await bootLayered(t, { maxResultChars })
+    const { content } = await runCall('run_code', { code: `return { rows: Array.from({ length: 900 }, (_, i) => 'row ' + i) }` })
+    const text = content.map(block => block.text).join('\n')
+    assert.ok(Array.from(text).length <= maxResultChars)
+    const path = / · log: (.*)\]$/.exec(text)?.[1]
+    if (path !== undefined) assert.ok(existsSync(path), text)
+    paths.push(path)
+  }
+  assert.notEqual(paths.at(-1), undefined)
 })

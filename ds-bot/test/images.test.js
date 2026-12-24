@@ -236,7 +236,7 @@ test('assembleLlmStream forwards lifetime disposal signal to in-flight streams a
 // A request carrying an uploaded file must tell the model the attachment_id
 // read_document accepts: the file block's handle text names only the saved
 // private path. The llm/stream seam keeps the file block and adds a hint note.
-function streamBench(t, { prefs = {}, vision = true, bot = true, attachmentsService, fsService, sessionsService, deferredOwnership = false } = {}) {
+function streamBench(t, { prefs = {}, vision = true, bot = true, own = false, attachmentsService, fsService, sessionsService, deferredOwnership = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-files-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const listeners = new Map()
@@ -268,7 +268,7 @@ function streamBench(t, { prefs = {}, vision = true, bot = true, attachmentsServ
     warn: () => {},
     load: async () => { ownershipLoaded = true },
     roomOf: () => undefined,
-    ownRequest: () => false,
+    ownRequest: () => own,
     isBotSession: () => bot && ownershipLoaded,
     readOnly: () => undefined,
     catalog: async () => [{ ref: 'deepseek/v4v', name: 'Vision', input: ['text', 'image'] }],
@@ -844,6 +844,15 @@ test('llm/stream mends a history with an image that was never saved, so the Sess
   assert.deepEqual(sent[1].content, [{ type: 'text', text: 'done' }, { type: 'text', text: '[Image not available: it was not saved]' }])
   assert.equal(sent[2], messages[2])
   assert.equal(broken.content[1].type, 'image')
+})
+
+test('llm/stream mends an image that was never saved in the request of a side chat too', async (t) => {
+  const bench = streamBench(t, { own: true })
+  const saved = { type: 'image', attachment: { attachmentId: 'sha256:a' } }
+  const messages = [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }, saved] }]
+  assert.equal(await bench.drain(bench.options(messages)), false)
+  assert.deepEqual(bench.streamCalls[0].messages[0].content, [{ type: 'text', text: '[Image not available: it was not saved]' }, saved])
+  assert.equal(await bench.drain(bench.streamCalls[0]), true)
 })
 
 test('llm/stream says an offloaded image of the unanswered turn is not in this request', async (t) => {
