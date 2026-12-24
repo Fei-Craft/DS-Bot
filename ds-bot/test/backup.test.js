@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs'
 import http from 'node:http'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -1715,6 +1715,225 @@ test('backup scheduler enforces minimum intervalMs floor and rejects embedded UR
       /embedded credentials/i,
     )
     scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('S3 prefix rejects dot segments, empty segments, backslashes, and NUL bytes', async () => {
+  for (const bad of ['..', 'a/../b', './ds-bot', 'ds-bot/.', 'a//b', 'a\\b', 'a\x00b']) {
+    assert.throws(
+      () => createS3Target({
+        endpoint: 'https://s3.example.com',
+        bucket: 'team',
+        prefix: bad,
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+      }),
+      /prefix/i,
+      `expected createS3Target to reject prefix ${JSON.stringify(bad)}`,
+    )
+  }
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-s3-prefix-'))
+  try {
+    const scheduler = createBackupScheduler({ home })
+    await assert.rejects(
+      () => scheduler.saveConfig({ s3: { prefix: 'team/../escape' } }),
+      /prefix/i,
+    )
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('privacy overlap guard checks privateArchives archivePath and pairwise archive overlaps', async () => {
+  const sourceHome = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-priv-arch-'))
+  try {
+    // 1. Archive archivePath overlapping another private archive's archivePath.
+    writeFileSync(join(sourceHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {},
+      rooms: {},
+      privateArchives: [{ id: 'arch-src', name: 'SrcArch', archivePath: '/tmp/vault/sub' }],
+    }))
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {},
+      rooms: {},
+      privateArchives: [{ id: 'arch-local', name: 'LocalArch', archivePath: '/tmp/vault' }],
+    }))
+    const archive1 = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, archiveBuffer: archive1.buffer, mode: 'merge' }),
+      /overlap|private/i,
+    )
+
+    // 2. Private archive workDir overlapping a private bot's workDir.
+    writeFileSync(join(sourceHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {},
+      rooms: {},
+      privateArchives: [{ id: 'arch-src-2', name: 'SrcArch2', archivePath: '/tmp/bot-space/nested' }],
+    }))
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-p': { id: 'bot-p', name: 'PrivBot', private: true, workDir: '/tmp/bot-space' } },
+      rooms: {},
+      privateArchives: [],
+    }))
+    const archive2 = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, archiveBuffer: archive2.buffer, mode: 'merge' }),
+      /overlap|private/i,
+    )
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('checkBackupDeferral honors released locks, pidStart, 60s stale window, and fresh corrupt locks', () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-lock-defer-'))
+  const lockPath = join(home, 'state.lock')
+  try {
+    // 1. Explicitly released lock must NOT defer.
+    writeFileSync(lockPath, JSON.stringify({ host: 'other-host', pid: 99999, token: 'rel', released: true }))
+    assert.equal(checkBackupDeferral({ home }).deferred, false)
+
+    // 2. Fresh corrupt lock (< 60s) must defer conservatively.
+    writeFileSync(lockPath, '{not-valid-json')
+    const corruptFresh = checkBackupDeferral({ home })
+    assert.equal(corruptFresh.deferred, true)
+    assert.match(corruptFresh.detail || corruptFresh.reason || '', /unreadable|corrupt|lock/i)
+
+    // 3. Stale corrupt lock (> 60s) must NOT defer.
+    const oldTime = new Date(Date.now() - 120_000)
+    utimesSync(lockPath, oldTime, oldTime)
+    assert.equal(checkBackupDeferral({ home }).deferred, false)
+
+    // 4. Same-host lock with current PID + mismatched pidStart after 60s must NOT defer (PID recycled).
+    writeFileSync(lockPath, JSON.stringify({
+      host: hostname(),
+      pid: process.pid,
+      pidStart: 'definitely-not-this-process-start',
+      token: 'recycled',
+    }))
+    utimesSync(lockPath, oldTime, oldTime)
+    assert.equal(checkBackupDeferral({ home }).deferred, false)
+
+    // 5. Foreign-host lock aged 70s (> 60s LOCK_STALE_MS) must NOT defer.
+    writeFileSync(lockPath, JSON.stringify({ host: 'other-host', pid: 99999, token: 'stale-foreign' }))
+    const seventySecAgo = new Date(Date.now() - 70_000)
+    utimesSync(lockPath, seventySecAgo, seventySecAgo)
+    assert.equal(checkBackupDeferral({ home }).deferred, false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('Chromium profile Cookies and Login Data are excluded from backups and rejected on restore', async () => {
+  const home = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-chrome-restore-'))
+  try {
+    mkdirSync(join(home, 'browser-profiles', 'bot-a', 'Default', 'Network'), { recursive: true })
+    writeFileSync(join(home, 'browser-profiles', 'bot-a', 'Default', 'Cookies'), 'sqlite-cookies')
+    writeFileSync(join(home, 'browser-profiles', 'bot-a', 'Default', 'Cookies-journal'), 'sqlite-journal')
+    writeFileSync(join(home, 'browser-profiles', 'bot-a', 'Default', 'Network', 'Cookies'), 'net-cookies')
+    writeFileSync(join(home, 'browser-profiles', 'bot-a', 'Default', 'Login Data'), 'login-db')
+    writeFileSync(join(home, 'browser-profiles', 'bot-a', 'Default', 'Preferences'), '{"ok":true}')
+
+    const archive = await createBackupArchive({ home, skipDeferralCheck: true })
+    const entries = readZipBuffer(archive.buffer)
+    const keys = [...entries.keys()]
+    assert.ok(keys.includes('bot-home/browser-profiles/bot-a/Default/Preferences'))
+    assert.ok(!keys.some(k => /Cookies|Login Data/i.test(k)), `cookie/login files must be excluded: ${keys.join(', ')}`)
+
+    // Restore must also reject crafted archives containing Chromium Cookies or Login Data.
+    for (const badPath of [
+      'bot-home/browser-profiles/bot-a/Default/Cookies',
+      'bot-home/browser-profiles/bot-a/Default/Network/Cookies-wal',
+      'bot-home/browser-profiles/bot-a/Default/Login Data',
+    ]) {
+      const badZip = createZipBuffer([
+        { name: 'manifest.json', data: JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 }) },
+        { name: 'bot-home/state.json', data: JSON.stringify({ version: 1, bots: {}, rooms: {} }) },
+        { name: badPath, data: 'secret' },
+      ])
+      await assert.rejects(
+        () => restoreBackupArchive({ home: targetHome, archiveBuffer: badZip, mode: 'merge' }),
+        /Disallowed bot-home entry/i,
+      )
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('backup scheduler clamps anchorDayOfWeek, keeps config consistent on write failure, and isolates prune errors', async () => {
+  // 1. Out-of-range anchorDayOfWeek / anchorHour / anchorMinute must never produce negative delays.
+  const now = new Date('2026-01-15T12:00:00Z').getTime()
+  const delayNeg = nextAnchoredDelayMs({ interval: 'weekly', anchorDayOfWeek: -5, anchorHour: -2, anchorMinute: -10 }, now)
+  const delayHigh = nextAnchoredDelayMs({ interval: 'weekly', anchorDayOfWeek: 99, anchorHour: 99, anchorMinute: 99 }, now)
+  assert.ok(delayNeg >= 1000 && delayNeg <= 7 * 86_400_000 + 1000)
+  assert.ok(delayHigh >= 1000 && delayHigh <= 7 * 86_400_000 + 1000)
+
+  // 2. saveConfig clamps anchor fields and serializes concurrent writes cleanly.
+  const home = makeTempHome()
+  try {
+    const scheduler = createBackupScheduler({ home })
+    await Promise.all([
+      scheduler.saveConfig({ schedule: { anchorDayOfWeek: -3, anchorHour: 30, anchorMinute: 90 } }),
+      scheduler.saveConfig({ schedule: { retention: 12 } }),
+    ])
+    const cfg = scheduler.status().config
+    assert.equal(cfg.schedule.anchorDayOfWeek, 0)
+    assert.equal(cfg.schedule.anchorHour, 23)
+    assert.equal(cfg.schedule.anchorMinute, 59)
+    assert.equal(cfg.schedule.retention, 12)
+    scheduler.dispose()
+
+    // 3. If persistConfig fails (e.g. backup-config.json is a directory), in-memory config is NOT mutated.
+    const badHome = mkdtempSync(join(tmpdir(), 'ds-bot-bad-persist-'))
+    try {
+      const s2 = createBackupScheduler({ home: badHome })
+      mkdirSync(join(badHome, 'backup-config.json'), { recursive: true })
+      const beforeTarget = s2.status().config.target
+      await assert.rejects(() => s2.saveConfig({ target: 'webdav', webdav: { url: 'https://dav.example.com' } }))
+      assert.equal(s2.status().config.target, beforeTarget, 'in-memory config must remain unchanged when persistConfig fails')
+      s2.dispose()
+    } finally {
+      rmSync(badHome, { recursive: true, force: true })
+    }
+
+    // 4. Retention pruning failure after successful upload must NOT fail runBackup.
+    rmSync(join(home, 'state.lock'), { force: true })
+    let uploaded = false
+    const flakyFetch = async (url, init = {}) => {
+      if (init.method === 'PUT') {
+        uploaded = true
+        return new Response('', { status: 201 })
+      }
+      if (init.method === 'PROPFIND') {
+        return new Response('server error', { status: 500 })
+      }
+      return new Response('', { status: 200 })
+    }
+    const s3 = createBackupScheduler({
+      home,
+      fetchImpl: flakyFetch,
+      readSecrets: () => ({ webdavPassword: 'pw', s3AccessKey: '', s3SecretKey: '' }),
+    })
+    await s3.saveConfig({ target: 'webdav', webdav: { url: 'https://dav.example.com/root', username: 'u' } })
+    const res = await s3.runBackup({ trigger: 'manual' })
+    assert.equal(uploaded, true)
+    assert.equal(res.ok, true)
+    assert.match(res.warning || '', /Retention pruning failed/i)
+    assert.equal(s3.status().config.history[0].verified, true)
+    s3.dispose()
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

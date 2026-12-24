@@ -248,3 +248,106 @@ test('host exportConversation includes kind=answer items as user messages and at
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('host exportConversation preserves attachments/deliverables, errors on pagination cap, isolates bulk errors, and propagates room-chat failures', async () => {
+  // 1. Attachments and deliverables are preserved in Markdown and JSON.
+  const attachRt = {
+    state: {
+      bots: { 'bot-a': { id: 'bot-a', name: 'Designer', parts: ['p1'] } },
+      rooms: {},
+    },
+    home: '/nonexistent-ds-bot-attach-home',
+    chatPage: async () => ({
+      sessionId: 'p1',
+      cursor: null,
+      items: [
+        {
+          kind: 'user',
+          text: '',
+          images: [{ name: 'mockup.png', mime: 'image/png' }],
+          at: 1736935100000,
+        },
+        {
+          kind: 'deliverables',
+          files: [{ name: 'report.pdf', path: 'out/report.pdf', size: 1024 }],
+          at: 1736935105000,
+        },
+      ],
+    }),
+  }
+  const mdRes = await exportConversation(attachRt, { targetId: 'bot-a', kind: 'bot', format: 'md' })
+  const mdText = mdRes.bytes.toString('utf8')
+  assert.match(mdText, /mockup\.png/)
+  assert.match(mdText, /report\.pdf/)
+
+  const jsonRes = await exportConversation(attachRt, { targetId: 'bot-a', kind: 'bot', format: 'json' })
+  const jsonParsed = JSON.parse(jsonRes.bytes.toString('utf8'))
+  assert.equal(jsonParsed.messages.length, 2)
+  assert.equal(jsonParsed.messages[0].attachments[0].name, 'mockup.png')
+  assert.equal(jsonParsed.messages[1].attachments[0].name, 'report.pdf')
+
+  // 2. Pagination safety cap throws instead of silently truncating.
+  let pageCount = 0
+  const endlessRt = {
+    state: { bots: { 'bot-loop': { id: 'bot-loop', name: 'Loop', parts: ['p1'] } }, rooms: {} },
+    home: '/nonexistent',
+    chatPage: async () => ({
+      sessionId: 'p1',
+      cursor: `next-${++pageCount}`,
+      items: [{ kind: 'user', text: `msg-${pageCount}`, at: 1736935100000 + pageCount }],
+    }),
+  }
+  await assert.rejects(
+    () => exportConversation(endlessRt, { targetId: 'bot-loop', kind: 'bot', format: 'json', maxPages: 3 }),
+    /pagination safety limit/i,
+  )
+
+  // 3. room-chat error must propagate instead of silently falling back to room.log.
+  const brokenRoomRt = {
+    state: {
+      bots: {},
+      rooms: {
+        'room-err': {
+          id: 'room-err',
+          name: 'BrokenRoom',
+          members: [],
+          log: [{ text: 'stale fallback', at: 1736935100000 }],
+        },
+      },
+    },
+    home: '/nonexistent',
+    mobileEndpoint: async () => { throw new Error('ledger disk I/O failure') },
+  }
+  await assert.rejects(
+    () => exportConversation(brokenRoomRt, { targetId: 'room-err', kind: 'group', format: 'json' }),
+    /ledger disk I\/O failure/i,
+  )
+
+  // 4. Bulk 'all' export isolates a failing conversation into errors + _export-errors.json.
+  const mixedRt = {
+    state: {
+      bots: {
+        'bot-ok': { id: 'bot-ok', name: 'Healthy', parts: ['p1'] },
+        'bot-bad': { id: 'bot-bad', name: 'Broken', parts: ['p2'] },
+      },
+      rooms: {},
+    },
+    home: '/nonexistent',
+    chatPage: async (botId) => {
+      if (botId === 'bot-bad') throw new Error('corrupt session')
+      return {
+        sessionId: 'p1',
+        cursor: null,
+        items: [{ kind: 'user', text: 'hello', at: 1736935100000 }],
+      }
+    },
+  }
+  const bulk = await exportConversation(mixedRt, { targetId: 'all', format: 'json' })
+  assert.equal(bulk.conversationCount, 1)
+  assert.equal(bulk.errors.length, 1)
+  assert.equal(bulk.errors[0].id, 'bot-bad')
+  const bulkEntries = readZipBuffer(bulk.bytes)
+  assert.ok(bulkEntries.has('_export-errors.json'))
+  const errReport = JSON.parse(bulkEntries.get('_export-errors.json').toString('utf8'))
+  assert.equal(errReport.errors[0].id, 'bot-bad')
+})

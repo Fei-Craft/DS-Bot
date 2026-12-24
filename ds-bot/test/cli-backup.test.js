@@ -255,3 +255,81 @@ test('ds-bot CLI boolean flags before positional args and DS_BOT_SHELL_DATA disc
   }
 })
 
+test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersede/mirrors, and prefers v4 logs over v3', () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-parity-dsh-'))
+  const home = join(dshRoot, 'bot')
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-parity-out-'))
+  try {
+    const sessDir = join(dshRoot, 'sessions', 'part-parity')
+    mkdirSync(join(home, 'ledger'), { recursive: true })
+    mkdirSync(sessDir, { recursive: true })
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      exchangeTurns: { 'part-parity': [1] },
+      bots: {
+        'bot-p': {
+          id: 'bot-p',
+          name: 'ParityBot',
+          segments: [{ sessionId: 'part-parity' }],
+        },
+      },
+      rooms: {
+        'room-p': { id: 'room-p', name: 'ParityGroup', members: ['bot-p'] },
+      },
+    }, null, 2))
+
+    // Write BOTH a legacy v3 session.jsonl (with stale duplicate text) AND a v4 session.v4.jsonl.
+    writeFileSync(join(sessDir, 'session.jsonl'), [
+      JSON.stringify({ type: 'user/message', time: '2026-01-15T09:00:00Z', data: { source: { kind: 'user' }, content: 'STALE V3 MESSAGE' } }),
+    ].join('\n') + '\n')
+
+    const header = { type: 'session', version: 4, id: 'part-parity', createdAt: 1736931600000 }
+    const v4Events = [
+      // Turn 1: marked in state.exchangeTurns -> assistant reply should be hidden.
+      { seq: 1, type: 'turn/start', time: 1736931600500, data: { turn: 1 } },
+      { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'ds-bot', role: 'exchange' }, content: 'Exchange turn prompt' } },
+      { seq: 3, type: 'assistant/message', time: 1736931602000, data: { turn: 1, message: { content: 'Exchange turn reply' } } },
+      // Turn 2: bot-triggered relay turn with [PASS] -> should be hidden.
+      { seq: 4, type: 'turn/start', time: 1736931602500, data: { turn: 2 } },
+      { seq: 5, type: 'user/message', time: 1736931602600, data: { source: { kind: 'ds-bot', role: 'group' }, content: 'Group relay' } },
+      { seq: 6, type: 'assistant/message', time: 1736931602700, data: { turn: 2, message: { content: '[PASS]' } } },
+      // Turn 3: normal user with image + assistant answer with tool-call tags (stripped).
+      { seq: 7, type: 'turn/start', time: 1736931602900, data: { turn: 3 } },
+      { seq: 8, type: 'user/message', time: 1736931603000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Real question' }, { type: 'image', attachment: { name: 'diagram.png', mediaType: 'image/png' } }] } },
+      { seq: 9, type: 'assistant/message', time: 1736931605000, data: { turn: 3, message: { content: '</DSML invoke>Clean answer' } } },
+      // Turn 4: REPLY_KIND ('user-question-reply') structured reply.
+      { seq: 10, type: 'turn/start', time: 1736931605500, data: { turn: 4 } },
+      { seq: 11, type: 'user/message', time: 1736931606000, data: { source: { kind: 'user-question-reply' }, content: 'Selected Option A' } },
+    ]
+    writeFileSync(join(sessDir, 'session.v4.jsonl'), serializeSessionLogBuffer(header, v4Events, { compressed: false }))
+
+    // Group ledger with supersede, lifecycle event, and session mirror rows.
+    writeFileSync(join(home, 'ledger', 'group-room-p.jsonl'), [
+      JSON.stringify({ seq: 1, kind: 'user', text: 'Keep user msg', at: '2026-01-15T10:00:00Z' }),
+      JSON.stringify({ seq: 2, botId: 'bot-p', name: 'ParityBot', text: 'Original draft', at: '2026-01-15T10:00:01Z' }),
+      JSON.stringify({ seq: 3, event: 'supersede', targetSeq: 2, at: '2026-01-15T10:00:02Z' }),
+      JSON.stringify({ seq: 4, botId: 'bot-p', name: 'ParityBot', text: 'Revised reply', at: '2026-01-15T10:00:03Z' }),
+      JSON.stringify({ seq: 5, event: 'member-joined', text: 'ParityBot joined', at: '2026-01-15T10:00:04Z' }),
+      JSON.stringify({ seq: 6, session: true, botId: 'bot-p', text: 'Mirrored session text', at: '2026-01-15T10:00:05Z' }),
+    ].join('\n') + '\n')
+
+    const botOut = join(outDir, 'parity-bot.json')
+    runCli(['export', '--home', home, '--bot', 'bot-p', '--format', 'json', '--out', botOut, '--json'])
+    const botParsed = JSON.parse(readFileSync(botOut, 'utf8'))
+    assert.equal(botParsed.messages.length, 3)
+    assert.equal(botParsed.messages[0].text, 'Real question')
+    assert.equal(botParsed.messages[0].attachments?.[0]?.name, 'diagram.png')
+    assert.equal(botParsed.messages[1].text, 'Clean answer')
+    assert.equal(botParsed.messages[2].role, 'user')
+    assert.equal(botParsed.messages[2].text, 'Selected Option A')
+
+    const grpOut = join(outDir, 'parity-group.json')
+    runCli(['export', '--home', home, '--group', 'room-p', '--format', 'json', '--out', grpOut, '--json'])
+    const grpParsed = JSON.parse(readFileSync(grpOut, 'utf8'))
+    assert.deepEqual(grpParsed.messages.map(m => m.text), ['Keep user msg', 'Revised reply'])
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+

@@ -163,6 +163,9 @@
               "events/rate-hits.json",
               "memory/reviewed.json",
               "browser-profiles/*/cookies.json",
+              "browser-profiles/*/Default/Cookies*",
+              "browser-profiles/*/Default/Network/Cookies*",
+              "browser-profiles/*/Default/Login Data*",
               "backups"
             ]
           }
@@ -220,6 +223,9 @@
               "events/rate-hits.json",
               "memory/reviewed.json",
               "browser-profiles/*/cookies.json",
+              "browser-profiles/*/Default/Cookies*",
+              "browser-profiles/*/Default/Network/Cookies*",
+              "browser-profiles/*/Default/Login Data*",
               "backups"
             ]
           }

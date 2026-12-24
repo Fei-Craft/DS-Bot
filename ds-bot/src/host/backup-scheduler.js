@@ -1,12 +1,13 @@
 // Host backup scheduler: anchored wall-clock intervals, retry backoff, active-writer deferral,
 // maxBackups retention pruning, secrets.json credential storage, and channel RPC routes.
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { within } from './folders.js'
 import { BACKUP_ARCHIVE_PREFIX, createBackupArchive, restoreBackupArchive } from './backup.js'
-import { BACKUP_SECRET_NAMES, buildBackupTarget, pruneRetention } from './backup-targets.js'
+import { BACKUP_SECRET_NAMES, buildBackupTarget, normalizeS3Prefix, pruneRetention } from './backup-targets.js'
 import { exportConversation } from './chat-export.js'
 
 export const BACKUP_CONFIG_FILE = 'backup-config.json'
@@ -81,7 +82,9 @@ export function nextAnchoredDelayMs(schedule, nowMs = Date.now()) {
   }
 
   if (interval === 'weekly') {
-    const dayOfWeek = Number.isInteger(schedule?.anchorDayOfWeek) ? schedule.anchorDayOfWeek % 7 : 0
+    const dayOfWeek = Number.isInteger(schedule?.anchorDayOfWeek)
+      ? Math.min(6, Math.max(0, schedule.anchorDayOfWeek))
+      : 0
     const target = new Date(nowMs)
     target.setHours(hour, minute, 0, 0)
     let diffDays = (dayOfWeek - now.getDay() + 7) % 7
@@ -130,9 +133,9 @@ function normalizeConfig(raw, home) {
     schedule: {
       enabled: raw.schedule?.enabled === true,
       interval,
-      anchorHour: Number.isInteger(raw.schedule?.anchorHour) ? raw.schedule.anchorHour : base.schedule.anchorHour,
-      anchorMinute: Number.isInteger(raw.schedule?.anchorMinute) ? raw.schedule.anchorMinute : base.schedule.anchorMinute,
-      anchorDayOfWeek: Number.isInteger(raw.schedule?.anchorDayOfWeek) ? raw.schedule.anchorDayOfWeek : base.schedule.anchorDayOfWeek,
+      anchorHour: Number.isInteger(raw.schedule?.anchorHour) ? Math.min(23, Math.max(0, raw.schedule.anchorHour)) : base.schedule.anchorHour,
+      anchorMinute: Number.isInteger(raw.schedule?.anchorMinute) ? Math.min(59, Math.max(0, raw.schedule.anchorMinute)) : base.schedule.anchorMinute,
+      anchorDayOfWeek: Number.isInteger(raw.schedule?.anchorDayOfWeek) ? Math.min(6, Math.max(0, raw.schedule.anchorDayOfWeek)) : base.schedule.anchorDayOfWeek,
       retention,
       ...(Number.isFinite(raw.schedule?.intervalMs) && raw.schedule.intervalMs > 0
         ? { intervalMs: Math.max(MIN_SCHEDULE_INTERVAL_MS, Math.trunc(raw.schedule.intervalMs)) }
@@ -175,6 +178,7 @@ export function createBackupScheduler({
   let deferredCount = 0
   let nextRunAt = null
   let disposed = false
+  let persistQueue = Promise.resolve()
 
   function loadConfigSync() {
     if (!existsSync(configPath)) return defaultBackupConfig(home)
@@ -186,18 +190,22 @@ export function createBackupScheduler({
     }
   }
 
-  async function persistConfig() {
-    await mkdir(home, { recursive: true })
-    // Never write remote passwords or S3 keys into backup-config.json.
-    const safe = normalizeConfig(config, home)
-    const temp = `${configPath}.${process.pid}.${Date.now()}.tmp`
-    try {
-      await writeFileFlushed(temp, `${JSON.stringify(safe, null, 2)}\n`, 'utf8')
-      await replaceFile(temp, configPath)
-    } catch (err) {
-      await rm(temp, { force: true }).catch(() => {})
-      throw err
-    }
+  function persistConfig(snapshot = config) {
+    const run = persistQueue.catch(() => {}).then(async () => {
+      await mkdir(home, { recursive: true })
+      // Never write remote passwords or S3 keys into backup-config.json.
+      const safe = normalizeConfig(snapshot, home)
+      const temp = `${configPath}.${process.pid}.${randomUUID()}.tmp`
+      try {
+        await writeFileFlushed(temp, `${JSON.stringify(safe, null, 2)}\n`, 'utf8')
+        await replaceFile(temp, configPath)
+      } catch (err) {
+        await rm(temp, { force: true }).catch(() => {})
+        throw err
+      }
+    })
+    persistQueue = run.catch(() => {})
+    return run
   }
 
   function clearTimer() {
@@ -240,7 +248,15 @@ export function createBackupScheduler({
     }
   }
 
+  let saveQueue = Promise.resolve()
+
   async function saveConfig(patch = {}) {
+    const run = saveQueue.catch(() => {}).then(() => saveConfigUnlocked(patch))
+    saveQueue = run.catch(() => {})
+    return run
+  }
+
+  async function saveConfigUnlocked(patch = {}) {
     if (isReadOnly()) {
       throw Object.assign(new Error('Cannot change backup settings in read-only mode'), { code: 'bot/read-only' })
     }
@@ -258,6 +274,9 @@ export function createBackupScheduler({
       if (parsed && (parsed.username || parsed.password)) {
         throw new Error('S3 endpoint URL must not contain embedded credentials; store them in Secrets instead')
       }
+    }
+    if (patch.s3?.prefix !== undefined) {
+      normalizeS3Prefix(patch.s3.prefix)
     }
     // Store remote credentials in secrets.json, never in backup-config.json.
     if (typeof patch.webdavPassword === 'string' && patch.webdavPassword !== '') {
@@ -286,9 +305,10 @@ export function createBackupScheduler({
       ...(patch.includeSecrets !== undefined ? { includeSecrets: patch.includeSecrets === true } : {}),
       schedule: { ...config.schedule, ...(patch.schedule && typeof patch.schedule === 'object' ? patch.schedule : {}) },
     }
-    config = normalizeConfig(merged, home)
+    const nextConfig = normalizeConfig(merged, home)
+    await persistConfig(nextConfig)
+    config = nextConfig
     consecutiveFailures = 0
-    await persistConfig()
     reconcileSchedule()
     return status()
   }
@@ -356,24 +376,33 @@ export function createBackupScheduler({
         }
       }
 
+      let target
       let uploaded
-      let pruned
+      let pruned = []
+      let pruneWarning = ''
       try {
-        const target = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
+        target = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
         uploaded = typeof target.uploadFile === 'function' && archive.archivePath
           ? await target.uploadFile(archive.filename, archive.archivePath)
           : await target.upload(archive.filename, archive.buffer ?? await readFile(archive.archivePath))
-        pruned = await pruneRetention({
-          list: () => target.list(),
-          remove: name => target.remove(name),
-          maxBackups: effectiveConfig.schedule.retention,
-        })
       } finally {
         if (archive.archivePath) {
           await rm(archive.archivePath, { force: true }).catch(() => {})
         }
       }
 
+      try {
+        pruned = await pruneRetention({
+          list: () => target.list(),
+          remove: name => target.remove(name),
+          maxBackups: effectiveConfig.schedule.retention,
+        })
+      } catch (pruneError) {
+        pruneWarning = `Retention pruning failed after backup upload: ${pruneError?.message ?? String(pruneError)}`
+        warn('ds-bot: %s', pruneWarning)
+      }
+
+      const combinedWarning = [secretsWarning, pruneWarning].filter(Boolean).join(' ')
       const entry = {
         filename: archive.filename,
         target: effectiveConfig.target,
@@ -384,7 +413,7 @@ export function createBackupScheduler({
         roomCount: archive.manifest.roomCount,
         includesSessions: archive.manifest.includesSessions,
         includesSecrets: archive.manifest.includesSecrets,
-        ...(secretsWarning ? { warning: secretsWarning } : {}),
+        ...(combinedWarning ? { warning: combinedWarning } : {}),
         location: uploaded.location,
         trigger,
       }
@@ -393,7 +422,7 @@ export function createBackupScheduler({
       config.lastBackup = { ...entry, status: archive.verified ? 'verified' : 'unverified' }
       config.history = [entry, ...config.history.filter(item => item.filename !== entry.filename)].slice(0, MAX_HISTORY_ITEMS)
       if (!isReadOnly()) {
-        await persistConfig().catch(error => warn('ds-bot: could not save backup history: %s', error))
+        await persistConfig(config).catch(error => warn('ds-bot: could not save backup history: %s', error))
       }
       if (trigger === 'scheduled' && config.schedule.enabled) {
         reconcileSchedule()
@@ -403,7 +432,7 @@ export function createBackupScheduler({
         ok: true,
         deferred: false,
         entry,
-        ...(secretsWarning ? { warning: secretsWarning } : {}),
+        ...(combinedWarning ? { warning: combinedWarning } : {}),
         pruned,
       }
     })().catch((error) => {
@@ -619,6 +648,7 @@ export function install(rt) {
           byteLength: result.byteLength,
           messageCount: result.messageCount,
           conversationCount: result.conversationCount,
+          ...(result.errors ? { errors: result.errors } : {}),
           dataBase64: Buffer.from(result.bytes).toString('base64'),
         }
       }

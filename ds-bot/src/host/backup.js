@@ -9,7 +9,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { STORAGE_MANIFEST, SQLITE_SIDECAR_SUFFIXES } from './storage-manifest.js'
-import { pidAlive } from './home-lock.js'
+import { pidAlive, processStartDefault } from './home-lock.js'
 import { within } from './folders.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from './secrets-crypto.js'
 import { replaceFile, writeFileFlushed } from './files.js'
@@ -18,7 +18,9 @@ import { createZipFile, normalizeZipPath, readZipFile, verifyZipFile } from './z
 export const BACKUP_MANIFEST_VERSION = 1
 export const BACKUP_ARCHIVE_PREFIX = 'ds-bot-'
 const RESTORE_STAGE_MARK = '.ds-bot-restoring'
-const LOCK_STALE_MS = 30_000
+const LOCK_STALE_MS = 60_000
+const MAX_STATE_ENTRY_BYTES = 64 * 1024 * 1024
+const MAX_METADATA_ENTRY_BYTES = 16 * 1024 * 1024
 const activeRestoreQueues = new Map()
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -59,6 +61,9 @@ const SENSITIVE_UNENCRYPTED_BOT_ENTRIES = Object.freeze(new Set([
 
 const SENSITIVE_UNENCRYPTED_SUBPATHS = Object.freeze([
   'browser-profiles/*/cookies.json',
+  'browser-profiles/*/Default/Cookies*',
+  'browser-profiles/*/Default/Network/Cookies*',
+  'browser-profiles/*/Default/Login Data*',
 ])
 
 /**
@@ -103,35 +108,95 @@ export function selectPortableManifestEntries({ includeSessions = true, includeS
 
 /**
  * Check whether another live host holds `<home>/state.lock` (active writer).
+ * Mirrors `home-lock.js` liveness semantics: respects `released: true`, uses a 60s
+ * heartbeat staleness window, verifies same-host `pidStart` when heartbeat is stale,
+ * and conservatively defers on unreadable/half-written fresh lock files.
  */
-export function checkBackupDeferral({ home, ownLockToken = null, readOnly = false, now = Date.now() } = {}) {
+export function checkBackupDeferral({
+  home,
+  ownLockToken = null,
+  readOnly = false,
+  now = Date.now(),
+  staleMs = LOCK_STALE_MS,
+  processStart = processStartDefault,
+  isAlive = pidAlive,
+  localHost = hostname(),
+  platform = process.platform,
+} = {}) {
   if (readOnly === true) {
     return { deferred: true, reason: 'active-writer', detail: 'Host is in read-only mode; another host holds state.lock.' }
   }
   if (home) {
     const lockPath = join(home, 'state.lock')
-    if (existsSync(lockPath)) {
-      try {
-        const raw = readFileSync(lockPath, 'utf8')
-        const st = statSync(lockPath)
-        const parsed = JSON.parse(raw)
-        const isOwn = (ownLockToken && parsed?.token === ownLockToken)
-          || (parsed?.host === hostname() && parsed?.pid === process.pid)
-        if (!isOwn) {
-          const sameHost = parsed?.host === hostname()
-          const alive = sameHost
-            ? pidAlive(parsed?.pid)
-            : (now - st.mtimeMs < LOCK_STALE_MS)
-          if (alive) {
-            return {
-              deferred: true,
-              reason: 'active-writer',
-              detail: `Another DS Bot host (pid ${parsed?.pid ?? 'unknown'}) holds state.lock.`,
-            }
-          }
+    let raw
+    let st
+    try {
+      st = statSync(lockPath)
+      raw = readFileSync(lockPath, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { deferred: false }
+      return {
+        deferred: true,
+        reason: 'active-writer',
+        detail: `Unable to read state.lock (${error?.code ?? error?.message ?? 'unknown error'}).`,
+      }
+    }
+
+    let parsed = null
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      parsed = null
+    }
+
+    const ageMs = now - st.mtimeMs
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (ageMs < staleMs) {
+        return {
+          deferred: true,
+          reason: 'active-writer',
+          detail: 'state.lock is unreadable or being written; deferring backup.',
         }
-      } catch {
-        // Corrupt or vanished lock file does not block offline backup.
+      }
+      return { deferred: false }
+    }
+
+    if (parsed.released === true) {
+      return { deferred: false }
+    }
+
+    const isOwn = (ownLockToken && parsed.token === ownLockToken)
+      || (parsed.host === localHost && parsed.pid === process.pid)
+    if (isOwn) {
+      return { deferred: false }
+    }
+
+    const sameHost = parsed.host === localHost
+    let alive = false
+    if (!sameHost) {
+      alive = ageMs < staleMs
+    } else if (isAlive(parsed.pid)) {
+      if (ageMs < staleMs) {
+        alive = true
+      } else if (typeof parsed.pidStart === 'string' && parsed.pidStart !== '') {
+        let currentStart
+        try {
+          const probe = processStart(platform, parsed.pid)
+          currentStart = probe === null ? null : (typeof probe === 'string' && probe !== '' ? probe : undefined)
+        } catch {
+          currentStart = undefined
+        }
+        if (currentStart === null) alive = false
+        else if (currentStart === undefined) alive = isAlive(parsed.pid)
+        else alive = currentStart === parsed.pidStart
+      }
+    }
+
+    if (alive) {
+      return {
+        deferred: true,
+        reason: 'active-writer',
+        detail: `Another DS Bot host (pid ${parsed.pid ?? 'unknown'}) holds state.lock.`,
       }
     }
   }
@@ -158,9 +223,11 @@ function compileExclusionMatcher(excludedSubpaths, { caseInsensitive = false } =
   for (const entry of excludedSubpaths) {
     if (entry.includes('*')) {
       const regexStr = entry
-        .split('*')
-        .map(part => escapeRegExp(part))
-        .join('[^/]+')
+        .split('/')
+        .map(seg => (seg === '*'
+          ? '[^/]+'
+          : seg.split('*').map(part => escapeRegExp(part)).join('[^/]*')))
+        .join('/')
       patterns.push(new RegExp(`^${regexStr}$`, flags))
     } else {
       exact.add(caseInsensitive ? entry.toLowerCase() : entry)
@@ -440,40 +507,68 @@ export async function createBackupArchive({
 }
 
 /**
- * Validate that no private Bot or privateArchive folder overlaps any other Bot,
- * room, or member folder in `state`. Throws on privacy overlap conflict.
+ * Validate that no private Bot or privateArchive folder (`workDir` or `archivePath`)
+ * overlaps any other Bot, room, member folder, or another private Bot/privateArchive in `state`.
+ * Throws on privacy overlap conflict.
  */
 function assertNoPrivacyOverlaps(state) {
   const bots = state.bots ?? {}
   const rooms = state.rooms ?? {}
   const archives = Array.isArray(state.privateArchives) ? state.privateArchives : []
 
-  const protectedList = []
-  const seenProtected = new Set()
-  for (const archive of archives) {
-    if (archive?.id && archive.workDir && !seenProtected.has(archive.id)) {
-      protectedList.push({ id: archive.id, name: archive.name || archive.id, workDir: archive.workDir })
-      seenProtected.add(archive.id)
-    }
-  }
-  for (const bot of Object.values(bots)) {
-    if (bot?.private === true && bot.workDir && !seenProtected.has(bot.id)) {
-      protectedList.push({ id: bot.id, name: bot.name || bot.id, workDir: bot.workDir })
-      seenProtected.add(bot.id)
+  const protectedById = new Map()
+  const addProtected = (id, name, dirs) => {
+    if (!id) return
+    const valid = dirs.filter(d => typeof d === 'string' && d.trim() !== '')
+    if (valid.length === 0) return
+    const existing = protectedById.get(id)
+    if (existing) {
+      for (const d of valid) {
+        if (!existing.dirs.includes(d)) existing.dirs.push(d)
+      }
+    } else {
+      protectedById.set(id, { id, name: name || id, dirs: [...valid] })
     }
   }
 
+  for (const archive of archives) {
+    addProtected(archive?.id, archive?.name, [archive?.workDir, archive?.archivePath])
+  }
+  for (const bot of Object.values(bots)) {
+    if (bot?.private === true) {
+      addProtected(bot.id, bot.name, [bot.workDir, bot.archivePath])
+    }
+  }
+
+  const protectedList = [...protectedById.values()]
   if (protectedList.length === 0) return
 
-  // Check every bot's workDir & extraDirs against all other protected folders.
+  // Check pairwise overlaps between protected private Bots and privateArchives.
+  for (let i = 0; i < protectedList.length; i += 1) {
+    const a = protectedList[i]
+    for (let j = i + 1; j < protectedList.length; j += 1) {
+      const b = protectedList[j]
+      for (const dirA of a.dirs) {
+        for (const dirB of b.dirs) {
+          if (pathsOverlap(dirA, dirB)) {
+            throw new Error(`Privacy conflict while merging backup: protected folder "${dirA}" of "${a.name}" overlaps protected folder "${dirB}" of "${b.name}"`)
+          }
+        }
+      }
+    }
+  }
+
+  // Check every bot's workDir, archivePath & extraDirs against all other protected folders.
   for (const bot of Object.values(bots)) {
     if (!bot) continue
-    const dirs = [bot.workDir, ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
+    const dirs = [bot.workDir, bot.archivePath, ...(Array.isArray(bot.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
     for (const dir of dirs) {
       for (const priv of protectedList) {
         if (priv.id === bot.id) continue
-        if (pathsOverlap(dir, priv.workDir)) {
-          throw new Error(`Privacy conflict while merging backup: folder "${dir}" of Bot "${bot.name || bot.id}" overlaps private folder of "${priv.name}"`)
+        for (const privDir of priv.dirs) {
+          if (pathsOverlap(dir, privDir)) {
+            throw new Error(`Privacy conflict while merging backup: folder "${dir}" of Bot "${bot.name || bot.id}" overlaps private folder of "${priv.name}"`)
+          }
         }
       }
     }
@@ -489,8 +584,10 @@ function assertNoPrivacyOverlaps(state) {
     ].filter(Boolean)
     for (const dir of roomDirs) {
       for (const priv of protectedList) {
-        if (pathsOverlap(dir, priv.workDir)) {
-          throw new Error(`Privacy conflict while merging backup: folder "${dir}" of group "${room.name || room.id}" overlaps private folder of "${priv.name}"`)
+        for (const privDir of priv.dirs) {
+          if (pathsOverlap(dir, privDir)) {
+            throw new Error(`Privacy conflict while merging backup: folder "${dir}" of group "${room.name || room.id}" overlaps private folder of "${priv.name}"`)
+          }
         }
       }
     }
@@ -706,29 +803,86 @@ function getAllowedDshHomeEntries() {
 async function streamChunksToFile(destPath, chunks, { mode } = {}) {
   await mkdir(dirname(destPath), { recursive: true })
   const ws = createWriteStream(destPath, mode !== undefined ? { mode } : undefined)
+  let wsError = null
+  const onWsError = (err) => {
+    wsError = err
+  }
+  ws.on('error', onWsError)
   try {
     for await (const chunk of chunks) {
+      if (wsError) throw wsError
       if (!ws.write(chunk)) {
         await new Promise((resolve, reject) => {
-          ws.once('drain', resolve)
-          ws.once('error', reject)
+          if (wsError) return reject(wsError)
+          const cleanup = () => {
+            ws.off('drain', onDrain)
+            ws.off('error', onErr)
+            ws.off('close', onClose)
+          }
+          const onDrain = () => {
+            cleanup()
+            resolve()
+          }
+          const onErr = (err) => {
+            cleanup()
+            reject(err)
+          }
+          const onClose = () => {
+            cleanup()
+            reject(wsError ?? new Error('Write stream closed before draining'))
+          }
+          ws.once('drain', onDrain)
+          ws.once('error', onErr)
+          ws.once('close', onClose)
         })
       }
     }
+    if (wsError) throw wsError
     await new Promise((resolve, reject) => {
-      ws.once('error', reject)
-      ws.end(() => resolve())
+      if (wsError) return reject(wsError)
+      const cleanup = () => {
+        ws.off('error', onErr)
+        ws.off('finish', onFinish)
+        ws.off('close', onClose)
+      }
+      const onErr = (err) => {
+        cleanup()
+        reject(err)
+      }
+      const onFinish = () => {
+        cleanup()
+        if (wsError) reject(wsError)
+        else resolve()
+      }
+      const onClose = () => {
+        cleanup()
+        if (wsError) reject(wsError)
+        else reject(new Error('Write stream closed before finishing'))
+      }
+      ws.once('error', onErr)
+      ws.once('finish', onFinish)
+      ws.once('close', onClose)
+      ws.end()
     })
   } catch (err) {
     ws.destroy()
     throw err
+  } finally {
+    ws.off('error', onWsError)
   }
 }
 
-async function collectChunksToBuffer(chunks) {
+async function collectChunksToBuffer(chunks, { maxBytes = MAX_METADATA_ENTRY_BYTES, label = 'ZIP entry' } = {}) {
   const parts = []
-  for await (const chunk of chunks) parts.push(chunk)
-  return Buffer.concat(parts)
+  let total = 0
+  for await (const chunk of chunks) {
+    total += chunk.length
+    if (total > maxBytes) {
+      throw new Error(`${label} exceeds maximum allowed size (${maxBytes} bytes)`)
+    }
+    parts.push(chunk)
+  }
+  return Buffer.concat(parts, total)
 }
 
 function isPlainObject(value) {
@@ -887,9 +1041,9 @@ function sanitizeRestoredBackupConfig(raw, resolvedHome) {
     schedule: {
       enabled: false,
       interval,
-      anchorHour: Number.isInteger(schedule.anchorHour) ? schedule.anchorHour : 2,
-      anchorMinute: Number.isInteger(schedule.anchorMinute) ? schedule.anchorMinute : 0,
-      anchorDayOfWeek: Number.isInteger(schedule.anchorDayOfWeek) ? schedule.anchorDayOfWeek : 0,
+      anchorHour: Number.isInteger(schedule.anchorHour) ? Math.min(23, Math.max(0, schedule.anchorHour)) : 2,
+      anchorMinute: Number.isInteger(schedule.anchorMinute) ? Math.min(59, Math.max(0, schedule.anchorMinute)) : 0,
+      anchorDayOfWeek: Number.isInteger(schedule.anchorDayOfWeek) ? Math.min(6, Math.max(0, schedule.anchorDayOfWeek)) : 0,
       retention,
     },
     lastBackup: null,
@@ -991,7 +1145,7 @@ async function restoreBackupArchiveUnlocked({
         if (safePath !== 'manifest.json') {
           throw new Error(`Invalid case alias in backup archive: ${safePath}`)
         }
-        const buf = await collectChunksToBuffer(chunks)
+        const buf = await collectChunksToBuffer(chunks, { maxBytes: MAX_METADATA_ENTRY_BYTES, label: 'manifest.json' })
         try {
           manifest = JSON.parse(buf.toString('utf8'))
         } catch {
@@ -1003,7 +1157,7 @@ async function restoreBackupArchiveUnlocked({
         if (safePath !== 'bot-home/state.json') {
           throw new Error(`Invalid case alias in backup archive: ${safePath}`)
         }
-        const buf = await collectChunksToBuffer(chunks)
+        const buf = await collectChunksToBuffer(chunks, { maxBytes: MAX_STATE_ENTRY_BYTES, label: 'bot-home/state.json' })
         try {
           incomingState = JSON.parse(buf.toString('utf8'))
         } catch {
@@ -1015,14 +1169,14 @@ async function restoreBackupArchiveUnlocked({
         if (safePath !== 'bot-home/secrets.json') {
           throw new Error(`Invalid case alias in backup archive: ${safePath}`)
         }
-        restoredSecretsBuf = await collectChunksToBuffer(chunks)
+        restoredSecretsBuf = await collectChunksToBuffer(chunks, { maxBytes: MAX_METADATA_ENTRY_BYTES, label: 'bot-home/secrets.json' })
         return
       }
       if (lowerPath === 'bot-home/backup-config.json') {
         if (safePath !== 'bot-home/backup-config.json') {
           throw new Error(`Invalid case alias in backup archive: ${safePath}`)
         }
-        restoredBackupConfigBuf = await collectChunksToBuffer(chunks)
+        restoredBackupConfigBuf = await collectChunksToBuffer(chunks, { maxBytes: MAX_METADATA_ENTRY_BYTES, label: 'bot-home/backup-config.json' })
         return
       }
       if (lowerPath.startsWith('bot-home/')) {

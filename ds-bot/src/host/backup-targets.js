@@ -434,6 +434,25 @@ function parseS3ListXml(xmlText, prefix) {
   return { items, isTruncated, nextContinuationToken }
 }
 
+export function normalizeS3Prefix(prefix) {
+  if (prefix === undefined || prefix === null || prefix === '') return ''
+  if (typeof prefix !== 'string') {
+    throw new Error('S3 prefix must be a string')
+  }
+  if (prefix.includes('\0') || prefix.includes('\\')) {
+    throw new Error('S3 prefix contains invalid characters')
+  }
+  const trimmed = prefix.trim().replace(/^\/+|\/+$/g, '')
+  if (trimmed === '') return ''
+  const segments = trimmed.split('/')
+  for (const seg of segments) {
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new Error('S3 prefix must not contain ".", "..", or empty path segments')
+    }
+  }
+  return `${segments.join('/')}/`
+}
+
 export function createS3Target({
   endpoint,
   bucket,
@@ -468,7 +487,10 @@ export function createS3Target({
     throw new Error('S3 endpoint URL must not contain embedded credentials; store them in Secrets instead')
   }
   const cleanBucket = bucket.trim().replace(/^\/+|\/+$/g, '')
-  const cleanPrefix = prefix ? `${prefix.trim().replace(/^\/+|\/+$/g, '')}/` : ''
+  if (!cleanBucket || cleanBucket === '.' || cleanBucket === '..' || cleanBucket.includes('/') || cleanBucket.includes('\\') || cleanBucket.includes('\0')) {
+    throw new Error('Invalid S3 bucket name')
+  }
+  const cleanPrefix = normalizeS3Prefix(prefix)
 
   const objectUrl = (filename) => {
     assertSafeArchiveFilename(filename)

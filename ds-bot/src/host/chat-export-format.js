@@ -60,7 +60,20 @@ export function formatConversationMarkdown(transcript) {
     const ts = msg?.timestamp ? ` (${msg.timestamp})` : ''
     lines.push(`## ${speaker}${ts}`, '')
     const body = String(msg?.text ?? '').trimEnd()
-    lines.push(body || '*(empty)*', '')
+    const attachments = Array.isArray(msg?.attachments) ? msg.attachments : []
+    if (body) {
+      lines.push(body, '')
+    }
+    if (attachments.length > 0) {
+      for (const att of attachments) {
+        const label = att?.name || att?.path || att?.attachmentId || 'attachment'
+        const kindLabel = att?.kind === 'image' ? 'Image' : att?.kind === 'deliverable' ? 'Deliverable' : 'File'
+        lines.push(`- [${kindLabel}] ${label}`)
+      }
+      lines.push('')
+    } else if (!body) {
+      lines.push('*(empty)*', '')
+    }
   }
 
   return `${lines.join('\n').trimEnd()}\n`
@@ -82,6 +95,7 @@ export function formatConversationJson(transcript) {
       speaker: String(msg?.speaker ?? msg?.role ?? 'Unknown'),
       ...(msg?.timestamp ? { timestamp: msg.timestamp } : {}),
       text: String(msg?.text ?? ''),
+      ...(Array.isArray(msg?.attachments) && msg.attachments.length > 0 ? { attachments: msg.attachments } : {}),
     })),
   }
   return `${JSON.stringify(payload, null, 2)}\n`

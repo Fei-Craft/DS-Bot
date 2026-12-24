@@ -615,12 +615,16 @@ export async function main(argv) {
           { createZipBuffer },
           { bookFile, parseBook },
           { parseSessionLogBuffer },
+          { REPLY_KIND, SOURCE_KIND, shouldHideSilentText },
+          { stripToolCallTags },
         ] = await Promise.all([
           import('node:fs'),
           import('../src/host/chat-export-format.js'),
           import('../src/host/zip.js'),
           import('../src/host/ledger.js'),
           import('../src/host/session-log-repair.js'),
+          import('../src/host/constants.js'),
+          import('../src/shared/assistant-text.js'),
         ])
         const { home, dshHome } = resolveBotHome()
         const format = normalizeExportFormat(typeof flags.format === 'string' ? flags.format : 'md')
@@ -641,9 +645,20 @@ export async function main(argv) {
         const buildGroupTranscript = (room) => {
           const ledgerRows = readGroupLedger(room.id)
           const rawRows = ledgerRows.length > 0 ? ledgerRows : (Array.isArray(room.log) ? room.log : [])
+          const supersededSeqs = new Set()
+          for (const row of rawRows) {
+            if (row?.event === 'supersede' && Number.isInteger(row.targetSeq)) {
+              supersededSeqs.add(row.targetSeq)
+            }
+          }
           const messages = []
           for (const row of rawRows) {
             if (!row || typeof row.text !== 'string') continue
+            // Skip lifecycle records (`round`, `anchor`, `dispatched`, `supersede`),
+            // superseded rows, and `session: true` mirror rows.
+            if (row.event !== undefined) continue
+            if (Number.isInteger(row.seq) && supersededSeqs.has(row.seq)) continue
+            if (row.session === true) continue
             // Skip round system events (`kind` present and not `'user'`).
             if (row.kind !== undefined && row.kind !== 'user') continue
             const whoRaw = row.who ?? row.from ?? row.botId
@@ -674,14 +689,61 @@ export async function main(argv) {
             .trim()
         }
 
-        const isSessionLogFilename = fname => (
+        const extractContentAttachments = (content) => {
+          if (!Array.isArray(content)) return []
+          const attachments = []
+          for (const block of content) {
+            if (block?.type === 'image') {
+              const att = block.attachment ?? {}
+              attachments.push({
+                kind: 'image',
+                ...(att.name ? { name: String(att.name) } : {}),
+                ...(att.mediaType || att.mime ? { mime: String(att.mediaType ?? att.mime) } : {}),
+                ...(att.attachmentId ? { attachmentId: String(att.attachmentId) } : {}),
+              })
+            } else if (block?.type === 'file') {
+              const att = block.attachment ?? {}
+              attachments.push({
+                kind: 'file',
+                ...(att.name ? { name: String(att.name) } : {}),
+                ...(att.path ? { path: String(att.path) } : {}),
+                ...(Number.isFinite(att.bytes) ? { bytes: att.bytes } : {}),
+                ...(att.attachmentId ? { attachmentId: String(att.attachmentId) } : {}),
+              })
+            }
+          }
+          return attachments
+        }
+
+        const formatAttachmentsText = attachments => attachments.map((att) => {
+          const label = att.name || att.path || att.attachmentId || 'attachment'
+          const kindLabel = att.kind === 'image' ? 'Image' : att.kind === 'deliverable' ? 'Deliverable' : 'File'
+          return `[${kindLabel}: ${label}]`
+        }).join('\n')
+
+        const isV4SessionLog = fname => (
           fname.endsWith('.v4.jsonl.zstd')
           || fname.endsWith('.v4.jsonl.zst')
-          || fname.endsWith('.jsonl.zstd')
-          || fname.endsWith('.jsonl.zst')
           || fname.endsWith('.v4.jsonl')
+        )
+        const isLegacySessionLog = fname => !isV4SessionLog(fname) && (
+          fname.endsWith('.jsonl.zstd')
+          || fname.endsWith('.jsonl.zst')
           || fname.endsWith('.jsonl')
         )
+
+        const selectPreferredSessionLogs = (files) => {
+          const v4Files = files.filter(isV4SessionLog)
+          const candidates = v4Files.length > 0 ? v4Files : files.filter(isLegacySessionLog)
+          // Avoid double-reading when both compressed (.zstd/.zst) and uncompressed (.jsonl) exist for the same stem.
+          const stemOf = fname => fname.replace(/(?:\.v4)?\.jsonl(?:\.zstd|\.zst)?$/, '')
+          const compressedStems = new Set(
+            candidates.filter(f => f.endsWith('.zstd') || f.endsWith('.zst')).map(stemOf),
+          )
+          return candidates.filter(f => (
+            f.endsWith('.zstd') || f.endsWith('.zst') || !compressedStems.has(stemOf(f))
+          ))
+        }
 
         const findSessionDirs = (rootDir, sessionId, depth = 0, out = []) => {
           if (depth > 3 || !existsSync(rootDir)) return out
@@ -710,9 +772,8 @@ export async function main(argv) {
           const events = []
           let foundLog = false
           for (const sessionDir of sessionDirs) {
-            const files = readdirSync(sessionDir).sort()
+            const files = selectPreferredSessionLogs(readdirSync(sessionDir).sort())
             for (const fname of files) {
-              if (!isSessionLogFilename(fname)) continue
               const full = join(sessionDir, fname)
               foundLog = true
               const rawBytes = readFileSync(full)
@@ -740,6 +801,12 @@ export async function main(argv) {
           return foundLog ? events : null
         }
 
+        const isBotRelayTrigger = src => src?.kind === SOURCE_KIND
+          && src.audience !== 'user'
+          && src.silent !== true
+          && src.handoff !== true
+          && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
+
         const buildBotTranscript = (bot, { requireReadable = false } = {}) => {
           const sessionIds = []
           const seenIds = new Set()
@@ -762,25 +829,72 @@ export async function main(argv) {
             const events = readSessionEvents(sid)
             if (events === null) continue
             readableSessions += 1
+            const hiddenTurns = new Set(Array.isArray(state.exchangeTurns?.[sid]) ? state.exchangeTurns[sid] : [])
+            let currentTurn = undefined
+            let turnKind = undefined
             for (const ev of events) {
+              if (ev?.type === 'turn/start') {
+                if (typeof ev.data?.turn === 'number' && Number.isInteger(ev.data.turn)) {
+                  currentTurn = ev.data.turn
+                }
+                turnKind = undefined
+                continue
+              }
               if (ev?.type === 'user/message') {
-                if (ev.data?.source?.kind !== 'user') continue
-                const text = extractContentText(ev.data?.content ?? ev.data?.message?.content)
-                if (!text) continue
-                messages.push({
-                  role: 'user',
-                  speaker: 'User',
-                  timestamp: formatTimestamp(ev.time),
-                  text,
-                })
+                const source = ev.data?.source
+                if (source?.kind === 'user' || source?.kind === REPLY_KIND || (source?.kind === SOURCE_KIND && source.role === 'continue')) {
+                  turnKind = 'user'
+                } else if (turnKind === undefined && isBotRelayTrigger(source)) {
+                  turnKind = 'bot'
+                }
+                if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+                  const content = ev.data?.content ?? ev.data?.message?.content
+                  const text = extractContentText(content)
+                  const attachments = extractContentAttachments(content)
+                  if (!text && attachments.length === 0) continue
+                  messages.push({
+                    role: 'user',
+                    speaker: 'User',
+                    timestamp: formatTimestamp(ev.time),
+                    text: text || formatAttachmentsText(attachments),
+                    ...(attachments.length > 0 ? { attachments } : {}),
+                  })
+                }
+              } else if (ev?.type === 'deliverables/presented') {
+                const deliveryTurn = ev.data?.turn ?? currentTurn
+                if (hiddenTurns.has(deliveryTurn)) continue
+                const files = Array.isArray(ev.data?.files) ? ev.data.files : []
+                const attachments = files
+                  .filter(f => typeof f?.path === 'string' && f.path.trim() !== '')
+                  .map(f => ({
+                    kind: 'deliverable',
+                    ...(f.name ? { name: String(f.name) } : {}),
+                    path: String(f.path),
+                    ...(Number.isFinite(f.bytes) ? { bytes: f.bytes } : {}),
+                  }))
+                if (attachments.length > 0) {
+                  messages.push({
+                    role: 'assistant',
+                    speaker: bot.name || bot.id,
+                    timestamp: formatTimestamp(ev.time),
+                    text: formatAttachmentsText(attachments),
+                    attachments,
+                  })
+                }
               } else if (ev?.type === 'assistant/message') {
-                const text = extractContentText(ev.data?.message?.content)
-                if (!text) continue
+                const eventTurn = ev.data?.turn ?? currentTurn
+                if (hiddenTurns.has(eventTurn)) continue
+                const content = ev.data?.message?.content
+                const blocks = Array.isArray(content)
+                  ? content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => stripToolCallTags(b.text).trim()).filter(Boolean)
+                  : (typeof content === 'string' ? [stripToolCallTags(content).trim()].filter(Boolean) : [])
+                const visibleBlocks = blocks.filter(text => !shouldHideSilentText(text, turnKind === 'bot'))
+                if (visibleBlocks.length === 0) continue
                 messages.push({
                   role: 'assistant',
                   speaker: bot.name || bot.id,
                   timestamp: formatTimestamp(ev.time),
-                  text,
+                  text: visibleBlocks.join('\n\n'),
                 })
               }
             }

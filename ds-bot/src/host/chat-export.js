@@ -10,7 +10,7 @@ import {
   sanitizeExportSlug,
 } from './chat-export-format.js'
 
-const MAX_PAGES = 500
+const DEFAULT_MAX_PAGES = 10_000
 
 function extractText(item) {
   if (typeof item?.text === 'string') return item.text
@@ -23,6 +23,77 @@ function extractText(item) {
       .join('\n')
   }
   return ''
+}
+
+function extractAttachments(item) {
+  const attachments = []
+  if (Array.isArray(item?.imageRefs) && item.imageRefs.length > 0) {
+    for (const ref of item.imageRefs) {
+      attachments.push({
+        kind: 'image',
+        ...(ref?.name ? { name: String(ref.name) } : {}),
+        ...(ref?.mime ? { mime: String(ref.mime) } : {}),
+        ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+      })
+    }
+  } else if (Array.isArray(item?.images) && item.images.length > 0) {
+    for (const ref of item.images) {
+      if (!ref || typeof ref !== 'object') continue
+      attachments.push({
+        kind: 'image',
+        ...(ref.name ? { name: String(ref.name) } : {}),
+        ...(ref.mime || ref.mimeType ? { mime: String(ref.mime || ref.mimeType) } : {}),
+        ...(ref.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+      })
+    }
+  } else if (Number.isInteger(item?.images) && item.images > 0) {
+    for (let i = 0; i < item.images; i += 1) {
+      attachments.push({ kind: 'image', name: `image-${i + 1}` })
+    }
+  }
+  if (Array.isArray(item?.fileRefs)) {
+    for (const ref of item.fileRefs) {
+      attachments.push({
+        kind: 'file',
+        ...(ref?.name ? { name: String(ref.name) } : {}),
+        ...(ref?.path ? { path: String(ref.path) } : {}),
+        ...(Number.isFinite(ref?.bytes) ? { bytes: ref.bytes } : {}),
+        ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+      })
+    }
+  }
+  if (item?.file && typeof item.file === 'object') {
+    attachments.push({
+      kind: 'file',
+      ...(item.file.name ? { name: String(item.file.name) } : {}),
+      ...(item.file.path ? { path: String(item.file.path) } : {}),
+      ...(Number.isFinite(item.file.bytes) ? { bytes: item.file.bytes } : {}),
+      ...(item.file.attachmentId ? { attachmentId: String(item.file.attachmentId) } : {}),
+    })
+  }
+  const deliverableList = [
+    ...(Array.isArray(item?.files) ? item.files : []),
+    ...(Array.isArray(item?.presented) ? item.presented : []),
+  ]
+  for (const file of deliverableList) {
+    if (!file || typeof file !== 'object') continue
+    attachments.push({
+      kind: item?.kind === 'deliverables' || Array.isArray(item?.presented) ? 'deliverable' : 'file',
+      ...(file.name ? { name: String(file.name) } : {}),
+      ...(file.path ? { path: String(file.path) } : {}),
+      ...(Number.isFinite(file.bytes) ? { bytes: file.bytes } : {}),
+      ...(file.mime ? { mime: String(file.mime) } : {}),
+    })
+  }
+  return attachments
+}
+
+function formatAttachmentFallbackText(attachments) {
+  return attachments.map((att) => {
+    const label = att.name || att.path || att.attachmentId || 'attachment'
+    const kindLabel = att.kind === 'image' ? 'Image' : att.kind === 'deliverable' ? 'Deliverable' : 'File'
+    return `[${kindLabel}: ${label}]`
+  }).join('\n')
 }
 
 function extractAnswerText(item) {
@@ -44,15 +115,29 @@ function extractAnswerText(item) {
 function normalizeBotItem(item, botName) {
   if (!item || typeof item !== 'object') return null
   const kind = item.kind
-  if (kind === 'divider' || kind === 'event' || kind === 'view' || kind === 'closed' || kind === 'deliverables' || kind === 'relay') {
+  if (kind === 'divider' || kind === 'event' || kind === 'view' || kind === 'closed' || kind === 'relay') {
     return null
   }
+  if (kind === 'deliverables') {
+    const attachments = extractAttachments(item)
+    if (attachments.length === 0) return null
+    return {
+      role: 'assistant',
+      speaker: item.name || item.speaker || botName || 'Bot',
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text: formatAttachmentFallbackText(attachments),
+      attachments,
+    }
+  }
   if (kind === 'user') {
+    const text = extractText(item)
+    const attachments = extractAttachments(item)
     return {
       role: 'user',
       speaker: 'User',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: extractText(item),
+      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
   if (kind === 'answer') {
@@ -66,11 +151,14 @@ function normalizeBotItem(item, botName) {
     }
   }
   if (kind === 'bot' || kind === 'post') {
+    const text = extractText(item)
+    const attachments = extractAttachments(item)
     return {
       role: 'assistant',
       speaker: item.name || item.speaker || botName || 'Bot',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: extractText(item),
+      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
   return null
@@ -79,34 +167,54 @@ function normalizeBotItem(item, botName) {
 function normalizeGroupItem(item, botsById) {
   if (!item || typeof item !== 'object') return null
   if (item.kind === 'event' || item.kind === 'divider' || item.kind === 'relay') return null
+  if (item.kind === 'deliverables') {
+    const attachments = extractAttachments(item)
+    if (attachments.length === 0) return null
+    const bot = item.botId ? botsById?.[item.botId] : undefined
+    return {
+      role: 'assistant',
+      speaker: String(item.name || bot?.name || item.botId || 'Bot'),
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text: formatAttachmentFallbackText(attachments),
+      attachments,
+    }
+  }
   if (item.kind === 'user') {
+    const text = extractText(item)
+    const attachments = extractAttachments(item)
     return {
       role: 'user',
       speaker: 'User',
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: extractText(item),
+      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
   if (item.kind === 'bot' || item.kind === 'post') {
     const bot = item.botId ? botsById?.[item.botId] : undefined
     const speaker = item.name || bot?.name || item.botId || 'Bot'
+    const text = extractText(item)
+    const attachments = extractAttachments(item)
     return {
       role: 'assistant',
       speaker: String(speaker),
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
-      text: extractText(item),
+      text: text || (attachments.length > 0 ? formatAttachmentFallbackText(attachments) : ''),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
   // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined`:
   // rows without `botId`/`who`/`from` (or explicitly from User) are user messages (see groups.js).
   if (item.kind === undefined && typeof item.text === 'string') {
     const whoRaw = item.who ?? item.from ?? item.botId
+    const attachments = extractAttachments(item)
     if (whoRaw === undefined || whoRaw === null || whoRaw === '' || whoRaw === 'User' || whoRaw === 'user') {
       return {
         role: 'user',
         speaker: 'User',
         timestamp: formatTimestamp(item.time ?? item.at ?? item.ts),
         text: item.text,
+        ...(attachments.length > 0 ? { attachments } : {}),
       }
     }
     const bot = (item.botId && botsById?.[item.botId]) || (whoRaw && botsById?.[whoRaw])
@@ -115,6 +223,7 @@ function normalizeGroupItem(item, botsById) {
       speaker: String(item.name || bot?.name || whoRaw || 'Bot'),
       timestamp: formatTimestamp(item.time ?? item.at ?? item.ts),
       text: item.text,
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
   return null
@@ -124,7 +233,7 @@ function normalizeGroupItem(item, botsById) {
  * Collect all messages for a single Bot across all conversation parts (oldest first).
  * Paginates backwards via `rt.chatPage(botId, cursor, false)` using `page.cursor`.
  */
-export async function collectBotTranscript(rt, botId) {
+export async function collectBotTranscript(rt, botId, { maxPages = DEFAULT_MAX_PAGES } = {}) {
   const bot = rt.botOf?.(botId) ?? rt.state?.bots?.[botId]
   if (!bot) throw new Error(`Unknown Bot "${botId}"`)
 
@@ -132,7 +241,8 @@ export async function collectBotTranscript(rt, botId) {
   let cursor = undefined
   const seenCursors = new Set()
   if (typeof rt.chatPage === 'function') {
-    for (let i = 0; i < MAX_PAGES; i += 1) {
+    let exhausted = false
+    for (let i = 0; i < maxPages; i += 1) {
       const page = await rt.chatPage(bot.id, cursor, false)
       if (!page) break
       const items = Array.isArray(page.items) ? page.items : []
@@ -142,6 +252,10 @@ export async function collectBotTranscript(rt, botId) {
       if (seenCursors.has(cursorKey)) break
       seenCursors.add(cursorKey)
       cursor = page.cursor
+      if (i === maxPages - 1) exhausted = true
+    }
+    if (exhausted) {
+      throw new Error(`Bot "${bot.name || bot.id}" export exceeded pagination safety limit (${maxPages} pages); refusing to return a truncated transcript.`)
     }
   }
   pages.reverse()
@@ -162,32 +276,32 @@ export async function collectBotTranscript(rt, botId) {
  * Collect all messages for a single Group room across all parts (oldest first).
  * Paginates backwards via `rt.mobileEndpoint('room-chat', { roomId, cursor })` using `page.cursor`.
  */
-export async function collectGroupTranscript(rt, roomId) {
+export async function collectGroupTranscript(rt, roomId, { maxPages = DEFAULT_MAX_PAGES } = {}) {
   const room = rt.roomOf?.(roomId) ?? rt.state?.rooms?.[roomId]
   if (!room) throw new Error(`Unknown group "${roomId}"`)
 
-  const pages = []
+  let rawItems
   if (typeof rt.mobileEndpoint === 'function') {
+    const pages = []
     let cursor = undefined
     const seenCursors = new Set()
-    try {
-      for (let i = 0; i < MAX_PAGES; i += 1) {
-        const body = cursor === undefined ? { roomId: room.id } : { roomId: room.id, cursor }
-        const page = await rt.mobileEndpoint('room-chat', body)
-        if (!page) break
-        const items = Array.isArray(page.items) ? page.items : []
-        if (items.length > 0) pages.push(items)
-        if (page.cursor === null || page.cursor === undefined) break
-        const cursorKey = JSON.stringify(page.cursor)
-        if (seenCursors.has(cursorKey)) break
-        seenCursors.add(cursorKey)
-        cursor = page.cursor
-      }
-    } catch { /* fall back to room.log if mobileEndpoint fails */ }
-  }
-
-  let rawItems
-  if (pages.length > 0) {
+    let exhausted = false
+    for (let i = 0; i < maxPages; i += 1) {
+      const body = cursor === undefined ? { roomId: room.id } : { roomId: room.id, cursor }
+      const page = await rt.mobileEndpoint('room-chat', body)
+      if (!page) break
+      const items = Array.isArray(page.items) ? page.items : []
+      if (items.length > 0) pages.push(items)
+      if (page.cursor === null || page.cursor === undefined) break
+      const cursorKey = JSON.stringify(page.cursor)
+      if (seenCursors.has(cursorKey)) break
+      seenCursors.add(cursorKey)
+      cursor = page.cursor
+      if (i === maxPages - 1) exhausted = true
+    }
+    if (exhausted) {
+      throw new Error(`Group "${room.name || room.id}" export exceeded pagination safety limit (${maxPages} pages); refusing to return a truncated transcript.`)
+    }
     pages.reverse()
     rawItems = pages.flat()
   } else if (Array.isArray(room.log)) {
@@ -212,14 +326,16 @@ export async function collectGroupTranscript(rt, roomId) {
 /**
  * Export one Bot, one Group, or `'all'` conversations in `md`, `json`, or `docx` format.
  */
-export async function exportConversation(rt, { targetId = 'all', kind = 'auto', format = 'md' } = {}) {
+export async function exportConversation(rt, { targetId = 'all', kind = 'auto', format = 'md', maxPages = DEFAULT_MAX_PAGES } = {}) {
   const normalizedFormat = normalizeExportFormat(format)
 
   if (targetId === 'all' || kind === 'all') {
     const bots = Object.values(rt.state?.bots ?? {})
     const rooms = Object.values(rt.state?.rooms ?? {})
     const zipEntries = []
+    const errors = []
     let totalMessages = 0
+    let exportedCount = 0
     const usedNames = new Set()
 
     const uniqueName = (prefix, filename) => {
@@ -237,16 +353,33 @@ export async function exportConversation(rt, { targetId = 'all', kind = 'auto', 
     }
 
     for (const bot of bots) {
-      const transcript = await collectBotTranscript(rt, bot.id)
-      const formatted = formatConversationExport(transcript, normalizedFormat)
-      totalMessages += formatted.messageCount
-      zipEntries.push({ name: uniqueName('bots', formatted.filename), data: formatted.bytes })
+      try {
+        const transcript = await collectBotTranscript(rt, bot.id, { maxPages })
+        const formatted = formatConversationExport(transcript, normalizedFormat)
+        totalMessages += formatted.messageCount
+        exportedCount += 1
+        zipEntries.push({ name: uniqueName('bots', formatted.filename), data: formatted.bytes })
+      } catch (error) {
+        errors.push({ id: bot.id, name: bot.name || bot.id, kind: 'bot', error: error?.message ?? String(error) })
+      }
     }
     for (const room of rooms) {
-      const transcript = await collectGroupTranscript(rt, room.id)
-      const formatted = formatConversationExport(transcript, normalizedFormat)
-      totalMessages += formatted.messageCount
-      zipEntries.push({ name: uniqueName('groups', formatted.filename), data: formatted.bytes })
+      try {
+        const transcript = await collectGroupTranscript(rt, room.id, { maxPages })
+        const formatted = formatConversationExport(transcript, normalizedFormat)
+        totalMessages += formatted.messageCount
+        exportedCount += 1
+        zipEntries.push({ name: uniqueName('groups', formatted.filename), data: formatted.bytes })
+      } catch (error) {
+        errors.push({ id: room.id, name: room.name || room.id, kind: 'group', error: error?.message ?? String(error) })
+      }
+    }
+
+    if (errors.length > 0) {
+      zipEntries.push({
+        name: '_export-errors.json',
+        data: Buffer.from(`${JSON.stringify({ errors }, null, 2)}\n`, 'utf8'),
+      })
     }
 
     const datePart = new Date().toISOString().slice(0, 10)
@@ -258,7 +391,8 @@ export async function exportConversation(rt, { targetId = 'all', kind = 'auto', 
       bytes: zipBuffer,
       byteLength: zipBuffer.length,
       messageCount: totalMessages,
-      conversationCount: bots.length + rooms.length,
+      conversationCount: exportedCount,
+      ...(errors.length > 0 ? { errors } : {}),
     }
   }
 
@@ -270,8 +404,8 @@ export async function exportConversation(rt, { targetId = 'all', kind = 'auto', 
   }
 
   const transcript = resolvedKind === 'group'
-    ? await collectGroupTranscript(rt, targetId)
-    : await collectBotTranscript(rt, targetId)
+    ? await collectGroupTranscript(rt, targetId, { maxPages })
+    : await collectBotTranscript(rt, targetId, { maxPages })
   const formatted = formatConversationExport(transcript, normalizedFormat)
   return {
     ...formatted,
