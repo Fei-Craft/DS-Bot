@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
-import { ACCENTS, INKS } from '../src/shared/inks.js'
+import { ACCENTS, INKS, isAccent } from '../src/shared/inks.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
@@ -96,12 +96,18 @@ test('accentIn resolves preset identities and legacy preset values without touch
   assert.equal(darkAccent('#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(theme, 'dark', '#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(theme, 'light', '#4D6BFE'), '#4D6BFE')
-  // A custom accent is literal in both modes, including all-digit preset values.
-  for (const custom of ['#123456', '#202225', '#586478']) {
+  // A custom accent is literal in both modes, including all-digit preset values and
+  // lower-case spellings of the old uppercase ink values.
+  for (const custom of ['#123456', '#202225', '#586478', '#4d6bfe', '#ec2f6b']) {
     assert.equal(lightAccent(custom), custom, custom)
     assert.equal(darkAccent(custom), custom, custom)
     assert.equal(accentIn(theme, 'dark', custom), custom, custom)
   }
+  // Unknown, empty or future-version preset names fall back to the theme's own accent.
+  for (const invalid of ['', 'kimi', 'constructor']) assert.equal(accentIn(theme, 'dark', invalid), theme.dark.accent, invalid)
+  // Only preset ids and #rrggbb colors pass the accent validation used by set-prefs.
+  for (const valid of ['charcoal', 'graphite', '#202225', '#586478', '#4D6BFE']) assert.equal(isAccent(valid), true, valid)
+  for (const invalid of ['', 'kimi', '#12345', 'constructor']) assert.equal(isAccent(invalid), false, invalid)
   assert.equal(accentIn(theme, 'dark', undefined), theme.dark.accent)
 })
 

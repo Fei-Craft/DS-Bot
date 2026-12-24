@@ -8,7 +8,7 @@ const SPECS = [
   { id: 'font-size', kind: 'number', name: 'Font size', value: 14, min: 12, max: 20, step: 1 },
   { id: 'line-height', kind: 'number', name: 'Line height', value: 1.55, min: 1.2, max: 2, step: 0.05 },
   { id: 'thinking', kind: 'switch', name: 'Show thinking', value: true },
-  { id: 'accent', kind: 'color', name: 'Accent', value: null, nullable: true, presets: ['charcoal', 'graphite'] },
+  { id: 'accent', kind: 'color', name: 'Accent', value: null, nullable: true },
   { id: 'default-model', kind: 'model', name: 'Default model', value: null, nullable: true },
   { id: 'im', kind: 'open', name: 'IM' },
 ]
@@ -27,9 +27,6 @@ test('a setting takes only a value it can keep', () => {
   assert.deepEqual(acceptValue({ kind: 'number', min: 0, max: 11, step: 3 }, 11), { value: 9 }, 'the last step, not one past the maximum')
   assert.equal(acceptValue(of('thinking'), 'false'), undefined)
   assert.deepEqual(acceptValue(of('accent'), '#AABBCC'), { value: '#aabbcc' })
-  assert.deepEqual(acceptValue(of('accent'), 'charcoal'), { value: 'charcoal' })
-  assert.equal(acceptValue(of('accent'), 'not-a-preset'), undefined)
-  assert.equal(acceptValue({ kind: 'color' }, 'charcoal'), undefined, 'only a color that lists presets accepts them')
   assert.deepEqual(acceptValue(of('accent'), null), { value: null })
   assert.equal(acceptValue(of('thinking'), null), undefined)
   assert.deepEqual(acceptValue(of('default-model'), 'deepseek/chat', MODELS), { value: 'deepseek/chat' })
@@ -44,7 +41,6 @@ test('specs a control could not draw are left out', () => {
   ])
   assert.deepEqual([...kept.keys()], SPECS.map(spec => spec.id))
   assert.equal(kept.get('font-size').kind, 'number', 'the first of two equal ids stays')
-  assert.deepEqual(kept.get('accent').presets, ['charcoal', 'graphite'], 'preset ids stay on the color contract')
 })
 
 test('a plan keeps order, drops unknown ids and shows a setting whose value does not fit', () => {

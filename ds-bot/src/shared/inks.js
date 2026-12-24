@@ -21,7 +21,8 @@ export const ACCENTS = {
   cobalt: ['#204CA4', '#639AE4'],
 }
 // The preset a saved accent names. A preset is saved as its id; before that, Settings
-// saved the ink's light value (LEGACY: INKS light values), which still names its preset.
+// saved the ink's exact uppercase light value (LEGACY: INKS light values), which still
+// names its preset. A lower-case hex was a custom pick and stays literal.
 export const accentPreset = accent => (typeof accent !== 'string' ? undefined
   : ACCENT_INKS.includes(accent) ? accent
   : ACCENT_INKS.find(id => INKS[id][0] === accent))

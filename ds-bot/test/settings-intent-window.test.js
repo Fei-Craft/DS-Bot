@@ -18,6 +18,7 @@ const { outputFiles } = await build({
     contents: `
       export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
+      export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
@@ -46,7 +47,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } = loaded.exports
+const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, acceptValue, cleanSpecs, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -508,6 +509,12 @@ test('Settings Intent carries accent preset identities through specs and labels'
   const spec = intentSpecs(catalog).find(item => item.id === 'accent')
   assert.deepEqual(spec.presets, control.presets)
   assert.equal(spec.value, 'charcoal')
+  const contract = cleanSpecs([spec]).get('accent')
+  assert.deepEqual(contract.presets, control.presets)
+  assert.deepEqual(acceptValue(contract, 'graphite'), { value: 'graphite' })
+  assert.deepEqual(acceptValue(contract, '#AABBCC'), { value: '#aabbcc' })
+  assert.equal(acceptValue(contract, 'not-a-preset'), undefined)
+  assert.equal(acceptValue({ kind: 'color' }, 'graphite'), undefined, 'a color without presets only accepts hex')
 })
 
 test('a color asked for with another mode counts even when the mode on screen has it already', () => {

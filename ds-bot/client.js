@@ -42715,7 +42715,8 @@ var accentInk = (accent) => contrast("#ffffff", accent) >= 4.2 ? "#ffffff" : (lu
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
 var presetAccent = (accent, at3) => {
   const preset = accentPreset(accent);
-  return preset === void 0 ? accent : ACCENTS[preset][at3];
+  if (preset !== void 0) return ACCENTS[preset][at3];
+  return isHex(accent) ? accent : void 0;
 };
 var lightAccent = (accent) => presetAccent(accent, 0);
 var darkAccent = (accent) => presetAccent(accent, 1);
@@ -115192,7 +115193,7 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
   const [selected, setSelected] = (0, import_react121.useState)(at3);
   const [checks, setChecks] = (0, import_react121.useState)(false);
   const [armed, setArmed] = (0, import_react121.useState)(false);
-  (0, import_react121.useEffect)(() => setSelected(isGoalRunning(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current]);
+  (0, import_react121.useEffect)(() => setSelected(at3), [at3]);
   (0, import_react121.useEffect)(() => {
     if (!armed) return void 0;
     const timer3 = setTimeout(() => setArmed(false), STOP_ARM_MS);

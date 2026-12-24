@@ -67,7 +67,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
   const [checks, setChecks] = useState(false)
   const [armed, setArmed] = useState(false)
   // The selected stage follows the goal's current one as stages pass.
-  useEffect(() => setSelected(isGoalRunning(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current])
+  useEffect(() => setSelected(at), [at])
   useEffect(() => {
     if (!armed) return undefined
     const timer = setTimeout(() => setArmed(false), STOP_ARM_MS)

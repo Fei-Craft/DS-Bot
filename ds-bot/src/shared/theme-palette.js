@@ -52,7 +52,8 @@ export const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.
 // literal and the same in both modes.
 const presetAccent = (accent, at) => {
   const preset = accentPreset(accent)
-  return preset === undefined ? accent : ACCENTS[preset][at]
+  if (preset !== undefined) return ACCENTS[preset][at]
+  return isHex(accent) ? accent : undefined
 }
 export const lightAccent = accent => presetAccent(accent, 0)
 export const darkAccent = accent => presetAccent(accent, 1)
