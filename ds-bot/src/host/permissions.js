@@ -26,10 +26,11 @@ export function install(rt) {
   }
 
   const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
-  // A cold Worker will apply the current preset at launch. Do not load its
-  // entire history just because the team changed a permission.
+  // Update resident Workers now. Cold Workers reapply the effective preset
+  // before followup, without paging every historical session into memory.
   const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id
-    && w.status !== 'retired' && (['starting', 'running', 'stopping'].includes(w.status) || rt.hasWarmLocalAgentSession?.(w.sessionId)))
+    && w.status !== 'retired' && (['starting', 'running', 'stopping'].includes(w.status)
+      || ctx.get?.('agents')?.get?.(w.sessionId) || rt.hasWarmLocalAgentSession?.(w.sessionId)))
   const stagedSessions = new WeakMap()
 
   // `name` may be a function: it is read once the agent resolves, so a change asked
@@ -62,7 +63,10 @@ export function install(rt) {
   // Returns the preset it set, or undefined when it set none.
   async function applyPermission(bot, sessionId, room = roomOfSession(sessionId)) {
     stagedSessions.get(bot)?.sessions.set(sessionId, room)
+    // An unset override on a reused Worker must undo its persisted preset,
+    // not leave a former group's full-access sandbox on the next run.
     const name = () => room?.permission ?? bot.permission
+      ?? (rt.workerOwners?.has(sessionId) ? presets()?.catalog().defaultPreset : undefined)
     if (presets() !== undefined && name()) return setPreset(sessionId, name)
     if (rt.state?.approvalPolicies?.[sessionId] !== undefined) await applyReviewPolicy(await rt.resolveAgent(sessionId))
   }

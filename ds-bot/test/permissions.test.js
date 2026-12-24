@@ -52,6 +52,48 @@ function runtime({ presets = true, auto = false, fail = false, hold = false, mor
   return { rt, writes, releases, bots, settle, settleAt, drop, control }
 }
 
+test('a cold Worker reuses its session but not a revoked group preset', async () => {
+  const { rt, bots, writes } = runtime()
+  const bot = bots.b1 = { id: 'b1', name: 'Writer' }
+  const room = { id: 'r', members: ['b1'], permission: 'danger-full-access' }
+  rt.roomOf = id => id === room.id ? room : undefined
+  rt.workerOwners = new Map()
+  for (const status of ['completed', 'needs_input', 'blocked']) {
+    const sid = `worker-${status}`
+    rt.workerOwners.set(sid, { botId: bot.id, sessionId: sid, roomId: room.id, status })
+    await rt.applyPermission(bot, sid)
+  }
+  await rt.setRoomPermission(room, null)
+  assert.equal(writes.length, 3, 'revocation must not page every historical Worker into memory')
+  for (const [sid, worker] of rt.workerOwners) {
+    worker.status = 'starting'
+    await rt.applyPermission(bot, sid)
+    assert.equal(writes.at(-1), `${sid}=workspace-write`)
+  }
+  bot.permission = 'danger-full-access'
+  await rt.applyPermission(bot, 'worker-completed')
+  assert.equal(writes.at(-1), 'worker-completed=danger-full-access')
+  delete bot.permission
+  await rt.applyPermission(bot, 'b1-chat')
+  assert.equal(writes.length, 7, 'leave the ordinary foreground default alone')
+})
+
+test('revoking a room override immediately resets resident Workers only in that room', async () => {
+  const { rt, bots, writes } = runtime()
+  const room = { id: 'r', members: ['b1'], permission: 'review' }
+  bots.b1 = { id: 'b1', name: 'Writer' }
+  const get = rt.ctx.get
+  rt.ctx.get = name => name === 'agents' ? { get: () => ({ status: 'idle' }) } : get(name)
+  rt.workerOwners = new Map([
+    ['waiting', { botId: 'b1', sessionId: 'waiting', status: 'needs_input', roomId: 'r' }],
+    ['finished', { botId: 'b1', sessionId: 'finished', status: 'completed', roomId: 'r' }],
+    ['other', { botId: 'b1', sessionId: 'other', status: 'blocked', roomId: 'r2' }],
+    ['retired', { botId: 'b1', sessionId: 'retired', status: 'retired', roomId: 'r' }],
+  ])
+  await rt.setRoomPermission(room, null)
+  assert.deepEqual(writes, ['waiting=workspace-write', 'finished=workspace-write'])
+})
+
 test('a Bot\'s preset is set on its chat and its group Sessions', async () => {
   const { rt, writes } = runtime()
   const bot = { id: 'b1', name: 'Ada' }
