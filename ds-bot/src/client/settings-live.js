@@ -6,6 +6,7 @@ import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRe
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
+import { Collapse } from './ui/collapse.js'
 import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
@@ -150,8 +151,9 @@ export function LiveFold({ hit, env, open, onToggle }) {
   return h('div', { className: 'bt-live', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-intent-row bt-live-head', 'aria-expanded': open, onClick: onToggle },
       face(hit, env.roster), headText(hit), h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': open || undefined }, h(ChevronDownIcon))),
-    open ? h('div', { className: 'bt-live-body' }, h(Trail, { live, title: t('Back') }), live.error,
-      h('div', { className: 'bt-live-page', 'data-page': live.at.page }, h(PageBoundary, { reset: `${live.at.page}:${live.at.id ?? ''}` }, h(LivePage, { live })))) : null)
+    h(Collapse, { open },
+      h('div', { className: 'bt-live-body' }, h(Trail, { live, title: t('Back') }), live.error,
+        h('div', { className: 'bt-live-page', 'data-page': live.at.page }, h(PageBoundary, { reset: `${live.at.page}:${live.at.id ?? ''}` }, h(LivePage, { live }))))))
 }
 
 /** With the pages open below, a whole page is a place to go. */

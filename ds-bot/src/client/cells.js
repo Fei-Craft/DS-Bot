@@ -2,9 +2,9 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, clockTitle, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
-import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
+import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, ChevronRightIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
@@ -152,7 +152,7 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
         whole: last ? whole : undefined,
       })
     }),
-    Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockLabel(time) }, messageClock(time)) : null)
+    Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockTitle(time) }, messageClock(time)) : null)
 }, sameBubbles, 'Bubbles')
 
 // A folded message's last code block shows only its start; DS Bot draws its own
@@ -513,7 +513,8 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
     h('summary', null, title,
       live && at !== undefined ? h(Elapsed, { at, className: 'bt-think-time' }) : null,
       !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null,
-      !open && preview !== '' ? h('span', { className: 'bt-think-preview', title: preview }, preview) : null),
+      !open && preview !== '' ? h('span', { className: 'bt-think-preview', title: preview }, preview) : null,
+      h('span', { className: 'bt-think-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
     h('div', { ref: box, className: 'bt-think-text', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, 'data-text-interaction-source': textInteractionSource && !live ? '' : undefined, onScroll: measure },
       open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
 }
@@ -525,7 +526,7 @@ export function AgentActivityRow({ lines, viewKey }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature)
   const title = lines.length === 1 ? t('1 action') : t('{count} actions', { count: lines.length })
   return h('details', { className: 'bt-think bt-agent-acts', open, onToggle: toggle },
-    h('summary', null, title),
+    h('summary', null, title, h('span', { className: 'bt-think-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
     h('div', { ref: box, className: 'bt-think-text bt-agent-activity', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, onScroll: measure },
       lines.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
         h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
@@ -682,7 +683,7 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
 function SpeakerHead({ bot, time }) {
   return h('div', { className: 'bt-group-name' },
     h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockTitle(time) }, messageClock(time)) : null)
 }
 
 const CHAIN_BREAK_SEL = '.bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card'
@@ -771,7 +772,7 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
   return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },
     h('span', { className: 'bt-group-name', style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
       room?.admin === safeBot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,
-      Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null,
+      Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockTitle(time) }, messageClock(time)) : null,
       took ? h('span', { className: 'bt-group-took', title: t('Ran for {duration}', { duration: took }) }, took) : null),
     filesOnly
       ? (flat ? fileCards : h('div', { className: 'bt-pfiles-row' }, lead, fileCards))

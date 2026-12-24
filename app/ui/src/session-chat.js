@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, clockTitle, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -1170,7 +1170,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
 function SpeakerHead({ bot, time }) {
   return h('div', { className: 'bt-group-name' },
     h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockTitle(time) }, messageClock(time)) : null)
 }
 
 const MAX_TURN_THINKING_CACHE = 500
@@ -1321,7 +1321,7 @@ const AssistantRow = memo(function AssistantRow({
           onSelect: onSelectFeedback,
           onRetract: onRetractFeedback,
         }) : null,
-        hasTime ? h('span', { className: 'dsb-dsh-msg-time dsb-dsh-asst-time', title: clockLabel(row.time) }, messageClock(row.time)) : null) : null) : null)
+        hasTime ? h('span', { className: 'dsb-dsh-msg-time dsb-dsh-asst-time', title: clockTitle(row.time) }, messageClock(row.time)) : null) : null) : null)
   }
   return h(Fragment, null,
     showSpeaker && flat && bot ? h(SpeakerHead, { bot, time: row.time }) : null,
@@ -1356,7 +1356,7 @@ const AssistantRow = memo(function AssistantRow({
     imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
       imageNodes,
       !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)
-        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
+        ? h('div', { className: 'bt-utime', title: clockTitle(row.time) }, messageClock(row.time))
         : null) : null)
 })
 

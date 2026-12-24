@@ -6,6 +6,7 @@ import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 
 import { createPortal } from 'react-dom'
 import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, FileIcon } from '../icons.js'
 import { t } from '../i18n.js'
+import { Collapse } from './collapse.js'
 
 // Unified collapsible row for tool calls, status events, change summaries, and plan records.
 // Freezes `.dsb-tool*` DOM and data attributes so all tool views share one row primitive.
@@ -74,7 +75,11 @@ export function DeepViewRow({
         headButton,
         h('div', { className: 'dsb-tool-head-action' }, headerAction))
     : headButton,
-  expanded && hasBody ? h('div', { className: 'dsb-tool-body' }, children) : null)
+  hasBody
+    ? (collapsible
+        ? h(Collapse, { open: expanded }, h('div', { className: 'dsb-tool-body' }, children))
+        : (expanded ? h('div', { className: 'dsb-tool-body' }, children) : null))
+    : null)
 }
 
 const baseNameOf = path => String(path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || String(path ?? '')
