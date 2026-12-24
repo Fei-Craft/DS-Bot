@@ -1882,8 +1882,8 @@ export const Composer = memo(function Composer({
       triggerBtn.click?.()
       return
     }
-    if (showBotFooter) pendingBotPickerRef.current = kind
-  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter])
+    if (showBotFooter) pendingBotPickerRef.current = { kind, sessionId }
+  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter, sessionId])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return

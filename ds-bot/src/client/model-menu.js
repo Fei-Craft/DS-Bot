@@ -367,9 +367,9 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   }
 }
 
-const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel, attention = false }) => {
+const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel, emptyLabel: customEmptyLabel, attention = false }) => {
   const { shown, models, withEfforts, effortLabel, inherited, local, current } = picker
-  const emptyLabel = unsetLabel ?? t('Choose a model')
+  const emptyLabel = unsetLabel ?? customEmptyLabel ?? t('Choose a model')
   const accessibleName = unsetLabel !== undefined ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t('Model: {model}', { model: shown?.name ?? t('none') })
   if (compact) {
     const sub = withEfforts && effortLabel !== undefined ? effortLabel : null
@@ -482,7 +482,7 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, emptyLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const effortChangedRef = useRef(false)
   const handleDismiss = (reason) => {
     const changed = effortChangedRef.current
@@ -547,7 +547,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
   }
   const isLocalTab = allowEngineSwitch && picker.tab === 'local'
   return h(Fragment, null,
-    modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle, unsetLabel, attention }),
+    modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle, unsetLabel, emptyLabel, attention }),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
       modelEngineTabs(picker),
       modelSearch(picker, menu),

@@ -200,9 +200,9 @@ export function FolderMenu({
   }, [actions])
 
   const commitStaged = () => {
-    if (!activeRef.current) return
+    if (!activeRef.current) return false
     closeSession()
-    if (!allowMultiple) return
+    if (!allowMultiple) return false
     const finalSel = multiRef.current
       ? draftRef.current
       : { workDir: draftRef.current.workDir, extraDirs: [] }
@@ -211,7 +211,9 @@ export function FolderMenu({
     rememberEntries([...(finalSel.workDir ? [finalSel.workDir] : []), ...finalSel.extraDirs])
     if (!sameSelection(finalSel, initialRef.current)) {
       void onCommitRef.current?.({ workDir: finalSel.workDir, extraDirs: finalSel.extraDirs })
+      return true
     }
+    return false
   }
 
   const cancelStaged = () => {
@@ -223,7 +225,7 @@ export function FolderMenu({
 
   const handleDismiss = (reason) => {
     if (reason === 'escape') cancelStaged()
-    else commitStaged()
+    else if (commitStaged()) onAfterPick?.()
   }
 
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss)
@@ -303,8 +305,9 @@ export function FolderMenu({
   const toggle = () => {
     if (disabled) return
     if (isOpen) {
-      commitStaged()
+      const committed = commitStaged()
       close()
+      if (committed) onAfterPick?.()
       return
     }
     openMenu()

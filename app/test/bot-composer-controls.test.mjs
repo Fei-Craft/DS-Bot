@@ -42,16 +42,24 @@ const stubs = {
     }
     export const useAnchoredMenu = (width = 240, align = 'right', onDismiss) => {
       const [isOpen, setOpen] = useState(false)
+      const dismissRef = useRef(onDismiss)
+      dismissRef.current = onDismiss
       return {
         isOpen,
         shownPlace: isOpen ? { left: 12, bottom: 52, minWidth: width, align } : null,
         leaving: false,
         button: useRef(null),
         menu: useRef(null),
-        open: () => setOpen(true),
+        open: () => {
+          setOpen(true)
+          globalThis.__lastAnchoredDismiss = (reason) => {
+            setOpen(false)
+            if (reason && typeof dismissRef.current === 'function') dismissRef.current(reason)
+          }
+        },
         close: (reason) => {
           setOpen(false)
-          if (reason && typeof onDismiss === 'function') onDismiss(reason)
+          if (reason && typeof dismissRef.current === 'function') dismissRef.current(reason)
         },
       }
     }
@@ -489,6 +497,8 @@ test('waitingForModel highlights Model pill, allows picking a model while locked
   // Pick a model directly from the footer
   modelBtn.props.onClick()
   tree = mounted.render()
+  const unsetRadio = findOne(tree, n => n.props?.role === 'menuitemradio' && textOf(n).includes('Pick a model'))
+  assert.equal(unsetRadio, undefined, 'waitingForModel does not render a Pick a model pick(null) option in the menu')
   const dsOpt = findOne(tree, n => n.props?.role === 'menuitemradio' && textOf(n).includes('DeepSeek V3.2'))
   assert.ok(dsOpt, 'model popover opens from highlighted Model pill')
   dsOpt.props.onClick()
@@ -819,4 +829,118 @@ test('PopupModelMenu keeps focus in menu while adjusting effort and returns focu
   findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
   tree = mounted.render()
   assert.equal(afterPickCount, 1, 'onAfterPick fires when closing menu after effort change')
+})
+
+test('cold-start queued slash command does not open on another Bot when switching sessions on the same commit', async () => {
+  const roster = makeRoster()
+  roster.byId['bot-other'] = {
+    ...roster.byId['bot-research'],
+    id: 'bot-other',
+    name: 'Other Bot',
+  }
+  const actions = makeActions()
+  let suspended = true
+  const dmMounted = mount(mod.Composer, {
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }, {
+    suspend: fn => suspended && fn.name === 'BotControls',
+  })
+
+  // Render Bot A while BotControls is suspended and queue `/folder`
+  let tree = dmMounted.render()
+  const textarea = findOne(tree, n => n.type === 'textarea')
+  textarea.props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+  tree = dmMounted.render()
+  const option = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes('/folder'))
+  assert.ok(option)
+  option.props.onClick()
+  await Promise.resolve()
+  dmMounted.render()
+
+  // Switch to Bot B on the same commit where BotControls finishes loading
+  suspended = false
+  dmMounted.render({
+    sessionId: 'bot-other',
+    placeholder: 'Message Other Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  tree = dmMounted.render()
+  assert.equal(
+    findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')),
+    undefined,
+    'stale queued /folder from Bot A must not open on Bot B',
+  )
+})
+
+test('multi-select FolderMenu calls onAfterPick when outside-click commits staged changes, but not on escape or no-op dismiss', async () => {
+  const updates = []
+  const roster = makeRoster()
+  const actions = makeActions(updates)
+  let afterPickCount = 0
+  const mounted = mount(mod.BotControls, {
+    bot: roster.byId['bot-research'],
+    roster,
+    actions,
+    onSelectDone: () => { afterPickCount += 1 },
+  })
+  let tree = mounted.render()
+
+  // 1. Open FolderMenu and dismiss outside with no changes -> onAfterPick does NOT fire
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
+  await Promise.resolve()
+  tree = mounted.render()
+  sandbox.__lastAnchoredDismiss('outside')
+  tree = mounted.render()
+  assert.equal(updates.length, 0)
+  assert.equal(afterPickCount, 0, 'no-op outside dismiss does not steal focus')
+
+  // 2. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss via Escape -> discards without onAfterPick
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
+  await Promise.resolve()
+  tree = mounted.render()
+  const multiSwitch1 = findOne(tree, n => n.props?.role === 'switch')
+  assert.ok(multiSwitch1, 'renders Multiple switch in FolderMenu')
+  multiSwitch1.props.onClick()
+  tree = mounted.render()
+  const otherFolder1 = findOne(tree, n => n.props?.role === 'menuitemcheckbox' && textOf(n).includes('other-app'))
+  assert.ok(otherFolder1, 'shows other-app checkbox in multi-select mode')
+  otherFolder1.props.onClick()
+  tree = mounted.render()
+  sandbox.__lastAnchoredDismiss('escape')
+  tree = mounted.render()
+  assert.equal(updates.length, 0, 'escape discards staged selection')
+  assert.equal(afterPickCount, 0, 'escape dismiss does not call onAfterPick')
+
+  // 3. Open FolderMenu, enable Multiple, stage an extra folder, and dismiss via outside click -> commits AND calls onAfterPick
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
+  await Promise.resolve()
+  tree = mounted.render()
+  findOne(tree, n => n.props?.role === 'switch').props.onClick()
+  tree = mounted.render()
+  findOne(tree, n => n.props?.role === 'menuitemcheckbox' && textOf(n).includes('other-app')).props.onClick()
+  tree = mounted.render()
+  sandbox.__lastAnchoredDismiss('outside')
+  await Promise.resolve()
+  tree = mounted.render()
+  assert.deepEqual(updates.at(-1), {
+    id: 'bot-research',
+    patch: { workDir: '/repo/ds-bot', extraDirs: ['/repo/other-app'] },
+  })
+  assert.equal(afterPickCount, 1, 'outside-click commit in multi-select mode calls onAfterPick to return focus')
 })

@@ -72153,9 +72153,9 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     chooseEffort: (effort) => onPickEffort ? onPickEffort(effort) : run2(actions.updateBot(bot.id, { effort: effort ?? null }))
   };
 }
-var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, attention = false }) => {
+var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, emptyLabel: customEmptyLabel, attention = false }) => {
   const { shown, models: models2, withEfforts, effortLabel, inherited, local, current: current2 } = picker;
-  const emptyLabel = unsetLabel ?? t("Choose a model");
+  const emptyLabel = unsetLabel ?? customEmptyLabel ?? t("Choose a model");
   const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? t("none") });
   if (compact2) {
     const sub2 = withEfforts && effortLabel !== void 0 ? effortLabel : null;
@@ -72293,7 +72293,7 @@ var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react49.createElement)(InlineModelMenu, props) : (0, import_react49.createElement)(PopupModelMenu, props);
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, emptyLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const effortChangedRef = (0, import_react49.useRef)(false);
   const handleDismiss = (reason) => {
     const changed = effortChangedRef.current;
@@ -72362,7 +72362,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   return (0, import_react49.createElement)(
     import_react49.Fragment,
     null,
-    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel, attention }),
+    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel, emptyLabel, attention }),
     shownPlace ? (0, import_react_dom7.createPortal)((0, import_react49.createElement)(
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
@@ -73357,16 +73357,18 @@ function FolderMenu({
     };
   }, [actions]);
   const commitStaged = () => {
-    if (!activeRef.current) return;
+    if (!activeRef.current) return false;
     closeSession();
-    if (!allowMultiple) return;
+    if (!allowMultiple) return false;
     const finalSel = multiRef.current ? draftRef.current : { workDir: draftRef.current.workDir, extraDirs: [] };
     draftRef.current = finalSel;
     setDraftSel(finalSel);
     rememberEntries([...finalSel.workDir ? [finalSel.workDir] : [], ...finalSel.extraDirs]);
     if (!sameSelection(finalSel, initialRef.current)) {
       void onCommitRef.current?.({ workDir: finalSel.workDir, extraDirs: finalSel.extraDirs });
+      return true;
     }
+    return false;
   };
   const cancelStaged = () => {
     if (!activeRef.current) return;
@@ -73376,7 +73378,7 @@ function FolderMenu({
   };
   const handleDismiss = (reason) => {
     if (reason === "escape") cancelStaged();
-    else commitStaged();
+    else if (commitStaged()) onAfterPick?.();
   };
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
@@ -73448,8 +73450,9 @@ function FolderMenu({
   const toggle = () => {
     if (disabled) return;
     if (isOpen) {
-      commitStaged();
+      const committed = commitStaged();
       close();
+      if (committed) onAfterPick?.();
       return;
     }
     openMenu();

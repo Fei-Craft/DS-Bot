@@ -31,9 +31,11 @@ export function BotControls({
     if (!bot) return
     const { onReady: readyCb, disabled: ctrlDisabled, modelDisabled: mdlDisabled } = flushStateRef.current
     readyCb?.()
-    const kind = pendingPickerRef?.current
-    if (!kind) return
+    const pending = pendingPickerRef?.current
+    if (!pending) return
     pendingPickerRef.current = null
+    if (pending.sessionId !== bot.id) return
+    const { kind } = pending
     if (kind === 'model') {
       if (!mdlDisabled) openModelRef?.current?.()
     } else if (!ctrlDisabled) {
@@ -74,7 +76,7 @@ export function BotControls({
       align: 'left',
       disabled: modelDisabled,
       attention: waitingForModel && !modelDisabled,
-      unsetLabel: waitingForModel ? t('Pick a model') : undefined,
+      emptyLabel: waitingForModel ? t('Pick a model') : undefined,
       openRef: openModelRef,
       onAfterPick: handleAfterPick,
     }),
