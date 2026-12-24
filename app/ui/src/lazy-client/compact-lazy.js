@@ -11,6 +11,7 @@ export function createCompactLazy({
   pick,
   shouldRender = null,
   getFallback = null,
+  getErrorFallback = null,
 }) {
   let loadFailed = false
   const baseLoadMod = createChunkLoader(load, chunkPattern)
@@ -38,9 +39,10 @@ export function createCompactLazy({
     if (loadFailed && !attemptedRef.current) reset()
     attemptedRef.current = true
     const fallback = getFallback ? getFallback(props) : null
+    const errorFallback = getErrorFallback ? getErrorFallback(props) : fallback
     return h(
       ChatErrorBoundary,
-      { name, variant: 'compact', onRetry: reset, ...(fallback ? { fallback } : {}) },
+      { name, variant: 'compact', onRetry: reset, ...(errorFallback ? { fallback: errorFallback } : {}) },
       h(Suspense, { fallback }, h(LazyComponent, props)),
     )
   }

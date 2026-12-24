@@ -106,7 +106,7 @@ test('MarkdownImage lazy wrapper renders accessible loading placeholder with alt
   }
 })
 
-test('MarkdownImage lazy wrapper preserves placeholder alongside compact Retry on chunk load failure and recovers on Retry', async () => {
+test('MarkdownImage lazy wrapper switches placeholder to error semantics on chunk load failure and recovers on Retry', async () => {
   const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
   let calls = 0
   globalThis.__mdImgLazyLoad = async () => {
@@ -125,16 +125,41 @@ test('MarkdownImage lazy wrapper preserves placeholder alongside compact Retry o
 
   try {
     await act(async () => {
-      root.render(h(MarkdownImage, { src: 'diagram.png', alt: 'System diagram' }))
+      root.render(h('div', null,
+        h(MarkdownImage, { src: 'diagram.png', alt: 'System diagram' }),
+        h(MarkdownImage, { src: 'charts/plot%20v1.png?cache=1', alt: '   ' }),
+        h(MarkdownImage, { src: '', alt: '' }),
+      ))
     })
 
-    const fallback = host.querySelector('.dsb-md-img-fallback')
-    assert.ok(fallback, 'fallback placeholder remains visible on chunk load failure')
-    assert.equal(fallback.querySelector('.dsb-md-img-fallback-label')?.textContent, 'System diagram')
-    const alert = host.querySelector('[role="alert"]')
-    assert.ok(alert, 'compact error boundary renders alongside fallback')
-    assert.equal(alert.getAttribute('data-boundary'), 'markdown-image')
-    const retryBtn = alert.querySelector('button')
+    const fallbacks = host.querySelectorAll('.dsb-md-img-fallback')
+    assert.equal(fallbacks.length, 3, 'all failed images render error fallback placeholders')
+
+    for (const fb of fallbacks) {
+      const classes = fb.className.split(' ')
+      assert.ok(classes.includes('is-error'), 'failed fallback switches to is-error class')
+      assert.equal(classes.includes('is-loading'), false, 'failed fallback drops is-loading class')
+      assert.equal(fb.hasAttribute('data-bt-img-pending'), false, 'failed fallback drops data-bt-img-pending')
+      assert.equal(fb.querySelector('[role="status"]'), null, 'failed fallback does not expose role="status"')
+      assert.ok(fb.querySelector('[role="img"]'), 'failed fallback exposes role="img"')
+    }
+
+    assert.equal(fallbacks[0].querySelector('[role="img"]')?.getAttribute('aria-label'), 'System diagram')
+    assert.equal(fallbacks[0].querySelector('.dsb-md-img-fallback-label')?.textContent, 'System diagram')
+    assert.equal(fallbacks[0].getAttribute('title'), 'diagram.png')
+
+    assert.equal(fallbacks[1].querySelector('[role="img"]')?.getAttribute('aria-label'), 'plot v1.png')
+    assert.equal(fallbacks[1].querySelector('.dsb-md-img-fallback-label')?.textContent, 'plot v1.png')
+    assert.equal(fallbacks[1].getAttribute('title'), 'charts/plot%20v1.png?cache=1')
+
+    assert.equal(fallbacks[2].querySelector('[role="img"]')?.getAttribute('aria-label'), 'Image unavailable')
+    assert.equal(fallbacks[2].querySelector('.dsb-md-img-fallback-label')?.textContent, 'Image unavailable')
+    assert.equal(fallbacks[2].getAttribute('title'), 'Image unavailable')
+
+    const alerts = host.querySelectorAll('[role="alert"]')
+    assert.equal(alerts.length, 3, 'compact error boundary renders alongside each fallback')
+    assert.equal(alerts[0].getAttribute('data-boundary'), 'markdown-image')
+    const retryBtn = alerts[0].querySelector('button')
     assert.ok(retryBtn, 'compact error boundary offers Retry button')
 
     await act(async () => {
