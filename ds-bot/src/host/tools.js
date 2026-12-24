@@ -88,6 +88,34 @@ export function projectToolSchemaEntry(entry) {
   }
 }
 
+function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false } = {}) {
+  if (fromModelSurface) {
+    const tools = ctx?.tools ?? agent?.ctx?.tools
+    if (typeof tools?.selectExecutor === 'function') {
+      try {
+        if (tools.selectExecutor(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
+  }
+  if (!Array.isArray(entries)) return false
+  // A DSH native PTC root serves `run_code` as its sole model-facing entry.
+  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') {
+    return true
+  }
+  // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
+  // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
+  // registered tools behind the programmatic sandbox surface.
+  let hasRunCode = false
+  let hasCodeModeCompanion = false
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (entry.name === 'run_code') hasRunCode = true
+    else if (entry.name === 'wait_for_script' || entry.name === 'tool_search') hasCodeModeCompanion = true
+    if (hasRunCode && hasCodeModeCompanion) return true
+  }
+  return false
+}
+
 function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   const tools = ctx?.tools
   // On DSH <= 0.2.2, `tools.schemas(agent)` calls `definitions(agent).map(projectToolSchema)`
@@ -95,11 +123,13 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
-  const enumerate = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
+  const useDefinitionsFirst = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
-    ? () => tools.definitions(agent)
-    : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
-      : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+  const useSchemas = !useDefinitionsFirst && typeof tools?.schemas === 'function'
+  const useGetAll = !useDefinitionsFirst && !useSchemas && typeof tools?.getAll === 'function'
+  const enumerate = useDefinitionsFirst ? () => tools.definitions(agent)
+    : useSchemas ? () => tools.schemas(agent)
+      : useGetAll ? () => tools.getAll(agent)
         : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
           : undefined
   if (enumerate === undefined) return undefined
@@ -110,11 +140,12 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
     return undefined
   }
   if (!Array.isArray(entries)) return undefined
-  // A PTC-rooted host serves `run_code` as its whole model-facing list: the
-  // underlying tools never enumerate, so masking and bridging decisions must
-  // treat this as non-enumerable (undefined), not as "the Agent serves exactly
-  // one tool" — or every bridged and blind-denied tool falls away (#2553).
-  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+  // A PTC/Code-Mode-rooted host folds underlying registered tools behind `run_code`
+  // (either sole `run_code` or layered/hybrid/script multi-tool top-level surface):
+  // the underlying tools never enumerate in bulk, so masking and bridging decisions
+  // must treat this as non-enumerable (undefined) — or every bridged and blind-denied
+  // tool falls away (#2553).
+  if (isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface: useGetAll })) return undefined
   return entries
 }
 
@@ -3749,7 +3780,7 @@ export function install(rt) {
         const pending = [...held.unlisted]
         held.unlisted.clear()
         const schemas = toolSchemasOf(ctx, agent)
-        if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && schemas !== undefined) {
+        if (!isNonEnumerableToolRoot(ctx, agent, assembled.tools, { fromModelSurface: true }) && schemas !== undefined) {
           try {
             const wanted = new Set(pending)
             const current = new Map(schemas.filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
