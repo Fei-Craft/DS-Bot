@@ -211,7 +211,7 @@ function CompactAction({ text, label, onPress, secondary, disabled = false, erro
   )
 }
 
-function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser, onSettled, p }: {
+function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser, onSettled, isRowBusy = false, beginRowAction, endRowAction, p }: {
   row: PendingItem
   bot: Bot | undefined
   team: TeamState | null
@@ -219,31 +219,43 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
   onViewBrowser?: (bot: Bot) => void
-  onSettled: () => void
+  onSettled: (settledToken?: string) => void
+  isRowBusy?: boolean
+  beginRowAction?: () => boolean
+  endRowAction?: () => void
   p: Palette
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ key: string; at: number; message: string } | null>(null)
   const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
+  const readOnly = Boolean(team?.readOnly)
+  const actionDisabled = busy || isRowBusy || readOnly
   const visibleError = error !== null && error.key === row.key && error.at === row.at ? error.message : null
   const target = chatTargetOf(row)
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
   const runAction = (fn: () => Promise<unknown>) => {
-    if (busyRef.current) return
+    if (busyRef.current || isRowBusy || readOnly) return
+    if (beginRowAction !== undefined && !beginRowAction()) return
     const actionKey = row.key
     const actionAt = row.at
+    const settledToken = row.kind === 'blocked' ? `${actionKey}:${actionAt}` : undefined
     busyRef.current = true
     setBusy(true)
     setError(null)
     void Promise.resolve()
       .then(fn)
       .then(() => {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-        onSettled()
+        if (mountedRef.current) {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+        }
+        onSettled(settledToken)
       })
       .catch((failure: unknown) => {
+        if (!mountedRef.current) return
         setError({
           key: actionKey,
           at: actionAt,
@@ -251,8 +263,9 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
         })
       })
       .finally(() => {
+        endRowAction?.()
         busyRef.current = false
-        setBusy(false)
+        if (mountedRef.current) setBusy(false)
       })
   }
   const fallback = target !== null
@@ -291,7 +304,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{question.question}</Text>
-          <QuestionBody question={question} sessionId={row.sessionId} call={call} p={p} />
+          <QuestionBody question={question} sessionId={row.sessionId} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
@@ -301,7 +314,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       return (
         <View style={styles.bodyStack}>
           {view.title ? <Text style={[styles.cardTitle, { color: p.ink }]}>{view.title}</Text> : null}
-          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} root={view.view} p={p} onSettled={onSettled} />
+          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} root={view.view} p={p} onSettled={() => onSettled()} />
         </View>
       )
     }
@@ -373,7 +386,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
         <CompactAction
           text={row.summary}
           label={t('Continue')}
-          disabled={busy}
+          disabled={actionDisabled}
           error={visibleError}
           onPress={() => runAction(() => call('resume-room-pause', { roomId }))}
           p={p}
@@ -400,10 +413,10 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
           })) : undefined}
           secondary={canDismiss ? {
             label: t('Dismiss'),
-            disabled: busy,
+            disabled: actionDisabled,
             onPress: () => runAction(() => call('dismiss-blocked', dismissPayload)),
           } : undefined}
-          disabled={busy}
+          disabled={actionDisabled}
           error={visibleError}
           p={p}
         />
@@ -452,6 +465,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
   const [dismissingAll, setDismissingAll] = useState(false)
   const [dismissAllError, setDismissAllError] = useState<{ message: string; targets: string[]; scope: string } | null>(null)
   const dismissingAllRef = useRef(false)
+  const busyRowsRef = useRef<Set<string>>(new Set())
+  const [busyRows, setBusyRows] = useState<Set<string>>(() => new Set())
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
+  const readOnly = Boolean(team?.readOnly)
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
 
@@ -536,8 +554,20 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     const room = roomById.get(id)
     return room ? roomTitle(room) : ''
   }
-  const onSettled = () => {
-    setDismissAllError(null)
+  const beginRows = (keys: string[]) => {
+    if (keys.some(key => busyRowsRef.current.has(key))) return false
+    for (const key of keys) busyRowsRef.current.add(key)
+    if (mountedRef.current) setBusyRows(new Set(busyRowsRef.current))
+    return true
+  }
+  const endRows = (keys: string[]) => {
+    for (const key of keys) busyRowsRef.current.delete(key)
+    if (mountedRef.current) setBusyRows(new Set(busyRowsRef.current))
+  }
+  const onSettled = (settledToken?: string) => {
+    if (mountedRef.current && settledToken !== undefined) {
+      setDismissAllError(current => (current !== null && current.targets.includes(settledToken) ? null : current))
+    }
     refresh?.()
   }
   const scopeRef = useRef(`${tab}:${activeWho}`)
@@ -560,9 +590,11 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
   }, [activeBlockedTokens])
   const canDismissBlocked = canCallEndpoint('dismiss-blocked', Platform.OS)
   const dismissAllBlocked = (targets: PendingItem[]) => {
-    if (!canDismissBlocked || dismissingAllRef.current || targets.length === 0) return
+    if (!canDismissBlocked || readOnly || dismissingAllRef.current || targets.length === 0) return
     const validTargets = targets.filter((item): item is PendingItem & { botId: string } => typeof item.botId === 'string' && item.botId !== '')
     if (validTargets.length === 0) return
+    const targetKeys = validTargets.map(item => item.key)
+    if (!beginRows(targetKeys)) return
     const payloadItems = validTargets.map(item => ({ botId: item.botId, at: item.at }))
     const targetTokens = validTargets.map(item => `${item.key}:${item.at}`)
     const actionScope = `${tab}:${activeWho}`
@@ -572,11 +604,14 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     void Promise.resolve()
       .then(() => call('dismiss-blocked', { items: payloadItems }))
       .then(() => {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-        onSettled()
+        if (mountedRef.current) {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+          setDismissAllError(null)
+        }
+        refresh?.()
       })
       .catch((failure: unknown) => {
-        if (scopeRef.current !== actionScope) return
+        if (!mountedRef.current || scopeRef.current !== actionScope) return
         setDismissAllError({
           message: failure instanceof Error ? failure.message : String(failure),
           targets: targetTokens,
@@ -584,8 +619,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
         })
       })
       .finally(() => {
+        endRows(targetKeys)
         dismissingAllRef.current = false
-        setDismissingAll(false)
+        if (mountedRef.current) setDismissingAll(false)
       })
   }
   const count = items.length
@@ -681,6 +717,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
               ? section.data.filter(item => !gone.has(item.key) && item.kind === 'blocked' && typeof item.botId === 'string' && item.botId !== '')
               : []
             const showDismissAll = dismissible.length >= 2 && canDismissBlocked
+            const dismissAllDisabled = dismissingAll || readOnly || dismissible.some(item => busyRows.has(item.key))
             return (
               <View>
                 <View style={styles.sectionHead}>
@@ -694,12 +731,12 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
                   {showDismissAll ? (
                     <Pressable
                       accessibilityRole="button"
-                      disabled={dismissingAll}
+                      disabled={dismissAllDisabled}
                       hitSlop={6}
                       onPress={() => dismissAllBlocked(dismissible)}
                       style={({ pressed }) => [
                         styles.sectionAct,
-                        { opacity: dismissingAll ? 0.35 : pressed ? 0.7 : 1 },
+                        { opacity: dismissAllDisabled ? 0.35 : pressed ? 0.7 : 1 },
                         pressed && { backgroundColor: p.hover },
                       ]}
                     >
@@ -779,6 +816,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
                       onOpenConnector={onOpenConnector}
                       onViewBrowser={onViewBrowser}
                       onSettled={onSettled}
+                      isRowBusy={busyRows.has(row.key)}
+                      beginRowAction={() => beginRows([row.key])}
+                      endRowAction={() => endRows([row.key])}
                       p={p}
                     />
                   </View>

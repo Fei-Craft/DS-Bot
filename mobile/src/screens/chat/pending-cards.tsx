@@ -25,54 +25,68 @@ const type = typeScale
 // ---------------------------------------------------------------------------
 // Question (ask_user): options, multi-select and a custom answer, drafted so a row
 // virtualized away mid-scroll keeps what the user typed.
-export function QuestionBody({ question, sessionId, call, p }: { question: Question; sessionId: string; call: Call; p: Palette }) {
+export function QuestionBody({ question, sessionId, call, p, readOnly = false }: { question: Question; sessionId: string; call: Call; p: Palette; readOnly?: boolean }) {
   const draftKey = `question:${sessionId}:${question.id}`
   const drafts = useDrafts()
   const [picked, setPicked] = usePersistentState<Set<string>>(`${draftKey}/picked`, () => new Set())
   const [custom, setCustom] = usePersistentState<string>(`${draftKey}/custom`, '')
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const [settledKey, setSettledKey] = useState<string | null>(null)
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const options = question.options ?? []
   const canDismiss = canCallEndpoint('dismiss-question', Platform.OS)
   const settled = settledKey === draftKey
-  const disabled = busy || settled
+  const disabled = busy || settled || readOnly
   const visibleError = error !== null && error.key === draftKey ? error.message : null
 
   const clearLocalDraft = () => {
+    clearDrafts(drafts, draftKey)
+    if (!mountedRef.current) return
     setPicked(new Set())
     setCustom('')
-    clearDrafts(drafts, draftKey)
   }
 
   const send = async (selected: string[]) => {
-    if (busyRef.current || settled) return
+    if (busyRef.current || settled || readOnly) return
     const actionKey = draftKey
     busyRef.current = true
     setBusy(true); setError(null)
     try {
       await call('answer-question', { sessionId, questionId: question.id, answer: { selected, custom: custom.trim() } })
       clearLocalDraft()
-      setSettledKey(actionKey)
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-    } catch { setError({ key: actionKey, message: t('This question is no longer open.') }) } finally { busyRef.current = false; setBusy(false) }
+      if (mountedRef.current) {
+        setSettledKey(actionKey)
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      }
+    } catch {
+      if (mountedRef.current) setError({ key: actionKey, message: t('This question is no longer open.') })
+    } finally {
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
+    }
   }
   const dismiss = async () => {
-    if (busyRef.current || settled || !canDismiss) return
+    if (busyRef.current || settled || readOnly || !canDismiss) return
     const actionKey = draftKey
     busyRef.current = true
     setBusy(true); setError(null)
     try {
-      await call('dismiss-question', { sessionId })
+      await call('dismiss-question', { sessionId, questionId: question.id })
       clearLocalDraft()
-      setSettledKey(actionKey)
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      if (mountedRef.current) {
+        setSettledKey(actionKey)
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      }
     } catch (failure) {
-      setError({ key: actionKey, message: failure instanceof Error && failure.message ? failure.message : t('This question is no longer open.') })
+      if (mountedRef.current) {
+        setError({ key: actionKey, message: failure instanceof Error && failure.message ? failure.message : t('This question is no longer open.') })
+      }
     } finally {
       busyRef.current = false
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
   const toggle = (label: string) => {
@@ -583,10 +597,11 @@ export function ViewJumpBody({ label, onJump, p }: { label: string; onJump: () =
 // The one composition of tail card specs into framed cards: DeepViewCard owns the
 // frame, the title row and the geometry; the bodies own the content. Chat.tsx
 // renders spec rows through this and nothing else.
-export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, call }: {
+export function PendingTailCard({ spec, p, indent = false, readOnly = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, call }: {
   spec: TailCardSpec
   p: Palette
   indent?: boolean
+  readOnly?: boolean
   onOpenConnector?: (connectorId: string) => void
   onViewBrowser?: () => void
   onViewSettled?: () => void
@@ -644,7 +659,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
       return (
         <DeepViewCard variant="active" indent={indent} p={p}
           title={spec.botName !== undefined ? `${spec.botName} · ${spec.question.question ?? t('Question')}` : spec.question.question ?? t('Question')}>
-          <QuestionBody question={spec.question} sessionId={spec.sessionId} call={call} p={p} />
+          <QuestionBody question={spec.question} sessionId={spec.sessionId} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'secret':

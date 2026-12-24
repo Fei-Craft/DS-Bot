@@ -2085,3 +2085,30 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
+
+test('useTeamLink maps bot/read-only errors to a short localized message without host path or pid', async (t) => {
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onCallBotState() {
+      throw Object.assign(
+        new Error('The Bot team in /Users/alice/team is open in another dsh (pid 4821 on host).'),
+        { code: 'bot/read-only' },
+      )
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  await assert.rejects(
+    h.render().call('dismiss-blocked', { botId: 'b1', at: 100 }),
+    (err: any) => {
+      assert.equal(err?.code, 'bot/read-only')
+      assert.equal(err?.message, 'This window is read-only. Close the other DS Bot window to make changes here.')
+      assert.doesNotMatch(err?.message ?? '', /\/Users\/|pid 4821/)
+      return true
+    },
+  )
+})

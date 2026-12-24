@@ -912,6 +912,10 @@ export const offline = () => Object.assign(new Error(t('Not connected to the com
 function localized(failure: unknown): unknown {
   // The link dropping mid-call is the same state as being offline.
   if ((failure as { code?: unknown })?.code === 'TRANSPORT_CLOSED') return offline()
+  if ((failure as { code?: unknown })?.code === 'bot/read-only' && failure instanceof Error) {
+    failure.message = t('This window is read-only. Close the other DS Bot window to make changes here.')
+    return failure
+  }
   if (failure instanceof Error) failure.message = t(failure.message)
   return failure
 }

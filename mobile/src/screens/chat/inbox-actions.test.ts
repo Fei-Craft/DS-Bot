@@ -106,7 +106,7 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const NotificationFeedbackType = { Success: 'success', Warning: 'warning' }
-            export const notificationAsync = async () => {}
+            export const notificationAsync = async (kind) => { globalThis.__qHaptics?.push(kind) }
             export const selectionAsync = async () => {}
           `,
         }
@@ -366,6 +366,7 @@ function mountQuestion(options: {
   question: { id: string; question: string; options?: { label: string }[]; multiSelect?: boolean }
   sessionId: string
   call: (endpoint: string, payload?: unknown) => Promise<unknown>
+  readOnly?: boolean
   platform?: string
   canCall?: (endpoint: string, os?: string) => boolean
   drafts?: Map<string, unknown>
@@ -383,12 +384,13 @@ function mountQuestion(options: {
       question: props.question,
       sessionId: props.sessionId,
       call: props.call,
+      readOnly: props.readOnly,
       p: palette,
     })
     runner.flushEffects()
     return tree
   }
-  return { render, drafts }
+  return { render, drafts, unmount: runner.unmount }
 }
 
 function mountNeedsYou(options: {
@@ -434,7 +436,7 @@ function mountFunctionNode(el: { type: (...a: any[]) => any; props: any }, extra
     runner.flushEffects()
     return tree
   }
-  return { render }
+  return { render, unmount: runner.unmount }
 }
 
 function expandShallow(node: any): any {
@@ -473,7 +475,7 @@ test('QuestionBody dismiss calls dismiss-question, clears local + stored drafts,
   dismissBtn.props.onPress()
   dismissBtn.props.onPress()
   assert.equal(calls.length, 1)
-  assert.deepEqual(calls[0], { endpoint: 'dismiss-question', payload: { sessionId: 's1' } })
+  assert.deepEqual(calls[0], { endpoint: 'dismiss-question', payload: { sessionId: 's1', questionId: 'q1' } })
 
   release!()
   await new Promise(resolve => setTimeout(resolve, 10))
@@ -542,6 +544,25 @@ test('QuestionBody hides Dismiss when canCallEndpoint("dismiss-question", Platfo
   const tree = mounted.render()
   const dismissButtons = findNodes(tree, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')
   assert.equal(dismissButtons.length, 0)
+})
+
+test('QuestionBody disables Dismiss and Submit when readOnly is true', () => {
+  const calls: string[] = []
+  const mounted = mountQuestion({
+    question: { id: 'q1', question: 'Continue?', multiSelect: true, options: [{ label: 'Yes' }] },
+    sessionId: 's1',
+    readOnly: true,
+    call: async (endpoint) => { calls.push(endpoint) },
+  })
+  const tree = mounted.render()
+  const dismissBtn = findNodes(tree, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+  const submitBtn = findNodes(tree, n => n.type === 'DeepViewButton' && n.props?.label === 'Submit')[0]
+  assert.equal(dismissBtn.props.disabled, true)
+  assert.equal(submitBtn.props.disabled, true)
+  dismissBtn.props.onPress()
+  submitBtn.props.onPress()
+  assert.equal(calls.length, 0)
+  mounted.unmount()
 })
 
 test('NeedsYou single-card blocked dismiss scopes errors to (row.key, row.at)', async () => {
@@ -745,13 +766,142 @@ test('NeedsYou forwards onViewBrowser to HandoffBody and keeps goal/model rows o
   }
 })
 
+test('NeedsYou enforces mutual exclusion between Dismiss all and single-card actions, preserves busy across remount, respects readOnly, and suppresses unmounted haptics', async () => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  const haptics: string[] = []
+  ;(globalThis as any).__qHaptics = haptics
+  let releaseRpc: (() => void) | undefined
+  let rejectRpc: ((err: Error) => void) | undefined
+  const team = {
+    bots: [
+      { id: 'b1', name: 'Alpha', blocked: { at: 100, summary: 'Err 1' } },
+      { id: 'b2', name: 'Beta', blocked: { at: 200, summary: 'Err 2' } },
+    ],
+    rooms: [{ id: 'r1', name: 'Ops' }],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: 100, summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 200, summary: 'Err 2' },
+        { id: 'room-paused:r1', kind: 'room-paused', group: 'fix', roomId: 'r1', at: 300, summary: 'Paused' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    call: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      if (endpoint === 'resume-room-pause') return true
+      await new Promise<void>((resolve, reject) => {
+        releaseRpc = resolve
+        rejectRpc = reject
+      })
+      return true
+    },
+  })
+
+  const getFixSection = (tree: any) => {
+    const list = findNodes(tree, n => n.type === 'SectionList')[0]
+    return { list, fix: list.props.sections.find((s: any) => s.group === 'fix') }
+  }
+
+  try {
+    // 1. While Dismiss all is in flight, per-card Retry/Dismiss are disabled and blocked.
+    const { list: list1, fix: fix1 } = getFixSection(screen.render())
+    const header1 = list1.props.renderSectionHeader({ section: fix1 })
+    const dismissAll1 = findNodes(header1, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    dismissAll1.props.onPress()
+    await Promise.resolve()
+    assert.equal(calls.length, 1)
+
+    const { list: listDuringBulk, fix: fixDuringBulk } = getFixSection(screen.render())
+    const b1Row = fixDuringBulk.data.find((r: any) => r.botId === 'b1')
+    const b1ItemEl = findNodes(listDuringBulk.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b1Body = mountFunctionNode(b1ItemEl)
+    const b1Tree = expandShallow(b1Body.render())
+    const retryBtn = findNodes(b1Tree, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Retry').length > 0)[0]
+    const dismissBtn = findNodes(b1Tree, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    assert.equal(retryBtn.props.disabled, true, 'Retry is disabled while Dismiss all is in flight')
+    assert.equal(dismissBtn.props.disabled, true, 'Dismiss is disabled while Dismiss all is in flight')
+    retryBtn.props.onPress()
+    assert.equal(calls.length, 1, 'Retry does not fire concurrently with Dismiss all')
+
+    // Reject Dismiss all to create dismissAllError, then settle unrelated room-paused row: error must remain.
+    rejectRpc!(new Error('Timeout'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const { list: listAfterErr, fix: fixAfterErr } = getFixSection(screen.render())
+    assert.equal(
+      findNodes(listAfterErr.props.renderSectionHeader({ section: fixAfterErr }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]?.props?.children,
+      'Timeout',
+    )
+
+    const roomRow = fixAfterErr.data.find((r: any) => r.kind === 'room-paused')
+    const roomItemEl = findNodes(listAfterErr.props.renderItem({ item: roomRow }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const roomBody = mountFunctionNode(roomItemEl)
+    const continueBtn = findNodes(expandShallow(roomBody.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Continue').length > 0)[0]
+    continueBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const { list: listAfterRoom, fix: fixAfterRoom } = getFixSection(screen.render())
+    assert.equal(
+      findNodes(listAfterRoom.props.renderSectionHeader({ section: fixAfterRoom }), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]?.props?.children,
+      'Timeout',
+      'settling an unrelated room-paused item must not clear dismissAllError',
+    )
+    roomBody.unmount()
+    b1Body.unmount()
+
+    // 2. While single-card Dismiss is in flight, Dismiss all is disabled and a remounted ItemBody stays busy.
+    const b1FreshEl = findNodes(listAfterRoom.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b1Fresh = mountFunctionNode(b1FreshEl)
+    const b1Dismiss = findNodes(expandShallow(b1Fresh.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    const callsBeforeSingle = calls.length
+    b1Dismiss.props.onPress()
+    await Promise.resolve()
+    assert.equal(calls.length, callsBeforeSingle + 1)
+
+    const { list: listDuringSingle, fix: fixDuringSingle } = getFixSection(screen.render())
+    const headerDuringSingle = listDuringSingle.props.renderSectionHeader({ section: fixDuringSingle })
+    const dismissAllDuringSingle = findNodes(headerDuringSingle, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.equal(dismissAllDuringSingle.props.disabled, true, 'Dismiss all is disabled while a blocked card is busy')
+    dismissAllDuringSingle.props.onPress()
+    assert.equal(calls.length, callsBeforeSingle + 1, 'Dismiss all does not fire while a blocked card is busy')
+
+    // Unmount and remount ItemBody while RPC is still in flight: stays disabled and does not fire haptics on resolve after unmount.
+    b1Fresh.unmount()
+    const b1RemountedEl = findNodes(listDuringSingle.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b1Remounted = mountFunctionNode(b1RemountedEl)
+    const b1RemountedRetry = findNodes(expandShallow(b1Remounted.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Retry').length > 0)[0]
+    assert.equal(b1RemountedRetry.props.disabled, true, 'remounted ItemBody remains disabled while in-flight RPC is pending')
+    b1Remounted.unmount()
+
+    const hapticsBefore = haptics.length
+    releaseRpc!()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(haptics.length, hapticsBefore, 'unmounted ItemBody does not trigger success haptics on resolve')
+
+    // 3. When team.readOnly is set, Dismiss all and single-card Retry/Dismiss are disabled.
+    const { list: listRo, fix: fixRo } = getFixSection(screen.render({ ...team, readOnly: 'Open in another window' }))
+    const headerRo = listRo.props.renderSectionHeader({ section: fixRo })
+    const dismissAllRo = findNodes(headerRo, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.equal(dismissAllRo.props.disabled, true, 'Dismiss all is disabled in readOnly mode')
+    const b1RoEl = findNodes(listRo.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b1RoBody = mountFunctionNode(b1RoEl)
+    const b1RoTree = expandShallow(b1RoBody.render())
+    const b1RoDismiss = findNodes(b1RoTree, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    assert.equal(b1RoDismiss.props.disabled, true, 'single-card Dismiss is disabled in readOnly mode')
+    b1RoBody.unmount()
+  } finally {
+    delete (globalThis as any).__qHaptics
+    screen.unmount()
+  }
+})
+
 test('ShellB NeedsSheet wires onViewBrowser and ApprovalBody keeps Reject / Allow once only', () => {
   const shellB = read('../../nav/ShellB.tsx')
   const needsSheetSlice = shellB.slice(
     shellB.indexOf('function NeedsSheet'),
     shellB.indexOf('function NeedsSheet') + 900,
   )
-  assert.match(needsSheetSlice, /onViewBrowser=\{bot => navigation\.navigate\('BotBrowser', \{ bot \}\)\}/)
+  assert.match(needsSheetSlice, /onViewBrowser=\{bot => navigation\.push\('BotBrowser', \{ bot \}\)\}/)
 
   const pendingCards = read('./pending-cards.tsx')
   const approvalBody = pendingCards.slice(
