@@ -762,6 +762,7 @@ export class CodeModeExecutor {
           sharedTextBudget: effectiveSharedBudget,
           toolEchoBudget: Math.min(self.config.toolEchoBudget, effectiveSharedBudget),
           redact: self.redactSecrets,
+          storeImage: block => self.#storedImage(block),
         })
 
         let subCallCounter = 0
@@ -1013,6 +1014,7 @@ export class CodeModeExecutor {
               armWallTimer()
               const outcome = await run.result
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored()
 
               if (outcome.status === 'completed' || outcome.status === 'exited') {
                 if (outcome.returnValue !== undefined) {
@@ -1063,6 +1065,7 @@ export class CodeModeExecutor {
                 self.#finalizeApprovalDisposal()
               }
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored()
               ledger.close()
             }
           },
@@ -1154,8 +1157,24 @@ export class CodeModeExecutor {
     })
   }
 
-  #formatSnapshotResult(snapshot) {
-    const blocks = [...(snapshot.blocks ?? [])]
+  // A message refers to a stored image and never holds its bytes. DSH cannot send a block
+  // without that reference: each later request of the Session would fail. So an image that
+  // cannot be stored, or a reference to one that is not there, becomes a line of text.
+  async #storedImage(block) {
+    try {
+      const attachments = this.ctx.get?.('attachments')
+      if (attachments === undefined) throw new Error('this host has no image storage')
+      const attachment = block.attachment === undefined
+        ? await attachments.saveImage({ data: Buffer.from(block.source.data, 'base64'), mediaType: block.source.mediaType })
+        : (await attachments.readImage(block.attachment)).ref
+      return { type: 'image', attachment }
+    } catch (error) {
+      return { type: 'text', text: `[Image not shown: ${error?.message ?? error}]` }
+    }
+  }
+
+  async #formatSnapshotResult(snapshot) {
+    const blocks = await Promise.all(snapshot.blocks ?? [])
     if (snapshot.status === 'running') {
       const summary = JSON.stringify({
         toolCallId: snapshot.toolCallId,

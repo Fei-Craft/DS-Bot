@@ -126,10 +126,13 @@ export class ScriptOutputLedger {
     toolEchoBudget = DEFAULT_TOOL_ECHO_BUDGET,
     redact = text => text,
     maxSessionLogBytes = MAX_SESSION_LOG_BYTES,
+    storeImage,
   } = {}) {
     this.sharedTextBudget = Math.max(0, Math.floor(sharedTextBudget))
     this.toolEchoBudget = Math.max(0, Math.floor(toolEchoBudget))
     this.redact = typeof redact === 'function' ? redact : text => text
+    this.storeImage = storeImage
+    this.storingImages = new Set()
     this.maxSessionLogBytes = Math.max(0, Math.floor(maxSessionLogBytes))
 
     const safeSession = sanitizeSegment(sessionId, 'session')
@@ -393,19 +396,26 @@ export class ScriptOutputLedger {
   }
 
   admitImage(imageBlock) {
-    if (!imageBlock || typeof imageBlock !== 'object' || !imageBlock.source) {
+    if (!imageBlock || typeof imageBlock !== 'object' || !(imageBlock.source || imageBlock.attachment)) {
       return { delivered: false, reason: 'invalid-image' }
     }
     const estimatedBytes = typeof imageBlock.source?.data === 'string'
       ? Buffer.byteLength(imageBlock.source.data, 'utf8')
-      : (typeof imageBlock.source?.bytes === 'number' ? imageBlock.source.bytes : 1024)
+      : 1024 // A stored image is only a reference here.
     if (this.totalOutputItems >= MAX_OUTPUT_ITEMS || this.totalOutputBytes + estimatedBytes > MAX_OUTPUT_BYTES) {
       return { delivered: false, reason: 'output-cap' }
     }
     const entry = {
       type: 'image',
-      source: imageBlock.source,
-      ...(imageBlock.path ? { path: imageBlock.path } : {}),
+      block: { type: 'image', ...(imageBlock.attachment ? { attachment: imageBlock.attachment } : { source: imageBlock.source }) },
+    }
+    if (this.storeImage !== undefined) {
+      const storing = this.storeImage(entry.block).then((block) => {
+        this.storingImages.delete(storing)
+        return entry.block = block
+      })
+      this.storingImages.add(storing)
+      entry.block = storing
     }
     this.totalOutputItems += 1
     this.totalOutputBytes += estimatedBytes
@@ -529,6 +539,12 @@ export class ScriptOutputLedger {
     return `[${parts.join(' · ')}]`
   }
 
+  // Once this resolves, drainBufferedBlocks() returns no promises.
+  async imagesStored() {
+    await Promise.all(this.storingImages)
+  }
+
+  // An image that is still being stored is a promise of its block.
   drainBufferedBlocks() {
     if (this.buffered.length === 0) return []
     const items = this.buffered
@@ -545,7 +561,7 @@ export class ScriptOutputLedger {
     for (const item of items) {
       if (item.type === 'image') {
         flushText()
-        blocks.push({ type: 'image', source: item.source, ...(item.path ? { path: item.path } : {}) })
+        blocks.push(item.block)
       } else {
         pendingText.push(item.text)
       }

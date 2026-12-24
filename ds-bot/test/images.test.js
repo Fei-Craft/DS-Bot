@@ -835,6 +835,17 @@ test('llm/stream projects offloaded images of Bot sessions into the delivered-ea
   assert.equal(oldUser.content[1], imageBlock)
 })
 
+test('llm/stream mends a history with an image that was never saved, so the Session can go on', async (t) => {
+  const bench = streamBench(t)
+  const broken = { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'done' }, { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }] }
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'look' }] }, broken, { role: 'user', content: [{ type: 'text', text: 'go on' }] }]
+  assert.equal(await bench.drain(bench.options(messages)), false)
+  const sent = bench.streamCalls[0].messages
+  assert.deepEqual(sent[1].content, [{ type: 'text', text: 'done' }, { type: 'text', text: '[Image not available: it was not saved]' }])
+  assert.equal(sent[2], messages[2])
+  assert.equal(broken.content[1].type, 'image')
+})
+
 test('llm/stream says an offloaded image of the unanswered turn is not in this request', async (t) => {
   const bench = streamBench(t)
   const current = {
