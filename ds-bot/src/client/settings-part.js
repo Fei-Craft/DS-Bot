@@ -18,12 +18,12 @@ import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import {
   AboutPage, ApiPage, AppearancePage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
-  CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
+  CreateBot, DeepSeekServicesPage, EventsPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
   PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage,
 } from './settings-pages.js'
 
 // Every page with a place of its own, beside the engine's sections (`dsh`).
-const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
+const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'events', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
 // A domain's name opens its first page. `guide` was the landing page before Overview.
 const ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'computer', guide: 'overview' }
 // DSH sections DS Bot's own pages already hold.
@@ -528,6 +528,7 @@ export function settingsPage(page, id, env) {
     case 'bots': return h(BotsPage, { roster, actions, run })
     case 'groups': return h(GroupsPage, { roster, actions, run })
     case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined })
+    case 'events': return h(EventsPage, { key: env.requestKey ?? id ?? 'events', roster, actions, start: id ?? undefined })
     case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef })
     case 'plugins': return h(PluginsPage, {
       roster, actions, viewCache: env.pluginsView, only: env.only, ...parts,
