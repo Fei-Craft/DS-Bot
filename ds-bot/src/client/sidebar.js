@@ -1665,6 +1665,7 @@ export function TeamSidebar(props) {
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
+      props.renderPinnedPluginRows?.(wideContent),
       sections.length > 0 && wideContent
         ? h('div', {
             className: 'bt-sec-ungrouped',

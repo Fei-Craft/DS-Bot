@@ -35,7 +35,7 @@ import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
-import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
+import { SidebarFooterActions, SidebarMainPanel, SidebarPinnedRows, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
@@ -534,6 +534,11 @@ export function App({ initialTeam } = {}) {
   }, [actions])
   const renderPluginRows = wide => h(SidebarSlotRows, {
     wide, activePanel: sidebarPanel?.key,
+    onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
+  })
+  const pinnedRoster = hooks.useRoster(snapshot => snapshot)
+  const renderPinnedPluginRows = wide => h(SidebarPinnedRows, {
+    wide, roster: pinnedRoster, activePanel: sidebarPanel?.key,
     onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
   })
   const inClassicMode = surfaceMode === 'agent'
@@ -1190,6 +1195,7 @@ export function App({ initialTeam } = {}) {
       wide: effectivePref === 'open',
       hideTitleToggle: isNarrow,
       renderPluginRows,
+      renderPinnedPluginRows,
       renderFooterActions: wide => h(SidebarFooterActions, { wide }),
     }),
   // The unified right panel makes room by giving `[data-bt-center]` a right margin.

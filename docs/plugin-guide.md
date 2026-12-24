@@ -94,7 +94,8 @@ Shorthand `"dsBot": { "ui": "./ui/side-app.js" }` is also supported. This lets a
 If an enabled third-party package omits `dsBot.ui` but declares standard DSH Web metadata (`"dsh": { "client": { "platform": "web" } }` and `"exports": { "./client": "./client.js" }`), DS Bot Desktop automatically lazy-loads `app/ui/src/dsh-client-bridge.js`:
 
 - Bridges `--dsw-*` design tokens to DS Bot's `--bt-*` variables;
-- Exposes a Cordis-compatible `dshCtx` (`slots`, `locale`, `connection`, `remote`, `theme`, `layout`, `uiSession`, `sessions`, `workspaces`, `effect`, `inject`, `plugin`, `on`/`once`/`emit`);
+- Exposes a Cordis-compatible `dshCtx` (`slots`, `locale`, `connection`, `remote`, `theme`, `layout`, `uiSession`, `sessions`, `workspaces`, `roster`, `botAvatar`, `uiConversation`, `uiWorkspace`, `configForms`, `effect`, `inject`, `plugin`, `on`/`once`/`emit`);
+- Serves `configForms` from DS Bot's existing Engine settings host (`engine-settings-list` / `engine-settings-mutate`), so forms share the same namespaces and revision checks as **Settings → Engine**; `uiWorkspace.openSession` follows DS Bot's chat selection, while fork/archive/pin/directory mutations are refused with `DSBOT_UNSUPPORTED`;
 - Incurs zero cold-start bundle bytes when no `dsh-client` plugin is present.
 
 ### 2.3 The `apply(ctx)` Runtime Contract
@@ -115,7 +116,7 @@ Every registration made through `ctx` (`app/ui/src/plugin-runtime.js`) is tracke
 | Member | Description |
 |---|---|
 | `ctx.id` / `ctx.retryCount` | Full plugin ID (e.g. `local:session-inspector`) and retry counter |
-| `ctx.get(name)` / `ctx.has(name)` | Read shared UI services. Built-in services: `react`, `slots`, `locale`, plus lazily prepared `uiSession`, `sessions`, `workspaces` |
+| `ctx.get(name)` / `ctx.has(name)` | Read shared UI services. Built-in services: `react`, `slots`, `locale`, plus lazily prepared `uiSession`, `sessions`, `workspaces`, `roster` (read-only Bot appearance), `botAvatar` (`BotAvatar`, `BotMark`, `StackedAvatar`), `uiConversation`, `uiWorkspace`, and `configForms` |
 | `ctx.provide(name, value)` | Provide a service to other UI plugins; returns a disposer |
 | `ctx.slot(spec, Component)` | Register a UI slot (shorthand for `ctx.slots.register`) with auto-disposal |
 | `ctx.slots.inject(slotName, cb)` | Run a callback when a slot is declared (supports disposer or generator) |
@@ -342,9 +343,24 @@ export function apply(ctx) {
 | `shell.overlay` | `list` | `root` | Global modal / overlay |
 | `sidebar.panellist` | `list` | `root` | Left sidebar panel list |
 | `sidebar.entry` | `list` | `root` | Left sidebar entry |
+| `sidebar.pinned` | `list` | `root` | Native pinned plugin rows below the Main Bot card and above ordinary chats (max 3) |
 | `sidebar.footer.action` | `list` | `root` | Left sidebar footer action |
 | `sidebar.settings` | `single` | `root` | Left sidebar settings trigger override |
 | `main` | `keyed` | `root` | Main content view |
+
+`sidebar.pinned` entries are not chats: they stay above ordinary Bots, groups, and sessions, and selecting one opens the `main` panel with the same key. Register `options.label`, optional `options.preview` (string or getter), `options.icon` (component or element), and optional `options.botId` (`'main'` by default) or `options.bot` (`null` hides the Bot layer). The slot component receives host owner props including `PinnedRow`, `id`, `label`, `preview`, `icon`, `bot`, `mainBot`, `roster`, `wide`, `active`, and `onSelect`; pass them to `PinnedRow` to reuse the native row, hover/selected styling, pin mark, and stacked Bot-plus-plugin avatar:
+
+```js
+ctx.slots.register({
+  name: 'sidebar.pinned',
+  id: 'supermesh',
+  options: { label: 'Supermesh', preview: () => '2 workspaces online', icon: SupermeshIcon, botId: 'main' },
+  component: props => React.createElement(props.PinnedRow, props),
+})
+ctx.slots.register({ name: 'main', key: 'supermesh', component: SupermeshDashboard })
+```
+
+For custom UI, `ctx.get('roster').getSnapshot()` is a frozen read-only `{ ready, mainBotId, bots, byId }` appearance projection (`id`, `name`, `role`, `main`, `pinned`, `color`, `avatar: { shape, color, image? }`); `roster.get(id)` also resolves chat part aliases. `ctx.get('botAvatar')` exposes the host-rendered `BotAvatar`, `BotMark`, and `StackedAvatar` components.
 
 ### 3.2 Pure JSON Theme Plugin (Zero JS)
 

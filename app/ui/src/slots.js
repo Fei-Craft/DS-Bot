@@ -17,6 +17,8 @@ export const SETTINGS_GENERAL_GROUP_ITEM_SLOTS = ['display', 'interaction', 'not
 export const SHELL_OVERLAY_SLOT = 'shell.overlay'
 export const SIDEBAR_PANEL_LIST_SLOT = 'sidebar.panellist'
 export const SIDEBAR_ENTRY_SLOT = 'sidebar.entry'
+export const SIDEBAR_PINNED_SLOT = 'sidebar.pinned'
+export const MAX_SIDEBAR_PINNED_ENTRIES = 3
 export const SIDEBAR_FOOTER_ACTION_SLOT = 'sidebar.footer.action'
 export const SIDEBAR_SETTINGS_SLOT = 'sidebar.settings'
 export const MAIN_PANEL_SLOT = 'main'
@@ -40,6 +42,7 @@ const HOST_SPECS = [
   [SHELL_OVERLAY_SLOT, ROOT_LIST],
   [SIDEBAR_PANEL_LIST_SLOT, ROOT_LIST],
   [SIDEBAR_ENTRY_SLOT, ROOT_LIST],
+  [SIDEBAR_PINNED_SLOT, ROOT_LIST],
   [SIDEBAR_FOOTER_ACTION_SLOT, ROOT_LIST],
   [SIDEBAR_SETTINGS_SLOT, Object.freeze({ kind: 'single', scope: 'root' })],
   [MAIN_PANEL_SLOT, Object.freeze({ kind: 'keyed', scope: 'root' })],

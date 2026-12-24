@@ -87377,6 +87377,7 @@ function TeamSidebar(props) {
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react71.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react71.createElement)(BootFailed, { actions }) : (0, import_react71.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
+      props.renderPinnedPluginRows?.(wideContent),
       sections.length > 0 && wideContent ? (0, import_react71.createElement)("div", {
         className: "bt-sec-ungrouped",
         "data-dragging": dragItem?.kind === "entry" ? "true" : void 0,

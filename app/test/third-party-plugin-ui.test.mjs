@@ -31,6 +31,7 @@ const entryCode = `
     SIDEBAR_ENTRY_SLOT,
     SIDEBAR_FOOTER_ACTION_SLOT,
     SIDEBAR_PANEL_LIST_SLOT,
+    SIDEBAR_PINNED_SLOT,
     SIDEBAR_SETTINGS_SLOT,
     ShellOverlayHost,
     SlotEntryView,
@@ -41,7 +42,27 @@ const entryCode = `
   } from './ui/src/slots.js'
   export { createLocale, setAppLocaleService } from './ui/src/locale.js'
   export { useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
-  export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
+  export {
+    MAX_SIDEBAR_PINNED_ENTRIES,
+    SidebarFooterActions,
+    SidebarMainPanel,
+    SidebarSlotRows,
+    useSidebarPanel,
+  } from './ui/src/sidebar-slots.js'
+  export { PinnedPluginRow, SidebarPinnedRows } from './ui/src/pinned-plugin-rows.js'
+  export {
+    EMPTY_BOT_ROSTER,
+    StackedBotAvatar,
+    botAvatarService,
+    createBotRosterService,
+    projectBotRoster,
+  } from './ui/src/bot-appearance.js'
+  export {
+    createDshCompatServices,
+    createDshConfigFormsService,
+    createDshConversationService,
+    createDshWorkspaceService,
+  } from './ui/src/dsh-compat-services.js'
   export { MarkdownText } from './ui/src/primitives.js'
   export {
     createDshClientLoader,
@@ -892,4 +913,481 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     workspaces: 'svc-workspaces',
   }])
   mod.resetExternalUiPluginsForTest()
+})
+
+test('third-party dsh.client plugin registers a native pinned sidebar item beneath the Main Bot', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const rawRoster = {
+    ready: true, mainBotId: 'mesh', mainBotIds: ['mesh'],
+    bots: [
+      { id: 'mesh', name: 'Mesh', role: 'Engineering delivery', pinned: true, color: 'deepseek', avatar: { shape: 'whale' } },
+      { id: 'other', name: 'Other', color: 'green', avatar: { shape: 'star', image: 'data:image/png;base64,AAAA' } },
+    ],
+  }
+  rawRoster.byId = { mesh: rawRoster.bots[0], 'mesh-part': rawRoster.bots[0], other: rawRoster.bots[1] }
+  const roster = mod.createBotRosterService(mod.createSource(rawRoster))
+  runtime.provide('roster', roster)
+  runtime.provide('botAvatar', mod.botAvatarService)
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'supermesh-compat',
+      factory: (req) => {
+        const React = req('react')
+        return {
+          apply(ctx) {
+            const icon = ({ size }) => React.createElement('svg', { 'data-plugin-icon': 'supermesh', width: size, height: size })
+            ctx.slots.register({
+              name: 'sidebar.pinned',
+              id: 'supermesh',
+              options: { label: 'Supermesh', preview: '默认动态', icon },
+              component: ({ PinnedRow, id, label, icon: iconProp, bot, active, wide, onSelect, roster: rosterSnap }) => React.createElement(PinnedRow, {
+                id,
+                label,
+                preview: rosterSnap?.ready ? '2 个项目有更新' : '连接中…',
+                icon: iconProp,
+                bot: bot ?? rosterSnap?.byId?.[rosterSnap.mainBotId],
+                active,
+                wide,
+                onSelect,
+              }),
+            })
+            ctx.slots.register({
+              name: 'main',
+              key: 'supermesh',
+              component: () => React.createElement('div', { 'data-supermesh-panel': '1' }, 'Supermesh dashboard'),
+            })
+          },
+        }
+      },
+    }),
+  })
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:supermesh-compat',
+          name: 'Supermesh',
+          kind: 'dsh-client',
+          packageName: 'supermesh-compat',
+          url: '/api/ui-plugins/files/supermesh-compat/client.js',
+          assetsBase: '/api/ui-plugins/files/supermesh-compat/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const snapshot = roster.getSnapshot()
+  assert.equal(snapshot.mainBotId, 'mesh')
+  assert.equal(snapshot.byId.mesh.avatar.shape, 'whale')
+  assert.equal(snapshot.byId.mesh.avatar.color, 'deepseek')
+  assert.equal(slots.list(mod.SIDEBAR_PINNED_SLOT).length, 1)
+  assert.equal(slots.list(mod.SIDEBAR_ENTRY_SLOT).length, 0)
+
+  const renderRows = props => mod.renderToStaticMarkup(h(mod.SidebarPinnedRows, {
+    registry: slots, wide: true, roster: snapshot, onSelectPanel: () => {}, ...props,
+  }))
+  const html = renderRows({ activePanel: null })
+  assert.match(html, /class="bt-row dsb-pinned-plugin-row"/)
+  assert.match(html, /data-plugin-pinned-id="supermesh"/)
+  assert.match(html, /bt-row-title">Supermesh</)
+  assert.match(html, /class="bt-pin"/)
+  assert.match(html, /bt-row-preview">2 个项目有更新</)
+  assert.match(html, /class="dsb-pinned-avatar"/)
+  assert.match(html, /data-shape="whale"/)
+  assert.match(html, /data-plugin-icon="supermesh"/)
+  assert.doesNotMatch(html, /aria-current="page"/)
+  assert.match(renderRows({ activePanel: 'supermesh' }), /aria-current="page"/)
+
+  // Rail mode keeps the avatar and drops the text body, like native chat rows.
+  const railHtml = mod.renderToStaticMarkup(h(mod.SidebarPinnedRows, {
+    registry: slots, wide: false, roster: snapshot, activePanel: null, onSelectPanel: () => {},
+  }))
+  assert.match(railHtml, /data-shape="whale"/)
+  assert.doesNotMatch(railHtml, /bt-row-body/)
+
+  const clicked = []
+  const row = mod.PinnedPluginRow({
+    id: 'supermesh',
+    label: 'Supermesh',
+    preview: '2 个项目有更新',
+    icon: h('i', { 'data-icon': '1' }),
+    bot: snapshot.byId.mesh,
+    onSelect: () => clicked.push('row'),
+  })
+  assert.equal(row.type, 'button')
+  assert.equal(row.props.className, 'bt-row dsb-pinned-plugin-row')
+  row.props.onClick({})
+  assert.deepEqual(clicked, ['row'])
+
+  const mainEntry = slots.list(mod.MAIN_PANEL_SLOT).find(entry => entry.key === 'supermesh')
+  assert.ok(mainEntry)
+  const panelHtml = mod.renderToStaticMarkup(h(mod.SidebarMainPanel, {
+    entry: mainEntry,
+    onClose: () => {},
+    registry: slots,
+  }))
+  assert.match(panelHtml, /dsb-sidebar-plugin-panel-title">Supermesh</)
+  assert.match(panelHtml, /data-supermesh-panel="1"/)
+
+  // Existing official sidebar slots stay untouched and separate from the new slot.
+  const legacyHtml = mod.renderToStaticMarkup(h(mod.SidebarSlotRows, {
+    registry: slots, wide: true, activePanel: null, onSelectPanel: () => {},
+  }))
+  assert.doesNotMatch(legacyHtml, /data-plugin-pinned-id/)
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('pinned sidebar entries respect order/limit and render Bot photos or icon-only avatars', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const slots = mod.createSlotRegistry()
+  const rawRoster = {
+    ready: true, mainBotId: 'mesh', mainBotIds: ['mesh'],
+    bots: [
+      { id: 'mesh', name: 'Mesh', color: 'deepseek', avatar: { shape: 'whale' } },
+      { id: 'other', name: 'Other', color: 'green', avatar: { shape: 'star', image: 'data:image/png;base64,AAAA' } },
+    ],
+  }
+  rawRoster.byId = { mesh: rawRoster.bots[0], other: rawRoster.bots[1] }
+  const snapshot = mod.projectBotRoster(rawRoster)
+  const icon = ({ size }) => h('svg', { 'data-pin-icon': '1', width: size, height: size })
+  for (let index = 0; index < 5; index += 1) {
+    slots.register({
+      name: mod.SIDEBAR_PINNED_SLOT,
+      id: `pin-${index}`,
+      options: {
+        label: `Pinned ${index}`,
+        preview: `activity ${index}`,
+        priority: index,
+        icon,
+        ...(index === 0 ? { botId: 'other' } : {}),
+        ...(index === 1 ? { bot: null } : {}),
+      },
+      component: ({ PinnedRow, ...props }) => h(PinnedRow, props),
+    })
+  }
+  assert.equal(mod.MAX_SIDEBAR_PINNED_ENTRIES, 3)
+  const html = mod.renderToStaticMarkup(h(mod.SidebarPinnedRows, {
+    registry: slots, wide: true, roster: snapshot, activePanel: null, onSelectPanel: () => {},
+  }))
+  assert.match(html, /data-plugin-pinned-id="pin-0"/)
+  assert.match(html, /data-plugin-pinned-id="pin-1"/)
+  assert.match(html, /data-plugin-pinned-id="pin-2"/)
+  assert.doesNotMatch(html, /data-plugin-pinned-id="pin-3"/)
+  assert.doesNotMatch(html, /data-plugin-pinned-id="pin-4"/)
+  // pin-0 selects the uploaded-photo Bot; pin-1 opts out of the Bot layer entirely.
+  assert.match(html, /bt-mark-img"[^>]*src="data:image\/png;base64,AAAA"/)
+  assert.match(html, /dsb-pinned-avatar dsb-pinned-avatar-solo/)
+  const capped = mod.renderToStaticMarkup(h(mod.SidebarPinnedRows, {
+    registry: slots, wide: true, roster: snapshot, activePanel: null, onSelectPanel: () => {}, limit: 1,
+  }))
+  assert.match(capped, /data-plugin-pinned-id="pin-0"/)
+  assert.doesNotMatch(capped, /data-plugin-pinned-id="pin-1"/)
+})
+
+test('Bot roster projection is read-only, resolves part ids, and dedupes unrelated updates', async () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const mesh = { id: 'mesh', sessionId: 'mesh-part', parts: ['mesh', 'mesh-part'], name: 'Mesh', role: 'Engineering delivery', pinned: true, color: 'deepseek', workDir: '/private/work', instructions: 'private prompt', avatar: { shape: 'whale' } }
+  const other = { id: 'other', sessionId: 'other-part', name: 'Other', color: 'green', avatar: { shape: 'star', image: 'data:image/png;base64,AAAA' } }
+  const raw = { ready: true, mainBotId: 'mesh', mainBotIds: ['mesh'], bots: [mesh, other], byId: { mesh, 'mesh-part': mesh, other, 'other-part': other } }
+  const rosterSource = mod.createSource(raw)
+  const opened = []
+  const services = mod.createDshSessionServices({
+    shown: mod.createSource(null),
+    sessions: mod.createSource({ ids: [], byId: {} }),
+    status: mod.createSource(new Map()),
+    roster: rosterSource,
+    fetchImpl: async () => { throw new Error('settings RPC must stay lazy') },
+    openSession: id => opened.push(id),
+  })
+  const snapshot = services.roster.getSnapshot()
+  assert.equal(snapshot.ready, true)
+  assert.equal(snapshot.mainBotId, 'mesh')
+  assert.equal(snapshot.bots.length, 2)
+  assert.equal(Object.isFrozen(snapshot), true)
+  assert.equal(Object.isFrozen(snapshot.bots), true)
+  assert.equal(Object.isFrozen(snapshot.byId.mesh.avatar), true)
+  assert.equal(snapshot.byId.mesh.avatar.shape, 'whale')
+  assert.equal(snapshot.byId.mesh.avatar.color, 'deepseek')
+  assert.equal(snapshot.byId.other.avatar.shape, 'star')
+  assert.equal(snapshot.byId.other.avatar.color, 'green')
+  assert.equal(snapshot.byId.other.avatar.image, 'data:image/png;base64,AAAA')
+  assert.equal(snapshot.byId.mesh.main, true)
+  assert.equal(snapshot.byId.mesh.pinned, true)
+  assert.equal(Object.hasOwn(snapshot.byId.mesh, 'workDir'), false)
+  assert.equal(Object.hasOwn(snapshot.byId.mesh, 'instructions'), false)
+  assert.equal(Object.hasOwn(snapshot.byId.mesh, 'sessionId'), false)
+  assert.equal(services.roster.get('mesh-part'), snapshot.byId.mesh)
+  assert.equal(services.roster.get('other-part'), snapshot.byId.other)
+  assert.equal(services.roster.get('missing'), undefined)
+
+  let updates = 0
+  const stop = services.roster.subscribe(() => { updates += 1 })
+  try {
+    rosterSource.set({ ...raw, revision: 99 })
+    assert.equal(updates, 0, 'unrelated roster changes keep the snapshot and skip listeners')
+    const recolored = { ...mesh, color: 'blue' }
+    rosterSource.set({ ...raw, bots: [recolored, other], byId: { mesh: recolored, 'mesh-part': recolored, other, 'other-part': other } })
+    assert.equal(updates, 1)
+    assert.equal(services.roster.getSnapshot().byId.mesh.avatar.color, 'blue')
+  } finally {
+    stop()
+  }
+
+  const avatarHtml = mod.renderToStaticMarkup(h(mod.botAvatarService.BotAvatar, { bot: snapshot.byId.mesh, size: 36 }))
+  assert.equal(services.botAvatar, mod.botAvatarService)
+  assert.match(avatarHtml, /data-shape="whale"/)
+  const stackedHtml = mod.renderToStaticMarkup(h(mod.botAvatarService.StackedAvatar, {
+    bot: snapshot.byId.other,
+    icon: h('span', { 'data-overlay': '1' }, 'S'),
+    size: 36,
+  }))
+  assert.match(stackedHtml, /dsb-pinned-avatar/)
+  assert.match(stackedHtml, /bt-mark-img/)
+  assert.match(stackedHtml, /data-overlay="1"/)
+
+  services.uiWorkspace.openSession({ sessionId: 'session-9' })
+  assert.deepEqual(opened, ['session-9'])
+  let cleaned = 0
+  const disposeAccess = services.uiWorkspace.whenAccess('workspace-1', 'read', () => () => { cleaned += 1 })
+  disposeAccess()
+  assert.equal(cleaned, 1)
+  await assert.rejects(
+    () => services.uiWorkspace.forkSession('session-9'),
+    error => error.code === 'DSBOT_UNSUPPORTED' && /uiWorkspace\.forkSession/.test(error.message),
+  )
+  assert.equal(typeof services.uiConversation.binding, 'function')
+  assert.equal(typeof services.configForms.describe, 'function')
+})
+
+test('dsh.client bridge exposes uiConversation, uiWorkspace and configForms wired to DS Bot host engine settings', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const calls = []
+  const namespaces = new Map([
+    ['ui-chat', { ns: 'ui-chat', revision: 3, value: { enterToSend: true }, base: { enterToSend: false }, user: { enterToSend: true }, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [] }],
+    ['ui-settings', { ns: 'ui-settings', revision: 1, value: { enabled: false }, base: { enabled: false }, user: {}, writable: true, schema: {}, autoGenerate: true, applies: 'live', secrets: [] }],
+  ])
+  let failNextWrite = false
+  const callImpl = async (endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    if (endpoint === 'engine-settings-list') {
+      return { available: true, writable: true, documentPath: 'C:/t114-demo/settings.json', namespaces: Array.from(namespaces.values()) }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      const current = payload && namespaces.get(payload.ns)
+      if (!current) throw Object.assign(new Error('unknown namespace'), { code: 'bot/not-found' })
+      if (failNextWrite) {
+        failNextWrite = false
+        throw Object.assign(new Error('stale revision'), { code: 'bot/stale' })
+      }
+      const value = JSON.parse(JSON.stringify(current.value ?? {}))
+      for (const op of payload.ops ?? []) {
+        const field = op.path?.[0]
+        if (op.op === 'set') value[field] = op.value
+        else if (op.op === 'unset') delete value[field]
+      }
+      const next = { ...current, revision: current.revision + 1, value, user: value }
+      namespaces.set(payload.ns, next)
+      return next
+    }
+    throw new Error(`unexpected host endpoint ${endpoint}`)
+  }
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({}) })
+  const opened = []
+  const conversationService = mod.createDshConversationService()
+  runtime.provide('uiConversation', conversationService)
+  runtime.provide('uiWorkspace', mod.createDshWorkspaceService({ openSession: id => opened.push(id) }))
+  const configForms = mod.createDshConfigFormsService({ call: callImpl })
+  runtime.provide('configForms', configForms)
+  let servedNames = null
+  let servedDisposed = false
+  const forms = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    fetchImpl,
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'needs-core',
+      factory: (req) => {
+        const React = req('react')
+        return {
+          apply(ctx) {
+            ctx.inject(['uiConversation', 'uiWorkspace', 'configForms'], (scope) => {
+              for (const name of ['uiConversation', 'uiWorkspace', 'configForms', 'configForms.developerTools', 'uiConversation.views']) {
+                if (scope.get(name) === undefined) throw new Error(`missing ${name}`)
+                assert.equal(scope.has(name), true)
+              }
+              assert.notEqual(scope.configForms, runtime.get('configForms'))
+              assert.notEqual(scope.uiWorkspace, runtime.get('uiWorkspace'))
+              scope.uiConversation.views.register({ target: 'plugin-target', create: () => ({}) })
+              const binding = scope.uiConversation.binding('session-a')
+              binding.activate('plugin-target')
+              const chat = binding.target('chat')
+              const form = scope.configForms.get('ui-chat')
+              forms.push(form)
+              scope.uiWorkspace.openSession('session-9')
+              scope.configForms.whileServed(['ui-chat'], served => {
+                servedNames = Array.from(served)
+                return () => { servedDisposed = true }
+              })
+              scope.slots.register({
+                name: 'shell.overlay',
+                id: 'needs-core',
+                component: () => {
+                  const snap = form.getSnapshot()
+                  return React.createElement('div', {
+                    'data-compat-view': scope.uiConversation.views.entries().length,
+                    'data-compat-active': String(binding.snapshot.getSnapshot().activeTargets.has('plugin-target')),
+                    'data-chat': String(chat.getSnapshot()),
+                    'data-form-status': snap.status,
+                    'data-enter': String(snap.value?.enterToSend ?? 'none'),
+                    'data-dev': String(scope.configForms.developerTools.enabled.getSnapshot()),
+                  }, 'bridge-ready')
+                },
+              })
+            })
+          },
+        }
+      },
+    }),
+  })
+  const waitFor = async (predicate) => {
+    for (let index = 0; index < 200; index += 1) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('timed out waiting for bridge state')
+  }
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:needs-core',
+          name: 'Needs Core',
+          kind: 'dsh-client',
+          packageName: 'needs-core',
+          url: '/api/ui-plugins/files/needs-core/client.js',
+          assetsBase: '/api/ui-plugins/files/needs-core/',
+        }],
+      }),
+    }),
+  })
+  await waitFor(() => forms[0]?.getSnapshot().status === 'ready')
+  assert.deepEqual(opened, ['session-9'])
+  assert.equal(calls[0].endpoint, 'engine-settings-list')
+  assert.equal(calls[0].payload, undefined)
+  assert.deepEqual(servedNames.sort(), ['ui-chat', 'ui-settings'])
+  assert.equal(forms[0].getSnapshot().value.enterToSend, true)
+  const overlayHtml = mod.renderToStaticMarkup(h(mod.ShellOverlayHost, { registry: slots }))
+  assert.match(overlayHtml, /data-compat-view="1"/)
+  assert.match(overlayHtml, /data-compat-active="true"/)
+  assert.match(overlayHtml, /data-chat="undefined"/)
+  assert.match(overlayHtml, /data-form-status="ready"/)
+  assert.match(overlayHtml, /data-enter="true"/)
+  assert.match(overlayHtml, /data-dev="false"/)
+
+  assert.equal(await forms[0].set('enterToSend', false), true)
+  const mutateCall = calls.find(call => call.endpoint === 'engine-settings-mutate')
+  assert.deepEqual(JSON.parse(JSON.stringify(mutateCall.payload)), {
+    ns: 'ui-chat', ops: [{ op: 'set', path: ['enterToSend'], value: false }], expectedRevision: 3,
+  })
+  assert.equal(forms[0].getSnapshot().value.enterToSend, false)
+  assert.equal(forms[0].getSnapshot().revision, 4)
+
+  failNextWrite = true
+  const before = calls.filter(call => call.endpoint === 'engine-settings-list').length
+  assert.equal(await forms[0].set('enterToSend', true), false)
+  assert.equal(calls.filter(call => call.endpoint === 'engine-settings-list').length, before + 1)
+  assert.equal(forms[0].getSnapshot().value.enterToSend, false)
+
+  failNextWrite = true
+  assert.equal(await forms[0].set('enterToSend', true), false)
+  assert.equal(forms[0].getSnapshot().value.enterToSend, false)
+
+  assert.equal(await forms[0].unset('enterToSend'), true)
+  assert.equal(Object.hasOwn(forms[0].getSnapshot().value, 'enterToSend'), false)
+  await assert.rejects(
+    () => runtime.get('uiWorkspace').forkSession('session-9'),
+    error => error.code === 'DSBOT_UNSUPPORTED',
+  )
+
+  const dev = runtime.get('configForms').developerTools
+  await dev.setEnabled(true)
+  await waitFor(() => dev.enabled.getSnapshot() === true)
+  await runtime.get('configForms').get('ui-settings').set('enabled', false)
+  await waitFor(() => dev.enabled.getSnapshot() === false)
+
+  mod.resetExternalUiPluginsForTest()
+  assert.equal(servedDisposed, true)
+  assert.equal(conversationService.views.get('plugin-target'), undefined)
+  assert.equal(forms[0].getSnapshot().status, 'ready')
+  await forms[0].dispose()
+})
+
+test('DSH compat services cache observables and normalize workspace targets and user-text rules', async () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const opened = []
+  const workspace = mod.createDshWorkspaceService({ openSession: id => opened.push(id) })
+  workspace.openSession({ parentSessionId: 'parent-1', childSessionId: 'child-7' })
+  assert.deepEqual(opened, ['child-7'])
+  let cleaned = 0
+  const disposeAccess = workspace.whenAccess('workspace-1', 'read', () => () => { cleaned += 1 })
+  disposeAccess()
+  disposeAccess()
+  assert.equal(cleaned, 1)
+  await assert.rejects(() => workspace.startSession(), error => error.code === 'DSBOT_UNSUPPORTED')
+
+  const conversation = mod.createDshConversationService()
+  const ids = conversation.interactions.getSnapshot()
+  assert.equal(conversation.interactions.getSnapshot(), ids)
+  const routes = conversation.events.forEvent('one')
+  assert.equal(conversation.events.forEvent('two'), routes)
+  const stopInteraction = conversation.interactions.register({ id: 'mention' })
+  assert.deepEqual(Array.from(conversation.interactions.getSnapshot()), ['mention'])
+  stopInteraction()
+
+  const stopRule = conversation.userText.register({
+    id: 'bot-ref',
+    order: 5,
+    match(text, from) {
+      const start = text.indexOf('@bot', from)
+      return start < 0 ? undefined : { id: 'bot-ref', start, end: start + 4, data: { ref: 'bot' } }
+    },
+  })
+  const evaluate = conversation.userText.createEvaluator()
+  const nodes = evaluate({ text: 'hi @bot!', facts: {} })
+  assert.deepEqual(JSON.parse(JSON.stringify(nodes.map(node => [node.id, node.start, node.end]))), [['text', 0, 3], ['bot-ref', 3, 7], ['text', 7, 8]])
+  stopRule()
+  assert.deepEqual(JSON.parse(JSON.stringify(conversation.userText.createEvaluator()({ text: 'hi @bot!', facts: {} }).map(node => node.id))), ['text'])
+
+  const offline = mod.createDshConfigFormsService({ call: async () => { throw new Error('settings offline') } })
+  const face = offline.describe()
+  await face.ensure()
+  assert.match(face.getSnapshot().error, /settings offline/)
+
+  const snapshot = mod.projectBotRoster({
+    ready: true, mainBotId: 'mesh',
+    bots: [{ id: 'mesh', name: 'Mesh', color: 'deepseek', avatar: { shape: 'whale' } }],
+  })
+  const labelled = mod.renderToStaticMarkup(h(mod.StackedBotAvatar, { bot: snapshot.byId.mesh, label: 'Mesh', size: 36 }))
+  assert.match(labelled, /role="img" aria-label="Mesh"/)
+  const decorative = mod.renderToStaticMarkup(h(mod.StackedBotAvatar, { bot: snapshot.byId.mesh, size: 36 }))
+  assert.match(decorative, /aria-hidden="true"/)
 })

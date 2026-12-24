@@ -139,6 +139,7 @@ export function createTeam({ onPluginsChange } = {}) {
     dshSessionServices = createServices({
       shown, sessions, status, roster,
       loadTeamWorkspace: async () => (await call('folders'))?.team,
+      openSession: (id) => actions.openSession(id),
     })
     return dshSessionServices
   }

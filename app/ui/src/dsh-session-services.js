@@ -1,5 +1,7 @@
 import { createSource, deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
+import { botAvatarService, createBotRosterService } from './bot-appearance.js'
+import { createDshConfigFormsService, createDshConversationService, createDshWorkspaceService } from './dsh-compat-services.js'
 
 function projectSnapshot(sources, project, equal = deepEqual) {
   let previous
@@ -84,9 +86,13 @@ function sessionIds(catalog, team, selected) {
   ].filter(Boolean))]
 }
 
-export function createDshSessionServices({ shown, sessions, status, roster, fetchImpl = globalThis.fetch, loadTeamWorkspace }) {
+export function createDshSessionServices({ shown, sessions, status, roster, fetchImpl = globalThis.fetch, loadTeamWorkspace, openSession }) {
   const workspaceSource = createSource(emptyWorkspaces)
   const teamWorkspace = createSource(undefined)
+  const botRoster = createBotRosterService(roster)
+  const uiConversation = createDshConversationService()
+  const uiWorkspace = createDshWorkspaceService({ openSession, sessions, roster })
+  const configForms = createDshConfigFormsService()
   let subscribers = 0
   let inFlight
   let dirty = false
@@ -226,6 +232,11 @@ export function createDshSessionServices({ shown, sessions, status, roster, fetc
     uiSession: { adapter: { current }, sessionStatus, pendingInteractions },
     sessions: { list },
     workspaces: { list: workspaceList },
+    roster: botRoster,
+    botAvatar: botAvatarService,
+    uiConversation,
+    uiWorkspace,
+    configForms,
     refreshWorkspaces,
   }
 }

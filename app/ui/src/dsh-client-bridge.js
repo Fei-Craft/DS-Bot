@@ -10,10 +10,12 @@ import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
 import * as OwnPrimitives from './primitives.js'
+import { createDshConnectionRpc, createDshRemote } from './dsh-client-remote.js'
+import { createDshConversationService, createDshConfigFormsService, createDshWorkspaceService } from './dsh-compat-services.js'
+
+export { createDshConnectionRpc, createDshRemote }
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
-const CHANNEL_RE = /^\/[A-Za-z0-9._~-]+$/
-const ENDPOINT_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/
 
 const DSH_TOKEN_BRIDGE_CSS = `
 html body {
@@ -166,24 +168,6 @@ export function removeOwnedPluginStyles(ownerId, doc = typeof document !== 'unde
   }
 }
 
-function randomRpcId() {
-  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
-  return `rpc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-function assertRpcTarget(channel, endpoint) {
-  if (typeof channel !== 'string' || !CHANNEL_RE.test(channel)) {
-    throw new TypeError(`dsh-bridge: invalid RPC channel ${JSON.stringify(channel)}`)
-  }
-  if (typeof endpoint !== 'string' || endpoint === '') {
-    throw new TypeError(`dsh-bridge: invalid RPC endpoint ${JSON.stringify(endpoint)}`)
-  }
-  const segments = endpoint.split('/')
-  if (segments.some(seg => !ENDPOINT_SEGMENT_RE.test(seg))) {
-    throw new TypeError(`dsh-bridge: invalid RPC endpoint ${JSON.stringify(endpoint)}`)
-  }
-}
-
 function createStaticObservable(initial) {
   const listeners = new Set()
   let value = initial
@@ -201,139 +185,6 @@ function createStaticObservable(initial) {
       }
     },
   }
-}
-
-/**
- * Create a browser DSH Connection unary RPC caller matching `@deepseek-ai/dsh-client-connection`'s wire format.
- */
-export function createDshConnectionRpc(fetchImpl = globalThis.fetch) {
-  const send = (input, init) => {
-    if (typeof fetchImpl !== 'function') {
-      return Promise.reject(new Error('dsh-bridge: fetch is unavailable'))
-    }
-    return fetchImpl(input, init)
-  }
-  return {
-    async call(channel, endpoint, payload, signal) {
-      assertRpcTarget(channel, endpoint)
-      const rpcId = randomRpcId()
-      const route = `${channel}/${endpoint}`.slice(1)
-      const response = await send(route, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'client-request',
-          rpcId,
-          method: endpoint,
-          payload,
-        }),
-        ...(signal === undefined ? {} : { signal }),
-      })
-      if (!response.ok) {
-        throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`)
-      }
-      const envelope = await response.json()
-      signal?.throwIfAborted?.()
-      if (!envelope || envelope.type !== 'server-response' || envelope.rpcId !== rpcId || !envelope.result) {
-        throw new Error(`invalid RPC response envelope for ${endpoint}`)
-      }
-      return envelope.result
-    },
-  }
-}
-
-function makeRemoteError(err) {
-  const message = typeof err?.message === 'string' && err.message !== '' ? err.message : 'Remote call failed'
-  const error = new Error(message)
-  if (err && typeof err === 'object') {
-    if (err.code !== undefined) error.code = err.code
-    if (err.details !== undefined) error.details = err.details
-  }
-  return error
-}
-
-/**
- * Create a DSH `ctx.remote` facade backed by `connection.rpc.call('/api', '<ns>/<method>', ...)`.
- * Supports both generated `$mount(contribution)` namespaces and dynamic `remote.<ns>.<method>(payload)` calls.
- */
-export function createDshRemote(rpc) {
-  const namespaces = new Map()
-  const eventListeners = new Map()
-
-  const invoke = async (namespace, method, payload, signal) => {
-    const result = await rpc.call('/api', `${namespace}/${method}`, payload, signal)
-    if (result?.ok) return result.value
-    throw makeRemoteError(result?.error)
-  }
-
-  const getNamespaceProxy = (namespace) => {
-    let nsObj = namespaces.get(namespace)
-    if (nsObj) return nsObj
-    const installed = Object.create(null)
-    nsObj = new Proxy(installed, {
-      get(target, prop) {
-        if (typeof prop === 'symbol' || prop === 'then') return target[prop]
-        if (prop in target) return target[prop]
-        const method = String(prop)
-        return (payload, options) => invoke(namespace, method, payload, options?.signal ?? (options instanceof AbortSignal ? options : undefined))
-      },
-    })
-    namespaces.set(namespace, nsObj)
-    return nsObj
-  }
-
-  const hostFacts = {
-    get home() { return undefined },
-    get isLoopback() {
-      const hostname = typeof globalThis.location?.hostname === 'string' ? globalThis.location.hostname : '127.0.0.1'
-      return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1'
-    },
-  }
-
-  const base = {
-    $host: hostFacts,
-    $on(event, listener) {
-      if (typeof listener !== 'function') return () => {}
-      let set = eventListeners.get(event)
-      if (!set) {
-        set = new Set()
-        eventListeners.set(event, set)
-      }
-      set.add(listener)
-      return () => { set.delete(listener) }
-    },
-    $mount(contribution) {
-      const descriptors = Array.isArray(contribution)
-        ? contribution
-        : (Array.isArray(contribution?.descriptors) ? contribution.descriptors : [])
-      const mounted = []
-      for (const desc of descriptors) {
-        if (!desc?.namespace || !desc?.method) continue
-        const ns = getNamespaceProxy(desc.namespace)
-        const fn = (payload, options) => invoke(
-          desc.namespace,
-          desc.method,
-          payload,
-          options?.signal ?? (options instanceof AbortSignal ? options : undefined),
-        )
-        ns[desc.method] = fn
-        mounted.push([ns, desc.method, fn])
-      }
-      return () => {
-        for (const [ns, method, fn] of mounted) {
-          if (ns[method] === fn) delete ns[method]
-        }
-      }
-    },
-  }
-
-  return new Proxy(base, {
-    get(target, prop) {
-      if (prop in target) return target[prop]
-      if (typeof prop === 'symbol' || prop === 'then') return undefined
-      return getNamespaceProxy(String(prop))
-    },
-  })
 }
 
 function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
@@ -817,6 +668,69 @@ export function createDshClientLoader({
     clearMountedMetaSheets(normalized)
   }
 
+  // Native DSH registries and config forms are owned by the calling plugin's
+  // Cordis fiber. Bind disposers to that fiber per plugin so unloading a
+  // third-party plugin releases its registrations and cannot poison reloads.
+  const trackDisposer = (ctx, dispose) => {
+    if (typeof dispose === 'function') ctx.effect(() => dispose)
+    return dispose
+  }
+
+  const bindConversationService = (ctx, service) => {
+    const bound = { ...service }
+    for (const key of ['views', 'events', 'groups', 'interactions', 'userText']) {
+      const registry = service[key]
+      const wrapped = { ...registry }
+      for (const method of ['register', 'registerFallback', 'subscribe']) {
+        if (typeof registry[method] === 'function') {
+          wrapped[method] = (...args) => trackDisposer(ctx, registry[method](...args))
+        }
+      }
+      bound[key] = Object.freeze(wrapped)
+    }
+    return Object.freeze(bound)
+  }
+
+  const bindWorkspaceService = (ctx, service) => Object.freeze({
+    ...service,
+    whenAccess: (...args) => trackDisposer(ctx, service.whenAccess(...args)),
+  })
+
+  const bindConfigFormsService = (ctx, service) => {
+    const forms = new Map()
+    const rawDeveloperTools = service.developerTools
+    const developerTools = rawDeveloperTools
+      ? Object.freeze({
+        ...rawDeveloperTools,
+        enabled: Object.freeze({
+          ...rawDeveloperTools.enabled,
+          subscribe: listener => trackDisposer(ctx, rawDeveloperTools.enabled.subscribe(listener)),
+        }),
+      })
+      : rawDeveloperTools
+    return Object.freeze({
+      ...service,
+      describe() {
+        const face = service.describe()
+        return Object.freeze({
+          ...face,
+          subscribe: listener => trackDisposer(ctx, face.subscribe(listener)),
+        })
+      },
+      get(id) {
+        let form = forms.get(id)
+        if (!form) {
+          form = service.get(id)
+          forms.set(id, form)
+          if (typeof form.dispose === 'function') ctx.effect(() => () => form.dispose())
+        }
+        return form
+      },
+      whileServed: (namespaces, register) => trackDisposer(ctx, service.whileServed(namespaces, register)),
+      ...(rawDeveloperTools ? { developerTools } : {}),
+    })
+  }
+
   const createDshContext = (ctx, runtime, ownerId) => {
     const rpc = createDshConnectionRpc(fetchImpl)
     const connectionState = createStaticObservable('connected')
@@ -853,6 +767,15 @@ export function createDshClientLoader({
     }
     const resources = { resolve: () => undefined, read: () => undefined }
     const eventBus = new Map()
+    // DSH native client services plugins commonly inject. Host-provided runtime
+    // services (real desktop session navigation/settings) win; these local
+    // facades keep plugins mounting and functional when the host has not
+    // supplied its own implementation (and in standalone bridge tests).
+    const compatServices = new Map([
+      ['uiConversation', createDshConversationService()],
+      ['uiWorkspace', createDshWorkspaceService({})],
+      ['configForms', createDshConfigFormsService()],
+    ])
     const localServices = new Map([
       ['slots', ctx.slots],
       ['locale', locale],
@@ -871,10 +794,21 @@ export function createDshClientLoader({
     }
 
     const resolveLayout = () => runtime?.get?.('layout') ?? ctx.get?.('layout') ?? fallbackLayout
+    const scopedCompat = new Map()
 
     const resolveService = (name) => {
       if (name === 'layout') return resolveLayout()
       if (localServices.has(name)) return localServices.get(name)
+      if (compatServices.has(name)) {
+        if (scopedCompat.has(name)) return scopedCompat.get(name)
+        const raw = ctx.get?.(name) ?? runtime?.get?.(name) ?? compatServices.get(name)
+        if (!raw || typeof raw !== 'object') return raw
+        const bound = name === 'uiConversation'
+          ? bindConversationService(ctx, raw)
+          : (name === 'uiWorkspace' ? bindWorkspaceService(ctx, raw) : bindConfigFormsService(ctx, raw))
+        scopedCompat.set(name, bound)
+        return bound
+      }
       if (typeof name === 'string' && name.startsWith('remote.')) {
         const ns = name.slice('remote.'.length)
         if (ns === '' || ns === '__proto__' || Object.hasOwn(Object.prototype, ns)) return undefined
@@ -890,6 +824,17 @@ export function createDshClientLoader({
           return sessionService[prop]
         }
         return undefined
+      }
+      if (typeof name === 'string' && name.includes('.')) {
+        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        if (direct !== undefined) return direct
+        const [base, ...rest] = name.split('.')
+        let value = resolveService(base)
+        for (const key of rest) {
+          if (value == null || key === '' || key === '__proto__' || Object.hasOwn(Object.prototype, key)) return undefined
+          value = value[key]
+        }
+        return value
       }
       return ctx.get?.(name) ?? runtime?.get?.(name)
     }
@@ -927,6 +872,11 @@ export function createDshClientLoader({
       get 'uiSession.pendingInteractions'() { return resolveService('uiSession.pendingInteractions') },
       get sessions() { return resolveService('sessions') },
       get workspaces() { return resolveService('workspaces') },
+      get uiConversation() { return resolveService('uiConversation') },
+      get uiWorkspace() { return resolveService('uiWorkspace') },
+      get configForms() { return resolveService('configForms') },
+      get roster() { return resolveService('roster') },
+      get botAvatar() { return resolveService('botAvatar') },
       logger,
       get: resolveService,
       has: (name) => resolveService(name) !== undefined,

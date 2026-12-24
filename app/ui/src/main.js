@@ -19,6 +19,7 @@ import { createTeam } from './team.js'
 import './app.css'
 import './composer-classic.css'
 import './message-parity.css'
+import './bot-appearance.css'
 import 'virtual:ds-bot-eager.css'
 
 registerMathStyleLoader(() => import('katex/dist/katex.min.css'))
@@ -169,10 +170,17 @@ void initialSystemLanguage.then(async () => {
   let dshServicesReady = null
   setExternalServicePreparer(pluginRuntime, () => {
     dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
-      const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
+      const {
+        uiSession, sessions, workspaces, roster, botAvatar, uiConversation, uiWorkspace, configForms,
+      } = targetTeam.attachDshSessionServices(createDshSessionServices)
       pluginRuntime.provide('uiSession', uiSession)
       pluginRuntime.provide('sessions', sessions)
       pluginRuntime.provide('workspaces', workspaces)
+      pluginRuntime.provide('roster', roster)
+      pluginRuntime.provide('botAvatar', botAvatar)
+      pluginRuntime.provide('uiConversation', uiConversation)
+      pluginRuntime.provide('uiWorkspace', uiWorkspace)
+      pluginRuntime.provide('configForms', configForms)
     }).catch((err) => {
       dshServicesReady = null
       throw err
