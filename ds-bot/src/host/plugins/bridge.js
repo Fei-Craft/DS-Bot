@@ -484,15 +484,20 @@ export function installPluginManagerBridge(rt, api) {
         return failResult('operation-error', error.message)
       }
       try {
-        const beforeTools = args.enabled && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
-        const result = await enqueueMutation(exec.signal, () => pluginManager.setPluginEnabled(rawTarget, args.enabled))
-        const app = result?.application ?? result?.outcome
-        if (args.enabled && app === 'applied') {
-          if (ownerPkg) {
+        let beforeTools = null
+        const result = await enqueueMutation(exec.signal, async () => {
+          beforeTools = args.enabled && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
+          const res = await pluginManager.setPluginEnabled(rawTarget, args.enabled)
+          const resApp = res?.application ?? res?.outcome
+          if (args.enabled && resApp === 'applied' && ownerPkg) {
             await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
               rt.warn?.('ds-bot: capture tools after set_plugin failed: %s', error)
             })
           }
+          return res
+        })
+        const app = result?.application ?? result?.outcome
+        if (args.enabled && app === 'applied') {
           await rt.reconcilePlugins?.().catch((error) => {
             rt.warn?.('ds-bot: reconcile after set_plugin failed: %s', error)
           })

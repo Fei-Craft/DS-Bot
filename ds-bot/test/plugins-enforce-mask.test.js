@@ -2913,3 +2913,129 @@ test('R11-P1-2: syncExternalPluginToggle canonicalizes DSH 0.2.2+ rowId/patchId 
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'rowid_tool'), false)
 })
+
+test('R12-P1-1 & R12-P2-2: final sibling applied disable masks lingering restart-required sibling, and bundle-level live enable clears stale entry restart markers', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r12-mixed-rows-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'mixed-rows-bundle-pkg'
+  const entryA = 'entry:mixed-a'
+  const entryB = 'entry:mixed-b'
+  const calls = []
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    if (!enabled && id === entryA) {
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+    }
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['mixed_tool_a', 'mixed_tool_b'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // 1. Disable entryA with restart-required while entryB stays enabled (records pending entryA).
+  const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
+  assert.equal(disA.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+
+  // 2. Disable final sibling entryB with `applied`: must detect lingering pending entryA
+  // and immediately apply whole-bundle restart-required mask.
+  const disB = await h.call('engine-plugins-toggle-plugin', { id: entryB, enabled: false })
+  assert.equal(disB.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'final sibling applied disable with pending restart sibling must mark pendingRestart')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mixed_tool_a'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mixed_tool_b'), true)
+
+  // 3. Re-enable at bundle level via DS Bot `plugins-toggle` (calls clearLiveEnableMaskState):
+  // must also clear stale pendingRestartEntries so later entry-level toggles do not stay stuck.
+  rowStates[entryA] = true
+  rowStates[entryB] = true
+  const bundleEn = await h.call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(bundleEn.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mixed_tool_a'), false)
+
+  // Now disable entryB with restart-required (single disabled row after bundle-level reset)
+  // and disable entryA -> both masked; re-enabling both via plugins-toggle-plugin must clear cleanly.
+  const enB = await h.call('engine-plugins-toggle-plugin', { id: entryB, enabled: true })
+  assert.equal(enB.ok, true)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+})
+
+test('R12-P1-2: re-enabling a pending-restart-disabled inactive unprefixed slot bundle via Engine Settings never transiently unmasks its tools', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r12-slot-inactive-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'inactive-unprefixed-browser-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: 'builtin:readonly' },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Unprefixed Browser Slot Plugin',
+          kind: 'dsh',
+          slot: 'browser',
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['unprefixed_browser_open'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Inactive slot bundle is disabled with restart-required and masked.
+  assert.equal(pm._bundles.get(pkg).enabled, false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'unprefixed_browser_open'), true)
+
+  // Observe every reapplyToolMasks call during Engine Settings toggle ON:
+  // the inactive slot bundle's unprefixed tool must NEVER be unmasked even transiently.
+  let observedUnmasked = false
+  const origReapply = h.rt.reapplyToolMasks
+  h.rt.reapplyToolMasks = (...args) => {
+    if (!h.rt.isPluginToolBlockedForBot('bot-1', 'unprefixed_browser_open')) {
+      observedUnmasked = true
+    }
+    return origReapply?.(...args)
+  }
+
+  const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(res.ok, true)
+  assert.equal(observedUnmasked, false, 'inactive unprefixed slot bundle must never be transiently unmasked when toggled ON in Engine Settings')
+  assert.equal(pm._bundles.get(pkg).enabled, false, 'first reconcilePlugins pass must re-disable inactive slot bundle despite stale pending disable')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'unprefixed_browser_open'), true)
+})

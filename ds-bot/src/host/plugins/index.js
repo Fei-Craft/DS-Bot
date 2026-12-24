@@ -3692,6 +3692,7 @@ function oversizedConsentMessage(hashError) {
     if (!pkgName) return false
     const store = pluginStore()
     let changed = pendingRestartPackages.delete(pkgName)
+    pendingRestartEntriesMapFor().delete(pkgName)
     if (store.knownPrefixes[pkgName]) {
       delete store.knownPrefixes[pkgName]
       changed = true
@@ -4452,9 +4453,6 @@ function oversizedConsentMessage(hashError) {
     }
     if (isPackageNeededByActiveUse(pkgName, { excludeSlot, catalogEntries })) return false
 
-    const pending = pendingRestartPackages.get(pkgName)
-    if (pending?.action === 'disable' || pending?.action === 'remove') return false
-
     const store = pluginStore()
     const retired = findRetiredSlotBundle(pkgName)
     const prefixes = cleanPrefixes(entry?.toolPrefixes?.length ? entry.toolPrefixes : retired?.toolPrefixes)
@@ -4758,6 +4756,7 @@ function oversizedConsentMessage(hashError) {
         for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
       }
     }
+    const inactiveSlotPackages = new Set()
     for (const entry of slotEntries) {
       const matched = installedBundlesForEntry(entry)
       const fallbackPkg = entry.install?.packageName ?? entry.packageName
@@ -4767,6 +4766,9 @@ function oversizedConsentMessage(hashError) {
       for (const pkg of pkgs) {
         const isPendingRestart = pendingRestartPackages.has(pkg)
         if (!activeSlotPackages.has(pkg) || isPendingRestart) {
+          if (isPendingRestart || !isPackageNeededByActiveUse(pkg, { excludeSlot: entry.slot, catalogEntries })) {
+            inactiveSlotPackages.add(pkg)
+          }
           for (const p of cleanPrefixes(entry.toolPrefixes)) {
             if (!activeDshPrefixes.has(p)) prefixes.add(p)
           }
@@ -4796,6 +4798,14 @@ function oversizedConsentMessage(hashError) {
       }
       if (mountKey.startsWith('plugin:') && disabledPluginIds.has(mountKey.slice('plugin:'.length))) continue
       for (const toolName of mount.ownedTools) activeOwnedTools.add(toolName)
+    }
+    for (const pkg of inactiveSlotPackages) {
+      const list = store.bundleTools[pkg]
+      if (!Array.isArray(list)) continue
+      for (const toolName of list) {
+        const clean = typeof toolName === 'string' ? toolName.trim() : ''
+        if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+      }
     }
 
     for (const [pkg, list] of Object.entries(store.knownPrefixes)) {
@@ -8526,7 +8536,11 @@ function oversizedConsentMessage(hashError) {
             if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
           }
           if (!hasEnabledSibling) {
-            return await syncExternalBundleToggle(resolvedPkg, false, res)
+            const hasRemainingPendingSibling = (entriesMap.get(resolvedPkg)?.size ?? 0) > 0
+            const effectiveRes = hasRemainingPendingSibling
+              ? { ...res, application: 'restart-required', restartReason: res?.restartReason ?? 'no-hmr' }
+              : res
+            return await syncExternalBundleToggle(resolvedPkg, false, effectiveRes)
           }
         }
         return { maskCleared: false, discoveredChanged: false }
