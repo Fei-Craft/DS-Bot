@@ -4042,3 +4042,68 @@ test('R21-P2: engine-settings plugins-install surfaces failed/overridden enableR
   assert.equal(res.ok, true)
   assert.equal(res.value.application, 'overridden', 'must surface overridden enableRes instead of discarding it under restart-required installApp')
 })
+
+test('R22-P1 & R22-P2: installPluginInner masks live v1 tools on restart-required reinstall with enableAfterInstall=false, and engine-settings plugins-install forwards enableRes.error when installApp=applied', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r22-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'r22-reinstall-mask-pkg'
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+    installBundle: (_spec, opts, map) => {
+      calls.push(['installBundle', _spec, opts.enabled])
+      const b = map.get(pkg) ?? makeBundle(pkg, dir, false)
+      b.enabled = Boolean(opts.enabled)
+      map.set(pkg, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: pkg, registries: [] }
+    },
+  })
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r22_v1_tool'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // R22-P1: Reinstalling an already-enabled non-HMR bundle via plugins-install with enableAfterInstall:false
+  // returns restart-required and MUST immediately mask v1 tools until restart.
+  const reapplySpy = spyReapply(h.rt)
+  const instRes = await h.call('plugins-install', { spec: `link:${dir}`, enableAfterInstall: false })
+  assert.equal(instRes.ok, true)
+  assert.equal(reapplySpy.calls > 0, true, 'reapplyToolMasks must run on restart-required reinstall of previously enabled bundle')
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['r22_v1_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r22_v1_tool'), true, 'live v1 tools must be masked after restart-required reinstall')
+
+  // R22-P2: Engine Settings plugins-install forwards enableRes.error when installApp is applied and enable fails.
+  const dir2 = tempDir(t, 'ds-bot-enforce-mask-r22-p2-')
+  writeFileSync(join(dir2, 'index.js'), 'export const rev = 1\n')
+  const pkg2 = 'r22-enable-fail-pkg'
+  const pm2 = makePluginManager([], [], {
+    installBundle: (_spec, opts, map) => {
+      const b = makeBundle(pkg2, dir2, Boolean(opts.enabled))
+      map.set(pkg2, b)
+      return { changed: true, application: 'applied', bundle: pkg2, registries: [] }
+    },
+  })
+  pm2.setBundleEnabled = async (name, enabled) => ({
+    changed: false,
+    application: 'failed',
+    target: name,
+    enabled,
+    error: { code: 'host-locked', diagnostic: 'Profile is locked by host policy' },
+  })
+  const h2 = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm2 },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  const engRes = await h2.call('engine-plugins-install', { spec: `link:${dir2}`, enabled: true })
+  assert.equal(engRes.ok, true)
+  assert.equal(engRes.value.application, 'failed')
+  assert.equal(engRes.value.error?.diagnostic, 'Profile is locked by host policy', 'must forward enableRes.error when installApp is applied')
+})

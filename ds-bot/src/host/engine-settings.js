@@ -1266,6 +1266,7 @@ export function install(rt) {
           return {
             ...res,
             application: enableRes?.application ?? res?.application,
+            ...(enableRes?.error ? { error: enableRes.error } : {}),
             ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
           }
         }

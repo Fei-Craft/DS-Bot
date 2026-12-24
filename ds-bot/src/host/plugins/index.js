@@ -6133,6 +6133,9 @@ function oversizedConsentMessage(hashError) {
     const preInstallBundleNames = new Set(
       [...cachedBundles.values()].filter(b => b.installed).map(b => b.name),
     )
+    const preEnabledBundleNames = new Set(
+      [...cachedBundles.values()].filter(b => b.enabled === true).map(b => b.name),
+    )
     let result = await pm.installBundle(installSpec, {
       enabled: false,
       ...(expected ? { expected } : {}),
@@ -6208,7 +6211,23 @@ function oversizedConsentMessage(hashError) {
     // bundle whose disable is waiting for host restart must stay masked until a
     // confirmed live enable (`clearLiveEnableMaskState`) runs below.
     if (result?.application === 'restart-required') {
-      pendingRestartPackages.set(actualPkg, { action: 'install', reason: result.restartReason ?? 'no-hmr', spec: installSpec })
+      const isSysInstalled = SYSTEM_BUNDLES.has(actualPkg) || Boolean(installedBundle && isSystemBundle(installedBundle, catalogEntries))
+      if (!isSysInstalled) {
+        if (preEnabledBundleNames.has(actualPkg)) {
+          recordRestartRequiredDisableMaskState(actualPkg, {
+            action: 'install',
+            reason: result.restartReason ?? 'no-hmr',
+            catalogEntries,
+            store,
+            extraPrefixes: cleanPrefixes(existingEntry?.toolPrefixes),
+          })
+          rt.reapplyToolMasks?.()
+        }
+        pendingRestartPackages.set(actualPkg, {
+          ...(pendingRestartPackages.get(actualPkg) ?? { action: 'install', reason: result.restartReason ?? 'no-hmr', bundleWide: true }),
+          spec: installSpec,
+        })
+      }
     }
     if (enableAfterInstall === false) {
       enforcementDisabled.delete(actualPkg)
