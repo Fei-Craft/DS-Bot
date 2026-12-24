@@ -374,8 +374,7 @@ export function install(rt) {
     if (typeof turn === 'number' && Number.isInteger(turn) && turn >= 1) {
       const prev = latestTurns.get(id) ?? 0
       const next = Math.max(prev, turn)
-      latestTurns.set(id, next)
-      if (next !== prev) rt.bumpLive?.('botTails')
+      if (next !== prev) latestTurns.set(id, next)
     }
   }
   /** @type {Map<string, {sessionId:string, resolve:(text:string|null)=>void, fail:(failure:any)=>void, touch:()=>void, approval:()=>void}>} member turn waiters keyed by exchange id */
@@ -1691,12 +1690,13 @@ export function install(rt) {
     return 'working'
   }
   const setActivity = (id, value) => {
-    if (activity[id] === value) return
+    if (activity[id] === value) return false
     const next = { ...activity }
     if (value === undefined) delete next[id]
     else next[id] = value
     activity = next
     rt.bumpLive?.('activity', 'work')
+    return true
   }
   // Active pre-turn preparation per session (e.g. cold MCP tool startup before
   // message injection). Reference-counted so concurrent waiters keep status visible
@@ -1738,8 +1738,10 @@ export function install(rt) {
   const showCall = (id, entry) => {
     const name = [...(entry.calls?.values() ?? [])].at(-1)?.name ?? entry.localDoing?.tool
     entry.tool = name
-    if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
-    else if (entry.turn !== undefined) setActivity(id, 'thinking')
+    let bumped = false
+    if (name !== undefined) bumped = setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
+    else if (entry.turn !== undefined) bumped = setActivity(id, 'thinking')
+    if (!bumped) rt.bumpLive?.('work')
   }
   const startCall = (id, entry, callId, name, args, seq, since = Date.now()) => {
     if (typeof callId === 'string') {

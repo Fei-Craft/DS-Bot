@@ -1685,6 +1685,7 @@ export function install(rt, host) {
       pending.url = authUrl.toString()
       pending.timer = setTimeout(() => dropGooglePending(address), SIGN_IN_TIMEOUT_MS)
       pending.timer.unref?.()
+      rt.bumpLive?.('connectors')
     } catch (error) {
       closeGoogleListener(listener, { immediate: true })
       if (googlePendings.get(address) === pending) dropGooglePending(address)

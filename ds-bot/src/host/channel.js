@@ -690,8 +690,8 @@ export function install(rt) {
   const STATE_DERIVED_LIVE_DOMAINS = [
     'inbox', 'botTails', 'releaseNotes', 'work', 'activity',
     'secrets', 'secretStore', 'connectors', 'capabilityStatuses',
-    'phone', 'imStatus', 'plugins', 'learning', 'learningSettled',
-    'api', 'computerLive',
+    'phone', 'imStatus', 'imVia', 'plugins', 'learning', 'learningSettled',
+    'api', 'apiVia', 'computerLive',
   ]
   const offLiveSaved = rt.onSaved?.(() => bumpLive(...STATE_DERIVED_LIVE_DOMAINS))
   const offLiveAdopted = rt.onAdopted?.(() => bumpLive(...STATE_DERIVED_LIVE_DOMAINS))
@@ -727,6 +727,7 @@ export function install(rt) {
     const memoryReviews = rt.memoryReviews()
     const releaseNotesKey = `${rt.currentReleaseVersion?.() ?? ''}|${state.lastSeenVersion ?? ''}`
     rt.sweepSideAppOpens?.()
+    rt.sweepPhonePairing?.()
     const coordDb = ro !== null ? readOnlyCoord() : (rt.existingCoordDb?.() ?? null)
     const coordVer = readCoordChangeVersion(coordDb)
     if (!probeInitialized) {

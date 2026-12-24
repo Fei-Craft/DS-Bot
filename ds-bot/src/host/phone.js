@@ -591,55 +591,57 @@ export function install(rt, {
   // revocation stays visible and retryable instead of looking done.
   let revokingWrite = false
   const write = () => {
-    mkdirSync(rt.home, { recursive: true })
-    // Unique random suffix: a leftover temp from a dead process is never
-    // truncated/reused, so the 0600 create-mode always applies to a freshly
-    // created file.
-    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      // Flushed before the rename publishes it: after a crash or power loss, a
-      // renamed phone.json whose bytes never reached the disk can come back empty,
-      // and an empty file reads as an unconfigured link that silently forgets every
-      // paired phone (#2238).
-      writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-      chmodSync(temp, 0o600)
-      replaceFileSync(temp, path)
-    } catch (error) {
-      try { rmSync(temp, { force: true }) } catch {}
-      throw error
-    }
-    // The rename is already published, so a directory-fsync failure can never
-    // un-publish it: it only means the new pairing/revocation may reappear or
-    // vanish after a power loss before the next write flushes the directory.
-    // The owed revocations settle ONLY behind the proven flush — never behind
-    // the rename alone: a power loss inside that window resurrects the
-    // pre-revocation phone.json and re-grants the revoked device access, so
-    // the revocation must stay visible and retryable until the directory
-    // itself is proven flushed.
-    if (revokingWrite) {
-      // The write carrying a revocation is a strict durability barrier: it
-      // throws on POSIX when the flush fails or cannot even be attempted
-      // (EINVAL), and Windows degrades to the documented no-op. The caller
-      // keeps the revocation in effect (disconnected, blocked) and records
-      // the owed persistence while surfacing the retryable failure — success
-      // is only ever reported behind the flush that genuinely ran.
-      syncDirRequiredSync(rt.home)
-      unpersistedRevocations.clear()
+      mkdirSync(rt.home, { recursive: true })
+      // Unique random suffix: a leftover temp from a dead process is never
+      // truncated/reused, so the 0600 create-mode always applies to a freshly
+      // created file.
+      const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      try {
+        // Flushed before the rename publishes it: after a crash or power loss, a
+        // renamed phone.json whose bytes never reached the disk can come back empty,
+        // and an empty file reads as an unconfigured link that silently forgets every
+        // paired phone (#2238).
+        writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+        chmodSync(temp, 0o600)
+        replaceFileSync(temp, path)
+      } catch (error) {
+        try { rmSync(temp, { force: true }) } catch {}
+        throw error
+      }
+      // The rename is already published, so a directory-fsync failure can never
+      // un-publish it: it only means the new pairing/revocation may reappear or
+      // vanish after a power loss before the next write flushes the directory.
+      // The owed revocations settle ONLY behind the proven flush — never behind
+      // the rename alone: a power loss inside that window resurrects the
+      // pre-revocation phone.json and re-grants the revoked device access, so
+      // the revocation must stay visible and retryable until the directory
+      // itself is proven flushed.
+      if (revokingWrite) {
+        // The write carrying a revocation is a strict durability barrier: it
+        // throws on POSIX when the flush fails or cannot even be attempted
+        // (EINVAL), and Windows degrades to the documented no-op. The caller
+        // keeps the revocation in effect (disconnected, blocked) and records
+        // the owed persistence while surfacing the retryable failure — success
+        // is only ever reported behind the flush that genuinely ran.
+        syncDirRequiredSync(rt.home)
+        unpersistedRevocations.clear()
+        return
+      }
+      try {
+        // An ordinary write stays lenient — the change is already the truth on
+        // disk and throwing here would report a failure for a write that is
+        // already published — but it still settles owed revocations only when
+        // its flush genuinely ran: the published memory state and the durable
+        // memory state are only the same thing behind the proven barrier.
+        const proven = syncDirSync(rt.home)
+        if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
+      } catch (error) {
+        rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+      }
+    } finally {
       rt.bumpLive?.('phone')
-      return
     }
-    try {
-      // An ordinary write stays lenient — the change is already the truth on
-      // disk and throwing here would report a failure for a write that is
-      // already published — but it still settles owed revocations only when
-      // its flush genuinely ran: the published memory state and the durable
-      // memory state are only the same thing behind the proven barrier.
-      const proven = syncDirSync(rt.home)
-      if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
-    } catch (error) {
-      rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
-    }
-    rt.bumpLive?.('phone')
   }
   const effectiveMode = () => {
     if (PHONE_MODES.has(data.mode)) return data.mode
@@ -948,6 +950,7 @@ export function install(rt, {
     const ts = tailscaleConfig()
     transportStatus = 'connecting'
     transportError = undefined
+    rt.bumpLive?.('phone')
     const job = stopTail.then(async () => {
       let direct = null
       let bridge = null
@@ -1114,6 +1117,7 @@ export function install(rt, {
     }
     transportStatus = 'connecting'
     transportError = undefined
+    rt.bumpLive?.('phone')
 
     const job = stopTail.then(async () => {
       let direct = null
@@ -1217,6 +1221,13 @@ export function install(rt, {
     }
     if (transportStatus !== null) return transportStatus
     return link?.status ?? 'off'
+  }
+
+  rt.sweepPhonePairing = () => {
+    if (pairing !== null && !registry.pairingOpen()) {
+      pairing = null
+      rt.bumpLive?.('phone')
+    }
   }
 
   rt.phoneView = () => {

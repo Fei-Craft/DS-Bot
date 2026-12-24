@@ -590,6 +590,15 @@ function startRealHost(initialState) {
     route = options
     return register(options)
   }
+  const sessionEventListeners = []
+  const origOn = ctx.on.bind(ctx)
+  ctx.on = (name, listener, options) => {
+    if (name === 'session/event') sessionEventListeners.push(listener)
+    return origOn(name, listener, options)
+  }
+  const emitSessionEvent = (session, event) => {
+    for (const listener of sessionEventListeners) listener(session, event)
+  }
   const rt = createRuntime(ctx, { home })
   const call = async (endpoint, payload = {}) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', {
@@ -602,7 +611,7 @@ function startRealHost(initialState) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, rt, call, stop }
+  return { ctx, rt, call, stop, emitSessionEvent }
 }
 
 test('real host end-to-end: secrets, api, coordDb/handoffs, turns, computer, plugins, connectors, side-app, and readOnly deltas propagate without manual bumpLive', async (t) => {
@@ -786,3 +795,70 @@ test('real host end-to-end: secrets, api, coordDb/handoffs, turns, computer, plu
     rt.readOnly = origReadOnly
   }
 })
+
+test('real host review regressions: recordTurn single-bump, group same-activity tool/call bump, and state save bumps imVia/apiVia', async (t) => {
+  const { rt, call, stop, emitSessionEvent } = startRealHost({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['bot-1'],
+    bots: {
+      'bot-1': { id: 'bot-1', name: 'Alice', color: 'blue', model: 'm1', createdAt: 1 },
+    },
+    rooms: {
+      'room-1': { id: 'room-1', name: 'Team', members: ['bot-1'], createdAt: 1 },
+    },
+    agents: {},
+    sections: [],
+  })
+  t.after(stop)
+
+  const init = await call('state', { since: -1, models: '', liveVersions: {} })
+  assert.equal(init.ok, true)
+  const versions = { ...init.value.liveVersions }
+  let rev = init.value.revision
+  let modelsKey = init.value.modelsKey
+
+  const poll = async () => {
+    const res = await call('state', { since: rev, models: modelsKey, liveVersions: versions })
+    assert.equal(res.ok, true)
+    if (res.value.revision !== undefined) rev = res.value.revision
+    if (res.value.modelsKey !== undefined) modelsKey = res.value.modelsKey
+    if (res.value.liveVersions) Object.assign(versions, res.value.liveVersions)
+    return res.value
+  }
+
+  // 1. Group member running two consecutive 'searching' tools (read -> grep) must still bump work.
+  const memberSessionId = 'group-member-session-1'
+  rt.groupOwners.set(memberSessionId, { roomId: 'room-1', botId: 'bot-1' })
+  const fakeSession = { id: memberSessionId }
+  emitSessionEvent(fakeSession, { type: 'turn/start', data: { turn: 1 } })
+  emitSessionEvent(fakeSession, { type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{"path":"a.js"}' } })
+  const afterRead = await poll()
+  assert.equal(afterRead.liveDelta, true)
+  assert.ok('work' in afterRead, 'first tool/call must bump work')
+  assert.equal(afterRead.work.rooms['room-1']?.find(item => item.botId === 'bot-1')?.tool, 'read')
+
+  emitSessionEvent(fakeSession, { type: 'tool/result', data: { callId: 'c1' } })
+  emitSessionEvent(fakeSession, { type: 'tool/call', data: { callId: 'c2', name: 'grep', arguments: '{"pattern":"foo"}' } })
+  const afterGrep = await poll()
+  assert.equal(afterGrep.liveDelta, true)
+  assert.ok('work' in afterGrep, 'consecutive same-activity tool/call on group member must still bump work')
+  assert.equal(afterGrep.work.rooms['room-1']?.find(item => item.botId === 'bot-1')?.tool, 'grep')
+
+  // 2. recordTurn: new higher turn bumps botTails once; duplicate/lower turn does not bump botTails.
+  const botTailsBefore = rt.liveVersions.versionOf('botTails')
+  emitSessionEvent(fakeSession, { type: 'turn/start', data: { turn: 2 } })
+  assert.equal(rt.liveVersions.versionOf('botTails'), botTailsBefore + 1, 'higher turn must bump botTails exactly once')
+  emitSessionEvent(fakeSession, { type: 'turn/start', data: { turn: 2 } })
+  assert.equal(rt.liveVersions.versionOf('botTails'), botTailsBefore + 1, 'same turn must not bump botTails')
+  emitSessionEvent(fakeSession, { type: 'turn/start', data: { turn: 1 } })
+  assert.equal(rt.liveVersions.versionOf('botTails'), botTailsBefore + 1, 'lower turn must not bump botTails')
+
+  // 3. State save must bump both imVia and apiVia.
+  const imViaBefore = rt.liveVersions.versionOf('imVia')
+  const apiViaBefore = rt.liveVersions.versionOf('apiVia')
+  await rt.save()
+  assert.ok(rt.liveVersions.versionOf('imVia') > imViaBefore, 'state save must bump imVia')
+  assert.ok(rt.liveVersions.versionOf('apiVia') > apiViaBefore, 'state save must bump apiVia')
+})
+
