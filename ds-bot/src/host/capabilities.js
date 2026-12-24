@@ -2758,7 +2758,7 @@ export function install(rt) {
     if (!botOfSession(sessionId)) return ''
     return ensureFrozenCatalog(sessionId, session, { allowEpochRefresh: true }).text
   }
-  ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, text: ({ agent }) => {
+  ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, interpolate: false, text: ({ agent }) => {
     if (agent?.ctx) trackAgent(agent)
     return catalogFor(agent?.id, agent?.session)
   } })

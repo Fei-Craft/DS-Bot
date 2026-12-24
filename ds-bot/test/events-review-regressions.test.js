@@ -7294,7 +7294,12 @@ test('R18-P2-2: user-created mode=notify folder watch on private Bot workspace s
 // R18-P2-3: Self-targeted Bot watches NEVER escalate to isUser at save time
 // =============================================================================
 test('R18-P2-3: Bot self-targeted folder/http/github watches enforce Bot save-time restrictions (never escalated to user)', async (t) => {
-  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    },
+  })
   await h.rt.load()
 
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-r18-outside-'))
@@ -7340,7 +7345,12 @@ test('R18-P2-3: Bot self-targeted folder/http/github watches enforce Bot save-ti
 //         config.headers values and config.url query/userinfo on visible watches
 // =============================================================================
 test('R19-P1: listWatches(!isUser) hides mail.offFor, user-only target:null, and outside-workspace folder watches, and redacts HTTP headers/URLs', async (t) => {
-  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    },
+  })
   await h.rt.load()
 
   // Configure mail connector with b2 in offFor (b1 allowed, b2 blocked)
@@ -7810,7 +7820,12 @@ test('R21-P1-2: context claim lifecycle never mutates in-memory queue before sav
 //           non-root paths on the official GitHub host or for Bot-created watches
 // =============================================================================
 test('R21-P2-1: GitHub watch apiBase rejects fragment, query, credentials, and unauthorized path injection', async (t) => {
-  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    },
+  })
   await h.rt.load()
 
   // Authorize b1 for GITHUB_TOKEN on official GitHub host
