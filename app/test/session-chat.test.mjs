@@ -173,7 +173,14 @@ const react = {
   },
   useRef: initial => slot(() => ({ current: initial === null ? field : initial })),
   useEffect: effect, useLayoutEffect: effect,
-  useMemo: make => make(),
+  useMemo: (make, deps) => {
+    const cell = slot(() => ({}))
+    if (!cell.deps || !deps || deps.length !== cell.deps.length || deps.some((value, index) => !Object.is(value, cell.deps[index]))) {
+      cell.value = make()
+      cell.deps = deps
+    }
+    return cell.value
+  },
   useCallback: fn => fn,
   useId: () => slot(() => ({ id: 'id' })).id,
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
@@ -3980,6 +3987,73 @@ for (const listed of [true, false]) {
       'extractTurnFacts closing reply must be the post-human text, never the internal pre-human one')
   })
 }
+test('long Classic transcripts mount a window of intact process groups and can scroll back to earlier turns', () => {
+  const sessionId = 'classic-long'
+  const turns = 100
+  const events = []
+  const append = (type, data) => events.push({ type, data, seq: events.length + 1, time: 1000 + events.length })
+  const reply = (turn, text) => append('assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text }] } })
+  for (let turn = 1; turn <= turns; turn += 1) {
+    append('turn/start', { turn })
+    append('user/message', { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Question ${turn}.` }] })
+    if (turn === 2) {
+      append('assistant/message', { turn, step: 1, message: { content: [{ type: 'reasoning', text: 'Hidden reasoning.' }] } })
+    } else {
+      reply(turn, `Process ${turn}.`)
+    }
+    reply(turn, `Answer ${turn}.`)
+    append('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const log = { ...emptyLog(), header: { id: sessionId }, cursor: events.length, events }
+  const scroller = {
+    ...field,
+    querySelector: () => null,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+  }
+  const inst = mount(SessionTranscript, {
+    log,
+    sessionId,
+    classic: true,
+    roster: { prefs: {}, bots: [], rooms: [], byId: {}, roomsById: {} },
+    actions: {},
+    scrollerRef: { current: scroller },
+    following: true,
+  })
+  const group = (tree, turn) => all(tree, node => node.props?.['data-bt-vrow'] === `turn-process:${turn}`)
+  try {
+    inst.render()
+    let tree = inst.render()
+    assert.equal(group(tree, turns).length, 1)
+    assert.equal(group(tree, 1).length, 0)
+    assert.match(textOf(tree), /Answer 100\./)
+
+    tree = inst.render({ ...inst.props, following: false })
+    assert.equal(group(tree, turns).length, 0)
+    assert.match(textOf(tree), /Answer 2\./)
+    assert.equal(group(tree, 2).length, 0)
+    const [firstGroup] = group(tree, 1)
+    const [toggle] = all(firstGroup, node => node.props?.className === 'dsb-turn-proc-head')
+    assert.equal(toggle.props['aria-expanded'], false)
+    assert.match(textOf(tree), /Answer 1\./)
+    assert.doesNotMatch(textOf(tree), /Process 1\./)
+
+    toggle.props.onClick()
+    tree = inst.render()
+    assert.match(textOf(group(tree, 1)), /Process 1\./)
+    assert.match(textOf(tree), /Answer 1\./)
+
+    inst.render({ ...inst.props, sessionId: 'another-classic' })
+    tree = inst.render()
+    const [otherToggle] = all(group(tree, 1), node => node.props?.className === 'dsb-turn-proc-head')
+    assert.equal(otherToggle.props['aria-expanded'], false)
+    assert.doesNotMatch(textOf(group(tree, 1)), /Process 1\./)
+  } finally {
+    inst.unmount()
+  }
+})
+
 test('virtualized transcript anchoring ignores offscreen vrows and avoids double-compensation across EarlierParts, scroll anchoring, and clamping', () => {
   const makeRow = (key, top, height, connected = true) => ({
     key,
@@ -4103,6 +4177,27 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   const liveRow = makeClassRow('live-0', 'dsb-vrow', 140, 300)
   const liveAnchor = captureViewportAnchor(makeScroller(9000), link([liveRow]))
   assert.equal(liveAnchor?.el, liveRow)
+
+  const step = makeInner('classic-step', 110, 115)
+  const body = makeInner('process-body', 105, 250)
+  body.classList = { contains: name => name === 'dsb-turn-proc-body' }
+  body.firstElementChild = step
+  const process = makeRow('turn-process:1', 75, 280)
+  process.firstElementChild = body
+  const processScroller = makeScroller(500)
+  const processFlow = link([process])
+  const stepAnchor = captureViewportAnchor(processScroller, processFlow, { preserveProcessStep: true })
+  assert.equal(stepAnchor?.el, step)
+  assert.equal(stepAnchor?.rowEl, process)
+  assert.equal(stepAnchor?.viewportTop, 10)
+
+  const processAnchor = captureViewportAnchor(processScroller, processFlow)
+  assert.equal(processAnchor?.el, body)
+  step._setTop(70)
+  assert.equal(computeAnchorDrift(processAnchor, processScroller), 0, 'scroll inside the process keeps the outer transcript in place')
+  body._setTop(95)
+  assert.equal(captureViewportAnchor(processScroller, processFlow)?.el, body, 'the clipped process body is still the anchor boundary')
+  assert.equal(computeAnchorDrift(processAnchor, processScroller), -10, 'layout changes that move the whole body still adjust the transcript')
 })
 
 test('computeVirtualListTop accounts for leading EarlierParts prefix and ignores trailing tail rows', () => {

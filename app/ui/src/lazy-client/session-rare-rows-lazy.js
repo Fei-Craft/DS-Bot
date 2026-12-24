@@ -74,3 +74,7 @@ export function ClassicGroupedRows({ fallback, onGroupingReady, ...props }) {
   return mod === null ? fallback?.() : h(mod.ClassicGroupedRows, props)
 }
 ClassicGroupedRows.isReady = () => cachedRareRows !== null
+
+export function prepareClassicTranscript(committed, liveTurn, isVisible) {
+  return cachedRareRows?.prepareClassicTranscript(committed, liveTurn, isVisible)
+}

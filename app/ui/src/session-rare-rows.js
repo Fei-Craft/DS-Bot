@@ -1,7 +1,7 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, createElement as h, memo, useEffect, useMemo, useState } from 'react'
 import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
@@ -417,11 +417,14 @@ export const SessionChangesRow = memo(function SessionChangesRow({ row, sessionI
     h('div', { className: 'bt-utime', title: clockLabel(row.groupTime) }, messageClock(row.groupTime)))
 })
 
-export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) {
+export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, wrapVirtualRow, children }) {
   const autoOpen = Boolean(group.running || group.errored)
-  const [override, setOverride] = useState(null)
-  const open = override !== null ? override : autoOpen
-  const toggle = () => setOverride(prev => !(prev !== null ? prev : autoOpen))
+  const [local, setLocal] = useState(null)
+  const open = (overrides ? overrides.get(group.key) : local?.open) ?? autoOpen
+  const toggle = () => {
+    overrides?.set(group.key, !open)
+    setLocal({ open: !open })
+  }
   const duration = !group.running && !group.errored && Number.isFinite(group.durationMs) && group.durationMs > 0
     ? elapsedLabel(Math.max(1000, group.durationMs))
     : ''
@@ -430,7 +433,9 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
     : (group.stopped ? t('Stopped') : (group.failed || group.errored ? t('Failed') : t('Completed')))
 
   return h('div', {
-    className: 'dsb-turn-proc',
+    className: wrapVirtualRow ? 'dsb-turn-proc dsb-vrow' : 'dsb-turn-proc',
+    'data-bt-vrow': wrapVirtualRow === 'committed' ? group.key : undefined,
+    'data-bt-classic-row': wrapVirtualRow === 'classic' ? group.key : undefined,
     'data-turn-process': String(group.turn),
     'data-open': open ? '' : undefined,
     'data-running': group.running ? '' : undefined,
@@ -449,55 +454,88 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
 })
 
-function renderClassicGrouped(props, renderRows) {
-  const segments = groupClassicTurnRows(props.rows)
-  return segments.flatMap((seg) => {
-    if (seg.kind === 'turn-process') {
-      const inner = renderRows({ ...props, rows: seg.rows, inProcess: true })
+export function prepareClassicTranscript(committed, liveTurn, isVisible) {
+  const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
+  const rows = groupClassicTurnRows(settled).flatMap(segment => {
+    if (segment.kind === 'turn-process') return segment.rows.some(isVisible) ? [segment] : []
+    const row = segment.row
+    return row.kind === 'assistant' && !isVisible(row) ? [] : [row]
+  })
+  return {
+    settled: rows,
+    trailing,
+    capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor) {
+      const anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), { preserveProcessStep: true })
+      const attrs = (anchor?.rowEl ?? anchor?.el)?.dataset
+      const key = attrs?.btVrow ?? attrs?.btClassicRow
+      if (!key) return null
+      let index = rows.findIndex(row => row.key === key)
+      if (index < 0) {
+        // Prepending part of a turn may join a process group to an earlier group.
+        const before = previousRows.find(row => row.key === key)
+        const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
+        index = rows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
+        if (index < 0) return null
+      }
+      const rowViewportTop = anchor.rowViewportTop ?? anchor.viewportTop
+      const anchorKey = rows[index].key
+      return {
+        index,
+        rowViewportTop,
+        restore(node, nextFlow, applyScrollDrift) {
+          const row = Array.from(nextFlow?.children ?? []).find(el => el.dataset.btVrow === anchorKey)
+          if (!row) return false
+          const keepInner = row.contains(anchor.el)
+          const target = keepInner ? anchor.el : row
+          const rect = target.getBoundingClientRect()
+          if (rect.height <= 0) return false
+          const viewportTop = keepInner ? anchor.viewportTop : rowViewportTop
+          const drift = rect.top - node.getBoundingClientRect().top - viewportTop
+          if (Math.abs(drift) > 0.5) applyScrollDrift(node, drift)
+          return true
+        },
+      }
+    },
+  }
+}
+
+function renderClassicGrouped({ rows, overrides, ...props }, renderRows) {
+  return rows.flatMap(row => {
+    if (row.kind === 'turn-process') {
+      const inner = renderRows({ ...props, rows: row.rows, inProcess: true, wrapVirtualRow: null })
       if (inner.length === 0) return []
-      return [h(TurnProcessBar, { key: seg.key, group: seg }, inner)]
+      return [h(TurnProcessBar, { key: row.key, group: row, overrides, wrapVirtualRow: props.wrapVirtualRow }, inner)]
     }
-    return renderRows({ ...props, rows: [seg.row] })
+    return renderRows({ ...props, rows: [row] })
   })
 }
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
   visibleCommitted,
   live,
+  trailing = [],
   baseRowProps,
   rowProps,
-  sliceSpeakers,
-  slicePrevTime,
-  slicePrevWasUser,
-  committedSpeakers,
+  overrides,
+  virtualActive,
+  bottomSpacer,
   renderRows,
 }) {
-  const settledCacheRef = useRef({ source: null, len: -1, settled: null })
-  const split = useMemo(() => {
-    const next = splitClassicTrailingOpenTurn(visibleCommitted, live)
-    const cache = settledCacheRef.current
-    if (cache.source === visibleCommitted && cache.len === next.settled.length && cache.settled !== null) {
-      return { settled: cache.settled, trailing: next.trailing }
-    }
-    settledCacheRef.current = { source: visibleCommitted, len: next.settled.length, settled: next.settled }
-    return next
-  }, [visibleCommitted, live])
   const committedElements = useMemo(() => renderClassicGrouped({
     ...baseRowProps,
     thinkingAt: undefined,
-    rows: split.settled,
-    initialSpeakers: sliceSpeakers,
-    initialPrevTime: slicePrevTime,
-    initialPrevWasUser: slicePrevWasUser,
-    wrapVirtualRow: null,
+    rows: visibleCommitted,
+    overrides,
+    wrapVirtualRow: virtualActive ? 'committed' : 'classic',
     skipLeadingPartStartKey: null,
-  }, renderRows), [baseRowProps, split.settled, sliceSpeakers, slicePrevTime, slicePrevWasUser, renderRows])
-  const liveElements = split.trailing.length === 0 && live.length === 0
+  }, renderRows), [baseRowProps, visibleCommitted, overrides, virtualActive, renderRows])
+  const liveElements = live.length === 0 && trailing.length === 0
     ? []
     : renderClassicGrouped({
       ...rowProps,
-      rows: [...split.trailing, ...live],
-      initialSpeakers: committedSpeakers,
+      rows: groupClassicTurnRows([...trailing, ...live]).map(segment => segment.row ?? segment),
+      overrides,
+      wrapVirtualRow: virtualActive ? 'live' : null,
     }, renderRows)
-  return h(Fragment, null, ...committedElements, ...liveElements)
+  return h(Fragment, null, ...committedElements, ...bottomSpacer, ...liveElements)
 })
