@@ -363,6 +363,7 @@ describe('code-mode sdk-gen.js', () => {
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('ask_user'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('message_bot'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_handoff'))
+    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_exec'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('mail_send'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('run_code'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('wait_for_script'))
@@ -381,6 +382,7 @@ describe('code-mode sdk-gen.js', () => {
     assert.equal(isProgramTool('mcp__github__list_issues', 'hybrid'), true)
     assert.equal(isProgramTool('browser_snapshot', 'hybrid'), true)
     assert.equal(isProgramTool('browser_handoff', 'hybrid'), false)
+    assert.equal(isProgramTool('browser_exec', 'hybrid'), false)
     assert.equal(isProgramTool('mail_read', 'hybrid'), true)
     assert.equal(isProgramTool('mail_send', 'hybrid'), false)
     assert.equal(isProgramTool('ask_user', 'hybrid'), false)
@@ -403,11 +405,14 @@ describe('code-mode sdk-gen.js', () => {
     assert.equal(isDirectTool('bash', 'script'), false)
     assert.equal(isDirectTool('mcp__github__list_issues', 'script'), false)
 
-    // code-only mode: everything except run_code/wait_for_script is programmatic
+    // code-only mode: everything except run_code/wait_for_script/browser_exec is programmatic
     assert.equal(isProgramTool('ask_user', 'code-only'), true)
+    assert.equal(isProgramTool('browser_handoff', 'code-only'), true)
+    assert.equal(isProgramTool('browser_exec', 'code-only'), false)
     assert.equal(isProgramTool('run_code', 'code-only'), false)
     assert.equal(isProgramTool('wait_for_script', 'code-only'), false)
     assert.equal(isDirectTool('ask_user', 'code-only'), false)
+    assert.equal(isDirectTool('browser_exec', 'code-only'), false)
     assert.equal(isDirectTool('run_code', 'code-only'), true)
     assert.equal(isDirectTool('wait_for_script', 'code-only'), true)
   })

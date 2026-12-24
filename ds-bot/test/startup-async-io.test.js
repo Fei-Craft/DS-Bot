@@ -1786,7 +1786,7 @@ test('Review fix 3: memory dispose waits for in-flight pruneMemorySnapshots and 
   seedLargeHome(home, { segmentCount: 0, topicCount: 0, orphanSnapshots: 0, ledgerBooks: 0 })
   const snapshotsDir = join(home, 'memory', 'snapshots')
   const orphanFile = join(snapshotsDir, 'orphan-dispose.md')
-  writeFileSync(orphanFile, 'orphan snapshot')
+  writeFileSync(join(snapshotsDir, 'orphan-startup.md'), 'orphan snapshot')
 
   const ctx = fakeContext()
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
@@ -1795,7 +1795,8 @@ test('Review fix 3: memory dispose waits for in-flight pruneMemorySnapshots and 
   assert.equal(typeof rt.pruneMemorySnapshots, 'function')
   assert.equal(rt.pruneMemorySnapshotsAsync, undefined, 'duplicate pruneMemorySnapshotsAsync alias should be removed')
   await rt.load()
-  // Wait for initial startup prune, then re-seed the orphan file for deterministic barrier testing.
+  // The prune at startup may still be deleting its orphan here. The file of the barrier has a
+  // name of its own, or that late unlink takes it and the barrier below is never reached.
   await rt.pruneMemorySnapshots()
   writeFileSync(orphanFile, 'orphan snapshot for dispose test')
 
