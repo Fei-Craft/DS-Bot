@@ -883,6 +883,22 @@ test('a script finishes the calls it did not await, and its closing line names w
   })
   assert.match(await run("await tools.write({ path: 'd' })\ntools.grep({})\nexit()"), /2 calls · 1 unfinished call cancelled/)
 
+  const late = await run("setTimeout(() => tools.write({ path: 'late' }), 5000)\nsetInterval(() => {}, 5000)\nreturn 'soon'")
+  assert.match(late, /^soon\n\[Script completed · .* · 0 calls · 2 pending timers cancelled · /)
+  assert.ok(!written.includes('late'))
+  const awaited = await run("await new Promise(done => setTimeout(done, 5))\nconst id = setTimeout(() => {}, 5000)\nclearTimeout(id)\nreturn 'waited'")
+  assert.doesNotMatch(awaited, /pending/)
+  // A timer that fires while the script waits for a call it did not await has run.
+  assert.doesNotMatch(await run("setTimeout(() => {}, 5)\ntools.write({ path: 'e' })\nreturn 'ok'"), /pending/)
+  // An interval that has run is still pending: it would have run again.
+  const ticking = await run("let n = 0\nawait new Promise(done => setInterval(() => { n += 1; if (n === 2) done() }, 5))\nreturn n")
+  assert.match(ticking, /^2\n\[Script completed · .* · 1 pending timer cancelled · /)
+  // exit() ends timers the same way, with or without values to store.
+  for (const stored of ['', "store('k', 1)\n"]) {
+    assert.match(await run(`${stored}setTimeout(() => tools.write({ path: 'f' }), 5000)\nexit()`), /\[Script completed · .* · 1 pending timer cancelled · /)
+  }
+  assert.ok(!written.includes('f'))
+
   // An error points at what the Bot sent, directives included, or at nothing when the line is unknown.
   const lead = '// @options: {"timeout_ms": 5000}\n// @input: note <<\'EOF\'\nhi\nEOF\nconst n = null\n'
   assert.match(await run(`${lead}throw new Error('bad')`), /at: throw new Error\('bad'\)/)
