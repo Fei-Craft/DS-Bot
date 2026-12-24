@@ -377,9 +377,10 @@ const RUNTIME_CHAR_OVERRIDES = {
 
 // Phrases whose trailing character may begin a stronger following compound at `i + len - 1`
 // (e.g. `无干部` -> `无` + `干部`, `求签名` -> `求` + `签名`, `全局性能` -> `全局` + `性能`,
-// `粘贴板子` -> `粘贴` + `板子`, `默认预设集合` -> `默认预设` + `集合`), while standalone
-// occurrences (`与我无干`, `需要求签`, `全局性设置`, `粘贴板`, `默认预设集`) still match.
-const RIGHT_YIELD_PHRASES = ['求签', '无干', '全局性', '粘贴板', '默认预设集', '默认 Agent 预设集']
+// `粘贴板子` -> `粘贴` + `板子`, `粘贴板块` -> `粘贴` + `板块`, `许可权限` -> `许可` + `权限`,
+// `默认预设集合` -> `默认预设` + `集合`), while standalone occurrences (`与我无干`, `需要求签`,
+// `全局性设置`, `粘贴板`, `许可权`, `默认预设集`) still match.
+const RIGHT_YIELD_PHRASES = ['求签', '无干', '全局性', '粘贴板', '许可权', '默认预设集', '默认 Agent 预设集']
 
 const PRE_PHRASE_MAP = new Map(PRE_PHRASES)
 const MAX_PRE_PHRASE_LEN = PRE_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)
