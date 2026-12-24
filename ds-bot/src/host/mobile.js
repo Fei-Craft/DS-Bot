@@ -672,8 +672,7 @@ export function install(rt) {
       const turn = event.data?.turn ?? tracked.turn
       if (turn !== undefined && (state.exchangeTurns[id] ?? []).includes(turn)) return
       const reasonKind = event.data?.reason?.kind
-      if (reasonKind !== undefined && reasonKind !== 'completed') return
-      if (state.questions?.[id] !== undefined || state.views?.[id] !== undefined) return
+      if (reasonKind === 'aborted' || reasonKind === 'error' || reasonKind === 'yielded') return
       botNotice(botId, { kind: 'done', sessionId: id, text: tracked.lastText })
       return
     }
