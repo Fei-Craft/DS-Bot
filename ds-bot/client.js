@@ -84470,6 +84470,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         time: row.time,
         legacyRun: row.legacyRun
       }) : null;
+      const flatLayout = layoutOf(roster?.prefs) === "flat";
       const bubbles = (0, import_react67.createElement)(MemoBubbles, {
         key,
         texts: Array.isArray(row.texts) ? row.texts : [],
@@ -84484,13 +84485,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : void 0,
         fold: FOLD_HUGE,
+        time: flatLayout ? void 0 : row.time,
         tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
         locale
       });
-      const speaker = showSpeaker && layoutOf(roster?.prefs) === "flat" ? roster?.byId?.[selfId] : void 0;
+      const speaker = showSpeaker && flatLayout ? roster?.byId?.[selfId] : void 0;
       const reply = speaker ? (0, import_react67.createElement)(import_react67.Fragment, { key }, (0, import_react67.createElement)(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles;
       return wrapBotReply ? wrapBotReply(reply, partSessionId, key) : reply;
     }

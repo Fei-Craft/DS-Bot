@@ -73,6 +73,17 @@ test('a Bot\'s messages in a row are one block', () => {
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {} })), ['EarlierUser', 'bot:one+two', 'EarlierUser', 'bot:three'])
 })
 
+test('earlier Bot rows keep the hover corridor strip in bubble layout and skip it under the flat speaker head', () => {
+  const items = [{ kind: 'bot', text: 'hi', time: 2 * MINUTE }]
+  const [bubbleRow] = ChatRows({ items, sessionId: 'b', roster, actions: {} })
+  assert.equal(bubbleRow.type.name, 'Bubbles')
+  assert.equal(bubbleRow.props.time, 2 * MINUTE)
+  const [flatRow] = ChatRows({ items, sessionId: 'b', roster: { ...roster, prefs: { layout: 'flat' } }, actions: {} })
+  assert.equal(flatRow.type, 'fragment')
+  const flatBubbles = flatRow.children.find(child => child?.type?.name === 'Bubbles')
+  assert.equal(flatBubbles.props.time, undefined)
+})
+
 test('a view row renders as a view card from its blueprint', () => {
   const items = [
     { kind: 'user', text: 'show me', time: MINUTE },

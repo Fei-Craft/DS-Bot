@@ -1432,6 +1432,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         : null
       // Keep `sessionId` pointed at the active chat so Reply quotes into the live composer,
       // while `msgKey` & `anchorSessionId` stay scoped to `partSessionId` across rollovers.
+      const flatLayout = layoutOf(roster?.prefs) === 'flat'
       const bubbles = h(MemoBubbles, {
         key,
         texts: Array.isArray(row.texts) ? row.texts : [],
@@ -1446,13 +1447,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : undefined,
         fold: FOLD_HUGE,
+        time: flatLayout ? undefined : row.time,
         tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
         locale,
       })
-      const speaker = showSpeaker && layoutOf(roster?.prefs) === 'flat' ? roster?.byId?.[selfId] : undefined
+      const speaker = showSpeaker && flatLayout ? roster?.byId?.[selfId] : undefined
       const reply = speaker ? h(Fragment, { key }, h(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles
       return wrapBotReply ? wrapBotReply(reply, partSessionId, key) : reply
     }
