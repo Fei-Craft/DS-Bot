@@ -307,6 +307,7 @@ await step('the group keeps what the user asks it to remember, in the group memo
 })
 await step('the group memory panel shows it', () => api('memory-view', { roomId: roomNamed('研发群').id }), view => expect(view.entries.some(entry => entry.scope === 'group' && entry.text === groupFact), 'not in the panel'))
 await step('members recall it in the group', () => send(roomNamed('研发群').id, '回忆 out'), (_value, calls) => expect(saidText(calls, new RegExp(`记忆里有：[\\s\\S]*\\[group · MEMORY\\.md\\] ${groupFact}`)), 'no member found it'))
+await step('Code Mode is on by default: Bots call their memory tools in a script', () => api('state'), () => expect(mockLog().some(call => call.out?.some(block => block.name === 'run_code' && block.input.code.includes('bot_recall'))), 'no script called bot_recall'))
 await step('a member\'s own chat does not read it', () => send(botNamed('Writer').id, '回忆 out'), (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Writer\'s own chat found it'))
 await step('a Bot outside the group does not read it', async () => {
   // A message sent before the new Bot's kickoff turn starts runs first, before its
