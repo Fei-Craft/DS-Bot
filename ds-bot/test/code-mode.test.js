@@ -64,11 +64,12 @@ nodeTest('the Bot team starts without Code Mode on a host that lacks its package
       },
     })
     const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
-    await apply({ plugin() { console.log('code mode installed') } }, { codeMode: { enabled: true, mode: 'layered' } })
+    for (const enabled of [true, false]) await apply({ plugin() { console.log('code mode installed') } }, { codeMode: { enabled, mode: 'layered' } })
   `
   const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
   assert.equal(status, 0, stderr)
-  assert.match(stdout, /^team started\nds-bot: Code Mode is off, it could not load: .*missing packages: @deepseek-ai\/dsh-tool-executor-native/)
+  // Switched off for all, a Bot can still have a mode of its own, so it is said then too.
+  assert.match(stdout, /^(?:team started\nds-bot: Code Mode is off, it could not load: .*missing packages: @deepseek-ai\/dsh-tool-executor-native.*\n){2}$/)
   assert.doesNotMatch(stdout, /code mode installed/)
 })
 
@@ -88,7 +89,7 @@ test('the Bot team starts without Code Mode when the tool registry is of a newer
   `
   const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
   assert.equal(status, 0, stderr)
-  assert.equal(stdout, 'ds-bot: Code Mode is off, the tool registry of this DSH has no setExecutor(), definitions(), executable()\n')
+  assert.equal(stdout, 'ds-bot: Code Mode is off, the tool registry of this DSH has no setExecutor(), definitions(), executable()\n'.repeat(2))
 })
 
 test('a wrong Code Mode setting does not stop the Bot team', () => {
