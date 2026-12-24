@@ -807,8 +807,10 @@ test('hostText and localAgentHostText localize across all 7 non-English locales'
 test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan MOE chars, and mobile parity', async () => {
   const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW, toTraditional } = await import('../src/client/locales/zh-tw.js')
   const {
+    convertZhToTw,
     findSimplifiedLeaks,
     generateMobileZhTwModule,
+    generateZhTwModule,
     MOBILE_ZH_TW_OUTPUT,
     ZH_TW_OUTPUT,
   } = await import('../scripts/build-zh-tw.mjs')
@@ -878,6 +880,17 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   )
   assert.equal(toTraditional('避免干预或干涉不相干的若干任务'), '避免干預或干涉不相干的若干任務')
   assert.equal(toTraditional('中文粗体更准确，搜索更精准，等待批准'), '中文粗體更準確，搜尋更精準，等待批准')
+  // Runtime `toTraditional()` must apply `POST_PHRASES` consistently with build-time `convertZhToTw()`.
+  for (const [sample, expected] of [
+    ['全局性设置', '全域設定'],
+    ['粘贴板', '剪貼簿'],
+    ['扩充套件', '擴充功能'],
+    ['许可权与二进位制', '權限與二進位'],
+    ['默认预设集', '預設的預設集'],
+  ]) {
+    assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
+    assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)
+  }
 
   // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.
   const releaseNotes = JSON.parse(readFileSync(new URL('../src/shared/release-notes.json', import.meta.url), 'utf8'))
@@ -923,9 +936,10 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     if (found.length) leaks.push(`LOCAL_AGENT_HOST_ERRORS_TW[${i}]: ${found.join('')}`)
   }
 
-  // mobile/src/ui/locales/zh-tw.ts must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
+  // Generated zh-tw modules must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
+  assert.equal(zhTwSrc.replace(/\r\n/g, '\n'), generateZhTwModule(), 'src/shared/locales/zh-tw.js drifted from build-zh-tw.mjs')
   const mobileZhTwSrc = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8')
-  assert.equal(mobileZhTwSrc, generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')
+  assert.equal(mobileZhTwSrc.replace(/\r\n/g, '\n'), generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')
   assert.doesNotMatch(mobileZhTwSrc, /[“”‘’]/, 'mobile/src/ui/locales/zh-tw.ts must use Taiwan corner brackets 「」')
   assert.doesNotMatch(mobileZhTwSrc, /二維碼|標籤頁|許可權|這臺|映象|團佇列表/, 'mobile/src/ui/locales/zh-tw.ts contains Mainland/corrupted terms')
   assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)

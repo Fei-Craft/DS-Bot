@@ -356,7 +356,7 @@ const VALID_TW_CHARS = new Set(['台', '群', '准', '游', '占'])
 
 // Explicit Taiwan MOE standard single-character overrides where isolated OpenCC `s2twp(ch)`
 // defaults to surname, HK/classical, or narrow sense forms (鍾/賬/籤) instead of standard UI forms (鐘/帳/簽),
-// plus Taiwan corner quotation marks so runtime `toTraditional()` needs no post-pass rewrite.
+// plus Taiwan corner quotation marks.
 const RUNTIME_CHAR_OVERRIDES = {
   钟: '鐘',
   账: '帳',
@@ -522,6 +522,9 @@ function makeRuntimeConverter(hans, hant) {
       (hit) => { res += hit },
       (ch) => { res += charMap.get(ch) ?? ch },
     )
+    for (const [src, dst] of POST_PHRASES) {
+      if (res.includes(src)) res = res.replaceAll(src, dst)
+    }
     return res
   }
 }
@@ -579,6 +582,7 @@ export function generateZhTwModule() {
     '',
     `const RUNTIME_OVERRIDES = ${JSON.stringify(DICT_OVERRIDES)}`,
     `const RUNTIME_PHRASES = ${JSON.stringify(PRE_PHRASES)}`,
+    `const RUNTIME_POST_PHRASES = ${JSON.stringify(POST_PHRASES)}`,
     `const RUNTIME_RIGHT_YIELD = new Set(${JSON.stringify(RIGHT_YIELD_PHRASES)})`,
     'const RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES)',
     'const RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0)',
@@ -618,6 +622,9 @@ export function generateZhTwModule() {
     '      res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
     '      i++',
     '    }',
+    '  }',
+    '  for (const [src, dst] of RUNTIME_POST_PHRASES) {',
+    '    if (res.includes(src)) res = res.replaceAll(src, dst)',
     '  }',
     '  return res',
     '}',
