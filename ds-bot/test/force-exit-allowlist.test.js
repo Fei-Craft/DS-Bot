@@ -230,8 +230,13 @@ test('runShardFiles emits ::error:: annotation for persistent failures in GitHub
   assert.notEqual(outcome.status, 0)
   assert.deepEqual(outcome.failed, ['always-fail.test.js'])
   assert.ok(
-    logs.some(line => line.startsWith('::error::') && line.includes('persistent failure') && line.includes('always-fail.test.js')),
-    `expected ::error:: persistent failure annotation, got:\n${logs.join('\n')}`,
+    logs.some(
+      line => line.startsWith('::error::')
+        && line.includes('persistent failure')
+        && line.includes('always-fail.test.js')
+        && line.includes('fails persistently: boom'),
+    ),
+    `expected ::error:: persistent failure annotation with subtest details, got:\n${logs.join('\n')}`,
   )
   assert.equal(
     formatFailureAnnotation('100% fail\r\nline 2', { GITHUB_ACTIONS: 'true' }),

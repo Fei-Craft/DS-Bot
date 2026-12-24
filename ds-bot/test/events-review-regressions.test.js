@@ -34,7 +34,10 @@ function startHttpServer(t, handler) {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address()
       const baseUrl = `http://127.0.0.1:${addr.port}`
-      t.after(() => new Promise(done => server.close(() => done())))
+      t.after(() => new Promise((done) => {
+        server.closeAllConnections?.()
+        server.close(() => done())
+      }))
       resolve({ server, port: addr.port, baseUrl })
     })
     server.on('error', reject)
@@ -1111,10 +1114,11 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
   mkdirSync(join(b1Dir, 'sub'), { recursive: true })
   writeFileSync(join(b1Dir, 'sub', 'real-02.txt'), 'ok2')
   writeFileSync(join(privDir, 'vault.txt'), 'SECRET')
+  const dirLinkType = process.platform === 'win32' ? 'junction' : undefined
   symlinkSync(join(privDir, 'vault.txt'), join(b1Dir, 'escape-file.txt'))
-  symlinkSync(privDir, join(b1Dir, 'escape-dir'))
+  symlinkSync(privDir, join(b1Dir, 'escape-dir'), dirLinkType)
   symlinkSync(join(b1Dir, 'real-01.txt'), join(b1Dir, 'internal-link.txt'))
-  symlinkSync(b1Dir, join(b1Dir, 'sub', 'circular-loop'))
+  symlinkSync(b1Dir, join(b1Dir, 'sub', 'circular-loop'), dirLinkType)
 
   const walk1 = await h.rt.events.probes.walkFolderSafe(realB1, { maxDepth: 8, maxFiles: 100 })
   assert.deepEqual(Object.keys(walk1.snapshot).sort(), ['real-01.txt', 'sub/real-02.txt'])
@@ -4388,7 +4392,10 @@ test('R11-1: GitHub pr_ci still polls commit status on 304 when initial check-ru
     res.writeHead(404); res.end()
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => server.close(resolve)))
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.()
+    server.close(resolve)
+  }))
   const apiBase = `http://127.0.0.1:${server.address().port}`
 
   const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
@@ -4440,7 +4447,10 @@ test('R11-2: repo-level GitHub pr_state tracks closed->reopened PRs and still-op
     res.writeHead(404); res.end()
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => server.close(resolve)))
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.()
+    server.close(resolve)
+  }))
   const apiBase = `http://127.0.0.1:${server.address().port}`
 
   const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
@@ -7119,7 +7129,7 @@ test('R18-P1-4: enforces configurable Watch limits, caps concurrent probes witho
   for (let i = 0; i < 80; i += 1) {
     writeFileSync(join(walkDir, `item-${String(i).padStart(3, '0')}.txt`), `v${i}`)
   }
-  symlinkSync(h.dirs.privDir, join(walkDir, 'escape-priv'))
+  symlinkSync(h.dirs.privDir, join(walkDir, 'escape-priv'), process.platform === 'win32' ? 'junction' : undefined)
   let immediateRanDuringWalk = false
   const walkPromise = h.rt.events.probes.walkFolderSafe(realpathSync(walkDir), { maxFiles: 200 })
   setImmediate(() => { immediateRanDuringWalk = true })

@@ -17,9 +17,26 @@ const DEFAULT_RETRIES = 0
  * Used internally when `--retries > 0` so only failing files are retried sequentially.
  */
 export default async function* failedFilesReporter(source) {
+  const detailsMode = process.env.DSB_SHARD_REPORT_MODE === 'details'
   const failed = new Set()
+  let detailCount = 0
   for await (const event of source) {
-    if (event?.type === 'test:fail' && typeof event.data?.file === 'string' && event.data.file.length > 0) {
+    if (event?.type !== 'test:fail') continue
+    if (detailsMode) {
+      if (detailCount >= 5) continue
+      const err = event.data?.details?.error
+      const rawMsg = err?.cause?.message || err?.message || err?.failureType || ''
+      const firstLine = String(rawMsg).split(/\r?\n/u)[0].trim()
+      const name = typeof event.data?.name === 'string' ? event.data.name.trim() : ''
+      const summary = name && firstLine ? `${name}: ${firstLine}` : (name || firstLine)
+      if (summary && !failed.has(summary)) {
+        failed.add(summary)
+        detailCount += 1
+        yield `${summary}\n`
+      }
+      continue
+    }
+    if (typeof event.data?.file === 'string' && event.data.file.length > 0) {
       if (!failed.has(event.data.file)) {
         failed.add(event.data.file)
         yield `${event.data.file}\n`
@@ -298,26 +315,47 @@ export function runShardFiles({
     const stillFailed = []
     for (const file of matched) {
       let passed = false
+      let lastFailureSummary = ''
       for (let attempt = 1; attempt <= retries; attempt += 1) {
         log(`${label}: retry ${String(attempt)}/${String(retries)} — ${file}`)
+        const retryDetailsPath = join(reportDir, `retry-details-${String(stillFailed.length)}-${String(attempt)}.txt`)
+        const retryReporterArgs = []
+        if (!hasReporterArg(extraArgs)) {
+          retryReporterArgs.push('--test-reporter=spec', '--test-reporter-destination=stdout')
+        }
+        retryReporterArgs.push(`--test-reporter=${import.meta.url}`, `--test-reporter-destination=${retryDetailsPath}`)
         const retryArgs = [
           ...baseArgs,
           '--test-concurrency=1',
           `--test-timeout=${String(timeoutMs)}`,
         ]
         if (forceExit) retryArgs.push('--test-force-exit')
-        retryArgs.push(...extraArgs, file)
-        const retryRes = spawnSync(process.execPath, retryArgs, { cwd, env, stdio: 'inherit' })
+        retryArgs.push(...retryReporterArgs, ...extraArgs, file)
+        const retryRes = spawnSync(process.execPath, retryArgs, {
+          cwd,
+          env: { ...env, DSB_SHARD_REPORT_MODE: 'details' },
+          stdio: 'inherit',
+        })
         if (!retryRes.error && !retryRes.signal && retryRes.status === 0) {
           passed = true
           flaked.push(file)
           log(formatFlakeWarning(file, attempt, retries, env, label))
           break
         }
+        if (existsSync(retryDetailsPath)) {
+          const lines = readFileSync(retryDetailsPath, 'utf8')
+            .split(/\r?\n/u)
+            .map(line => line.trim())
+            .filter(Boolean)
+          if (lines.length > 0) {
+            lastFailureSummary = lines.join(' | ').slice(0, 500)
+          }
+        }
       }
       if (!passed) {
         stillFailed.push(file)
-        log(formatFailureAnnotation(`${label}: persistent failure after ${String(retries)} retr${retries === 1 ? 'y' : 'ies'}: ${file}`, env))
+        const detailSuffix = lastFailureSummary ? ` — ${lastFailureSummary}` : ''
+        log(formatFailureAnnotation(`${label}: persistent failure after ${String(retries)} retr${retries === 1 ? 'y' : 'ies'}: ${file}${detailSuffix}`, env))
       }
     }
 
