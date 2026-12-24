@@ -156,6 +156,11 @@ export function workerJournal(db, transaction) {
         edits.at(-1),
       ]
       if (edits.length > 1) current.unapplied = [...w.unapplied ?? [], ...edits.slice(0, -1)]
+    } else if (w.status === 'failed' && (restoreBrief || !w.sessionId)) {
+      // A Session may have been allocated without ever receiving a message.
+      // Only the latest explicit follow-up authorizes another attempt.
+      current.restoreBrief = true
+      input = ['The earlier launch failed before dispatch. Follow the current request only.', edits.at(-1)]
     }
     return put({ ...current, status: 'queued', queuedAt: Date.now(), runId: randomUUID(), runCount: w.runCount + 1, input })
   }
@@ -191,6 +196,8 @@ export function workerJournal(db, transaction) {
       // Edits submitted before a question are not its answer. Publish the
       // question and let amend() deliver the edits with the eventual reply.
       if (w.edits?.length && ['completed', 'reported', 'partial'].includes(report.status)) return advance(w)
+      if (w.status === 'starting' && report.status === 'failed' && (w.runCount === 1 || w.restoreBrief)) w.restoreBrief = true
+      else delete w.restoreBrief
       w.status = report.status
       if (anchor) {
         w.resultTurn = anchor.turn
@@ -206,7 +213,6 @@ export function workerJournal(db, transaction) {
       }
       delete w.candidate
       delete w.attachments
-      delete w.restoreBrief
       w.finishedAt = Date.now()
       delete w.input
       if (!waitingWorker(report) || report.failedJobs) retainUnapplied(w)

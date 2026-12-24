@@ -1312,6 +1312,43 @@ test('accept once; stale completions and a failed publication must not lose or d
   }
 })
 
+test('a launch failure before or after binding cannot consume the brief before the first followup', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const attachment = { type: 'file', attachment: { id: 'source', name: 'source.txt' } }
+  const { worker } = db.workers.accept({ ...brief, attachments: [attachment] }, 'launch')
+  const dispatched = []
+  let attempt = 0
+  const rt = runtime(ctx, db, {
+    resolveModel: async model => {
+      if (++attempt === 1) throw new Error('Model offline')
+      return model
+    },
+    createSession: async () => 'bound',
+    withSessionLease: (_id, fn) => fn(), hideBotUnusedTools() {}, refreshToolScopeForSession() {},
+    applyPermission: async () => {
+      if (attempt < 4) throw new Error('Preset unavailable')
+    },
+    selectSessionModel: async () => {},
+    resolveAgent: async () => ({ followup: message => dispatched.push(message) }),
+  })
+  await rt.recoverWorkers()
+  for (const [i, message] of ['first retry', 'second retry', 'continue with totals'].entries()) {
+    await settle(() => db.workers.get(worker.id).status === 'failed')
+    const failed = db.workers.get(worker.id)
+    assert.equal(failed.sessionId, i === 0 ? undefined : 'bound')
+    assert.equal(dispatched.length, 0)
+    rt.sendWorker(bot.id, worker.id, message, message, failed.revision)
+  }
+  await settle(() => dispatched.length)
+  const [text, file] = dispatched[0].content
+  assert.match(text.text, /Draft only.*continue with totals$/s)
+  assert.doesNotMatch(text.text, /first retry|second retry/)
+  assert.deepEqual(file, attachment)
+  assert.equal(dispatched.length, 1)
+})
+
 for (const status of ['stopped', 'needs_verification']) test(`a fresh session gets the original brief as history after ${status}, never abandoned edits`, async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-brief-'))
   const ctx = new Context()
