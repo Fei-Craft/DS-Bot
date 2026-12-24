@@ -20,6 +20,7 @@
 //   看群 名 (read_group_chat) · 转告 名: 消息, also over several lines (message_bot) · 搜索：查询1 | 查询2 (web_search)
 //   进目录 路径 (working_directory with cd)
 //   代码模式烟测 (run_code prints CODE_MODE_OK through bash, if offered)
+//   脚本看图 (run_code shows a small image)
 // Tools that Code Mode keeps for scripts are called through run_code in every scenario.
 //   插话 名: 消息 (message_bot when "now") · 排队 名: 消息 (message_bot when "queue") · 叫停 名: 原因 (stop_bot)
 //   In a message from a Bot: 转告 名: 消息 (hands it on with message_bot) · 慢慢做 N (answers after N seconds)
@@ -200,6 +201,9 @@ function decideCalls(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  if (last?.role === 'user' && userText === '脚本看图') {
+    return [tool('run_code', { code: "image('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')" })]
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]

@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isCoreMutablePromptSection } from '../src/host/cache-prefix.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
@@ -690,6 +691,46 @@ test('a script hears that what it stored did not reach the disk', async (t) => {
   rmSync(join(dir, 'blocked'))
   assert.doesNotMatch(await run("store('next', 1)"), /not on the disk/)
   assert.deepEqual(new ScriptSessionStore({ filePath: sessionStore.filePath }).keys().map(item => item.key), ['next', 'step'], 'the next save has all of it')
+})
+
+test('a script shows the images its tools return, and never leaves one that DSH cannot send', async (t) => {
+  const { root, session, register, runCall } = await bootLayered(t)
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const show = async code => (await runCall('run_code', { code })).content
+  const text = content => content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+  // No store: the Bot is told, and the message stays one that can be sent.
+  const without = await show(`image('data:image/png;base64,${png}')`)
+  assert.ok(without.every(block => block.type === 'text'))
+  assert.match(text(without), /\[Image not shown: this host has no image storage\]/)
+
+  await root.plugin(LocalAttachmentStore, { dshHome: session.header.cwd })
+  const attachment = await root.get('attachments').saveImage({ data: Buffer.from(png, 'base64'), mediaType: 'image/png', name: 'shot.png' })
+  register({
+    name: 'read_image',
+    description: 'Read an image.',
+    parameters: { file_path: { type: 'string', required: true } },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v.path }, { type: 'image', attachment: v.image }] },
+    execute: async ({ file_path: path }) => ({ path, image: attachment }),
+  })
+  // The block of read_image, straight and out of store(), and the block an MCP tool declares.
+  for (const code of [
+    "image(await tools.read_image({ file_path: 'shot.png' }))",
+    "store('shot', await tools.read_image({ file_path: 'shot.png' })); image(load('shot'))",
+    `image({ type: 'image', data: '${png}', mimeType: 'image/png' })`,
+  ]) {
+    const images = (await show(code)).filter(block => block.type === 'image')
+    assert.deepEqual(images.map(block => [Object.keys(block).sort().join(), block.attachment.attachmentId]), [['attachment,type', attachment.attachmentId]], code)
+  }
+  // What the store does not have or refuses becomes text.
+  for (const code of [
+    `image({ type: 'image', attachment: { ...(await tools.read_image({ file_path: 'x' })).attachment, attachmentId: 'sha256:${'0'.repeat(64)}' } })`,
+    "image({ type: 'image', attachment: { attachmentId: '../../secret' } })",
+    `image('data:image/png;base64,${Buffer.from('not an image').toString('base64')}')`,
+  ]) {
+    const content = await show(code)
+    assert.ok(content.every(block => block.type === 'text'), code)
+    assert.match(text(content), /\[Image not shown: .+\]/, code)
+  }
 })
 
 test('a returned image does not reach the model as text', async (t) => {

@@ -311,7 +311,7 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   })
   assert.deepEqual(grepped.value, [{ path: 'a.js', lineNumber: 3, line: '// TODO' }])
 
-  const imgBlock = { type: 'image', source: { type: 'attachment', attachmentId: 'att-1', mediaType: 'image/png' } }
+  const imgBlock = { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png' } }
   const imgResult = adaptToolResult('read_image', { file_path: 'shot.png' }, {
     isError: false,
     value: { path: '/repo/shot.png' },
@@ -319,6 +319,11 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   })
   assert.deepEqual(imgResult.value, { ...imgBlock, path: '/repo/shot.png' })
   assert.equal(imgResult.imageBlocks.length, 1)
+  assert.deepEqual(adaptToolResult('read_image', { file_path: 'shot.png' }, {
+    isError: false,
+    value: { path: '/repo/shot.png', image: imgBlock.attachment },
+    content: [],
+  }).value, { ...imgBlock, path: '/repo/shot.png' })
 
   assert.throws(
     () => adaptToolResult('bash', { command: 'false' }, { isError: true, error: { message: 'boom', code: 'E_FAIL' }, content: [] }),

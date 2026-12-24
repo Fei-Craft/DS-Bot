@@ -392,7 +392,7 @@ export class ScriptOutputLedger {
   }
 
   admitImage(imageBlock) {
-    if (!imageBlock || typeof imageBlock !== 'object' || !imageBlock.source) {
+    if (!imageBlock || typeof imageBlock !== 'object' || !(imageBlock.source || imageBlock.attachment)) {
       return { delivered: false, reason: 'invalid-image' }
     }
     const estimatedBytes = typeof imageBlock.source?.data === 'string'
@@ -403,8 +403,7 @@ export class ScriptOutputLedger {
     }
     const entry = {
       type: 'image',
-      source: imageBlock.source,
-      ...(imageBlock.path ? { path: imageBlock.path } : {}),
+      ...(imageBlock.attachment ? { attachment: imageBlock.attachment } : { source: imageBlock.source }),
     }
     this.totalOutputItems += 1
     this.totalOutputBytes += estimatedBytes
@@ -536,7 +535,7 @@ export class ScriptOutputLedger {
     for (const item of items) {
       if (item.type === 'image') {
         flushText()
-        blocks.push({ type: 'image', source: item.source, ...(item.path ? { path: item.path } : {}) })
+        blocks.push(item)
       } else {
         pendingText.push(item.text)
       }

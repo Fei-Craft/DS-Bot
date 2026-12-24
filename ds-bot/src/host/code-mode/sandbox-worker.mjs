@@ -79,7 +79,7 @@ function parsePositionFromStack(stack, scriptOrigin) {
 }
 
 function validateAndNormalizeImage(value) {
-  const errMsg = 'image() requires an image block { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
+  const errMsg = 'image() requires the image block a tool returned, { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
 
   if (typeof value === 'string') {
     const m = DATA_IMAGE_URI_PATTERN.exec(value)
@@ -102,8 +102,13 @@ function validateAndNormalizeImage(value) {
   }
 
   if (value.type !== 'image') return { error: errMsg }
-  const source = value.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+  // read_image and MCP tools return a stored image. The host checks that it exists.
+  if (typeof value.attachment?.attachmentId === 'string') return { image: { type: 'image', attachment: value.attachment } }
+  // The result an MCP tool declares has the bytes in the block itself.
+  const source = value.source ?? (typeof value.data === 'string'
+    ? { type: 'base64', mediaType: value.mimeType ?? value.mediaType, data: value.data }
+    : undefined)
+  if (source === undefined || source === null || typeof source !== 'object' || Array.isArray(source)) {
     return { error: `${errMsg}; missing source object` }
   }
   if (source.type !== 'base64') {
