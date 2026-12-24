@@ -84,6 +84,7 @@ test('every window reaches the host model providers, and key changes read the te
   await actions.setProviderKey('deepseek-official', null)
   await actions.addProvider({ provider: 'router', key: 'k' })
   await actions.providerModels({ baseURL: 'https://gateway.example/v1', api: 'openai-completions', key: '' })
+  await actions.testProvider({ provider: 'router', model: 'm1' })
   await actions.removeProvider('router')
   assert.deepEqual(sent, [
     ['providers', undefined],
@@ -91,9 +92,10 @@ test('every window reaches the host model providers, and key changes read the te
     ['provider-key', { provider: 'deepseek-official', value: null }],
     ['provider-add', { provider: 'router', key: 'k' }],
     ['provider-models', { baseURL: 'https://gateway.example/v1', api: 'openai-completions', key: '' }],
+    ['provider-test', { provider: 'router', model: 'm1' }],
     ['provider-remove', { provider: 'router' }],
   ])
-  // Reads (the list and a model discovery) leave the team as it is.
+  // Reads (the list, model discovery and connection tests) leave the team as it is.
   assert.equal(pulls(), 4)
 })
 
@@ -122,8 +124,9 @@ test('openModels opens DS Bot settings on the Models page and closes the menus',
   actions.openModels()
   assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: null })
   assert.equal(ui.getSnapshot().menu, null)
+  // Without a destination Settings opens on its front page, the input.
   actions.openSettings()
-  assert.deepEqual(ui.getSnapshot().settings, { page: 'general', id: null })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
 })
 
 test('the details status line asks the host for one Bot\'s current part', async () => {

@@ -603,6 +603,83 @@ test('SecretResolver isolates per-caller AbortSignal from shared single-flight b
   assert.equal(resolver.getCached('mock', {}, item2.reference), undefined, 'aborted batch must not be cached')
 })
 
+test('SecretResolver invalidate detaches in-flight batches so post-refresh callers start fresh and populate cache', async () => {
+  const calls = []
+  const makeDriver = kind => ({
+    kind,
+    label: kind,
+    isReference: ref => ref.startsWith(`${kind}://`),
+    validateConfig: () => ({}),
+    readBatch: (_cfg, refs, signal) => {
+      const gate = Promise.withResolvers()
+      const record = { kind, refs: [...refs], signal, gate }
+      calls.push(record)
+      return gate.promise
+    },
+  })
+  const resolver = createSecretResolver({
+    registry: createProviderRegistry([makeDriver('mock'), makeDriver('other')]),
+  })
+  const item = { providerId: 'mock', config: {}, reference: 'mock://app/token' }
+  const otherItem = { providerId: 'other', config: {}, reference: 'other://app/token' }
+
+  // 1. Batch 1 starts and stays in flight; invalidate('mock') runs mid-flight.
+  const p1 = resolver.resolve([item])
+  const pOther = resolver.resolve([otherItem])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.filter(c => c.kind === 'mock').length, 1)
+  assert.equal(calls.filter(c => c.kind === 'other').length, 1)
+
+  resolver.invalidate('mock')
+
+  // 2. Post-refresh callers start Batch 2 immediately (not coalesced or blocked behind Batch 1)
+  //    and coalesce with each other.
+  const p2 = resolver.resolve([item])
+  const p3 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  const mockCalls = () => calls.filter(c => c.kind === 'mock')
+  assert.equal(mockCalls().length, 2, 'post-invalidate resolve must launch a fresh batch immediately')
+
+  // 3. Batch 1 finishing BEFORE Batch 2 must not poison cache or remove Batch 2 from inflight.
+  mockCalls()[0].gate.resolve(new Map([[item.reference, 'stale-v1']]))
+  assert.equal((await p1).get(item.reference).value, 'stale-v1')
+  assert.equal(resolver.getCached('mock', {}, item.reference), undefined, 'stale batch must not populate cache')
+
+  const p4 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mockCalls().length, 2, 'stale batch completion must not evict the new in-flight entry')
+
+  // 4. Batch 2 resolves fresh and populates cache; unrelated 'other' provider was untouched.
+  mockCalls()[1].gate.resolve(new Map([[item.reference, 'fresh-v2']]))
+  const [r2, r3, r4] = await Promise.all([p2, p3, p4])
+  assert.equal(r2.get(item.reference).value, 'fresh-v2')
+  assert.equal(r3.get(item.reference).value, 'fresh-v2')
+  assert.equal(r4.get(item.reference).value, 'fresh-v2')
+  assert.deepEqual(resolver.getCached('mock', {}, item.reference), { ok: true, value: 'fresh-v2' })
+  assert.equal((await resolver.resolve([item])).get(item.reference).value, 'fresh-v2')
+  assert.equal(mockCalls().length, 2, 'subsequent resolve must hit fresh cache')
+
+  calls.find(c => c.kind === 'other').gate.resolve(new Map([[otherItem.reference, 'other-v1']]))
+  assert.equal((await pOther).get(otherItem.reference).value, 'other-v1')
+  assert.deepEqual(resolver.getCached('other', {}, otherItem.reference), { ok: true, value: 'other-v1' })
+
+  // 5. Global invalidate() and invalidateRef() also detach in-flight batches, and a late stale
+  //    resolution (or rejection) arriving AFTER the fresh batch must never overwrite the fresh cache.
+  resolver.invalidate()
+  const g1 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mockCalls().length, 3)
+  resolver.invalidateRef('mock', {}, item.reference)
+  const g2 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mockCalls().length, 4)
+  mockCalls()[3].gate.resolve(new Map([[item.reference, 'fresh-v3']]))
+  assert.equal((await g2).get(item.reference).value, 'fresh-v3')
+  mockCalls()[2].gate.reject(new Error('late stale failure'))
+  assert.equal((await g1).get(item.reference).ok, false)
+  assert.deepEqual(resolver.getCached('mock', {}, item.reference), { ok: true, value: 'fresh-v3' })
+})
+
 test('1Password fallback isolates per-ref errors so one missing ref does not poison valid refs in the same batch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-op-partial-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -947,4 +1024,155 @@ test('shell execution resolves only referenced external secrets, and plain ls ne
   assert.equal(fakeOp.readCalls().length, 1, 'the referenced secret resolves once')
   assert.equal(rt.secretValue('OP_TOKEN'), wanted)
   assert.equal(rt.secretValue('OP_OTHER'), undefined, 'unreferenced external secrets stay unresolved')
+})
+
+test('secret-refresh-external (resolve=false and resolve=true) and resolveExternalForBot notify rt.secretsChanged and recycle warm local-agent sessions (#3755)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-op-refresh-'))
+  const home = join(dir, 'home')
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+  })
+  const v1 = fresh()
+  const v2 = fresh()
+  const v3 = fresh()
+  const fakeOp = createFakeOpBinary(dir, { values: { 'op://Dev/App/token': v1 } })
+  const state = {
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', lab: 'deepseek', instructions: '', createdAt: 1 },
+      b2: { id: 'b2', sessionId: 'b2', name: 'Worker', role: 'Dev', model: 'local-codex-cli/default', instructions: '', createdAt: 2 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    version: 2,
+    secrets: [
+      { name: 'OP_TOKEN', kind: 'external', providerId: 'onepassword', reference: 'op://Dev/App/token', scope: ['b2'], purpose: 'API', createdAt: 1, updatedAt: 1 },
+    ],
+  }))
+  ctx = fakeContext()
+  const rt = createRuntime(ctx, {
+    home,
+    github: false,
+    diagnosticsFile: false,
+    secretProviders: { onepassword: { bin: fakeOp.bin, binArgs: fakeOp.binArgs } },
+  })
+  await rt.load()
+  await rt.loadSecrets()
+
+  const provider = 'local-codex-cli'
+  const { adapter } = ctx.adapters.find(entry => entry.routes.includes(provider))
+  const origSpawn = adapter.deps.spawnEngine
+  t.mock.method(adapter.deps, 'spawnEngine', () => ({
+    open: async () => ({ threadId: 't-ext', resumed: true, next: () => new Promise(() => {}) }),
+    cancel: () => {},
+    closeSession: async () => {},
+    forget: () => {},
+    close: async () => {},
+  }))
+  t.after(() => { adapter.deps.spawnEngine = origSpawn })
+
+  let secretNotifyCount = 0
+  const origSecretsChanged = rt.secretsChanged
+  rt.secretsChanged = () => {
+    secretNotifyCount += 1
+    origSecretsChanged?.()
+  }
+
+  const warmB2 = () => adapter.liveFor({ sessionId: 'b2', provider, model: 'default' }, 'workspace-write')
+  const waitClosed = async (sid, live) => {
+    for (let i = 0; i < 100 && (!live.dead || adapter.live.has(sid)); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(live.dead, true, 'warm local-agent live must close after external secret change')
+    assert.equal(adapter.live.has(sid), false)
+  }
+
+  // Case 1: warm session holds v1; secret-refresh-external with resolve: false invalidates cache and revokes live immediately.
+  const live1 = await warmB2()
+  assert.equal(live1.secrets.DSH_SECRET_OP_TOKEN, v1)
+  secretNotifyCount = 0
+  fakeOp.setState({ values: { 'op://Dev/App/token': v2 } })
+  const resFalse = await rt.secretEndpoint('secret-refresh-external', { resolve: false })
+  assert.equal(resFalse.refreshed, true)
+  assert.equal(secretNotifyCount, 1, 'invalidateExternal notified rt.secretsChanged')
+  assert.equal(rt.secretValue('OP_TOKEN'), undefined)
+  await waitClosed('b2', live1)
+
+  // Case 2: cache is currently empty after Case 1 invalidation; secret-refresh-external with resolve: true
+  // skips a spurious notification on empty invalidation (preserving #3759) and notifies once when v2 resolves,
+  // closing the stale session.
+  const live2 = adapter.createLive({
+    sessionId: 'b2',
+    route: provider,
+    spec: adapter.specOf(provider),
+    engine: adapter.deps.spawnEngine('codex', provider, adapter.specOf(provider)),
+    secrets: { DSH_SECRET_OP_TOKEN: v1 },
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  live2._registered = true
+  adapter.live.set('b2', live2)
+  secretNotifyCount = 0
+  const resTrue = await rt.secretEndpoint('secret-refresh-external', { resolve: true })
+  assert.equal(resTrue.resolved, 1)
+  assert.equal(rt.secretValue('OP_TOKEN'), v2)
+  assert.equal(secretNotifyCount, 1, 'resolve=true on empty cache notifies rt.secretsChanged once when v2 resolves')
+  await waitClosed('b2', live2)
+
+  // Case 2b: when v2 IS cached, secret-refresh-external with resolve: true notifies on BOTH cache invalidation
+  // and re-resolution (v2 -> undefined -> v2b), recycling warm local-agent sessions.
+  const v2b = fresh()
+  fakeOp.setState({ values: { 'op://Dev/App/token': v2b } })
+  const live2b = adapter.createLive({
+    sessionId: 'b2',
+    route: provider,
+    spec: adapter.specOf(provider),
+    engine: adapter.deps.spawnEngine('codex', provider, adapter.specOf(provider)),
+    secrets: { DSH_SECRET_OP_TOKEN: v2 },
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  live2b._registered = true
+  adapter.live.set('b2', live2b)
+  secretNotifyCount = 0
+  const resTrueCached = await rt.secretEndpoint('secret-refresh-external', { resolve: true })
+  assert.equal(resTrueCached.resolved, 1)
+  assert.equal(rt.secretValue('OP_TOKEN'), v2b)
+  assert.equal(secretNotifyCount, 2, 'resolve=true with cached value notifies rt.secretsChanged on both invalidation and resolution')
+  await waitClosed('b2', live2b)
+
+  // Case 3: direct resolveExternalForBot() populating a rotated value (independent of invalidateExternal) also recycles stale warm live.
+  fakeOp.setState({ values: { 'op://Dev/App/token': v3 } })
+  await rt.secretEndpoint('secret-refresh-external', { resolve: false })
+  const live3 = adapter.createLive({
+    sessionId: 'b2',
+    route: provider,
+    spec: adapter.specOf(provider),
+    engine: adapter.deps.spawnEngine('codex', provider, adapter.specOf(provider)),
+    secrets: { DSH_SECRET_OP_TOKEN: v2 },
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  live3._registered = true
+  adapter.live.set('b2', live3)
+  secretNotifyCount = 0
+  const directRes = await rt.resolveExternalForBot('b2')
+  assert.equal(directRes.resolved, 1)
+  assert.equal(rt.secretValue('OP_TOKEN'), v3)
+  assert.equal(secretNotifyCount, 1, 'resolveExternalForBot notified rt.secretsChanged when changedAny is true')
+  await waitClosed('b2', live3)
 })

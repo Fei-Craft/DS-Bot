@@ -4,19 +4,20 @@
 // only as the store's masked preview.
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { BotAvatar } from './mark.js'
-import { ArrowUpRightIcon, CheckIcon, ChevronRightIcon, EyeIcon, HideIcon, PlusIcon, SearchIcon, TrashIcon } from './icons.js'
+import { ArrowUpRightIcon, BoltIcon, CheckIcon, ChevronRightIcon, CloseIcon, EyeIcon, HideIcon, PlusIcon, SearchIcon, SpinnerIcon, TrashIcon } from './icons.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_SHAPE, SPRING_TAP, Segmented } from './motion.js'
 import { reducedMotion } from './effects.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { SelectMenu } from './select-menu.js'
+import { Dialog } from './ui/dialog.js'
 import { hostText, t } from './i18n.js'
 import { ChatGPTSettings } from './chatgpt-settings.js'
 import { XaiPlanSettings } from './xai-plan-settings.js'
-import { MODEL_EDITOR_CSS, ModelsEditor, modelRows } from './model-editor.js'
+import { MODEL_EDITOR_CSS, ModelsEditor, formatLatency, modelRows } from './model-editor.js'
 import { RETRY_EDITOR_CSS, RetryEditor } from './retry-editor.js'
-import { lruGet, lruSet } from './lru.js'
+import { lruGet, lruSet } from '../shared/lru.js'
 
 const PROTOCOL_NAMES = {
   'openai-completions': 'OpenAI Chat Completions',
@@ -29,8 +30,8 @@ const PROVIDER_LABELS = {
   'openai-chatgpt': 'ChatGPT Plan',
   anthropic: 'Anthropic',
   google: 'Google',
-  xai: 'xAI',
-  'xai-plan': 'xAI Plan',
+  xai: 'SpaceXSI',
+  'xai-plan': 'SpaceXSI Plan',
   deepseek: 'DeepSeek API',
   openrouter: 'OpenRouter',
   opencode: 'OpenCode Zen',
@@ -141,11 +142,12 @@ const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 // under its own name.
 const GEMINI = 'google-generative-ai'
 const GEMINI_LEVELS = ['minimal', 'low', 'medium', 'high']
+const geminiLevelsOf = detail => (Array.isArray(detail?.models?.geminiLevels) && detail.models.geminiLevels.length > 0 ? detail.models.geminiLevels : GEMINI_LEVELS)
 // A model list moved onto Gemini keeps only the levels Gemini sends.
-const toGemini = models => (Array.isArray(models) ? models.map((model) => {
+const toGemini = (models, levels = GEMINI_LEVELS) => (Array.isArray(models) ? models.map((model) => {
   const efforts = model?.reasoningEfforts
   if (!efforts || typeof efforts !== 'object') return model
-  const kept = GEMINI_LEVELS.filter(level => Object.hasOwn(efforts, level))
+  const kept = levels.filter(level => Object.hasOwn(efforts, level))
   const { reasoningEfforts: _old, ...rest } = model
   return kept.length > 0 ? { ...rest, reasoningEfforts: Object.fromEntries(kept.map(level => [level, level])) } : rest
 }) : models)
@@ -489,10 +491,23 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const [confirmImpact, setConfirmImpact] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [epoch, setEpoch] = useState(0)
+  const [connTest, setConnTest] = useState(null)
+  const [modelTests, setModelTests] = useState({})
   const live = useRef(true)
   const busy = useRef(false)
   const loads = useRef(0)
   const page = useRef(null)
+  const endpointInput = useRef(null)
+  const testEpoch = useRef(0)
+  const inFlightConn = useRef(false)
+  const inFlightModels = useRef(new Set())
+  const clearTests = () => {
+    testEpoch.current += 1
+    inFlightConn.current = false
+    inFlightModels.current.clear()
+    setConnTest(null)
+    setModelTests({})
+  }
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   // The Saved notice leaves on its own; the next edit clears it sooner.
   useEffect(() => {
@@ -516,7 +531,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     return translated(actions.providerDetail(id, kind === 'custom' ? { custom: true } : undefined))
       .then((next) => {
         if (!current()) return
-        if (kind === 'new' && (next?.auth === 'xai-plan' || next?.auth === 'chatgpt') && !next?.isNew) {
+        if (kind === 'new' && next && !next.isNew) {
           actions.openSettings('models', `provider:${id}`)
           return
         }
@@ -530,6 +545,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     setSaveError('')
     setConfirmImpact(false)
     setNotice('')
+    if ('key' in patch || 'baseURL' in patch || 'api' in patch) clearTests()
     setDraftState((current) => {
       const next = { ...current, ...patch }
       if (patch.api && patch.api !== current.api && detail?.baseURL?.byApi && Object.hasOwn(detail.baseURL.byApi, patch.api)) {
@@ -538,7 +554,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
           next.baseURL = detail.baseURL.byApi[patch.api]
         }
       }
-      if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models)
+      if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(detail))
       if (detail) {
         const { key: _key, ...kept } = next
         lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS)
@@ -642,12 +658,108 @@ function ProviderEditor({ kind, id, actions, roster }) {
     setEpoch(value => value + 1)
     setSaveError('')
     setConfirmImpact(false)
+    clearTests()
+  }
+  const fields = detail.fields ?? []
+  const customFields = kind === 'custom'
+  const effectiveListable = customFields
+    ? true
+    : Boolean(detail.models?.listable) || (draft.baseURL.trim() !== '' && detail.family === 'pi-ai' && !isPlan)
+  const probePayload = (extra = {}) => {
+    const keyPayload = draft.key === null
+      ? { key: null }
+      : typeof draft.key === 'string' && draft.key.trim() !== ''
+        ? { key: draft.key }
+        : {}
+    if (customFields) {
+      return { baseURL: draft.baseURL, api: draft.api, key: typeof draft.key === 'string' ? draft.key : '', ...extra }
+    }
+    return {
+      provider: id,
+      ...(draft.baseURL.trim() !== '' ? { baseURL: draft.baseURL } : {}),
+      ...(draft.api ? { api: draft.api } : {}),
+      ...keyPayload,
+      ...extra,
+    }
   }
   const discover = () => translated(actions.providerModels(
-    kind === 'custom'
-      ? { baseURL: draft.baseURL, api: draft.api, key: typeof draft.key === 'string' ? draft.key : '' }
-      : { provider: id, ...(draft.baseURL.trim() !== '' ? { baseURL: draft.baseURL } : {}), ...(draft.api ? { api: draft.api } : {}), ...(typeof draft.key === 'string' && draft.key.trim() !== '' ? { key: draft.key } : {}) },
+    probePayload(!customFields && !detail.declared && effectiveListable ? { source: 'remote' } : {}),
   ))
+  const discoverCatalog = () => translated(actions.providerModels({ provider: id, source: 'catalog' }))
+  const canTest = typeof actions.testProvider === 'function'
+  const dismissModelTest = (modelId) => {
+    setModelTests((current) => {
+      if (!Object.hasOwn(current, modelId)) return current
+      const next = { ...current }
+      delete next[modelId]
+      return next
+    })
+  }
+  const runTest = async (modelId, { asConnection = false } = {}) => {
+    if (!canTest) return
+    const targetModel = typeof modelId === 'string' ? modelId.trim() : ''
+    const missingUrl = (customFields || (detail.declared && !detail.baseURL?.placeholder)) && draft.baseURL.trim() === ''
+    if (missingUrl) {
+      const err = { status: 'error', mode: targetModel ? 'model' : 'models', model: targetModel || undefined, message: t('Enter the endpoint first') }
+      if (asConnection) setConnTest(err)
+      if (targetModel) setModelTests(current => ({ ...current, [targetModel]: err }))
+      endpointInput.current?.focus?.()
+      return
+    }
+    if (asConnection && inFlightConn.current) return
+    if (targetModel && inFlightModels.current.has(targetModel)) return
+    const ticket = testEpoch.current
+    if (asConnection) {
+      inFlightConn.current = true
+      setConnTest({ status: 'running', mode: targetModel ? 'model' : 'models', model: targetModel || undefined })
+    }
+    if (targetModel) {
+      inFlightModels.current.add(targetModel)
+      setModelTests(current => ({ ...current, [targetModel]: { status: 'running' } }))
+    }
+    try {
+      const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})))
+      if (!live.current || ticket !== testEpoch.current) return
+      const entry = result?.ok
+        ? {
+            status: 'ok',
+            mode: result.mode ?? (targetModel ? 'model' : 'models'),
+            model: result.model ?? (targetModel || undefined),
+            count: result.count,
+            latencyMs: result.latencyMs,
+          }
+        : {
+            status: 'error',
+            mode: result?.mode ?? (targetModel ? 'model' : 'models'),
+            model: result?.model ?? (targetModel || undefined),
+            latencyMs: result?.latencyMs,
+            statusCode: result?.status,
+            code: result?.code,
+            message: hostText(result?.error || t('Connection failed')),
+          }
+      if (asConnection) setConnTest(entry)
+      if (targetModel) setModelTests(current => ({ ...current, [targetModel]: entry }))
+    } catch (failure) {
+      if (!live.current || ticket !== testEpoch.current) return
+      const entry = {
+        status: 'error',
+        mode: targetModel ? 'model' : 'models',
+        model: targetModel || undefined,
+        message: failure?.message ?? String(failure),
+      }
+      if (asConnection) setConnTest(entry)
+      if (targetModel) setModelTests(current => ({ ...current, [targetModel]: entry }))
+    } finally {
+      if (ticket === testEpoch.current) {
+        if (asConnection) inFlightConn.current = false
+        if (targetModel) inFlightModels.current.delete(targetModel)
+      }
+    }
+  }
+  const testConnection = () => {
+    const firstModel = modelRows(detail, draft).rows[0]?.id ?? ''
+    void runTest(firstModel, { asConnection: true })
+  }
   const remove = () => {
     if (busy.current) return
     busy.current = true
@@ -666,9 +778,21 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return false
     },
   )
-  const fields = detail.fields ?? []
-  const customFields = kind === 'custom'
   const showConnection = customFields || detail.key !== null || fields.includes('baseURL') || fields.includes('displayName') || fields.includes('api')
+  const connLatency = connTest?.status === 'ok' ? formatLatency(connTest.latencyMs) : ''
+  const connText = connTest?.status === 'ok'
+    ? (connTest.mode === 'models'
+        ? (connLatency
+            ? t('Connected · {count} models · {latency}', { count: connTest.count ?? 0, latency: connLatency })
+            : t('Connected · {count} models', { count: connTest.count ?? 0 }))
+        : (connTest.model && connLatency
+            ? t('Connected · {model} · {latency}', { model: connTest.model, latency: connLatency })
+            : connLatency
+              ? t('Connected · {latency}', { latency: connLatency })
+              : t('Connected')))
+    : (connTest?.status === 'error'
+        ? (connTest.model ? `${connTest.model} · ${connTest.message}` : connTest.message)
+        : '')
 
   const safeKeyUrl = typeof detail.keyUrl === 'string' && /^https:\/\//i.test(detail.keyUrl) ? detail.keyUrl : ''
   const keyField = !isPlan && (detail.key !== null || customFields) ? h(KeyField, {
@@ -688,12 +812,24 @@ function ProviderEditor({ kind, id, actions, roster }) {
     showConnection ? h('section', { className: 'bt-set-section' },
       h('div', { className: 'bt-la-sec-head' },
         h('h3', null, t('Connection')),
-        safeKeyUrl ? h('a', {
-          className: 'bt-pv-link bt-pv-key-url',
-          href: safeKeyUrl,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-        }, t('Get API key'), h(ArrowUpRightIcon)) : null),
+        canTest || safeKeyUrl !== '' ? h('div', { className: 'bt-pv-sec-actions' },
+          safeKeyUrl !== '' ? h('a', {
+            className: 'bt-pv-link bt-pv-key-url',
+            href: safeKeyUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+          }, t('Get API key'), h(ArrowUpRightIcon)) : null,
+          canTest ? h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm bt-with-icon',
+            disabled: connTest?.status === 'running',
+            'aria-busy': connTest?.status === 'running' || undefined,
+            onClick: testConnection,
+          },
+          connTest?.status === 'running'
+            ? h('span', { className: 'bt-pv-spin', 'data-on': '' }, h(SpinnerIcon))
+            : h(BoltIcon),
+          connTest?.status === 'running' ? t('Testing…') : t('Test')) : null) : null),
       h('div', { className: 'bt-set-card bt-pv-card bt-pv-fields' },
         customFields ? h(Field, { label: t('Provider ID'), error: badId ? t('Lowercase letters, digits and dashes, starting with a letter') : '' },
           h('input', { className: 'bt-input bt-pv-mono', value: draft.id, autoFocus: true, placeholder: 'my-gateway', spellCheck: false, autoComplete: 'off', 'aria-label': t('Provider ID'), 'aria-invalid': badId || undefined, onChange: event => setDraft({ id: event.target.value.toLowerCase() }) })) : null,
@@ -703,6 +839,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         customFields || isPresetNew ? null : keyField,
         customFields || fields.includes('baseURL') ? h(Field, { label: t('Endpoint'), hint: !draft.baseURL && !detail.baseURL?.placeholder && detail.baseURL?.env?.length ? t('Set by {names} in the environment', { names: detail.baseURL.env.join(', ') }) : '' },
           h('input', {
+            ref: endpointInput,
             className: 'bt-input bt-pv-mono', value: draft.baseURL, spellCheck: false, autoComplete: 'off', 'aria-label': t('Endpoint'), disabled: !writable && !customFields,
             placeholder: customFields ? (ENDPOINT_HINTS[draft.api] ?? 'https://gateway.example/v1') : (detail.baseURL?.placeholder || t('Default')),
             onChange: event => setDraft({ baseURL: event.target.value }),
@@ -713,7 +850,22 @@ function ProviderEditor({ kind, id, actions, roster }) {
             options: (detail.api?.choices ?? []).map(api => ({ value: api, label: PROTOCOL_NAMES[api] ?? api })),
             onChange: value => setDraft({ api: value }),
           })) : null,
-        customFields ? keyField : null)) : null,
+        customFields ? keyField : null,
+        connTest && connTest.status !== 'running' ? h('div', {
+          className: 'bt-pv-conn-status',
+          'data-state': connTest.status,
+          role: connTest.status === 'error' ? 'alert' : 'status',
+        },
+        h('span', { className: 'bt-pv-conn-status-copy' },
+          connTest.status === 'ok' ? h(CheckIcon) : null,
+          connText),
+        h('button', {
+          type: 'button',
+          className: 'bt-icon-btn bt-pv-err-close',
+          'aria-label': t('Dismiss'),
+          title: t('Dismiss'),
+          onClick: () => setConnTest(null),
+        }, h(CloseIcon))) : null)) : null,
     detail.family !== undefined ? (() => {
       const isGemini = customFields || fields.includes('api') ? api === GEMINI : detail.models?.levelsOnly === true
       return h(ModelsEditor, {
@@ -723,12 +875,16 @@ function ProviderEditor({ kind, id, actions, roster }) {
           isCustom: customFields,
           models: {
             ...detail.models,
-            listable: customFields || isPresetNew ? draft.baseURL.trim() !== '' : detail.models?.listable,
+            listable: effectiveListable,
             levelsOnly: isGemini,
-            reasoningLevels: isGemini ? (detail.models?.reasoningLevels ?? []).filter(level => GEMINI_LEVELS.includes(level)) : detail.models?.reasoningLevels,
+            reasoningLevels: isGemini ? (detail.models?.reasoningLevels ?? []).filter(level => geminiLevelsOf(detail).includes(level)) : detail.models?.reasoningLevels,
           },
         },
-        draft, update: setDraft, disabled: !writable && !customFields, discover,
+        draft, update: setDraft, disabled: !writable && !customFields, discover, discoverCatalog,
+        onTestModel: canTest ? (modelId => { void runTest(modelId) }) : undefined,
+        modelTests,
+        onDismissTest: dismissModelTest,
+        onNeedEndpoint: () => endpointInput.current?.focus?.(),
       })
     })() : null,
     detail.retry ? h('section', { className: 'bt-set-section' },
@@ -737,7 +893,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         h(RetryEditor, { key: `retry-${epoch}`, retry: detail.retry, value: draft.retry, disabled: !writable && !customFields, onChange: value => setDraft({ retry: value }) }))) : null,
     detail.removable && !creating ? h('section', { className: 'bt-set-section bt-pv-danger-zone' },
       confirmRemove
-        ? h('div', { className: 'bt-pv-confirm', role: 'alertdialog', 'aria-label': t('Remove provider') },
+        ? h(Dialog, { variant: 'inline', role: 'alertdialog', label: t('Remove provider'), className: 'bt-pv-confirm' },
             h('span', null, t('Remove {name}? Bots on its models need another model.', { name: detail.name })),
             h('div', { className: 'bt-pv-confirm-actions' },
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirmRemove(false) }, t('Keep')),
@@ -869,7 +1025,7 @@ export const PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-xai-plan-actions{flex-wrap:wrap;justify-content:flex-end}
 .bt-xai-plan-sub{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 16px;min-height:0}
 .bt-xai-plan-sub .bt-connector-form-row{flex:1;min-width:0}
-.bt-xai-plan-sub .bt-connector-form-row>:first-child{flex:1;min-width:0}
+.bt-xai-plan-sub .bt-connector-form-row>:first-child{flex:1 1 160px;min-width:0}
 .bt-xai-plan-sub .bt-set-hint{margin:0}
 .bt-xai-plan-sub [data-error]{color:var(--bt-danger)}
 .bt-pv-logo{flex:none;width:32px;height:32px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink);font-size:13px;font-weight:600;line-height:1;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
@@ -948,7 +1104,7 @@ export const PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-danger{color:var(--bt-danger)}
 .bt-pv-danger:hover:not(:disabled){color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-pv-danger-zone{display:flex;align-items:flex-start}
-.bt-pv-confirm{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;padding:10px 12px 10px 14px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .22s ease-out backwards}
+.bt-pv-confirm{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;box-sizing:border-box;padding:10px 12px 10px 14px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-confirm-actions{display:flex;gap:8px}
 .bt-pv-savebar{position:sticky;bottom:12px;margin-top:28px;z-index:5;align-self:center;display:flex;align-items:center;gap:16px;min-height:44px;max-width:100%;box-sizing:border-box;padding:6px 6px 6px 16px;border-radius:999px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);animation:bt-pv-rise ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
 .bt-pv-savebar[data-leaving]{animation:bt-pv-sink .16s ease-in forwards;pointer-events:none}

@@ -121,8 +121,9 @@ function skipOptionalTitleAndClose(text, from) {
 // slashes before Markdown parses them, while leaving code blocks, code spans, link
 // titles, UNC paths (`\\server`), and already-forward-slash destinations (`C:/...`
 // that may contain valid Markdown escapes like `\[`) untouched.
+const WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/
 export function normalizeFileLinks(text) {
-  if (typeof text !== 'string' || !text.includes('](') || !text.includes('\\')) return text
+  if (typeof text !== 'string' || !text.includes('](') || !WINDOWS_DRIVE_LINK_RE.test(text)) return text
   let out = ''
   let cursor = 0
   let i = 0
@@ -318,7 +319,7 @@ export const contentText = content => (content ?? [])
   .join('\n')
 // A name can contain brackets. Generated headers end at the newline; without a
 // newline, a legacy inline header still stops at its first closing bracket.
-export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
+export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
 export const currentPart = bot => bot.sessionId ?? bot.id
 // The prompts in a due scheduled task's message. DSH frames it for the model: one
 // task as `reminder_prompt_json: "…"`, several as `reminders_json: [{reminder_prompt}]`.
@@ -333,6 +334,19 @@ export function reminderPrompts(text) {
     return []
   }
 }
+
+// DSH marks one administrative `[SCHEDULE CHANGE]` notice with the same source.kind
+// 'schedule' as a genuine reminder delivery. The first line still separates them without
+// ambiguity: every delivery frames its content as JSON field lines under
+// `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]`, so a prompt that even starts with
+// or mentions `[SCHEDULE CHANGE]` can never move it to the first line. The header must
+// be its own line: `[SCHEDULE CHANGE]ing the plan` is user text, not a notice. This is
+// the same matcher the host keeps in schedules.js' isScheduleChangeNotice; the client
+// cannot import the host module, so both sides carry the one-line contract verbatim.
+const SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/
+export const isScheduleChangeText = text => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? '').trimStart())
+export const LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/
+export const stripLiveVoiceHeader = text => String(text ?? '').replace(LIVE_VOICE_HEADER_RE, '')
 export const stripHeader = text => text.replace(HEADER, '')
 
 // Of the Bots in a conversation, the one whose memory changed last, by the host's
@@ -375,13 +389,18 @@ export function isHiddenTurn(roster, sessionId, turn) {
 export const toolName = root => root.name || root.call?.name
 
 export function toolArgs(root) {
-  if (typeof root.args?.text === 'function') {
-    return { text: key => root.args.text(key) ?? undefined, value: key => (typeof root.args.value === 'function' ? root.args.value(key) : undefined) }
+  const args = root?.args
+  if (typeof args?.text === 'function') {
+    return {
+      text: k => args.text(k) ?? undefined,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => { const v = args.value?.(k); return v !== undefined ? v : args.text(k) ?? undefined },
+    }
   }
   let parsed
   const object = () => {
     if (parsed === undefined) {
-      try { parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? '') } catch { parsed = null }
+      try { parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? '') } catch { parsed = null }
       if (typeof parsed !== 'object' || Array.isArray(parsed)) parsed = null
     }
     return parsed
@@ -537,4 +556,17 @@ export function runStatsOf(values) {
     })
   }
   return shown
+}
+
+// Find the session currently retained by the main view without allocating an
+// `Object.values(list.byId)` array on every session-list subscriber tick.
+export function mainViewSessionOf(list) {
+  const byId = list?.byId
+  if (!byId || typeof byId !== 'object') return undefined
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue
+    const session = byId[key]
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session
+  }
+  return undefined
 }

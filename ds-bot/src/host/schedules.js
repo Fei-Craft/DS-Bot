@@ -8,6 +8,7 @@
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isContextOnlySource } from './context-messages.js'
+import { createScriptSchedules, isScriptTaskId } from './script-schedules.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 
@@ -211,8 +212,10 @@ export function install(rt) {
         attachWaiters.delete(done)
         resolve(attached)
       }
+      // Keep the bounded RPC wait timer ref'd so Node 22 does not drain the event
+      // loop while an active `schedule-enable` call is awaiting it; `done()` clears
+      // it on attach, timeout, and `ctx.dispose()` via `settleAttachWaiters(false)`.
       const timer = setTimeout(() => done(service !== null), ms)
-      timer.unref?.()
       attachWaiters.add(done)
     })
   }
@@ -267,12 +270,12 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
+  ctx.effect?.(() => () => {
+    disposed = true
+    clearGraceTimer()
+    settleAttachWaiters(false)
+  }, 'ds-bot: schedule attach grace')
   if (typeof ctx.inject === 'function') {
-    ctx.effect(() => () => {
-      disposed = true
-      clearGraceTimer()
-      settleAttachWaiters(false)
-    }, 'ds-bot: schedule attach grace')
     ctx.inject(['schedule'], attach)
   } else if (ctx.get?.('schedule') !== undefined) attach({ schedule: ctx.get('schedule'), effect: (execute, label) => ctx.effect(execute, label) })
 
@@ -310,6 +313,19 @@ export function install(rt) {
     const room = rt.roomOf(sessionId)
     if (room !== undefined) return { roomId: room.id }
     return rt.groupOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)
+  }
+
+  const scripts = createScriptSchedules(rt)
+  rt.inScheduledCheck = scripts.inScheduledCheck
+  rt.canScriptSchedule = (sessionId) => {
+    if (!scripts.isAvailable() || rt.readOnly?.() !== undefined || rt.isBotSession?.(sessionId) !== true || rt.taskOwners?.has(sessionId)) return false
+    if (rt.chatOwners?.has(sessionId)) return rt.botOf(rt.chatOwners.get(sessionId)) !== undefined
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    if (groupOwner !== undefined) {
+      const room = rt.roomOf(groupOwner.roomId)
+      return room !== undefined && room.members?.includes(groupOwner.botId) && rt.botOf(groupOwner.botId) !== undefined
+    }
+    return false
   }
 
   function groupScheduleRoomFor(sessionId) {
@@ -431,10 +447,11 @@ export function install(rt) {
   async function roomsMatchingSchedules(mask) {
     const schedule = service
     try {
+      const rooms = new Set(scripts.roomsMatching(mask))
       if (schedule === null) {
-        return schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null ? Object.keys(state.rooms) : []
+        if (schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null) return Object.keys(state.rooms)
+        return [...rooms]
       }
-      const rooms = new Set()
       for (const entry of await schedule.catalog()) {
         const roomId = roomOfSchedule(entry)
         if (roomId !== undefined && redactDeep(entry, mask) !== entry) rooms.add(roomId)
@@ -495,13 +512,20 @@ export function install(rt) {
     // the user. A `[SCHEDULE CHANGE]` notice declares itself "not a delivery of the task",
     // so it is dropped from admission here — before it can be logged, queued as a fake user
     // post or invite the members ahead of the task's time. Genuine reminders always enter.
-    // Bots' own chats keep the notice: their agent does read it as informational context.
+    // Bots' and members' own chats keep the notice as informational context — but only
+    // when the batch carries genuine input for it to ride on (see the collapse below).
     const relay = isRelaySession(sessionId)
     const messages = relay ? decision.messages.filter(message => !isScheduleChangeNotice(message)) : decision.messages
-    // Defense in depth for notices persisted in an inbox before this filter existed: when
-    // the drop leaves nothing but context-only messages (runtime/time context, snapshots —
-    // the same non-waking sources isContextOnlySource classifies), the step itself has no
-    // input to run. The collapse mirrors parts.js' takeOverStep: a reject ends the opening
+    // A `[SCHEDULE CHANGE]` notice is never a reason to wake a model step: it declares
+    // itself "not a delivery of the task and needs no action". The delivery path makes
+    // it a waking kind ('schedule' is in parts.js' WAKING_KINDS — the genuine reminder
+    // needs that), so a notice alone used to open a whole turn the model answered with
+    // [PASS], and its commit then surfaced in the chat as a phantom "Routine started"
+    // row. Defense in depth for notices persisted in an inbox before this gate existed:
+    // when every waking input of the batch is such a notice and nothing but context-only
+    // messages (runtime/time context, snapshots — the same non-waking sources
+    // isContextOnlySource classifies) would survive, the step itself has no input to run.
+    // The collapse mirrors parts.js' takeOverStep: a reject ends the opening
     // step as a no-op without a model call (the turn's ending is recorded as 'blocked',
     // which turns.js deliberately does not read as a failure, unlike 'error'); it also
     // passes straight through the outer clock listeners, so no time-context message revives
@@ -522,7 +546,17 @@ export function install(rt) {
     // turn to blocked, and never truncates queued input. Reject would truncate tool-chain
     // turns and strand queued input (the reject path never re-reads the inbox), so the
     // bounded single clock step is the correct trade.
-    if (relay && messages.length < decision.messages.length && !messages.some(message => !isContextOnlySource(message?.source))) {
+    //
+    // The gate is noise-driven, not relay-driven: on a relay Session notices are dropped
+    // outright above, while on a member's or Bot's own chat they stay as context — so the
+    // batch collapses only when the notices (dropped or merely present) were its every
+    // waking input. A genuine [SCHEDULE REMINDER] delivery or any other real input beside
+    // them never collapses, and there the notice rides along as the readable context it
+    // exists to be. What a pure notice wake loses is nothing: committed or not, the notice
+    // is identical noise, and anything it announces is visible in schedule_list.
+    const noiseOnly = decision.messages.some(isScheduleChangeNotice)
+      && !messages.some(message => !isContextOnlySource(message?.source) && !isScheduleChangeNotice(message))
+    if (noiseOnly) {
       // dsh-agent-loop's step-1 reject path closes the turn without re-reading the inbox,
       // so anything still queued in next-turn would sit until some unrelated later wake.
       // Once the driver is fully idle, its remaining input is re-driven through the public
@@ -532,7 +566,7 @@ export function install(rt) {
       if (step === 1 && typeof rt.redriveInbox === 'function' && agent !== undefined && agent !== null) {
         const redrive = rt.redriveInbox
         void agent.whenIdle?.().then(() => {
-          if (redrive(agent)) rt.warn('ds-bot: re-drove input stranded behind a schedule notice collapsed on relay %s', sessionId)
+          if (redrive(agent)) rt.warn('ds-bot: re-drove input stranded behind a collapsed schedule notice on %s', sessionId)
         }).catch(() => {})
       }
       return step === 1 ? { kind: 'reject' } : { kind: 'enter', messages: [] }
@@ -561,8 +595,18 @@ export function install(rt) {
   }
 
   async function schedulesView({ remote = false } = {}) {
+    const scriptReady = scripts.isAvailable()
+    if (scriptReady || scripts.hasTasks()) await rt.loadSecrets?.()
+    const scriptTasks = scripts.hasTasks() ? scripts.listViewTasks(Date.now()) : []
     if (service === null) {
-      if (restartRequired) return { available: false, tasks: [], restartRequired: true }
+      if (restartRequired) {
+        return {
+          available: false,
+          tasks: scriptTasks,
+          restartRequired: true,
+          ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady, canPause: true } : {}),
+        }
+      }
       const pm = pluginManagerOf()
       const target = await findScheduleTarget(pm)
       let canEnable = false
@@ -574,7 +618,7 @@ export function install(rt) {
         const entryId = row.entryId ?? row.id
         if (row.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function'
+          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function' && typeof rt.plugins?.enableDshPluginGated === 'function'
         } else if (row.fiberPhase === 'failed' || row.status === 'error' || diagnosticOf(row) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(row)
@@ -590,7 +634,7 @@ export function install(rt) {
         const { bundle } = target
         if (bundle.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function'
+          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function' && typeof rt.plugins?.enableDshBundleGated === 'function'
         } else if (diagnosticOf(bundle) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(bundle)
@@ -602,7 +646,8 @@ export function install(rt) {
       }
       return {
         available: false,
-        tasks: [],
+        tasks: scriptTasks,
+        ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady, canPause: true } : {}),
         ...(canEnable ? { canEnable: true } : {}),
         ...(reason !== undefined ? { reason } : {}),
         ...(error !== undefined ? { error } : {}),
@@ -625,8 +670,17 @@ export function install(rt) {
       const mask = rt.groupVaultMask(sessionId)
       tasks.push(mask === undefined ? task : projectSchedule(task, mask))
     }
+    const merged = scriptTasks.length > 0
+      ? [...tasks, ...scripts.listViewTasks(now)]
+        .sort((a, b) => String(a.scheduledAt ?? '').localeCompare(String(b.scheduledAt ?? '')) || String(a.id).localeCompare(String(b.id)))
+      : tasks
     // DSH 0.2.1 keeps tasks by Session and has no pause.
-    return { available: true, canPause: hostWide(service), tasks }
+    return {
+      available: true,
+      canPause: hostWide(service),
+      ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady } : {}),
+      tasks: merged,
+    }
   }
 
   const endpoints = {
@@ -646,17 +700,17 @@ export function install(rt) {
           const { row } = target
           const entryId = row.entryId ?? row.id
           if (row.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function') {
+          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function' || typeof rt.plugins?.enableDshPluginGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setPluginEnabled(entryId, true)
+          outcome = await rt.plugins.enableDshPluginGated(entryId, { row })
         } else {
           const { bundle } = target
           if (bundle.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof pm.setBundleEnabled !== 'function') {
+          if (typeof pm.setBundleEnabled !== 'function' || typeof rt.plugins?.enableDshBundleGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setBundleEnabled(bundle.name, true)
+          outcome = await rt.plugins.enableDshBundleGated(bundle.name, { bundle, manage: false })
         }
         if (outcome?.application === 'overridden' || outcome?.outcome === 'overridden') {
           throw refused('Scheduled tasks are locked by your configuration.')
@@ -680,7 +734,12 @@ export function install(rt) {
       })().finally(() => { enableInFlight = null })
       return enableInFlight
     },
-    async 'schedule-create'(body) {
+    async 'schedule-create'(body, meta) {
+      if (body.mode === 'script') {
+        if (meta?.remote) throw refused('Check-script tasks can only be created on this computer.')
+        await scripts.createTask(body)
+        return schedulesView(meta)
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       const bot = rt.botOf(body.target)
       const room = rt.roomOf(body.target)
@@ -697,6 +756,10 @@ export function install(rt) {
       return schedulesView()
     },
     async 'schedule-delete'(body) {
+      if (isScriptTaskId(body.id)) {
+        await scripts.deleteTask(body.id)
+        return schedulesView()
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
@@ -712,6 +775,10 @@ export function install(rt) {
     // The edit names the version it read, so a delivery that ended a one-time task or a
     // Bot's own change in between is not overwritten; a conflict reads the task again.
     async 'schedule-pause'(body) {
+      if (isScriptTaskId(body.id)) {
+        await scripts.setPaused(body.id, body.active === true)
+        return schedulesView()
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
       const active = body.active === true
@@ -741,6 +808,15 @@ export function install(rt) {
         return schedulesView()
       }
       throw invalid('The task just changed. Try again.')
+    },
+    async 'schedule-run'(body) {
+      if (!isScriptTaskId(body.id)) throw invalid('Only check-script tasks can run here.')
+      const result = await scripts.runTask(body.id, { dryRun: body.dryRun === true, scheduled: false })
+      return { result, view: await schedulesView() }
+    },
+    async 'schedule-test'(body) {
+      const result = await scripts.testDraft(body)
+      return { result }
     },
   }
 
@@ -1043,5 +1119,5 @@ export function install(rt) {
   }
 
   Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
-    blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep })
+    blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

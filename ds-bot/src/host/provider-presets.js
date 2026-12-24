@@ -36,21 +36,21 @@ const STEPFUN_MODELS = freezeModels([
 const MINIMAX_PLAN_MODELS = freezeModels([
   { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', contextWindow: 1000000, maxTokens: 524288, input: ['text', 'image'], reasoningEfforts: EFFORTS_MINIMAX_M31, compatByApi: COMPAT_ANTHROPIC_ADAPTIVE },
   { id: 'MiniMax-M3', name: 'MiniMax M3', contextWindow: 1000000, maxTokens: 524288, input: ['text', 'image'], reasoningEfforts: EFFORTS_STANDARD },
-  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', contextWindow: 204800, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
-  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', contextWindow: 204800, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
+  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', contextWindow: 204800, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
+  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', contextWindow: 204800, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
 ])
 
 const ZAI_API_MODELS = freezeModels([
   { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 1000000, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
   { id: 'glm-5.3-flash', name: 'GLM-5.3 Flash', contextWindow: 1000000, maxTokens: 131072, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
   { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 1000000, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_GLM52 },
-  { id: 'glm-4.7', name: 'GLM-4.7', contextWindow: 204800, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_TOGGLE, compatByApi: COMPAT_NO_EFFORT },
+  { id: 'glm-4.7', name: 'GLM-4.7', contextWindow: 204800, input: ['text'], reasoningEfforts: EFFORTS_TOGGLE, compatByApi: COMPAT_NO_EFFORT },
 ])
 
 const KIMI_CODE_MODELS = freezeModels([
-  { id: 'k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 1048576, maxTokens: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
-  { id: 'k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', contextWindow: 1048576, maxTokens: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
-  { id: 'k3', name: 'Kimi K3', contextWindow: 1048576, maxTokens: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
+  { id: 'k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
+  { id: 'k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', contextWindow: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
+  { id: 'k3', name: 'Kimi K3', contextWindow: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
   { id: 'kimi-for-coding', name: 'Kimi For Coding', contextWindow: 1048576, maxTokens: 32768, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
 ])
 
@@ -371,13 +371,13 @@ export const PROVIDER_DIRECTORY_META = Object.freeze({
     aliases: ['chatgpt', 'openai', 'codex', 'gpt-codex', 'openai-codex', 'gpt', 'plus', 'pro', 'plan', '套餐', '订阅'],
   }),
   'xai-plan': meta({
-    name: 'xAI Plan',
-    tileName: 'xAI Plan',
+    name: 'SpaceXSI Plan',
+    tileName: 'SpaceXSI Plan',
     billing: 'subscription',
     planLabel: 'subscription',
     region: 'global',
     showSub: true,
-    aliases: ['xai', 'grok', 'supergrok', 'plan', '套餐', '订阅'],
+    aliases: ['xai', 'grok', 'supergrok', 'spacexsi', 'plan', '套餐', '订阅'],
   }),
 
   // Core global providers & aggregators
@@ -386,7 +386,7 @@ export const PROVIDER_DIRECTORY_META = Object.freeze({
   google: meta({ name: 'Google', billing: 'api', region: 'global', aliases: ['gemini', 'aistudio'] }),
   deepseek: meta({ name: 'DeepSeek API', billing: 'api', region: 'both', aliases: ['deepseek', '深度求索'] }),
   'deepseek-official': meta({ name: 'DeepSeek', billing: 'api', region: 'both', aliases: ['deepseek', '深度求索'] }),
-  xai: meta({ name: 'xAI', tileName: 'xAI', billing: 'api', region: 'global', showSub: true, aliases: ['grok'] }),
+  xai: meta({ name: 'SpaceXSI', tileName: 'SpaceXSI', billing: 'api', region: 'global', showSub: true, aliases: ['xai', 'grok', 'spacexsi'] }),
   openrouter: meta({ name: 'OpenRouter', billing: 'api', region: 'global' }),
   opencode: meta({ name: 'OpenCode Zen', tileName: 'OpenCode Zen', billing: 'api', region: 'global', showSub: true }),
   'opencode-go': meta({ name: 'OpenCode Go', tileName: 'OpenCode Go', billing: 'token-plan', planLabel: 'token-plan', region: 'global', showSub: true, aliases: ['opencode', 'plan', 'token plan'] }),
@@ -512,6 +512,14 @@ const LEGACY_PLAN_NAMES = Object.freeze({
   'xai-plan': 'xAI (plan)',
 })
 
+// Display names older releases stored on routes before the provider was rebranded.
+// A stored name that only restates the old brand (or the provider id itself) migrates
+// to the directory's current name instead of surfacing the retired one.
+const LEGACY_BRAND_MATCHERS = Object.freeze({
+  'xai-plan': /^xai(?:[\s-]+plan|\s*\(plan\))?$/i,
+  xai: /^xai$/i,
+})
+
 export function presetOf(provider) {
   if (typeof provider !== 'string' || !Object.hasOwn(BUILTIN_PROVIDER_PRESETS, provider)) return undefined
   return BUILTIN_PROVIDER_PRESETS[provider]
@@ -533,7 +541,11 @@ export function directoryMetaOf(provider) {
 export function displayNameOf(provider, fallback) {
   const dir = directoryMetaOf(provider)
   if (typeof fallback === 'string' && fallback !== '' && fallback !== provider) {
-    if (dir && LEGACY_PLAN_NAMES[provider] === fallback) return dir.name
+    if (dir) {
+      const trimmed = fallback.trim()
+      if (LEGACY_PLAN_NAMES[provider] === fallback || LEGACY_PLAN_NAMES[provider] === trimmed) return dir.name
+      if (LEGACY_BRAND_MATCHERS[provider]?.test(trimmed) === true) return dir.name
+    }
     return fallback
   }
   return dir?.name ?? (typeof fallback === 'string' && fallback !== '' ? fallback : provider)

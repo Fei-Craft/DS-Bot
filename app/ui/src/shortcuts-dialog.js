@@ -122,7 +122,7 @@ export function ShortcutsDialog({
     initialFocusRef: closeBtn,
     escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
     label: t('Keyboard shortcuts'),
-    maskClassName: 'dsb-shortcuts-layer',
+    variant: 'modal', scrim: 'dark',
     className: 'dsb-shortcuts',
     onClose,
     header: h('div', { className: 'dsb-shortcuts-head' },

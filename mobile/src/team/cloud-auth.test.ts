@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { generateSigningJwk } from '../../../cloud-auth/src/crypto.js'
 import { handleRequest as handleCloudAuth } from '../../../cloud-auth/src/index.js'
 import {
+  AUTH_INFO_CACHE_MS,
   canSendCloudTokenToRelay,
   createCloudAuthClient,
   isAccountAuthError,
@@ -413,6 +414,41 @@ test('resolveRelayTokenIssuer caches HTTP 404 responses until invalidated', asyn
   client.invalidateRelayAuthInfo('wss://relay.dsbot.app/v1/link')
   assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetch404 }), ISSUER)
   assert.equal(hits, 2)
+})
+
+test('resolveRelayTokenIssuer caches for AUTH_INFO_CACHE_MS and respects AbortSignal', async () => {
+  let clock = 1_000_000
+  const client = createCloudAuthClient({ store: memoryStore(), now: () => clock })
+  let hits = 0
+  const fetchOk: typeof fetch = async () => {
+    hits += 1
+    return new Response(JSON.stringify({ authMode: 'required', authIssuer: ISSUER }), { status: 200 })
+  }
+  assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetchOk }), ISSUER)
+  clock += 120_000 // 2 minutes: still within 5-minute cache
+  assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetchOk }), ISSUER)
+  assert.equal(hits, 1)
+  clock += AUTH_INFO_CACHE_MS
+  assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetchOk }), ISSUER)
+  assert.equal(hits, 2)
+
+  // Aborting signal cancels an in-flight auth-info fetch instead of waiting for timeout.
+  client.invalidateRelayAuthInfo('wss://relay.dsbot.app/v1/link')
+  let sawAbort = false
+  const controller = new AbortController()
+  const slowFetch: typeof fetch = async (_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      sawAbort = true
+      reject(new Error('aborted'))
+    }, { once: true })
+  })
+  const pending = client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', {
+    fetchFn: slowFetch,
+    signal: controller.signal,
+  })
+  controller.abort()
+  await pending
+  assert.equal(sawAbort, true)
 })
 
 test('HarmonyOS mobile browser handoff HTML + manual callback paste completes sign-in and tolerates duplicate callbacks', async () => {

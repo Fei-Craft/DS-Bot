@@ -80,6 +80,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyTier: 'private-shared',
     privacyShared: true,
   }),
+  entry({
+    name: 'chat-tails',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/parts.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Per-Bot persisted own-chat tail cache (<botId>.json) written via temp+replaceFile(sync:true) under assertTeamWriteLease and liveness checks; missing or corrupt files fall back to cold page reads without blocking startup.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
+  }),
 
   // --- SQLite databases (transactional runtime vs mutable rebuildable index/aggregate) ---
   entry({
@@ -223,6 +239,55 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyClass: 'home-generic',
     privacyTier: 'host',
     privacyShared: true,
+  }),
+
+  // --- Code Mode scheduled tasks ---
+  entry({
+    name: 'script-schedules.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/script-schedules.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Serialized temp+replaceFile store fenced by assertTeamWriteLease; holds Code Mode check-script scheduled tasks and bounded per-task KV cursors.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
+  // --- Unified Event-Driven Watch Engine ---
+  entry({
+    name: 'events',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/events/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Atomic temp+rename JSON files (watches.json, dead-letters.json, context-queue.json, notify-alerts.json, pending-deliveries.json, rate-hits.json, runtime/<watchId>.json) fenced by assertTeamWriteLease; missing runtime files cleanly re-baseline on next poll.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+  entry({
+    name: 'events/rate-hits.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/events/router.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Atomic temp+rename JSON snapshot of active 1-hour Watch rate-limit sliding windows fenced by assertTeamWriteLease; entries older than 1 hour are pruned on load and missing or corrupt files start empty.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'host',
+    privacyShared: true,
+    excludeRunCodeBareName: true,
   }),
 
   // --- Conversation ledger ---
@@ -547,6 +612,21 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
   entry({
+    name: 'ui-plugin-consent.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/engine-settings.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Desktop drop-in UI plugin consent records (written atomically by app/engine/ui-plugin-gate.js under state.lock check); missing or corrupt files fail closed and re-prompt for approval.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+  entry({
     name: 'plugin-data',
     scope: 'bot-home',
     kind: 'dir',
@@ -602,6 +682,20 @@ export const STORAGE_MANIFEST = Object.freeze([
 
   // --- Learning, IM, UI panels, assets, spillover & legacy directories ---
   entry({
+    name: 'chat-map',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/privacy.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Legacy pre-plugin Thread Map directory kept fenced from cross-Bot reads and migrated on read by the standalone dsbot-thread-map plugin.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'private-shared',
+    privacyShared: true,
+  }),
+  entry({
     name: 'inflight.json',
     scope: 'bot-home',
     kind: 'file',
@@ -654,6 +748,26 @@ export const STORAGE_MANIFEST = Object.freeze([
     moveWithData: true,
     privacyTier: 'private-shared',
     privacyShared: true,
+  }),
+  entry({
+    name: 'connectors',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/connectors/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Connector-owned storage namespace. Holds per-connector credential stores written by the connectors themselves (e.g. the X connector Grok CLI auth.json under connectors/x/grok); the credential file is wiped on disconnect and rebuilt by an explicit sign-in. Always fenced from every Bot in every team as host-owned credential state.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    // Generic name anchored against the bot home (like credentials under DSH
+    // home): inline-interpreter and run_code dynamic path construction must
+    // combine HOME/DS_BOT_HOME with the bot-home relative segments before the
+    // guard fires, so workspace <project>/connectors directories stay open.
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
   }),
   entry({
     name: 'btw',
@@ -963,6 +1077,11 @@ export function derivePrivacyLists() {
       .filter(item => item.scope === 'bot-home' && item.kind === 'file' && item.privacyTier === 'host')
       .flatMap(expandFileEntry),
   )
+  const hostProtectedBotHomeDirs = uniqueFrozen(
+    STORAGE_MANIFEST
+      .filter(item => item.scope === 'bot-home' && item.kind === 'dir' && item.privacyTier === 'host')
+      .map(item => item.name),
+  )
   const hostProtectedDshHomeFiles = uniqueFrozen(
     STORAGE_MANIFEST
       .filter(item => item.scope === 'dsh-home' && item.kind === 'file' && item.privacyTier === 'host')
@@ -973,9 +1092,13 @@ export function derivePrivacyLists() {
       .filter(item => item.scope === 'dsh-home' && item.kind === 'dir' && item.privacyTier === 'host')
       .map(item => item.name),
   )
+  // Unlike files-only hostProtectedBotHomeFiles, the bare-name fallback in
+  // run_code covers host-owned directories too (mirroring dsh-home's
+  // credentials dir): a bare "connectors" mention with cwd inside the bot
+  // home targets the credential store just as much as bare "secrets.json".
   const hostRunCodeHomeFileNames = uniqueFrozen(
     STORAGE_MANIFEST
-      .filter(item => item.scope === 'bot-home' && item.kind === 'file' && item.privacyTier === 'host' && item.excludeRunCodeBareName !== true)
+      .filter(item => item.scope === 'bot-home' && item.privacyTier === 'host' && item.excludeRunCodeBareName !== true)
       .map(item => item.name),
   )
   const hostRunCodeDshFileNames = uniqueFrozen(
@@ -996,6 +1119,7 @@ export function derivePrivacyLists() {
     apiProtectedPrefixes,
     apiProtectedDirs,
     hostProtectedBotHomeFiles,
+    hostProtectedBotHomeDirs,
     hostProtectedDshHomeFiles,
     hostProtectedDshHomeDirs,
     hostRunCodeHomeFileNames,

@@ -3,6 +3,7 @@
 // it, the route's key in DSH's credential store under the reference the route names.
 // The providers to add are the ones DSH's directory of configurable providers offers.
 
+import { isIP } from 'node:net'
 import { serviceOf } from './services.js'
 import { CHATGPT_PROVIDER } from './chatgpt.js'
 import { XAI_PLAN_PROVIDER, fallbackXaiReasoningEfforts } from './xai-plan.js'
@@ -19,8 +20,29 @@ import {
   providerMeta,
   reconcileStarterCompat,
 } from './provider-presets.js'
-import { PROTOCOLS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
-export { PROTOCOLS } from './provider-schema.js'
+import {
+  DSH_PI_AI_DEFAULT_CONTEXT_WINDOW,
+  PROTOCOLS,
+  geminiLevelsOf,
+  maxTokensFitsWindow,
+  protocolsOf,
+  reasoningLevelsOf,
+  retryShapeOf,
+  sanitizeMaxTokens,
+  schemaDefault,
+  schemaOf,
+} from './provider-schema.js'
+import {
+  PROBE_TIMEOUT_MS,
+  codeFromStatus,
+  fetchDeepSeekListing,
+  isAuthStatus,
+  probeHttpModel,
+  probeStreamModel,
+  sanitizeProbeError,
+  statusFromError,
+} from './provider-probe.js'
+export { PROTOCOLS, maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -38,6 +60,63 @@ const MAX_MODELS = 500
 // `max_completion_tokens`). Every OpenAI-compatible server accepts `system` and
 // `max_tokens`, and reasoning models such as Kimi and DeepSeek require
 // `reasoning_content` on replayed assistant messages.
+//
+// Local OpenAI-compatible vision servers (llama.cpp on loopback or a private LAN
+// address) decode images with stb_image, which has no WebP decoder: any WebP data
+// URL is refused with "Failed to load image or audio file" (#3964). Upstream, an
+// alpha-bearing screenshot is re-encoded to WebP at the request layer whenever it
+// exceeds the route's 1 MiB inline budget, so even a PNG tool screenshot reached
+// llama.cpp as WebP. Raising the byte budget to the attachment normalization
+// target (4 MiB — a ladder target, not a hard cap: the smallest ladder output is
+// kept when nothing fits) makes the request layer pass already-normalized
+// PNG/JPEG bytes through untouched. The pixel budget needs no pin: normalized
+// images are already bounded to pi-ai's 2048^2 default by that same policy.
+// Scope is deliberately partial: uploads already stored as .webp pass through as
+// WebP, and alpha images whose smallest normalized form still exceeds 4 MiB
+// re-encode to WebP upstream. Closing those needs route-level format negotiation
+// in DSH (dsh-attachment-local / dsh-llm-pi-ai), not a budget here.
+// Remote endpoints keep pi-ai's defaults: their payloads get no larger, and
+// hosted vision APIs accept WebP.
+const LOCAL_IMAGE_REQUEST_BUDGET = {
+  requestImageMaxBytes: 4 * 1024 * 1024,
+}
+
+const PRIVATE_IPV4 = /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/
+const LOOPBACK_HOSTS = new Set(['localhost', '::1', '0.0.0.0'])
+
+// A host is "local" only when it is a real IP literal in a private/loopback
+// range, or a loopback hostname. Domain names that merely start like a
+// private address (10.gateway.example, 192.168.corp.example, fc00.example)
+// are public DNS names and must not match: gate on `node:net`'s
+// `isIP` first, then check the range. `*.localhost` is loopback by
+// definition (RFC 6761) and always resolves to 127.0.0.0/8.
+
+// IPv6 loopback-adjacent locals: ULA fc00::/7, link-local fe80::/10, and
+// IPv4-mapped ::ffff:a.b.c.d (WHATWG URL normalizes the dotted form to hex
+// groups, e.g. [::ffff:127.0.0.1] -> ::ffff:7f00:1). Callers must already
+// have verified the host is an IPv6 literal via `isIP`.
+function isLocalIpv6(host) {
+  const mapped = host.match(/^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
+  if (mapped !== null) {
+    const ipv4 = mapped[1] ?? `${parseInt(mapped[2], 16) >> 8}.${parseInt(mapped[2], 16) & 0xff}.${parseInt(mapped[3], 16) >> 8}.${parseInt(mapped[3], 16) & 0xff}`
+    return isIP(ipv4) === 4 && PRIVATE_IPV4.test(ipv4)
+  }
+  const first = parseInt(host.split(':')[0] || '0', 16)
+  if (Number.isNaN(first)) return false
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80
+}
+
+const isLocalEndpoint = (baseURL) => {
+  if (typeof baseURL !== 'string') return false
+  let url
+  try { url = new URL(baseURL) } catch { return false }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  const kind = isIP(host)
+  if (kind === 4) return LOOPBACK_HOSTS.has(host) || PRIVATE_IPV4.test(host)
+  if (kind === 6) return host === '::1' || isLocalIpv6(host)
+  return false
+}
 const CUSTOM_COMPAT = {
   'openai-completions': {
     supportsDeveloperRole: false,
@@ -50,6 +129,8 @@ const CUSTOM_COMPAT = {
   },
 }
 const RESPONSES_PROVIDERS = new Set(['openai', 'xai', 'meta'])
+const ANTHROPIC_PROVIDERS = new Set(['anthropic', 'minimax', 'minimax-cn'])
+const GEMINI_PROVIDERS = new Set(['google'])
 const COMPLETIONS_PROVIDERS = new Set([
   'ant-ling', 'baseten', 'cerebras', 'cloudflare-ai-gateway', 'cloudflare-workers-ai',
   'deepseek', 'fireworks', 'github-copilot', 'groq', 'huggingface', 'kimi-coding',
@@ -58,7 +139,13 @@ const COMPLETIONS_PROVIDERS = new Set([
   'xiaomi', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp',
   'zai', 'zai-coding-cn',
 ])
-const catalogProtocol = id => (RESPONSES_PROVIDERS.has(id) ? 'openai-responses' : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions' : undefined)
+const catalogProtocol = id => (
+  RESPONSES_PROVIDERS.has(id) ? 'openai-responses'
+    : ANTHROPIC_PROVIDERS.has(id) ? 'anthropic-messages'
+      : GEMINI_PROVIDERS.has(id) ? 'google-generative-ai'
+        : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions'
+          : undefined
+)
 
 // The reference DSH's own Models page derives for a route's key, so a provider added
 // here and one added there read the same key.
@@ -151,15 +238,17 @@ function fallbackChatGPTReasoningEfforts(rawId) {
   return undefined
 }
 
+const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
+const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+
 // A model as the route stores it: what discovery told about it, under pi-ai's names,
 // with any missing capacity or modalities filled from a known catalog model of the same id.
-function modelEntry(model, known) {
+function modelEntry(model, known, defaultContextWindow) {
   const id = typeof model === 'string' ? model.trim() : typeof model?.id === 'string' ? model.id.trim() : ''
   if (id === '') throw invalid('Every model needs an id')
   const match = lookupKnownModel(known, id)
-  const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
   const contextWindow = whole(model?.contextWindow) ?? whole(match?.contextWindow)
-  const maxTokens = whole(model?.maxTokens)
+  const maxTokens = sanitizeMaxTokens(contextWindow ?? whole(defaultContextWindow), whole(model?.maxTokens))
   const rawInput = Array.isArray(model?.inputModalities) && model.inputModalities.length > 0
     ? model.inputModalities
     : Array.isArray(model?.input) && model.input.length > 0
@@ -191,10 +280,73 @@ function compatForRoute(id, profile) {
   return { ...defaults, ...current }
 }
 
+// The route's inline image budget: a local vision server keeps the normalized
+// PNG/JPEG bytes (see LOCAL_IMAGE_REQUEST_BUDGET); anything else inherits pi-ai's
+// defaults by leaving the field unset. Explicit user settings win per field.
+// A route with no recorded protocol is an OpenAI-completions custom route by the
+// same fallback CUSTOM_COMPAT uses, so a local custom profile saved without
+// `api` (DSH Models page legacy) still gets the budget.
+// `profile` here is the effective (base + user merged) route; `explicit` names
+// the layers that carry a hand-set field, so a base-layer preset value is
+// never overwritten by a user-layer endpoint change.
+function imageApiForRoute(id, profile) {
+  const api = typeof profile?.api === 'string'
+    ? profile.api
+    : (typeof profile?.baseURL === 'string' || Array.isArray(profile?.models)) ? catalogProtocol(id) : undefined
+  if (api !== undefined && api !== 'openai-completions') return false
+  if (!isLocalEndpoint(profile?.baseURL)) return false
+  return true
+}
+
+function imageBudgetForRoute(id, profile, explicit) {
+  if (!imageApiForRoute(id, profile)) return undefined
+  const budget = {}
+  for (const field of Object.keys(LOCAL_IMAGE_REQUEST_BUDGET)) {
+    if (explicit?.some(layer => layer[field] !== undefined)) continue
+    const value = LOCAL_IMAGE_REQUEST_BUDGET[field]
+    if (!sameValue(profile[field], value)) budget[field] = value
+  }
+  return Object.keys(budget).length > 0 ? budget : undefined
+}
+
+// Ops writing a machine-filled budget into the user layer at `path` (the
+// provider's settings path). Machine-filled values are write-only by design:
+// once persisted, a value's provenance can never be verified again — writes
+// through DSH's own Models page cannot be intercepted, and even a provenance
+// stamp cannot survive a user editing away and back between observations.
+// So no path in this file ever deletes a budget value: a leftover 4 MiB on a
+// route that moved to a remote endpoint merely keeps larger images inline
+// (a cost the user can see and override), while deleting a value the user
+// actually set is unrecoverable. See #3964 review history.
+function imageBudgetWriteOps(path, budget) {
+  const ops = []
+  for (const [field, value] of Object.entries(budget)) {
+    ops.push({ op: 'set', path: [...path, field], value })
+  }
+  return ops
+}
+
 const stale = () => Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
-const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
-const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value)
 const MODALITIES = ['text', 'image']
+const modelWindowMap = (models) => {
+  const map = new Map()
+  if (!Array.isArray(models)) return map
+  for (const model of models) {
+    if (isRecord(model) && typeof model.id === 'string' && whole(model.contextWindow) !== undefined) {
+      map.set(model.id, model.contextWindow)
+    }
+  }
+  return map
+}
+const needsCatalogWindowLookup = (raw) => {
+  if (Array.isArray(raw)) {
+    return raw.some(item => isRecord(item) && item.maxTokens !== undefined && whole(item.contextWindow) === undefined)
+  }
+  if (isRecord(raw)) {
+    return Object.values(raw).some(item => isRecord(item) && item.maxTokens !== undefined && whole(item.contextWindow) === undefined)
+  }
+  return false
+}
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 // Path writes that turn `before` into `after` leaf by leaf, as DSH's own Models page
 // writes them: an object field the page did not restate keeps what it holds. Arrays
@@ -217,7 +369,7 @@ const MAX_DELAY_MS = 2_147_483_647
 
 // One model as the page sent it, with the fields this page edits checked and every other
 // field (compatibility switches, descriptions, image limits) kept as stored.
-function cleanModel(raw, family, { withId = true } = {}) {
+function cleanModel(raw, family, { withId = true, contextWindow, preferImageTargetBytes = false } = {}) {
   if (!isRecord(raw)) throw invalid('Every model needs an id')
   const out = {}
   for (const [field, value] of Object.entries(raw)) {
@@ -238,6 +390,13 @@ function cleanModel(raw, family, { withId = true } = {}) {
     if (out[field] === undefined) continue
     if (whole(out[field]) === undefined) throw invalid(`${field === 'contextWindow' ? 'Context window' : 'Max output'} must be a whole number above zero`)
   }
+  if (out.maxTokens !== undefined) {
+    const effectiveWindow = out.contextWindow ?? whole(contextWindow)
+    if (!maxTokensFitsWindow(effectiveWindow, out.maxTokens)) {
+      const limitWindow = effectiveWindow ?? DSH_PI_AI_DEFAULT_CONTEXT_WINDOW
+      throw invalid(`Max output (${out.maxTokens}) leaves no compaction budget below the context window (${limitWindow}); lower max output or raise context window`)
+    }
+  }
   // pi-ai names its input types `input`, DeepSeek `inputModalities`.
   const inputField = family === 'deepseek' ? 'inputModalities' : 'input'
   const otherField = family === 'deepseek' ? 'input' : 'inputModalities'
@@ -249,9 +408,17 @@ function cleanModel(raw, family, { withId = true } = {}) {
     else out[inputField] = kinds
   }
   // DeepSeek refuses image limits on a model that takes no images, text-only by default.
-  if (family === 'deepseek' && !(out.inputModalities ?? []).includes('image')) {
-    delete out.imagePixelBudget
-    delete out.imageMaxBytes
+  // DSH 0.3.0 renamed `imageMaxBytes` to `imageTargetBytes`; drop both when images are off,
+  // and migrate legacy `imageMaxBytes` -> `imageTargetBytes` when the active schema uses the new name.
+  if (family === 'deepseek') {
+    if (!(out.inputModalities ?? []).includes('image')) {
+      delete out.imagePixelBudget
+      delete out.imageMaxBytes
+      delete out.imageTargetBytes
+    } else if (preferImageTargetBytes && Object.hasOwn(out, 'imageMaxBytes')) {
+      if (out.imageTargetBytes === undefined) out.imageTargetBytes = out.imageMaxBytes
+      delete out.imageMaxBytes
+    }
   }
   if (family === 'pi-ai' && out.reasoningEfforts !== undefined) {
     const efforts = normalizeReasoningEfforts(out.reasoningEfforts)
@@ -261,10 +428,13 @@ function cleanModel(raw, family, { withId = true } = {}) {
   return out
 }
 
-function cleanModels(raw, family, declared) {
+function cleanModels(raw, family, declared, { contextWindowFor, preferImageTargetBytes = false } = {}) {
   if (!Array.isArray(raw)) throw invalid('The model list must be a list')
   if (raw.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept`)
-  const models = raw.map(model => cleanModel(model, family))
+  const models = raw.map(model => cleanModel(model, family, {
+    contextWindow: typeof model?.id === 'string' ? contextWindowFor?.(model.id.trim()) : undefined,
+    preferImageTargetBytes,
+  }))
   if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
   // An empty list on a catalog route serves the whole catalog again.
   if (models.length === 0) {
@@ -314,7 +484,7 @@ function cleanRetry(raw) {
 }
 
 // A field from the provider page, checked; undefined means put it back to what it inherits.
-function cleanField(field, value, { family, declared, protocols }) {
+function cleanField(field, value, { family, declared, protocols, contextWindowFor, preferImageTargetBytes = false }) {
   switch (field) {
     case 'displayName': {
       const name = typeof value === 'string' ? value.trim().slice(0, 80) : ''
@@ -326,12 +496,12 @@ function cleanField(field, value, { family, declared, protocols }) {
       if (!protocols.includes(value)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
       return value
     case 'models':
-      return cleanModels(value, family, declared)
+      return cleanModels(value, family, declared, { contextWindowFor, preferImageTargetBytes })
     case 'modelOverrides': {
       if (!isRecord(value)) throw invalid('Model customizations must be an object')
       const out = {}
       for (const [id, override] of Object.entries(value)) {
-        const cleaned = cleanModel(override, family, { withId: false })
+        const cleaned = cleanModel(override, family, { withId: false, contextWindow: contextWindowFor?.(id), preferImageTargetBytes })
         if (Object.keys(cleaned).length > 0) out[id] = cleaned
       }
       return Object.keys(out).length === 0 ? undefined : out
@@ -343,7 +513,16 @@ function cleanField(field, value, { family, declared, protocols }) {
   }
 }
 
-export function install(rt) {
+export function providerRoutes(rt) {
+  return {
+    'provider-test': {
+      readOnly: true,
+      handler: async ({ body }) => await rt.testProvider(body),
+    },
+  }
+}
+
+export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   const { ctx } = rt
 
   const seams = () => {
@@ -387,27 +566,181 @@ export function install(rt) {
     return map
   }
 
-  // Backfill compatibility defaults onto custom routes (and catalog routes pointed at a
-  // custom gateway) that were saved before DS Bot wrote `compat`, or added through DSH's
-  // own Models page. Explicit user settings win per field.
-  let repairing = Promise.resolve()
-  async function ensureCustomCompat() {
-    const found = seams()
-    if (found === undefined) return
-    const section = sections(found.settings).get(PI_AI)
-    const userProviders = section?.user?.providers
-    if (!userProviders || typeof userProviders !== 'object') return
-    const ops = []
-    for (const [id, profile] of Object.entries(userProviders)) {
-      const nextCompat = compatForRoute(id, profile)
-      if (nextCompat !== undefined) ops.push({ op: 'set', path: ['providers', id, 'compat'], value: nextCompat })
+  async function installedContextWindows(provider) {
+    const windows = new Map()
+    let installed = []
+    try { installed = await ctx.llm.discoverModels(PI_AI, { provider }) } catch { installed = [] }
+    for (const model of installed) {
+      if (typeof model?.id === 'string' && whole(model.contextWindow) !== undefined) {
+        windows.set(model.id, model.contextWindow)
+      }
     }
-    if (ops.length === 0) return
-    await found.settings.mutate(PI_AI, ops, section.revision)
-    rt.dropCatalog()
+    return windows
+  }
+
+  // DSH's llm-pi-ai schema fills `requestImageMaxBytes: 1 MiB` into every provider when
+  // `settings.describe()` runs `base` through PiAiConfig, so `section.base` is already
+  // default-expanded. Feeding that expanded object into `imageBudgetForRoute`'s explicit
+  // layers would mistake the schema default for a hand-set 1 MiB and skip the local 4 MiB
+  // backfill. `configEditor` is the one seam that exposes the raw inherited configuration
+  // before expansion; when it is unavailable there is no way to distinguish provenance, so
+  // the schema-expanded base must stand as the conservative fallback.
+  const rawPiAiInherited = () => {
+    if (typeof ctx?.get !== 'function') return undefined
+    try {
+      const rows = ctx.get('configEditor')?.configuration?.()
+      const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === PI_AI) : undefined
+      const inherited = row?.inherited
+      // Anything structurally abnormal cannot prove provenance: an array
+      // `inherited`, a non-object `providers`, or a non-object provider entry
+      // all mean the raw layer is unreadable. Falling through to `undefined`
+      // is the conservative choice — the schema-expanded base then stands in,
+      // so a hand-set budget visible there is never overwritten by a machine
+      // 4 MiB merely because this seam returned garbage.
+      if (!isRecord(inherited)) return undefined
+      const providers = inherited.providers
+      if (providers !== undefined && !isRecord(providers)) return undefined
+      if (isRecord(providers)) {
+        for (const entry of Object.values(providers)) {
+          if (entry !== undefined && !isRecord(entry)) return undefined
+        }
+      }
+      return inherited
+    } catch {
+      return undefined
+    }
+  }
+
+  // Effective route data and explicit provenance layers for pi-ai image-budget decisions.
+  // `baseForEffective`/`userForEffective` may carry schema-expanded endpoint/protocol values;
+  // `baseExplicit`/`userExplicit` are the raw layers used solely to decide whether a human
+  // already chose `requestImageMaxBytes`.
+  const piAiRouteLayers = (id, { userProfile = {}, baseProfile } = {}) => {
+    const user = isRecord(userProfile) ? userProfile : {}
+    const expandedBase = isRecord(baseProfile) ? baseProfile : {}
+    const rawInherited = rawPiAiInherited()
+    const rawBase = rawInherited?.providers?.[id]
+    const explicitBase = rawInherited !== undefined ? (isRecord(rawBase) ? rawBase : {}) : expandedBase
+    return {
+      baseForEffective: expandedBase,
+      userForEffective: user,
+      explicitBase,
+      explicitUser: user,
+    }
+  }
+
+  let repairing = Promise.resolve()
+  async function repairStoredRoutes() {
+    const found = seams()
+    if (found === undefined || found.settings.writable === false) return
+    const map = sections(found.settings)
+    const section = map.get(PI_AI)
+    const userProviders = section?.user?.providers
+    let changed = false
+    try {
+      if (isRecord(userProviders)) {
+        const baseProviders = section?.base?.providers && typeof section.base.providers === 'object' ? section.base.providers : {}
+        const ops = []
+        for (const [id, profile] of Object.entries(userProviders)) {
+          if (!isRecord(profile)) continue
+          const nextCompat = compatForRoute(id, profile)
+          if (nextCompat !== undefined) ops.push({ op: 'set', path: ['providers', id, 'compat'], value: nextCompat })
+          // Judge locality and existing budgets on the effective (base + user)
+          // route, not the raw user layer: a preset in `base` may already carry
+          // the endpoint or an explicit budget, and a user-layer endpoint change
+          // must never silently overwrite it. The explicit side reads the raw
+          // inherited config before PiAiConfig expands schema defaults, so the
+          // schema's own 1 MiB is never mistaken for a hand-set value.
+          const layers = piAiRouteLayers(id, { userProfile: profile, baseProfile: baseProviders[id] })
+          const effective = { ...layers.baseForEffective, ...layers.userForEffective }
+          const budget = imageBudgetForRoute(id, effective, [layers.explicitBase, layers.explicitUser])
+          if (budget !== undefined) {
+            ops.push(...imageBudgetWriteOps(['providers', id], budget))
+          }
+          // No cleanup of any kind here: once written, a persisted budget value
+          // can never be proven machine-made again, so it is never deleted —
+          // see `imageBudgetWriteOps`.
+          const hasModels = Array.isArray(profile.models)
+          const hasOverrides = isRecord(profile.modelOverrides)
+          if (!hasModels && !hasOverrides) continue
+          const mergedProfile = section?.value?.providers?.[id]
+          const baseProfile = section?.base?.providers?.[id]
+          const baseWindows = modelWindowMap(baseProfile?.models)
+          const defaultWindow = whole(mergedProfile?.defaultContextWindow) ?? whole(profile.defaultContextWindow) ?? whole(baseProfile?.defaultContextWindow)
+          const entry = entryOf(id)
+          const needsInstalled = entry?.declared === false
+            && ((hasModels && needsCatalogWindowLookup(profile.models)) || (hasOverrides && needsCatalogWindowLookup(profile.modelOverrides)))
+          const installedWindows = needsInstalled ? await installedContextWindows(id) : undefined
+          const effectiveWindowOf = (modelId, explicitWindow) => (
+            whole(explicitWindow) ?? installedWindows?.get(modelId) ?? baseWindows.get(modelId) ?? defaultWindow
+          )
+          if (hasModels) {
+            let modelsChanged = false
+            const nextModels = profile.models.map((model) => {
+              if (!isRecord(model) || model.maxTokens === undefined) return model
+              const effectiveW = effectiveWindowOf(typeof model.id === 'string' ? model.id : '', model.contextWindow)
+              if (maxTokensFitsWindow(effectiveW, model.maxTokens)) return model
+              modelsChanged = true
+              const { maxTokens: _drop, ...rest } = model
+              return rest
+            })
+            if (modelsChanged) ops.push({ op: 'set', path: ['providers', id, 'models'], value: nextModels })
+          }
+          if (hasOverrides) {
+            let overridesChanged = false
+            const nextOverrides = {}
+            for (const [modelId, override] of Object.entries(profile.modelOverrides)) {
+              if (!isRecord(override) || override.maxTokens === undefined) {
+                nextOverrides[modelId] = override
+                continue
+              }
+              const effectiveW = effectiveWindowOf(modelId, override.contextWindow)
+              if (maxTokensFitsWindow(effectiveW, override.maxTokens)) {
+                nextOverrides[modelId] = override
+                continue
+              }
+              overridesChanged = true
+              const { maxTokens: _drop, ...rest } = override
+              if (Object.keys(rest).length > 0) nextOverrides[modelId] = rest
+            }
+            if (overridesChanged) {
+              if (Object.keys(nextOverrides).length === 0) ops.push({ op: 'unset', path: ['providers', id, 'modelOverrides'] })
+              else ops.push(...leafOps(['providers', id, 'modelOverrides'], profile.modelOverrides, nextOverrides))
+            }
+          }
+        }
+        if (ops.length > 0) {
+          await found.settings.mutate(PI_AI, ops, section.revision)
+          changed = true
+        }
+      }
+      const dsSection = map.get(DEEPSEEK)
+      if (Array.isArray(dsSection?.user?.models)) {
+        const dsBaseWindows = modelWindowMap(Array.isArray(dsSection?.base?.models) ? dsSection.base.models : schemaDefault(dsSection, ['models']))
+        const dsDefaultWindow = whole(dsSection?.value?.defaultContextWindow) ?? whole(dsSection?.user?.defaultContextWindow) ?? whole(dsSection?.base?.defaultContextWindow)
+        let dsChanged = false
+        const nextDsModels = dsSection.user.models.map((model) => {
+          if (!isRecord(model) || model.maxTokens === undefined) return model
+          const effectiveW = whole(model.contextWindow) ?? dsBaseWindows.get(typeof model.id === 'string' ? model.id : '') ?? dsDefaultWindow
+          if (maxTokensFitsWindow(effectiveW, model.maxTokens)) return model
+          dsChanged = true
+          const { maxTokens: _drop, ...rest } = model
+          return rest
+        })
+        if (dsChanged) {
+          await found.settings.mutate(DEEPSEEK, [{ op: 'set', path: ['models'], value: nextDsModels }], dsSection.revision)
+          changed = true
+        }
+      }
+    } finally {
+      if (changed) {
+        rt.dropCatalog()
+        rt.contextRuntime?.clearWindowCache?.()
+      }
+    }
   }
   function repairRoutes() {
-    repairing = repairing.then(ensureCustomCompat, ensureCustomCompat).catch(() => {})
+    repairing = repairing.then(repairStoredRoutes, repairStoredRoutes).catch(() => {})
     return repairing
   }
   repairRoutes()
@@ -546,7 +879,7 @@ export function install(rt) {
       const meta = providerMeta(XAI_PLAN_PROVIDER)
       addable.push({
         id: XAI_PLAN_PROVIDER,
-        name: displayNameOf(XAI_PLAN_PROVIDER, 'xAI Plan'),
+        name: displayNameOf(XAI_PLAN_PROVIDER, 'SpaceXSI Plan'),
         auth: 'xai-plan',
         ...addableMetaFields(meta),
       })
@@ -556,7 +889,7 @@ export function install(rt) {
 
   async function writableRef(provider) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in and sign-out to manage this connection, not an API key.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
     const ref = keyRefs().get(provider)
     if (ref === undefined) throw invalid(`${provider} takes no API key here`)
     if ((await usable().credentials.describe(ref)).writable === false) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
@@ -566,7 +899,7 @@ export function install(rt) {
   // A key is only ever written; nothing here reads one back.
   async function setProviderKey(provider, value) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in and sign-out to manage this connection, not an API key.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
     const key = checkKey(value)
     await usable().credentials.set(await writableRef(provider), key)
     rt.dropCatalog()
@@ -586,7 +919,7 @@ export function install(rt) {
     const { settings, credentials } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in to add this connection.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in to add this connection.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in to add this connection.')
     const custom = body.custom === true
     let map = sections(settings)
     const entry = entryOf(provider)
@@ -624,9 +957,15 @@ export function install(rt) {
       profile = {}
       // What the page set before adding: an endpoint, a model list, a retry policy.
       const allowed = ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
+      const baseProfile = profileOf(entry, map, 'base')
+      const needsLookup = needsCatalogWindowLookup(extra.models) || needsCatalogWindowLookup(extra.modelOverrides)
+      const installedWindows = needsLookup ? await installedContextWindows(provider) : undefined
+      const baseWindows = modelWindowMap(baseProfile?.models)
+      const defaultWindow = whole(baseProfile?.defaultContextWindow)
+      const contextWindowFor = id => installedWindows?.get(id) ?? baseWindows.get(id) ?? defaultWindow
       for (const [field, raw] of Object.entries(extra)) {
         if (!allowed.includes(field)) throw invalid(`${provider} cannot set ${field} here`)
-        const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: false, protocols })
+        const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: false, protocols, contextWindowFor })
         if (value !== undefined) profile[field] = value
       }
     }
@@ -676,22 +1015,29 @@ export function install(rt) {
     const starterById = starterModels ? new Map(starterModels.map(model => [model.id.toLowerCase(), model])) : undefined
     let models
     if (Array.isArray(rawModels) && rawModels.length > 0) {
-      const cleaned = cleanModels(rawModels, 'pi-ai', true)
       const known = await knownCatalogModels()
+      const cleaned = cleanModels(rawModels, 'pi-ai', true, {
+        contextWindowFor: (id) => {
+          const starter = starterById?.get(id.toLowerCase())
+          return whole(starter?.contextWindow) ?? whole(lookupKnownModel(known, id)?.contextWindow)
+        },
+      })
       models = cleaned.map((model) => {
         const starter = starterById?.get(model.id.toLowerCase())
         const match = lookupKnownModel(known, model.id)
         const refInput = starter?.input ?? match?.inputModalities
         const input = model.input ?? (Array.isArray(refInput) ? MODALITIES.filter(kind => refInput.includes(kind)) : [])
         const refContext = whole(starter?.contextWindow) ?? whole(match?.contextWindow)
-        const refMaxTokens = whole(starter?.maxTokens)
+        const effectiveContext = model.contextWindow ?? refContext
+        const refMaxTokens = sanitizeMaxTokens(effectiveContext, whole(starter?.maxTokens))
         const refEfforts = starter?.reasoningEfforts
-        const { compatByApi: _internalCompat, compat: rawCompat, ...rest } = model
+        const { compatByApi: _internalCompat, compat: rawCompat, maxTokens: rawMaxTokens, ...rest } = model
         const modelCompat = reconcileStarterCompat(rawCompat, starter, api, { official })
+        const maxTokens = sanitizeMaxTokens(effectiveContext, rawMaxTokens ?? refMaxTokens)
         return {
           ...rest,
           ...(rest.contextWindow === undefined && refContext ? { contextWindow: refContext } : {}),
-          ...(rest.maxTokens === undefined && refMaxTokens ? { maxTokens: refMaxTokens } : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
           ...(rest.input === undefined && input.length > 0 ? { input } : {}),
           ...(rest.reasoningEfforts === undefined && refEfforts !== undefined
             ? { reasoningEfforts: refEfforts === false ? false : { ...refEfforts } }
@@ -757,11 +1103,13 @@ export function install(rt) {
     const baseCompat = CUSTOM_COMPAT[api]
     const extraCompat = official ? presetCompat(preset, api) : undefined
     const compat = baseCompat || extraCompat ? { ...baseCompat, ...extraCompat } : undefined
+    const imageBudget = imageBudgetForRoute(preset.id, { api, baseURL })
     return {
       displayName,
       api,
       baseURL,
       ...(compat ? { compat } : {}),
+      ...(imageBudget ?? {}),
       models,
       ...(retryPolicy !== undefined ? { retryPolicy } : {}),
     }
@@ -776,11 +1124,14 @@ export function install(rt) {
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : ''
     const compat = CUSTOM_COMPAT[body.api]
+    const baseURL = checkEndpoint(body.baseURL)
+    const imageBudget = imageBudgetForRoute(body.provider, { api: body.api, baseURL })
     return {
       ...(name ? { displayName: name } : {}),
       api: body.api,
-      baseURL: checkEndpoint(body.baseURL),
+      baseURL,
       ...(compat ? { compat: { ...compat } } : {}),
+      ...(imageBudget ?? {}),
       models,
     }
   }
@@ -790,15 +1141,123 @@ export function install(rt) {
   // supported level ids (never fabricated wire spellings) or `false` for non-reasoning.
   const nativeCatalogLevels = new Map()
 
+  const deepSeekBaseURL = (entry, profile) => {
+    if (typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== '') return profile.baseURL.trim()
+    const env = ctx.get?.('launchEnvironment')
+    const envURL = [...(entry?.baseURLEnv ?? []), 'DEEPSEEK_BASE_URL']
+      .map(name => env?.get?.(name)?.value)
+      .find(value => typeof value === 'string' && value.trim() !== '')
+    return envURL?.trim() || entry?.defaultBaseURL || DEEPSEEK_ENDPOINT
+  }
+
+  const credentialRefsFor = (entry, profile) => {
+    if (entry === undefined) return []
+    const named = refOf(profile)
+    if (named !== undefined) return [named]
+    const out = []
+    if (profile === undefined && familyOf(entry) === 'pi-ai') out.push(keyRefFor(entry.provider))
+    if (entry.declared === false) {
+      for (const name of credentialHints(entry)) {
+        if (!name.toLowerCase().includes('oauth') && !out.includes(name)) out.push(name)
+      }
+    }
+    return out
+  }
+
+  async function resolveStoredKey(entry, profile, credentials) {
+    if (typeof credentials?.resolve !== 'function') return undefined
+    for (const ref of credentialRefsFor(entry, profile)) {
+      const resolved = await credentials.resolve(ref).catch(() => undefined)
+      if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+        try { return checkKey(resolved.value) } catch { return undefined }
+      }
+    }
+    return undefined
+  }
+
+  async function hasStoredKey(entry, profile, credentials) {
+    for (const ref of credentialRefsFor(entry, profile)) {
+      const info = await credentials.describe(ref).catch(() => undefined)
+      if (info?.configured === true) return true
+    }
+    return false
+  }
+
+  // A preset's curated starter rows fill in what a bare listing omits (display name,
+  // capacities, modalities, reasoning levels); the endpoint's own values win.
+  const starterMapFor = (starterPreset) => (
+    Array.isArray(starterPreset?.models) && starterPreset.models.length > 0
+      ? new Map(starterPreset.models.map(model => [model.id.toLowerCase(), model]))
+      : undefined
+  )
+  const mapDiscovered = (models, known, starterById, defaultContextWindow) => models.slice(0, MAX_MODELS).map((model) => {
+    const starter = starterById?.get(String(model.id ?? '').trim().toLowerCase())
+    const match = lookupKnownModel(known, model.id)
+    const name = typeof model.name === 'string' && model.name.trim() !== '' ? model.name : starter?.name
+    const contextWindow = model.contextWindow ?? starter?.contextWindow ?? match?.contextWindow
+    const maxTokens = sanitizeMaxTokens(contextWindow ?? whole(defaultContextWindow), model.maxTokens ?? starter?.maxTokens)
+    const inputModalities = model.inputModalities ?? starter?.input ?? match?.inputModalities
+    const reasoningEfforts = model.reasoningEfforts !== undefined ? model.reasoningEfforts : starter?.reasoningEfforts
+    return {
+      id: model.id,
+      ...(name ? { name } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(maxTokens ? { maxTokens } : {}),
+      ...(inputModalities ? { inputModalities: [...inputModalities] } : {}),
+      ...(reasoningEfforts !== undefined
+        ? { reasoningEfforts: reasoningEfforts === false ? false : { ...reasoningEfforts } }
+        : {}),
+    }
+  })
+
+  const SKIPPED_KEY_FETCH_HINT = 'Save the endpoint changes first, or paste the API key to fetch models from this endpoint'
+  const SKIPPED_KEY_TEST_HINT = 'Save the endpoint changes first, or paste the API key to test this endpoint'
+
   // The models an endpoint (or a provider DSH ships) says it serves. The key typed for
   // the question goes with it and is not stored.
-  async function discoverModels(body) {
-    const { settings } = usable()
+  async function discoverModels(rawBody, { fetchImpl: overrideFetch, signal: outerSignal } = {}) {
+    const body = rawBody && typeof rawBody === 'object' ? rawBody : {}
+    const { settings, credentials } = usable()
     const map = sections(settings)
     const protocols = protocolsOf(map.get(PI_AI))
+    const source = body.source === 'catalog' || body.source === 'remote' ? body.source : undefined
     const provider = typeof body.provider === 'string' && body.provider !== '' ? body.provider : undefined
     const entry = provider === undefined ? undefined : entryOf(provider)
+    const family = familyOf(entry)
+    // A preset not added yet has no route of its own; the preset supplies the endpoint.
     const preset = entry === undefined && provider !== undefined ? presetOf(provider) : undefined
+    const keyRemoved = body.key === null
+    const typedKey = !keyRemoved && typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
+    const timeoutSignal = AbortSignal.timeout(rt.config?.providerTestTimeoutMs ?? PROBE_TIMEOUT_MS)
+    const signal = outerSignal ? AbortSignal.any([outerSignal, timeoutSignal]) : timeoutSignal
+
+    if (family === 'deepseek') {
+      const profile = profileOf(entry, map)
+      const savedBaseURL = deepSeekBaseURL(entry, profile)
+      const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
+      const drafted = draftURL !== undefined && draftURL !== savedBaseURL
+      const targetURL = draftURL ?? savedBaseURL
+      const apiKey = typedKey ?? (!drafted && !keyRemoved ? await resolveStoredKey(entry, profile, credentials) : undefined)
+      const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && await hasStoredKey(entry, profile, credentials)
+      try {
+        const models = await fetchDeepSeekListing({ baseURL: targetURL, apiKey, signal, fetchImpl: overrideFetch ?? fetchImpl })
+        return mapDiscovered(models, undefined, undefined, profile?.defaultContextWindow)
+      } catch (error) {
+        const status = statusFromError(error)
+        if (storedKeySkipped && isAuthStatus(status)) {
+          throw Object.assign(new Error(SKIPPED_KEY_FETCH_HINT), { code: 'AUTH', status })
+        }
+        throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), apiKey)), {
+          ...(error?.code ? { code: error.code } : {}),
+          ...(status !== undefined ? { status } : {}),
+        })
+      }
+    }
+
+    if (provider === CHATGPT_PROVIDER) {
+      throw invalid('Use ChatGPT sign-in to refresh its models')
+    }
+
     const profile = entry !== undefined && entry.settingsNs === PI_AI ? profileOf(entry, map) : undefined
     const stored = entry !== undefined && entry.settingsNs === PI_AI
       && (profile !== undefined || entry.declared === false)
@@ -807,59 +1266,200 @@ export function install(rt) {
     // back to the client; DSH's stored profile resolves it for the named provider.
     // An endpoint or protocol edited on the page but not saved yet is asked as a draft,
     // with only the key typed for it: a stored key never goes to an unsaved endpoint.
+    const savedBaseURL = (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) ?? entry?.defaultBaseURL
     const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
     const draftApi = protocols.includes(body.api) ? body.api : undefined
-    const savedApi = profile?.api ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions')
-    const drafted = stored && ((draftURL !== undefined && draftURL !== (profile?.baseURL ?? entry.defaultBaseURL)) || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi))
-    const typedKey = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
-    const request = stored && !drafted
-      ? {
-          provider,
-          ...(typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? { baseURL: profile.baseURL } : {}),
-          ...(typeof profile?.api === 'string' ? { api: profile.api } : {}),
-          ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
-        }
-      : drafted
-        ? { baseURL: draftURL ?? profile?.baseURL ?? entry.defaultBaseURL, ...(draftApi ?? profile?.api ? { api: draftApi ?? profile.api } : {}), ...(typedKey !== undefined ? { apiKey: typedKey } : {}) }
-        : preset !== undefined
-          ? {
-              baseURL: draftURL ?? presetBaseURL(preset, draftApi ?? preset.api),
-              ...(protocols.includes(draftApi ?? preset.api) ? { api: draftApi ?? preset.api } : {}),
-              ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
-            }
-          : {
-              baseURL: checkEndpoint(body.baseURL),
-              ...(protocols.includes(body.api) ? { api: body.api } : {}),
-              ...(typeof body.key === 'string' && body.key.trim() !== '' ? { apiKey: checkKey(body.key) } : {}),
-            }
-    const models = await ctx.llm.discoverModels(PI_AI, request)
+    const savedApi = (typeof profile?.api === 'string' ? profile.api : undefined) ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions')
+    const drafted = stored && ((draftURL !== undefined && draftURL !== savedBaseURL) || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi))
+
+    if (source === 'catalog' && entry?.settingsNs === PI_AI && entry.declared === false) {
+      const models = await ctx.llm.discoverModels(PI_AI, { provider }, signal)
+      return mapDiscovered(models, undefined, undefined, profile?.defaultContextWindow)
+    }
+
+    let request
+    let usedKey = typedKey
+    if (source === 'remote' && entry?.settingsNs === PI_AI && entry.declared === false) {
+      const targetURL = draftURL ?? savedBaseURL
+      if (!targetURL) throw invalid('Enter the endpoint first')
+      const targetApi = draftApi ?? savedApi
+      if (!targetApi || !LISTABLE_PROTOCOLS.has(targetApi)) {
+        throw invalid(`${provider} does not support live model fetching`)
+      }
+      if (usedKey === undefined && !drafted && !keyRemoved) {
+        usedKey = await resolveStoredKey(entry, profile, credentials)
+      }
+      // Omit `provider` so `dsh-llm-pi-ai` queries the live endpoint instead of returning its bundled catalog.
+      request = {
+        baseURL: targetURL,
+        api: targetApi,
+        ...(usedKey !== undefined ? { apiKey: usedKey } : {}),
+      }
+    } else if (stored && !drafted && !keyRemoved) {
+      request = {
+        provider,
+        ...(typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? { baseURL: profile.baseURL } : {}),
+        ...(typeof profile?.api === 'string' ? { api: profile.api } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    } else if (stored && (drafted || keyRemoved)) {
+      const targetURL = draftURL ?? savedBaseURL
+      if (!targetURL) throw invalid('Enter the endpoint first')
+      const targetApi = draftApi ?? (typeof profile?.api === 'string' ? profile.api : (entry?.declared === false ? savedApi : undefined))
+      request = {
+        baseURL: targetURL,
+        ...(targetApi ? { api: targetApi } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    } else if (preset !== undefined) {
+      // A preset before it is added: its curated endpoint, asked live with the typed key.
+      request = {
+        baseURL: draftURL ?? presetBaseURL(preset, draftApi ?? preset.api),
+        ...(protocols.includes(draftApi ?? preset.api) ? { api: draftApi ?? preset.api } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    } else {
+      request = {
+        baseURL: checkEndpoint(body.baseURL),
+        ...(protocols.includes(body.api) ? { api: body.api } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    }
+
+    const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && entry !== undefined && await hasStoredKey(entry, profile, credentials)
+    let models
+    try {
+      models = await ctx.llm.discoverModels(PI_AI, request, signal)
+    } catch (error) {
+      const status = statusFromError(error)
+      if (storedKeySkipped && isAuthStatus(status)) {
+        throw Object.assign(new Error(SKIPPED_KEY_FETCH_HINT), { code: 'AUTH', status })
+      }
+      if (signal.aborted && error?.code === 'ABORTED') {
+        throw Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' })
+      }
+      throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), usedKey)), {
+        ...(error?.code ? { code: error.code } : {}),
+        ...(status !== undefined ? { status } : {}),
+      })
+    }
     const known = request.provider === undefined ? await knownCatalogModels() : undefined
+    // Discovered rows on a preset's official endpoint pick up the preset's curated
+    // starter metadata for whatever the listing leaves out.
     const starterPreset = preset
-      ?? (entry !== undefined && isOfficialPresetRoute(provider, { declared: entry.declared === true, baseURL: request.baseURL ?? profile?.baseURL })
+      ?? (entry !== undefined && isOfficialPresetRoute(provider, { declared: entry.declared === true, baseURL: request.baseURL ?? (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) })
         ? presetOf(provider)
         : undefined)
-    const starterById = Array.isArray(starterPreset?.models) && starterPreset.models.length > 0
-      ? new Map(starterPreset.models.map(model => [model.id.toLowerCase(), model]))
-      : undefined
-    return models.slice(0, MAX_MODELS).map((model) => {
-      const starter = starterById?.get(String(model.id ?? '').trim().toLowerCase())
-      const match = lookupKnownModel(known, model.id)
-      const name = typeof model.name === 'string' && model.name.trim() !== '' ? model.name : starter?.name
-      const contextWindow = model.contextWindow ?? starter?.contextWindow ?? match?.contextWindow
-      const maxTokens = model.maxTokens ?? starter?.maxTokens
-      const inputModalities = model.inputModalities ?? starter?.input ?? match?.inputModalities
-      const reasoningEfforts = model.reasoningEfforts !== undefined ? model.reasoningEfforts : starter?.reasoningEfforts
-      return {
-        id: model.id,
-        ...(name ? { name } : {}),
-        ...(contextWindow ? { contextWindow } : {}),
-        ...(maxTokens ? { maxTokens } : {}),
-        ...(inputModalities ? { inputModalities: [...inputModalities] } : {}),
-        ...(reasoningEfforts !== undefined
-          ? { reasoningEfforts: reasoningEfforts === false ? false : { ...reasoningEfforts } }
-          : {}),
+    return mapDiscovered(models, known, starterMapFor(starterPreset), profile?.defaultContextWindow)
+  }
+
+  // Probe one provider connection or model without persisting changes or retrying.
+  // Saved, unmodified routes serving the named model run through `ctx.llm.stream` so
+  // native auth, OAuth and adapter compatibility match real turns; drafts, typed keys,
+  // custom providers and unsaved models run a bounded, no-redirect HTTP probe.
+  async function testProvider(rawBody, { fetchImpl: overrideFetch } = {}) {
+    const body = rawBody && typeof rawBody === 'object' ? rawBody : {}
+    const { settings, credentials } = usable()
+    const map = sections(settings)
+    const protocols = protocolsOf(map.get(PI_AI))
+    const provider = typeof body.provider === 'string' && body.provider.trim() !== '' ? body.provider.trim() : undefined
+    const model = typeof body.model === 'string' ? body.model.trim() : ''
+    const entry = provider === undefined ? undefined : entryOf(provider)
+    if (provider !== undefined && entry === undefined) throw invalid(`${provider} is not set up`)
+    const family = familyOf(entry)
+    const profile = entry === undefined ? undefined : profileOf(entry, map)
+    const keyRemoved = body.key === null
+    const typedKey = !keyRemoved && typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
+    const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
+    if (typeof body.api === 'string' && body.api !== '' && !protocols.includes(body.api)) {
+      throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
+    }
+    const draftApi = typeof body.api === 'string' && body.api !== '' ? body.api : undefined
+    const started = Date.now()
+    const elapsed = () => Math.max(1, Date.now() - started)
+    const timeoutMs = rt.config?.providerTestTimeoutMs ?? PROBE_TIMEOUT_MS
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      controller.abort(Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' }))
+    }, timeoutMs)
+
+    try {
+      if (model === '') {
+        try {
+          const found = await discoverModels({ ...body, source: 'remote' }, { fetchImpl: overrideFetch, signal: controller.signal })
+          return { ok: true, mode: 'models', count: found.length, latencyMs: elapsed() }
+        } catch (error) {
+          if (error?.code === 'bot/invalid') throw error
+          const status = statusFromError(error)
+          const code = typeof error?.code === 'string' && error.code !== '' && error.code !== 'DISCOVERY_FAILED'
+            ? error.code
+            : (status !== undefined ? codeFromStatus(status, 'models') : 'TRANSPORT')
+          return {
+            ok: false,
+            mode: 'models',
+            latencyMs: elapsed(),
+            ...(status !== undefined ? { status } : {}),
+            code,
+            error: sanitizeProbeError(error?.message ?? String(error), typedKey),
+          }
+        }
       }
-    })
+
+      const savedBaseURL = family === 'deepseek'
+        ? deepSeekBaseURL(entry, profile)
+        : ((typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) ?? entry?.defaultBaseURL)
+      const savedApi = family === 'deepseek'
+        ? 'anthropic-messages'
+        : ((typeof profile?.api === 'string' ? profile.api : undefined) ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions'))
+      const drafted = entry !== undefined && (
+        (draftURL !== undefined && draftURL !== savedBaseURL)
+        || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi)
+      )
+
+      const canUseStream = entry !== undefined
+        && profile !== undefined
+        && !drafted
+        && typedKey === undefined
+        && !keyRemoved
+        && typeof ctx.llm.stream === 'function'
+        && (ctx.llm.listProviders?.() ?? []).some(item => item.id === provider)
+      if (canUseStream) {
+        const catalog = await rt.catalog({ fresh: true })
+        if (catalog.some(item => item.provider === provider && item.id === model)) {
+          const secret = await resolveStoredKey(entry, profile, credentials).catch(() => undefined)
+          const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret })
+          return { ...result, mode: 'model', model, latencyMs: elapsed() }
+        }
+      }
+
+      if (provider === CHATGPT_PROVIDER || (entry !== undefined && family !== 'pi-ai' && family !== 'deepseek')) {
+        return { ok: false, mode: 'model', model, latencyMs: elapsed(), code: 'UNSUPPORTED', error: 'Save changes first to test this model' }
+      }
+      const targetURL = draftURL ?? savedBaseURL
+      if (!targetURL) throw invalid('Enter the endpoint first')
+      const targetApi = family === 'deepseek' ? 'anthropic-messages' : (draftApi ?? savedApi)
+      if (!targetApi || !LISTABLE_PROTOCOLS.has(targetApi)) {
+        return { ok: false, mode: 'model', model, latencyMs: elapsed(), code: 'UNSUPPORTED', error: 'Save changes first to test this model' }
+      }
+      const apiKey = typedKey ?? (!drafted && !keyRemoved && entry !== undefined ? await resolveStoredKey(entry, profile, credentials) : undefined)
+      const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && entry !== undefined && await hasStoredKey(entry, profile, credentials)
+      const extraHeaders = !drafted && !keyRemoved && isRecord(profile?.headers) ? profile.headers : undefined
+      const result = await probeHttpModel({
+        baseURL: targetURL,
+        api: targetApi,
+        apiKey,
+        headers: extraHeaders,
+        model,
+        signal: controller.signal,
+        fetchImpl: overrideFetch ?? fetchImpl,
+      })
+      if (!result.ok && storedKeySkipped && isAuthStatus(result.status)) {
+        return { ...result, mode: 'model', model, latencyMs: elapsed(), error: SKIPPED_KEY_TEST_HINT }
+      }
+      return { ...result, mode: 'model', model, latencyMs: elapsed() }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   // Which editor a provider's settings take: a pi-ai route, the DeepSeek section, or none.
@@ -888,6 +1488,7 @@ export function install(rt) {
   // A blank route for an endpoint DSH ships nothing about: what the add page offers.
   function customTemplate(map, settings) {
     const section = map.get(PI_AI)
+    const geminiLevels = geminiLevelsOf(section)
     return {
       id: '', name: '', family: 'pi-ai', declared: true, isNew: true,
       revision: section?.revision,
@@ -899,7 +1500,13 @@ export function install(rt) {
       displayName: { value: '', placeholder: '' },
       baseURL: { value: '', placeholder: '', env: [] },
       api: { value: '', choices: protocolsOf(section) },
-      models: { user: null, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, maxModels: MAX_MODELS },
+      models: {
+        user: null, overrides: null, inherited: [], installed: [], served: [],
+        defaults: PI_AI_DEFAULTS,
+        reasoningLevels: reasoningLevelsOf(section),
+        ...(geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
+        levelsOnly: false, listable: true, hasCatalog: false, maxModels: MAX_MODELS,
+      },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -930,6 +1537,7 @@ export function install(rt) {
           }
         })
       : null
+    const geminiLevels = geminiLevelsOf(section)
     return {
       id: preset.id,
       name: preset.name,
@@ -948,7 +1556,13 @@ export function install(rt) {
       displayName: { value: preset.name, placeholder: preset.name },
       baseURL: { value: preset.baseURL, placeholder: preset.baseURL, env: [], ...(preset.baseURLs ? { byApi: preset.baseURLs } : {}) },
       api: { value: preset.api, choices: preset.baseURLs ? protocolsOf(section).filter(item => Object.hasOwn(preset.baseURLs, item)) : protocolsOf(section) },
-      models: { user: starterModels, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, maxModels: MAX_MODELS },
+      models: {
+        user: starterModels, overrides: null, inherited: [], installed: [], served: [],
+        defaults: PI_AI_DEFAULTS,
+        reasoningLevels: reasoningLevelsOf(section),
+        ...(geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
+        levelsOnly: false, listable: true, maxModels: MAX_MODELS,
+      },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -993,7 +1607,7 @@ export function install(rt) {
         return planTemplate(CHATGPT_PROVIDER, displayNameOf(CHATGPT_PROVIDER, 'ChatGPT Plan'), 'chatgpt')
       }
       if (providerId === XAI_PLAN_PROVIDER && typeof rt.xaiPlanEndpoint === 'function' && map.has(PI_AI)) {
-        return planTemplate(XAI_PLAN_PROVIDER, displayNameOf(XAI_PLAN_PROVIDER, 'xAI Plan'), 'xai-plan')
+        return planTemplate(XAI_PLAN_PROVIDER, displayNameOf(XAI_PLAN_PROVIDER, 'SpaceXSI Plan'), 'xai-plan')
       }
       const preset = presetOf(providerId)
       if (preset !== undefined) return presetTemplate(preset, map, settings, credentials)
@@ -1043,9 +1657,13 @@ export function install(rt) {
     const declared = entry.declared === true
     const api = typeof profile?.api === 'string' ? profile.api : undefined
     // Subscription plan routes list their models through their own sign-in, not an endpoint.
-    const listable = family === 'pi-ai' && !isPlanAuth && (declared || typeof profile?.baseURL === 'string')
-      ? LISTABLE_PROTOCOLS.has(api ?? 'openai-completions')
-      : false
+    const effectiveBaseURL = (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) ?? entry.defaultBaseURL
+    const effectiveApi = api ?? (declared ? 'openai-completions' : catalogProtocol(entry.provider))
+    const listable = family === 'deepseek'
+      ? true
+      : family === 'pi-ai' && !isPlanAuth && (declared || effectiveBaseURL !== undefined)
+        ? effectiveApi !== undefined && LISTABLE_PROTOCOLS.has(effectiveApi)
+        : false
     // A catalog route's installed models, read from the adapter's own registry without
     // asking the endpoint; a hand-declared route has none behind its list.
     let installed = []
@@ -1095,8 +1713,9 @@ export function install(rt) {
     const isBuiltInGemini = !declared && entry.provider === 'google'
     const isGemini = api === 'google-generative-ai' || isBuiltInGemini
     const rawLevels = family === 'pi-ai' ? reasoningLevelsOf(section) : []
+    const geminiLevels = family === 'pi-ai' ? geminiLevelsOf(section) : []
     const reasoningLevels = isBuiltInGemini
-      ? rawLevels.filter(level => ['minimal', 'low', 'medium', 'high'].includes(level))
+      ? rawLevels.filter(level => geminiLevels.includes(level))
       : rawLevels
     // Surface each built-in pi-ai model's native supported reasoning level ids (without
     // guessing wire spellings) so the editor can show inherited reasoning state and write
@@ -1161,7 +1780,7 @@ export function install(rt) {
       key,
       env,
       fields,
-      displayName: { value: typeof user.displayName === 'string' ? user.displayName : '', placeholder: typeof base.displayName === 'string' ? base.displayName : (declared && !officialPreset ? entry.provider : displayNameOf(entry.provider, entry.provider)) },
+      displayName: { value: typeof user.displayName === 'string' ? user.displayName : '', placeholder: typeof base.displayName === 'string' && base.displayName !== '' ? base.displayName : (declared && !officialPreset ? entry.provider : displayNameOf(entry.provider, entry.provider)) },
       baseURL: {
         value: typeof user.baseURL === 'string' ? user.baseURL : '',
         placeholder: (typeof base.baseURL === 'string' && base.baseURL) || entry.defaultBaseURL || (family === 'deepseek' ? DEEPSEEK_ENDPOINT : ''),
@@ -1197,8 +1816,10 @@ export function install(rt) {
         })),
         defaults,
         reasoningLevels,
+        ...(family === 'pi-ai' && geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
         levelsOnly: isGemini,
         listable,
+        hasCatalog: family === 'pi-ai' && !declared && installed.length > 0,
         maxModels: MAX_MODELS,
       },
       retry: retry === undefined ? null : {
@@ -1246,10 +1867,21 @@ export function install(rt) {
     const baseProfile = profileOf(entry, map, 'base')
     const patch = body?.patch && typeof body.patch === 'object' ? body.patch : {}
     const protocols = protocolsOf(map.get(PI_AI))
+    const needsLookup = family === 'pi-ai' && entry.declared !== true
+      && (needsCatalogWindowLookup(patch.models) || needsCatalogWindowLookup(patch.modelOverrides))
+    const installedWindows = needsLookup ? await installedContextWindows(provider) : undefined
+    const baseWindows = modelWindowMap(Array.isArray(baseProfile?.models) ? baseProfile.models : (family === 'deepseek' ? schemaDefault(section, ['models']) : undefined))
+    const defaultWindow = whole(profile?.defaultContextWindow)
+    const contextWindowFor = id => installedWindows?.get(id) ?? baseWindows.get(id) ?? defaultWindow
+    const sectionWalk = family === 'deepseek' ? schemaOf(section) : undefined
+    const modelItemNode = sectionWalk ? sectionWalk.at(sectionWalk.at(sectionWalk.nodeAt(sectionPath(entry, 'models')))?.inner) : undefined
+    const preferImageTargetBytes = family === 'deepseek'
+      && modelItemNode?.dict?.imageTargetBytes !== undefined
+      && modelItemNode?.dict?.imageMaxBytes === undefined
     const cleaned = {}
     for (const [field, raw] of Object.entries(patch)) {
       if (!fields.includes(field)) throw invalid(`${provider} cannot change ${field} here`)
-      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols })
+      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols, contextWindowFor, preferImageTargetBytes })
     }
     const oldApi = profile?.api ?? 'openai-completions'
     const nextApi = Object.hasOwn(cleaned, 'api') ? (cleaned.api ?? baseProfile?.api ?? 'openai-completions') : oldApi
@@ -1303,6 +1935,34 @@ export function install(rt) {
     if (patch.models !== undefined && patch.models !== null && user.modelOverrides !== undefined && patch.modelOverrides === undefined) {
       ops.push({ op: 'unset', path: sectionPath(entry, 'modelOverrides') })
     }
+    // A remote→local move through this save fills the budget the same way
+    // the startup scan does, unless either layer already set it explicitly.
+    // Only pi-ai routes know `requestImageMaxBytes`: writing it onto a non-pi-ai
+    // namespace (for example `llm-deepseek`) violates that adapter's schema, so
+    // the backfill is namespaced as strictly as the schema itself.
+    const movedToLocal = entry.settingsNs === PI_AI
+      && Object.hasOwn(cleaned, 'baseURL')
+      && !isLocalEndpoint(profile?.baseURL) && isLocalEndpoint(nextBaseURL)
+    if (movedToLocal) {
+      // `effectiveNext.api` must carry only the protocol actually stored on the
+      // route. `nextApi` is a write-time fallback that defaults to
+      // 'openai-completions'; using it here would misclassify catalog routes
+      // that never persisted `api` (anthropic/google/minimax) as OpenAI routes
+      // and wrongly backfill 4 MiB on them.
+      const storedNextApi = Object.hasOwn(cleaned, 'api')
+        ? (cleaned.api ?? baseProfile?.api)
+        : (user.api ?? baseProfile?.api)
+      // `section.base` is schema-expanded, so it may contain PiAiConfig's default
+      // `requestImageMaxBytes: 1 MiB`. Explicit provenance therefore comes from
+      // the raw inherited configuration (or, when unavailable, the conservative
+      // expanded base), while locality/protocol still judge the effective route.
+      const layers = piAiRouteLayers(provider, { userProfile: user, baseProfile })
+      const effectiveNext = { ...layers.baseForEffective, ...layers.userForEffective, baseURL: nextBaseURL, api: storedNextApi }
+      const moveBudget = imageBudgetForRoute(provider, effectiveNext, [layers.explicitBase, layers.explicitUser])
+      if (moveBudget !== undefined) {
+        ops.push(...imageBudgetWriteOps(entry.settingsPath, moveBudget))
+      }
+    }
     // A protocol change or official↔unofficial endpoint transition reconciles route and
     // starter model compatibility switches so vendor-only switches neither stick to a proxy
     // nor vanish when returning to an official endpoint (including null/empty reset to base).
@@ -1338,7 +1998,7 @@ export function install(rt) {
     let dropRef
     if (body?.key !== undefined) {
       if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
-      if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in and sign-out to manage this connection, not an API key.')
+      if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
       const named = refOf(profile)
       if (body.key === null) {
         if (named === undefined) throw invalid(`${provider} has no stored API key`)
@@ -1393,6 +2053,7 @@ export function install(rt) {
   // reference, headers and compatibility settings stay as they are; a Bot's model
   // choice is not touched here.
   async function saveProviderModels(body) {
+    await repairing
     const { settings } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === '') throw invalid('Choose a provider')
@@ -1426,7 +2087,7 @@ export function install(rt) {
       const old = current.get(id)
       const saved = typeof old === 'string' ? { id: old } : old
       const incoming = typeof model === 'string' ? { id: model } : model
-      const incomingHasEfforts = Object.prototype.hasOwnProperty.call(incoming, 'reasoningEfforts') && incoming.reasoningEfforts !== undefined
+      const incomingHasEfforts = Object.hasOwn(incoming, 'reasoningEfforts') && incoming.reasoningEfforts !== undefined
       let fallbackEfforts
       if (provider === CHATGPT_PROVIDER && !incomingHasEfforts && saved?.reasoningEfforts === undefined && id) {
         if (hasOfficialOpenAI) {
@@ -1438,11 +2099,12 @@ export function install(rt) {
         fallbackEfforts = fallbackXaiReasoningEfforts(id)
       }
       const mergedInput = { ...saved, ...incoming, ...(fallbackEfforts !== undefined ? { reasoningEfforts: fallbackEfforts } : {}) }
-      const next = modelEntry(mergedInput, known)
+      const next = modelEntry(mergedInput, known, profile?.defaultContextWindow)
       const combined = { ...saved, ...next }
       // If the caller explicitly supplied reasoningEfforts that normalized to nothing
       // (e.g. invalid keys or off-only), do not resurrect a stale saved.reasoningEfforts.
       if (incomingHasEfforts && next.reasoningEfforts === undefined) delete combined.reasoningEfforts
+      if (next.maxTokens === undefined) delete combined.maxTokens
       return combined
     }))
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
@@ -1457,7 +2119,7 @@ export function install(rt) {
   // derives and no other provider names it.
   async function removeProvider(provider) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-out to disconnect this connection; its model route is retained.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-out to disconnect this connection; its model route is retained.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-out to disconnect this connection; its model route is retained.')
     await repairing
     const { settings, credentials } = usable()
     const map = sections(settings)
@@ -1477,5 +2139,100 @@ export function install(rt) {
     return providersView()
   }
 
-  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
+  // Whether one route's positive thinking levels can go out in a shape an adaptive-only
+  // endpoint accepts — assuring it when they cannot yet. Only an endpoint whose own
+  // refusal demanded adaptive thinking ever triggers this (#4057): the recovery steps
+  // the cleared `off` selection up to the first positive level, and on an adaptive-only
+  // endpoint that level fails identically in the budget wire shape pi-ai sends without
+  // `forceAdaptiveThinking`. The return answers "may the recovery step up":
+  // - `true` when adaptive compat does not apply to this route (no pi-ai settings
+  //   plane — a non-pi-ai adapter whose wire is its own — or a catalog model whose
+  //   compat the installed catalog owns), when the flag already stands, or when the
+  //   write landed;
+  // - `false` only when the route IS a hand-declared pi-ai anthropic-messages route
+  //   whose model lacks the switch and nothing could be written — the one case where
+  //   stepping up provably re-asks the exact shape the endpoint just refused. The
+  //   recovery then keeps the cleared selection, whose omission the endpoint's own
+  //   refusal named as acceptable.
+  //
+  // The write is one user-layer setting, never a route-wide default: pi-ai resolves a
+  // model's compat field by field (model entry, then route block, then the installed
+  // catalog), so every OTHER model on the route keeps its own wire shape. DSH merges
+  // settings layers wholesale for arrays, so a `models` list is rewritten whole — the
+  // effective array with the one flag added — because writing a bare index path would
+  // shadow every sibling entry the user layer does not restate. `modelOverrides` merge
+  // key by key, so there the leaf write is the correct one. A catalog model served
+  // unchanged (no `models` list, no override) keeps pi-ai's own catalog compat, which
+  // catalog maintenance owns: nothing is written.
+  async function enableAdaptiveCompat(provider, model) {
+    const found = seams()
+    if (found === undefined) return true
+    const { settings } = found
+    const map = sections(settings)
+    const section = map.get(PI_AI)
+    if (section === undefined) return true
+    const user = isRecord(section.user?.providers?.[provider]) ? section.user.providers[provider] : {}
+    const base = isRecord(section.base?.providers?.[provider]) ? section.base.providers[provider] : {}
+    if (Object.keys(user).length === 0 && Object.keys(base).length === 0) return true
+    // The route's wire protocol decides whether the switch exists at all: pi-ai refuses
+    // a compat key its protocol does not offer, and adaptive thinking is an
+    // anthropic-messages concept — on any other protocol the positive level goes out
+    // in the route's native shape, which this switch could never affect.
+    const routeApi = typeof (user.api ?? base.api) === 'string' ? (user.api ?? base.api) : catalogProtocol(provider)
+    if (routeApi !== 'anthropic-messages') return true
+    const routeFlag = { ...(isRecord(base.compat) ? base.compat : {}), ...(isRecord(user.compat) ? user.compat : {}) }.forceAdaptiveThinking
+    const write = async (ops) => {
+      try {
+        await settings.mutate(PI_AI, ops, section.revision)
+      } catch (error) {
+        if (error?.code === 'SETTINGS_CONFLICT' || error?.code === 'settings/conflict') throw stale()
+        throw error
+      }
+      rt.dropCatalog()
+      rt.contextRuntime?.clearWindowCache?.()
+      return true
+    }
+    const compatOf = entry => (isRecord(entry?.compat) ? entry.compat : {})
+    // Layers merge arrays wholesale, so the effective list is the user's when the key
+    // exists there at all — an empty user list deliberately clears a base one — and
+    // the base's otherwise, mirroring how DSH's own mergeLayers resolves the two.
+    const list = Array.isArray(user.models) ? user.models : (Array.isArray(base.models) ? base.models : [])
+    if (list.length > 0) {
+      const index = list.findIndex(entry => isRecord(entry) && entry.id === model)
+      const target = index >= 0 && isRecord(list[index]) ? list[index] : undefined
+      // The served model missing from the route's own declaration can only be a
+      // catalog-resolved entry; the installed catalog owns its compat and nothing is
+      // writable here, so the step-up proceeds on the catalog's word.
+      if (target === undefined) return true
+      // Model entries carry no api field of their own: pi-ai resolves the model's
+      // protocol from the route's `api` or its catalog entry, both of which `routeApi`
+      // already reflects.
+      if ((compatOf(target).forceAdaptiveThinking ?? routeFlag) === true) return true
+      // An explicit false on the entry is someone's deployment choice, but the
+      // endpoint's own refusal just proved it wrong on the wire; the correction goes
+      // into the user layer and the durable refusal record deliberately ignores compat
+      // blocks, so this write never invalidates the evidence that caused it.
+      const next = list.map((entry, at) => (at !== index || !isRecord(entry) ? entry : {
+        ...entry,
+        compat: { ...compatOf(entry), forceAdaptiveThinking: true },
+      }))
+      return await write([{ op: 'set', path: ['providers', provider, 'models'], value: next }])
+    }
+    const overridesUser = isRecord(user.modelOverrides) ? user.modelOverrides : {}
+    const overridesBase = isRecord(base.modelOverrides) ? base.modelOverrides : {}
+    const overrideUser = isRecord(overridesUser[model]) ? overridesUser[model] : undefined
+    const overrideBase = isRecord(overridesBase[model]) ? overridesBase[model] : undefined
+    if (overrideUser !== undefined || overrideBase !== undefined) {
+      const flag = { ...(overrideBase !== undefined ? compatOf(overrideBase) : {}), ...(overrideUser !== undefined ? compatOf(overrideUser) : {}) }.forceAdaptiveThinking
+      if ((flag ?? routeFlag) === true) return true
+      return await write([{ op: 'set', path: ['providers', provider, 'modelOverrides', model, 'compat', 'forceAdaptiveThinking'], value: true }])
+    }
+    // A catalog model served unchanged: pi-ai's catalog entry owns its compat, and the
+    // route-level block still wins over it when set — so an adaptive route default
+    // already drives this model adaptive-shaped without any write, and otherwise the
+    // step-up proceeds on the catalog's word.
+    return true
+  }
+
+  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, testProvider, removeProvider, enableAdaptiveCompat })
 }

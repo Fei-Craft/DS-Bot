@@ -33,6 +33,14 @@ export function PlusIcon({ size = 16, color }: IconProps) {
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20' },
     h(Path, { d: 'M10 4v12M4 10h12', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinecap: 'round' }))
 }
+// Original stroke-only tray matching desktop inbox-summary.js (20 × 20 canvas, ui-standard §7).
+export function InboxIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink2)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M3.5 11.5L5.2 4.8A1.5 1.5 0 0 1 6.65 3.7h6.7a1.5 1.5 0 0 1 1.45 1.1l1.7 6.7' }),
+    h(Path, { d: 'M3.5 11.5h3.6l1.1 2h3.6l1.1-2h3.6v3.3a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5v-3.3z' }))
+}
 export function ArrowUpIcon({ size = 16, color }: IconProps) {
   const { p } = useTheme()
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20' },
@@ -110,6 +118,26 @@ export function SideIcon({ size = 20, color }: IconProps) {
     <Svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke={color} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
       <Path d="M17 11.5a6.5 6.5 0 0 1-6.5 6.5H4l2-2.6A6.5 6.5 0 1 1 17 11.5Z" />
       <Path d="M8.5 8.5 12 12M12 8.5 8.5 12" />
+    </Svg>
+  )
+}
+
+export function ImageIcon({ size = 18, color }: IconProps) {
+  const { p } = useTheme()
+  return (
+    <Svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke={use(color, p.ink2)} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M4.5 3.5h11a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15V5a1.5 1.5 0 0 1 1.5-1.5Z" />
+      <Path d="M7.5 8a1 1 0 1 0 0-.01M3.5 14l4.2-4.2a1.2 1.2 0 0 1 1.7 0L13 13.4l1.6-1.6a1.2 1.2 0 0 1 1.7 0l.7.7" />
+    </Svg>
+  )
+}
+
+export function FileIcon({ size = 18, color }: IconProps) {
+  const { p } = useTheme()
+  return (
+    <Svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke={use(color, p.ink2)} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M6 3h5.5L15.5 7v10a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 17V4.5A1.5 1.5 0 0 1 6 3Z" />
+      <Path d="M11.5 3v4h4" />
     </Svg>
   )
 }

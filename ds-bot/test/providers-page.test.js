@@ -14,7 +14,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export { ProviderPage, ProvidersPage, fallbacksFor } from './src/client/providers-page.js'",
-      "export { modelRows, parseCapacity, formatCapacity, shortCapacity, hitSwipeIndex, starterEfforts } from './src/client/model-editor.js'",
+      "export { modelRows, parseCapacity, formatCapacity, shortCapacity, formatLatency, hitSwipeIndex, starterEfforts } from './src/client/model-editor.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
   },
@@ -116,7 +116,7 @@ runInNewContext(outputFiles[0].text, {
   setTimeout: (fn, ms) => (ms === 0 ? (queueMicrotask(fn), 0) : 0), clearTimeout() {}, structuredClone,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { ProviderPage, ProvidersPage, fallbacksFor, modelRows, parseCapacity, formatCapacity, shortCapacity, hitSwipeIndex, starterEfforts } = module.exports
+const { ProviderPage, ProvidersPage, fallbacksFor, modelRows, parseCapacity, formatCapacity, shortCapacity, formatLatency, hitSwipeIndex, starterEfforts } = module.exports
 
 const all = (node = tree, out = []) => {
   if (Array.isArray(node)) { for (const child of node) all(child, out); return out }
@@ -190,13 +190,14 @@ const open = async (route, options = {}) => {
 const mount = async (route, { detail: given, roster = teamRoster(), acts = {}, revision = ++serial } = {}) => {
   instances = new Map()
   const detail = { ...(given ?? relayDetail()), revision }
-  const calls = { save: [], add: [], detail: [], discover: [], remove: [], opened: [], revision }
+  const calls = { save: [], add: [], detail: [], discover: [], test: [], remove: [], opened: [], revision }
   const actions = {
     providers: async () => ({ available: true, providers: [], addable: [{ id: 'openrouter', name: 'OpenRouter' }], protocols: ['openai-completions'] }),
     providerDetail: async (id, options) => { calls.detail.push([id, options]); return typeof detail === 'function' ? detail() : structuredClone(detail) },
     saveProvider: async (body) => { calls.save.push(structuredClone(body)); return structuredClone(typeof detail === 'function' ? detail() : detail) },
     addProvider: async (body) => { calls.add.push(structuredClone(body)); return {} },
     providerModels: async (body) => { calls.discover.push(body); return [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', contextWindow: 32000 }] },
+    testProvider: async (body) => { calls.test.push(structuredClone(body)); return { ok: true, mode: body.model ? 'model' : 'models', model: body.model, count: 2, latencyMs: 120 } },
     removeProvider: async (id) => { calls.remove.push(id); return {} },
     openSettings: (...args) => { calls.opened.push(args) },
     refreshModels() {},
@@ -520,9 +521,14 @@ test('an endpoint that lists an id twice offers it once', async () => {
 })
 
 test('picking from an unedited catalog makes the checked models the list', async () => {
-  const calls = await open('provider:openrouter', { detail: catalogDetail(), roster: teamRoster([]), acts: { providerModels: async () => [{ id: 'x' }, { id: 'z' }] } })
-  click('Choose models')
+  const calls = await open('provider:openrouter', {
+    detail: catalogDetail(),
+    roster: teamRoster([]),
+    acts: { providerModels: async (body) => { calls.discover.push(body); return [{ id: 'x' }, { id: 'z' }] } },
+  })
+  click('Fetch models')
   await settle()
+  assert.deepEqual(plain(calls.discover), [{ provider: 'openrouter', source: 'remote' }])
   click('Update list')
   click('Save')
   await settle()
@@ -1243,6 +1249,121 @@ test('custom Gemini provider switching protocol back to OpenAI restores full rea
   assert.equal(byClass('bt-pv-wires').length, 1)
 })
 
+const byAria = label => all().find(node => node.type === 'button' && node.props?.['aria-label'] === label)
+
+test('inline delete button removes a model directly without expanding its row, keeps another open row, and disables on the last model', async () => {
+  const calls = await open('provider:relay', { roster: teamRoster([]) })
+  // Expand the first row, then delete the second row directly via its inline trash button.
+  click(byClass('bt-pv-model-main')[0])
+  assert.equal(byClass('bt-pv-form').length, 1)
+  click(byAria('Remove manual'))
+  assert.deepEqual(byClass('bt-pv-model-main').map(textOf), ['Aa'])
+  assert.equal(byClass('bt-pv-form').length, 1, 'deleting another row keeps the expanded row open')
+  assert.equal(byAria('Remove A').props.disabled, true, 'last remaining model cannot be deleted')
+  click('Save')
+  await settle()
+  assert.deepEqual(plain(calls.save[0].patch), { models: [{ id: 'a', name: 'A' }] })
+})
+
+test('Fetch models stays visible on an empty custom API and validates missing endpoint before requesting', async () => {
+  const calls = await open('custom', {
+    detail: relayDetail({
+      id: '', name: '', isNew: true, removable: false, key: null,
+      displayName: { value: '' }, baseURL: { value: '' },
+      api: { value: '', choices: ['openai-completions'] },
+      models: { ...relayDetail().models, user: [], served: [] },
+    }),
+  })
+  assert.ok(button('Fetch models'), 'Fetch models is immediately visible before entering an endpoint')
+  click('Fetch models')
+  assert.equal(calls.discover.length, 0)
+  assert.match(textOf(tree), /Enter the endpoint first/)
+  // Connection Test on an empty endpoint also validates inline instead of calling the host.
+  click('Test')
+  assert.equal(calls.test.length, 0)
+  // Typing an endpoint clears the validation error and enables zero-model connection test.
+  type(input('Endpoint'), 'https://gw.example/v1')
+  click('Test')
+  await settle()
+  assert.deepEqual(plain(calls.test), [{ baseURL: 'https://gw.example/v1', api: 'openai-completions', key: '' }])
+  assert.match(textOf(byClass('bt-pv-conn-status')[0]), /Connected · 2 models · 120 ms/)
+})
+
+test('catalog provider offers built-in model fallback when live fetch fails, and non-listable routes show Choose models', async () => {
+  const calls = await open('provider:openrouter', {
+    detail: { ...catalogDetail(), models: { ...catalogDetail().models, hasCatalog: true } },
+    roster: teamRoster([]),
+    acts: {
+      providerModels: async (body) => {
+        calls.discover.push(body)
+        if (body.source === 'remote') throw new Error('HTTP 401: check the API key')
+        return [{ id: 'x', name: 'X' }, { id: 'y', name: 'Y' }]
+      },
+    },
+  })
+  click('Fetch models')
+  await settle()
+  assert.match(textOf(tree), /HTTP 401/)
+  click('Choose built-in models')
+  await settle()
+  assert.deepEqual(plain(calls.discover), [
+    { provider: 'openrouter', source: 'remote' },
+    { provider: 'openrouter', source: 'catalog' },
+  ])
+  assert.equal(all().filter(node => node.props?.role === 'option').length, 2)
+
+  // A catalog route without a listable endpoint stays labeled Choose models.
+  await open('provider:bedrock', {
+    detail: { ...catalogDetail(), id: 'bedrock', name: 'Bedrock', models: { ...catalogDetail().models, listable: false, hasCatalog: true } },
+    roster: teamRoster([]),
+  })
+  assert.ok(button('Choose models'))
+  assert.equal(button('Fetch models'), undefined)
+})
+
+test('connection Test and per-model Test show latency and dismissible errors, and clear on draft edits or stale replies', async () => {
+  let resolveSlow
+  const calls = await open('provider:relay', {
+    roster: teamRoster([]),
+    acts: {
+      testProvider: async (body) => {
+        calls.test.push(structuredClone(body))
+        if (body.model === 'manual') return { ok: false, mode: 'model', model: 'manual', status: 404, code: 'UNKNOWN_MODEL', error: 'HTTP 404: model not found', latencyMs: 95 }
+        if (body.baseURL === 'https://slow.example/v1') return await new Promise((resolve) => { resolveSlow = resolve })
+        return { ok: true, mode: 'model', model: body.model, latencyMs: 1340 }
+      },
+    },
+  })
+  // Connection test probes the first model and syncs its badge onto that row.
+  click('Test')
+  await settle()
+  assert.deepEqual(plain(calls.test[0]), { provider: 'relay', baseURL: 'https://relay.example/v1', api: 'openai-completions', model: 'a' })
+  assert.match(textOf(byClass('bt-pv-conn-status')[0]), /Connected · a · 1\.3 s/)
+  assert.equal(textOf(byClass('bt-pv-test-badge')[0]), '1.3 s')
+
+  // Per-model test failure shows status badge and dismissible error line.
+  click(byAria('Test manual'))
+  await settle()
+  assert.match(textOf(byClass('bt-pv-model-err')[0]), /HTTP 404: model not found/)
+  assert.equal(byClass('bt-pv-test-badge').at(-1).props['data-state'], 'error')
+  assert.equal(textOf(byClass('bt-pv-test-badge').at(-1)), '404')
+  click(all(byClass('bt-pv-model-err')[0]).find(node => node.type === 'button'))
+  assert.equal(byClass('bt-pv-model-err').length, 0)
+
+  // Editing endpoint while a slow test is in flight clears results and drops the stale reply.
+  type(input('Endpoint'), 'https://slow.example/v1')
+  assert.equal(byClass('bt-pv-conn-status').length, 0)
+  click('Test')
+  type(input('Endpoint'), 'https://fast.example/v1')
+  resolveSlow({ ok: true, mode: 'model', model: 'a', latencyMs: 50 })
+  await settle()
+  assert.equal(byClass('bt-pv-conn-status').length, 0, 'late response from previous endpoint is dropped')
+  assert.equal(formatLatency(85), '85 ms')
+  assert.equal(formatLatency(999.6), '1.0 s')
+  assert.equal(formatLatency(1250), '1.3 s')
+  assert.equal(formatLatency(12400), '12 s')
+})
+
 test('AddChooser groups popular providers before More providers and opens built-in presets', async () => {
   const calls = await open('add', {
     acts: {
@@ -1445,4 +1566,95 @@ test('configured presets preserve saved models on edit and ChatGPT Plan redirect
   await assert.rejects(() => planLeaf.props.apply(Promise.reject(new Error('refresh failed'))), /refresh failed/)
   render()
   assert.equal(byClass('bt-pv-savebar').length, 0)
+})
+
+test('#4057: the Off level can be cancelled through the real pointer path and the save drops the key for good', async () => {
+  // A route whose stored model still carries `off: null` (written by hand or an older
+  // build): clicking Off through the full pointerdown/pointerup/click sequence must
+  // deselect it once, and the patch must omit the key entirely — never write it back.
+  let savedModels = [{ id: 'opus55', reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } }]
+  const detail = () => relayDetail({
+    models: {
+      ...relayDetail().models,
+      user: structuredClone(savedModels),
+      reasoningLevels: ['off', 'low', 'medium', 'high'],
+    },
+  })
+  const calls = await open('provider:relay', {
+    detail: detail(),
+    roster: teamRoster([]),
+    acts: {
+      saveProvider: async (body) => {
+        calls.save.push(structuredClone(body))
+        if (body.patch?.models) savedModels = structuredClone(body.patch.models)
+        return { ...detail(), revision: calls.revision + 1 }
+      },
+    },
+  })
+  click(byClass('bt-pv-model-main')[0])
+  const levelsBox = () => byClass('bt-pv-levels')[0]
+  const levelButtons = () => all(levelsBox()).filter(node => node.type === 'button')
+  const pressed = () => levelButtons().filter(node => node.props['aria-pressed']).map(textOf)
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  const offBtn = () => levelButtons().find(node => textOf(node) === 'Off')
+  // Real mouse path: pointerdown applies the toggle, pointerup finishes, the trailing
+  // click is suppressed — it must not re-select.
+  offBtn().props.onPointerDown({ button: 0, pointerId: 1, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  assert.deepEqual(pressed(), ['Low', 'Medium', 'High'])
+  levelsBox().props.onPointerUp({ pointerId: 1 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Low', 'Medium', 'High'])
+  click('Save')
+  await settle()
+  assert.deepEqual(plain(calls.save[0].patch.models), [{ id: 'opus55', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' } }])
+
+  // Cancelling Off is reversible: a second real click selects it again with the
+  // omission wire (`off: null`), and deselecting it yet again drops it.
+  offBtn().props.onPointerDown({ button: 0, pointerId: 2, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  levelsBox().props.onPointerUp({ pointerId: 2 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  offBtn().props.onPointerDown({ button: 0, pointerId: 3, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  levelsBox().props.onPointerUp({ pointerId: 3 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Low', 'Medium', 'High'])
+
+  // Clearing the Off API-value input keeps the level selected (omission is the valid
+  // wire) rather than silently resurrecting or deleting it — the chip alone decides.
+  offBtn().props.onPointerDown({ button: 0, pointerId: 4, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  levelsBox().props.onPointerUp({ pointerId: 4 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  const wire = all(byClass('bt-pv-wires')[0]).find(node => node.type === 'input' && node.props.placeholder === 'Omit')
+  type(wire, 'none')
+  type(all(byClass('bt-pv-wires')[0]).find(node => node.type === 'input' && node.props.placeholder === 'Omit'), '')
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  click('Save')
+  await settle()
+  assert.deepEqual(plain(calls.save[1].patch.models), [{ id: 'opus55', reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } }])
+
+  // Off alone can never be the only level: swiping everything else away refuses the
+  // commit instead of writing a config DSH rejects.
+  const highBtn = levelButtons().find(node => textOf(node) === 'High')
+  highBtn.props.onPointerDown({ button: 0, pointerId: 5, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  for (const label of ['Medium', 'Low']) {
+    levelButtons().find(node => textOf(node) === label).props.onPointerEnter({ pointerId: 5 })
+    render()
+  }
+  levelsBox().props.onPointerUp({ pointerId: 5 })
+  render()
+  assert.deepEqual(pressed().filter(label => label !== 'Off').length > 0, true)
 })
