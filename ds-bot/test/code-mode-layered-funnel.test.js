@@ -363,6 +363,7 @@ test('variant-layered implements benchmark interface with prefix lock, namespace
 
   const longTailDiff = variant.onToolCatalogChange(baseTools, expandedTools)
   assert.equal(longTailDiff.prefixInvalidated, false)
+  assert.equal(longTailDiff.prefixStable, true)
   assert.equal(longTailDiff.deferredUntilBoundary, false)
   assert.equal(longTailDiff.delivery, 'tool-result-delta')
   assert.deepEqual(longTailDiff.addedLongTail, ['mcp__slack__send'])
@@ -372,9 +373,13 @@ test('variant-layered implements benchmark interface with prefix lock, namespace
     ...baseTools,
     { name: 'grep', description: 'Search files', parameters: { type: 'object', properties: { pattern: { type: 'string' } } } },
   ])
-  assert.equal(hotDiff.prefixInvalidated, false)
-  assert.equal(hotDiff.deferredUntilBoundary, true)
+  assert.equal(hotDiff.prefixInvalidated, true)
+  assert.equal(hotDiff.prefixStable, false)
+  assert.equal(hotDiff.deferredUntilBoundary, false)
   assert.deepEqual(hotDiff.addedHotData, ['grep'])
+  const describedAgain = variant.onToolCatalogChange(baseTools, baseTools.map(tool => (tool.name === 'read' ? { ...tool, description: 'Read a file.' } : tool)))
+  assert.equal(describedAgain.prefixStable, true)
+  assert.equal(describedAgain.deferredUntilBoundary, true)
 
   const prep = variant.prepareCode(`// @input: patch <<'EOF'\n+hello\nEOF\nconst [a, b] = await Promise.all([tools.read({ path: 'a' }), tools.read({ path: 'b' })])\nstore('last', { a, b })`)
   assert.equal(prep.inputs.patch, '+hello')

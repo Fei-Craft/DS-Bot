@@ -13,7 +13,7 @@ export const MAX_SESSION_LOG_BYTES = 64 * 1024 * 1024
 
 function sanitizeSegment(value, fallback = 'default') {
   const clean = String(value ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-  return clean || fallback
+  return /^\.*$/.test(clean) ? fallback : clean
 }
 
 function sha1Hex(text) {
@@ -117,6 +117,9 @@ function collectStrings(value, out, seen) {
   }
 }
 
+// One line whatever the error of a call or its label holds: projection.js finds it by that.
+const closingLineOf = parts => `[${parts.join(' · ').replace(/\s*\n\s*/g, ' ')}]`
+
 export class ScriptOutputLedger {
   constructor({
     logDir,
@@ -126,10 +129,14 @@ export class ScriptOutputLedger {
     toolEchoBudget = DEFAULT_TOOL_ECHO_BUDGET,
     redact = text => text,
     maxSessionLogBytes = MAX_SESSION_LOG_BYTES,
+    storeImage,
   } = {}) {
     this.sharedTextBudget = Math.max(0, Math.floor(sharedTextBudget))
     this.toolEchoBudget = Math.max(0, Math.floor(toolEchoBudget))
     this.redact = typeof redact === 'function' ? redact : text => text
+    this.storeImage = storeImage
+    this.imageQueue = Promise.resolve()
+    this.storedImages = new Map()
     this.maxSessionLogBytes = Math.max(0, Math.floor(maxSessionLogBytes))
 
     const safeSession = sanitizeSegment(sessionId, 'session')
@@ -147,6 +154,8 @@ export class ScriptOutputLedger {
     this.textAfterCap = 0
     this.compactedPointers = []
     this.storeWarnings = []
+    this.storeUnsaved = ''
+    this.droppedTimers = 0
     this.modelTextBytes = 0
     this.modelOutputCut = false
     this.unfilteredEchoBytes = 0
@@ -391,20 +400,20 @@ export class ScriptOutputLedger {
   }
 
   admitImage(imageBlock) {
-    if (!imageBlock || typeof imageBlock !== 'object' || !imageBlock.source) {
+    if (!imageBlock || typeof imageBlock !== 'object' || !(imageBlock.source || imageBlock.attachment)) {
       return { delivered: false, reason: 'invalid-image' }
     }
     const estimatedBytes = typeof imageBlock.source?.data === 'string'
       ? Buffer.byteLength(imageBlock.source.data, 'utf8')
-      : (typeof imageBlock.source?.bytes === 'number' ? imageBlock.source.bytes : 1024)
+      : 1024 // A stored image is only a reference here.
     if (this.totalOutputItems >= MAX_OUTPUT_ITEMS || this.totalOutputBytes + estimatedBytes > MAX_OUTPUT_BYTES) {
       return { delivered: false, reason: 'output-cap' }
     }
     const entry = {
       type: 'image',
-      source: imageBlock.source,
-      ...(imageBlock.path ? { path: imageBlock.path } : {}),
+      block: { type: 'image', ...(imageBlock.attachment ? { attachment: imageBlock.attachment } : { source: imageBlock.source }) },
     }
+    if (this.storeImage !== undefined) this.#storeInTurn(entry)
     this.totalOutputItems += 1
     this.totalOutputBytes += estimatedBytes
     this.buffered.push(entry)
@@ -430,6 +439,10 @@ export class ScriptOutputLedger {
     this.storeWarnings.push(clean.length > 240 ? `${clean.slice(0, 239)}…` : clean)
   }
 
+  recordStoreUnsaved(reason) {
+    this.storeUnsaved = this.redact(String(reason).replace(/\s+/g, ' ').trim()).slice(0, 240)
+  }
+
   recordOverflowError(errorText) {
     const redacted = this.redact(String(errorText ?? ''))
     if (Buffer.byteLength(redacted, 'utf8') <= this.toolEchoBudget) return redacted
@@ -440,6 +453,11 @@ export class ScriptOutputLedger {
   /** Calls the script did not await and that failed once it had returned. */
   recordLateErrors(text) {
     this.lateErrors = this.recordOverflowError(text)
+  }
+
+  // Timers end with the script: one left over by Promise.race() must not hold up its result.
+  recordDroppedTimers(count) {
+    this.droppedTimers = count
   }
 
   formatClosingLine({
@@ -468,15 +486,19 @@ export class ScriptOutputLedger {
       if (inFlightCalls > 0) {
         parts.push(`${inFlightCalls} unfinished ${inFlightCalls === 1 ? 'call' : 'calls'} cancelled`)
       }
+      if (this.droppedTimers > 0) {
+        parts.push(`${this.droppedTimers} pending ${this.droppedTimers === 1 ? 'timer' : 'timers'} cancelled`)
+      }
       if (this.lateErrors) parts.push(`failed after the script returned: ${this.lateErrors}`)
       if (this.storeWarnings.length > 0) {
         parts.push(`store commit failed (rolled back): ${this.storeWarnings.join('; ')}`)
       }
+      if (this.storeUnsaved) parts.push(`stored values are not on the disk and are lost when DS Bot restarts: ${this.storeUnsaved}`)
       if (this.textAfterCap > 0) {
         parts.push(`${this.textAfterCap} text() after budget in log`)
       }
       parts.push(logPart)
-      return `[${parts.join(' · ')}]`
+      return closingLineOf(parts)
     }
 
     const heading = status === 'cancelled' ? 'Script cancelled' : 'Script failed'
@@ -493,7 +515,7 @@ export class ScriptOutputLedger {
       parts.push(`${inFlightCalls} ${inFlightCalls === 1 ? 'call' : 'calls'} in flight`)
     }
     parts.push(logPart)
-    return `[${parts.join(' · ')}]`
+    return closingLineOf(parts)
   }
 
   formatProgressLine({
@@ -514,10 +536,32 @@ export class ScriptOutputLedger {
     return `[${parts.join(' · ')}]`
   }
 
-  drainBufferedBlocks() {
-    if (this.buffered.length === 0) return []
-    const items = this.buffered
-    this.buffered = []
+  // One image after the other: a script can show many, and each is in memory while it is stored or
+  // checked. One that is stored already is checked once, however often the script shows it.
+  #storeInTurn(entry) {
+    entry.saving = true
+    this.imageQueue = this.imageQueue.then(async () => {
+      if (this.imageSignal?.aborted) return
+      const id = entry.block.attachment?.attachmentId
+      const block = this.storedImages.get(id) ?? await this.storeImage(entry.block)
+      if (id !== undefined) this.storedImages.set(id, block)
+      entry.block = block
+      entry.saving = false
+    })
+  }
+
+  // Waits for the images. Once `signal` is aborted, those that are still in the queue are left.
+  async imagesStored(signal) {
+    this.imageSignal = signal
+    await this.imageQueue
+  }
+
+  // While the script runs, an image that is still being stored waits for the next time, and what
+  // came after it as well, so that the order stays.
+  drainBufferedBlocks({ running = false } = {}) {
+    const open = running ? this.buffered.findIndex(item => item.saving) : -1
+    const items = open < 0 ? this.buffered : this.buffered.slice(0, open)
+    this.buffered = open < 0 ? [] : this.buffered.slice(open)
     const blocks = []
     let pendingText = []
 
@@ -530,7 +574,7 @@ export class ScriptOutputLedger {
     for (const item of items) {
       if (item.type === 'image') {
         flushText()
-        blocks.push({ type: 'image', source: item.source, ...(item.path ? { path: item.path } : {}) })
+        blocks.push(item.saving ? { type: 'text', text: '[Image not shown: the script ended before it was saved]' } : item.block)
       } else {
         pendingText.push(item.text)
       }

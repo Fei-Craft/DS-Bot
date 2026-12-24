@@ -147,6 +147,7 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     assert.match(await ask('list_issues'), /- mcp\.github\.list_issues \(mcp__github__list_issues\): List issues[\s\S]*DOC list/)
     assert.doesNotMatch(await ask({ query: 'issue', unlock: false }), /DOC/)
     assert.match(await ask({ query: 'issue', limit: 1 }), /^Found 1 of 2 /)
+    assert.match(await ask({ query: 'issue', limit: 0 }), /^Found 1 of 2 /, 'the same bounds as at top level')
     assert.equal(await ask({ query: 'zebra' }), 'No tools matched "zebra". Available namespaces: core, mcp.github.')
   })
 
@@ -594,6 +595,22 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
 })
 
 describe('code-mode cross-worker global memory accounting', () => {
+  it('lets a long script read more than the cap as long as it does not keep it', async () => {
+    const MiB = 1024 * 1024
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 400, maxGlobalHeldBytes: 24 * MiB })
+    try {
+      const res = await pool.run({
+        code: 'let read = 0; for (let i = 0; i < 40; i++) read += (await tools.load()).length; return read',
+        bindings: [{ path: ['load'], toolName: 'load' }],
+        limits: { heapBytes: 16 * MiB },
+        onToolCall: async () => 'A'.repeat(MiB),
+      }).result
+      assert.equal(res.returnValue, 40 * MiB, JSON.stringify(res.error))
+    } finally {
+      pool.dispose()
+    }
+  })
+
   it('exports 512 MiB default cap, rejects oversized concurrent payloads across workers, and recovers after worker finishes', async () => {
     assert.equal(DEFAULT_GLOBAL_HELD_BYTES, 512 * 1024 * 1024)
 

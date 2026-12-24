@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 // Top level: tools that talk to the user, change the conversation, or that a Bot must think of
 // by itself (delegating, creating a Bot, keeping a to-do list). Management that only follows an
-// explicit request (editing Bots, groups, capabilities or schedules) is long tail instead: its
+// explicit request (editing Bots, groups, capabilities, schedules or Watches) is long tail: its
 // names stay in the namespace index, and its schemas would cost every request about 11 KB.
 export const CONTROL_PLANE_TOOLS = new Set([
   // Interactive / UI / handoffs / secrets / connectors / approvals
@@ -36,6 +36,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   // Scheduling, planning, packs, skills and subagent control
   'schedule_create',
   'group_schedule_create',
+  'watch',
   'todo_write',
   'create_goal',
   'update_goal',

@@ -366,6 +366,7 @@ describe('erased scripts compute what TypeScript would', () => {
     ['type predicate', "const isS = (x: unknown): x is string => typeof x === 'string'; return ['a', 1].filter(isS).length", 1],
     ['ternary with arrow branches', 'const f = (on: boolean) => on ? (a: number) => a : (b: number) => -b; return f(false)(4)', -4],
     ['non-ASCII names and types', 'const 数量: 类型 = 3 as 类型; return 数量 + 1', 4],
+    ['a comparison with a function', 'const a = 1, b = 3; function top() {} top.valueOf = () => 2; const f = (x, y) => [x, y]; return f(a < top, b > (2)).join()', 'true,true'],
     ['comparisons that look like type arguments', 'const [a, b, c, d] = [1, 2, 4, 3]; const f = (x, y) => [x, y]; return f(a < b, c > (d)).join()', 'true,true'],
     ['the same beside real types', 'const n: number = 1; const f = (x, y) => x && y; return f(n < 2, 4 > (3))', true],
   ]

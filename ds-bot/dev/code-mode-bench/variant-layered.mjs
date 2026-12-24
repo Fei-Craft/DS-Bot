@@ -258,9 +258,13 @@ export function createLayeredCodeModeVariant(options = {}) {
       const hotDataDiff = diffBucket(prev.hotData, next.hotData)
       const longTailDiff = diffBucket(prev.longTail, next.longTail)
 
-      const controlOrHotChanged =
+      // As in CodeModeExecutor: the locked prompt is rendered again when a control or hot-data
+      // tool comes or goes. A control tool's definition is also sent beside the prompt, so a new
+      // one changes the request. A new hot-data signature waits for the next boundary.
+      const prefixInvalidated =
         controlDiff.added.length > 0 || controlDiff.removed.length > 0 || controlDiff.updated.length > 0 ||
-        hotDataDiff.added.length > 0 || hotDataDiff.removed.length > 0 || hotDataDiff.updated.length > 0
+        hotDataDiff.added.length > 0 || hotDataDiff.removed.length > 0
+      const controlOrHotChanged = prefixInvalidated || hotDataDiff.updated.length > 0
       const longTailChanged =
         longTailDiff.added.length > 0 || longTailDiff.removed.length > 0 || longTailDiff.updated.length > 0
 
@@ -268,9 +272,9 @@ export function createLayeredCodeModeVariant(options = {}) {
       const deltaText = deltaTargets.length > 0 ? renderDeltaBindings(deltaTargets, 'layered') : ''
 
       return {
-        prefixStable: true,
-        prefixInvalidated: false,
-        deferredUntilBoundary: controlOrHotChanged,
+        prefixStable: !prefixInvalidated,
+        prefixInvalidated,
+        deferredUntilBoundary: controlOrHotChanged && !prefixInvalidated,
         delivery: longTailChanged ? 'tool-result-delta' : 'none',
         reason: controlOrHotChanged ? 'control-or-hot-data-changed' : (longTailChanged ? 'long-tail-delta' : 'unchanged'),
         addedControl: controlDiff.added.map(toolNameOf),

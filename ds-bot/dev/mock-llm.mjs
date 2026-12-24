@@ -20,6 +20,8 @@
 //   看群 名 (read_group_chat) · 转告 名: 消息, also over several lines (message_bot) · 搜索：查询1 | 查询2 (web_search)
 //   进目录 路径 (working_directory with cd)
 //   代码模式烟测 (run_code prints CODE_MODE_OK through bash, if offered)
+//   脚本看图 (run_code shows a small image)
+// Tools that Code Mode keeps for scripts are called through run_code in every scenario.
 //   插话 名: 消息 (message_bot when "now") · 排队 名: 消息 (message_bot when "queue") · 叫停 名: 原因 (stop_bot)
 //   In a message from a Bot: 转告 名: 消息 (hands it on with message_bot) · 慢慢做 N (answers after N seconds)
 //   长文 N / long N (N×1000 characters) · 长任务 N [K] (N steps of K×1000, default 4)
@@ -147,8 +149,40 @@ function planSettings(content) {
   return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
 }
 
+const systemOf = body => systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+
+// With Code Mode on, a request offers few tools; the prompt describes the others as functions
+// for a `run_code` script. The scenarios below know nothing of that: a call to such a tool
+// leaves here as a one-line script, and on the next request reads as the plain call again.
+const SCRIPTED_CALL = /^return await tools\.(\w+)\((.*)\)$/s
 function decide(body) {
-  const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  const offered = new Set((body.tools ?? []).map(entry => entry.name))
+  if (!offered.has('run_code')) return decideCalls(body)
+  const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
+  const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  const unwrapped = new Set()
+  const plain = block => {
+    const call = block.type === 'tool_use' && block.name === 'run_code' ? SCRIPTED_CALL.exec(block.input?.code ?? '') : null
+    if (call !== null) {
+      unwrapped.add(block.id)
+      return { ...block, name: call[1], input: JSON.parse(call[2]) }
+    }
+    if (block.type !== 'tool_result' || !unwrapped.has(block.tool_use_id)) return block
+    return { ...block, content: textOf(block.content).replace(/\n*\[Script completed · [^\n]*\]\s*$/, '') }
+  }
+  const messages = (body.messages ?? []).map(message => (Array.isArray(message.content) ? { ...message, content: message.content.map(plain) } : message))
+  const out = decideCalls({ ...body, messages, tools: [...body.tools, ...[...scripted].map(name => ({ name }))] })
+  // In place: the list can carry a delay or a stop reason of its own.
+  if (Array.isArray(out)) {
+    out.forEach((block, index) => {
+      if (block.type === 'tool_use' && scripted.has(block.name)) out[index] = tool('run_code', { code: `return await tools.${block.name}(${JSON.stringify(block.input)})`, description: block.name })
+    })
+  }
+  return out
+}
+
+function decideCalls(body) {
+  const system = systemOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
@@ -167,6 +201,9 @@ function decide(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  if (last?.role === 'user' && userText === '脚本看图') {
+    return [tool('run_code', { code: "image('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')" })]
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]
@@ -783,12 +820,26 @@ function capabilityLookup(tools, filter) {
   return name && tool(name, { query: filter })
 }
 
-// The MCP tools in this request or found by the lookup, and the entries of the latest skill
-// catalog, both limited to names that contain `filter`.
+// The skills a model would know of: the latest full catalog with the later changes applied
+// (src/host/skill-catalog-diff.js writes both).
+function visibleSkills(messages) {
+  const skills = new Map()
+  const add = lines => { for (const [, name, description] of lines.matchAll(/^- `([^`]+)`: (.*)$/gm)) skills.set(name, description) }
+  for (const value of messages.flatMap(m => textBlocks(m.content))) {
+    for (const [, full, changes] of value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>|The available skill catalog changed relative to([\s\S]*?)<\/system-reminder>/g)) {
+      if (full !== undefined) skills.clear()
+      add(full ?? changes)
+      const removed = /^Removed skills[^:]*: (.*)$/m.exec(changes ?? '')?.[1] ?? ''
+      for (const [, name] of removed.matchAll(/`([^`]+)`/g)) skills.delete(name)
+    }
+  }
+  return skills
+}
+
+// The MCP tools in this request or found by the lookup, and the skills, both limited to
+// names that contain `filter`.
 function capabilityReport(me, tools, messages, filter, found = '') {
-  const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
-  const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))
-    .filter(entry => entry && entry[1].includes(filter)).map(entry => `${entry[1]}（${entry[2]}）`)
+  const skills = [...visibleSkills(messages)].filter(([name]) => name.includes(filter)).map(([name, description]) => `${name}（${description}）`)
   const mcp = [...new Set([...tools, ...found.match(/mcp__[\w-]+/g) ?? []])].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`
 }

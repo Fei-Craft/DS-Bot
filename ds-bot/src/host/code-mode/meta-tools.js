@@ -9,7 +9,7 @@ export const RUN_CODE_DESCRIPTION = [
 
 export const WAIT_FOR_SCRIPT_DESCRIPTION = 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.'
 
-export const TOOL_SEARCH_DESCRIPTION = 'Search and inspect the tools that are only listed by name (Bot, group, capability, connector and schedule management, MCP servers, browser, office, computer) for use inside `run_code`. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
+export const TOOL_SEARCH_DESCRIPTION = 'Search and inspect the tools that are only listed by name (Bot, group, capability, connector, schedule and Watch management, MCP servers, browser, office, computer) for use inside `run_code`. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
 
 export const runCodeSchema = () => ({
   name: 'run_code',

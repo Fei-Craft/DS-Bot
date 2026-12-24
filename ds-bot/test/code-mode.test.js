@@ -64,12 +64,50 @@ nodeTest('the Bot team starts without Code Mode on a host that lacks its package
       },
     })
     const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
-    await apply({ plugin() { console.log('code mode installed') } }, { codeMode: { enabled: true, mode: 'layered' } })
+    for (const enabled of [true, false]) await apply({ plugin() { console.log('code mode installed') } }, { codeMode: { enabled, mode: 'layered' } })
   `
   const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
   assert.equal(status, 0, stderr)
-  assert.match(stdout, /^team started\nds-bot: Code Mode is off, it could not load: .*missing packages: @deepseek-ai\/dsh-tool-executor-native/)
+  // Switched off for all, a Bot can still have a mode of its own, so it is said then too.
+  assert.match(stdout, /^(?:team started\nds-bot: Code Mode is off, it could not load: .*missing packages: @deepseek-ai\/dsh-tool-executor-native.*\n){2}$/)
   assert.doesNotMatch(stdout, /code mode installed/)
+})
+
+test('the Bot team starts without Code Mode when the tool registry is of a newer DSH, and says why', () => {
+  const script = `
+    import { registerHooks } from 'node:module'
+    registerHooks({
+      load(url, context, next) {
+        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
+        return { format: 'module', shortCircuit: true, source: 'export const apply = () => ({ warn: (text, names) => console.log(text.replace("%s", names)) })' }
+      },
+    })
+    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
+    const tools = { setRoot() {}, selectRoot() {}, registered() {}, get() {}, getAll: () => new Map() }
+    await apply({ plugin: plugin => plugin.apply({ tools }) }, {})
+    await apply({ plugin: plugin => plugin.apply({ tools }) }, { codeMode: { enabled: false } })
+  `
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
+  assert.equal(status, 0, stderr)
+  assert.equal(stdout, 'ds-bot: Code Mode is off, the tool registry of this DSH has no setExecutor(), definitions(), executable()\n'.repeat(2))
+})
+
+test('a wrong Code Mode setting does not stop the Bot team', () => {
+  const script = `
+    import { registerHooks } from 'node:module'
+    registerHooks({
+      load(url, context, next) {
+        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
+        return { format: 'module', shortCircuit: true, source: 'export const apply = () => { console.log("team started"); return { warn: text => console.log(text) } }' }
+      },
+    })
+    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
+    for (const codeMode of [{ mode: 'off' }, { mode: 'nope' }, { enabled: false, mode: 'nope' }]) await apply({ plugin() { console.log('installed') } }, { codeMode })
+  `
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
+  assert.equal(status, 0, stderr)
+  const off = ['team started', 'ds-bot: Code Mode is off, it could not load: %s']
+  assert.deepEqual(stdout.trim().split('\n'), ['team started', 'installed', ...off, ...off])
 })
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))
@@ -100,6 +138,7 @@ const content = result => result.results[0].result.content.map(block => block.te
 test('code mode starts cleanly without ctx.ptcRuntime and registers the Bot team API with zero errors', async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-startup-'))
   const ctx = fakeContext({ services: { tools: {}, systemPrompt: {} } })
+  Object.assign(ctx.tools, { setExecutor: () => () => {}, definitions: () => [], executable: () => undefined })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   let route
   ctx.connection.fetch.register = definition => {
@@ -324,7 +363,14 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
 })
 
-test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and restores native execution on unload', async t => {
+// The first config is what a profile row that sets something else leaves, as the Docker image's
+// row does: it replaces the whole config of the shipped row.
+for (const [what, codeModeConfig, expected] of [
+  ['a config that does not name it', {}, 'layered'],
+  ['another mode chosen', { codeMode: { mode: 'hybrid' } }, 'hybrid'],
+  ['it on', { codeMode: { enabled: true } }, 'layered'],
+  ['it off', { codeMode: { enabled: false } }, 'off'],
+]) test(`Code Mode with ${what}: plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and restores native execution on unload`, async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-plugin-'))
   const root = new Context()
   t.after(async () => { await root.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
@@ -356,7 +402,7 @@ test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and r
     if (root.get(svc) === undefined) { root.provide(svc); root.set(svc, impl) }
   }
   const entry = await import('../plugin.js')
-  const botFiber = root.plugin(entry, { home, diagnosticsFile: false, github: false, codeMode: { enabled: true } })
+  const botFiber = root.plugin(entry, { home, diagnosticsFile: false, github: false, workspace: home, ...codeModeConfig })
   await botFiber
   for (let i = 0; i < 50 && route === undefined; i++) await new Promise(resolve => setTimeout(resolve, 20))
   assert.ok(route)
@@ -366,7 +412,8 @@ test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and r
   assert.equal((await checkTeam()).ok, true)
   // CodeModeExecutor mounts immediately on Bot Agents without needing ctx.ptcRuntime.
   for (let i = 0; i < 50 && !(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor); i++) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor)
+  const executor = root.tools.selectExecutor(botAgent)
+  assert.equal(executor instanceof CodeModeExecutor ? executor.config.mode : 'off', expected)
   // Disposing the Bot plugin restores native execution cleanly on the live Agent.
   await botFiber.dispose()
   assert.ok(root.tools.selectExecutor(botAgent) instanceof NativeToolExecutor)

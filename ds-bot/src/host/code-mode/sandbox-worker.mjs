@@ -1,11 +1,13 @@
-import { GetOwnPropertyNamesFlags, newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
+import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
 import {
   DEFAULT_HEAP_BYTES,
   DEFAULT_STACK_BYTES,
   IMAGE_DATA_PLACEHOLDER,
+  MAX_HEADER_BYTES,
   MAX_INFLIGHT_CALLS,
   MAX_INFLIGHT_INPUT_BYTES,
+  MAX_SLOTS_BYTES,
   MAX_TIMER_DELAY_MS,
   MAX_TIMERS,
   PROTOCOL_VERSION,
@@ -18,13 +20,14 @@ import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
-const URL_OR_PATH_PATTERN = /^(?:https?:\/\/|file:\/\/|\/|[a-zA-Z]:[\\/])/
+const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
+const MAX_VALUE_BYTES = MAX_HEADER_BYTES + MAX_SLOTS_BYTES
 // Reading an error after the script failed: enough for any real error, and an end for one
 // whose getters never return or keep allocating.
 const ERROR_READ_MS = 1000
@@ -76,7 +79,7 @@ function parsePositionFromStack(stack, scriptOrigin) {
 }
 
 function validateAndNormalizeImage(value) {
-  const errMsg = 'image() requires an image block { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
+  const errMsg = 'image() requires the image block a tool returned, { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
 
   if (typeof value === 'string') {
     const m = DATA_IMAGE_URI_PATTERN.exec(value)
@@ -99,8 +102,13 @@ function validateAndNormalizeImage(value) {
   }
 
   if (value.type !== 'image') return { error: errMsg }
-  const source = value.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+  // read_image and MCP tools return a stored image. The host checks that it exists.
+  if (typeof value.attachment?.attachmentId === 'string') return { image: { type: 'image', attachment: value.attachment } }
+  // The result an MCP tool declares has the bytes in the block itself.
+  const source = value.source ?? (typeof value.data === 'string'
+    ? { type: 'base64', mediaType: value.mimeType ?? value.mediaType, data: value.data }
+    : undefined)
+  if (source === undefined || source === null || typeof source !== 'object' || Array.isArray(source)) {
     return { error: `${errMsg}; missing source object` }
   }
   if (source.type !== 'base64') {
@@ -112,7 +120,8 @@ function validateAndNormalizeImage(value) {
   if (typeof source.data !== 'string' || source.data.length === 0) {
     return { error: `${errMsg}; source.data must be a non-empty base64 string` }
   }
-  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_OR_PATH_PATTERN.test(source.data)) {
+  // Not a test for a leading slash: the base64 of every JPEG starts with one.
+  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_PATTERN.test(source.data)) {
     return { error: `${errMsg}; source.data must contain raw base64 image bytes` }
   }
   const compact = source.data.replace(/\s+/g, '')
@@ -362,7 +371,7 @@ const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
   function tool_search(input) {
     const args = input !== null && typeof input === 'object' ? input : { query: input }
     const query = String(args.query ?? '').trim()
-    const limit = Number.isInteger(args.limit) ? args.limit : 10
+    const limit = Math.max(1, Math.min(25, Number.isInteger(args.limit) ? args.limit : 10))
     const { matches, total } = searchTools(query, { limit, namespace: args.namespace })
     if (matches.length === 0) {
       const namespaces = Array.from(new Set(ALL_TOOLS.map(entry => entry.namespace))).sort(cmpCodeUnit)
@@ -655,6 +664,7 @@ ${DESCRIBE_TOOL_SOURCE}
   const mapSet = Function.prototype.call.bind(Map.prototype.set)
   const mapDelete = Function.prototype.call.bind(Map.prototype.delete)
   const mapForEach = Function.prototype.call.bind(Map.prototype.forEach)
+  const isArray = Array.isArray
 
   if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
     const snapKeys = Object.keys(config.storeSnapshot)
@@ -699,10 +709,21 @@ ${DESCRIBE_TOOL_SOURCE}
       }
       return
     }
+    // An object is written out in full wherever the value refers to it, so a small value can
+    // need gigabytes. This counts what the text needs at least, and stops when that is too much.
+    // The value itself comes first, under an empty name that the text does not contain.
+    let room = maxEntryBytes + 3
     let json
     try {
-      json = JSON.stringify(value)
+      json = JSON.stringify(value, function (name, item) {
+        const type = typeof item
+        if (type === 'undefined' || type === 'function' || type === 'symbol') return item
+        room -= (type === 'string' ? item.length : 1) + (isArray(this) ? 0 : name.length + 3)
+        if (room < 0) throw new RangeError('too large')
+        return item
+      })
     } catch (err) {
+      if (room < 0) throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (more than ' + maxEntryBytes + ')')
       throw new TypeError('Store value is not JSON-serializable: ' + err.message)
     }
     if (json === undefined) {
@@ -769,6 +790,11 @@ ${DESCRIBE_TOOL_SOURCE}
     isError(v) { return v instanceof Error },
     isNull(v) { return v === null },
     isSame(a, b) { return Object.is(a, b) },
+    isOneOf(value, ...others) {
+      for (let i = 0; i < others.length; i++) if (others[i] === value) return true
+      return false
+    },
+    keysOf: Object.keys,
     // Four fields per write, one after the other, on an object without a prototype: reading them
     // reaches no getter and no toJSON() of the script.
     getStoreOps() {
@@ -1401,6 +1427,8 @@ function toGuestHandle(ctx, value, budget = null) {
   return ctx.undefined
 }
 
+class ValueTooLargeError extends RangeError {}
+
 function makeBridgeErrorHandle(ctx, kind, message) {
   return toGuestHandle(ctx, { __dsbErr: true, kind, message })
 }
@@ -1479,6 +1507,8 @@ function runEvaluation(quickjs, frame, onDone) {
       helpers.isError.dispose()
       helpers.isNull.dispose()
       helpers.isSame.dispose()
+      helpers.isOneOf.dispose()
+      helpers.keysOf.dispose()
       helpers.getStoreOps?.dispose()
       helpers = null
     }
@@ -1509,23 +1539,75 @@ function runEvaluation(quickjs, frame, onDone) {
     return false
   }
 
-  function fromGuestHandle(handle, ancestors = []) {
+  // Not ctx.getOwnPropertyNames(): with quickjs-emscripten-core 0.32 each call makes the engine
+  // count 8 bytes less in use than there are. Once the count falls below zero every allocation
+  // fails, so a script ran "out of memory" after some 1,700 tool calls.
+  function keysOfHandle(handle) {
+    const res = ctx.callFunction(helpers.keysOf, ctx.undefined, handle)
+    if (res.error) {
+      const msg = readErrorMessage(res.error)
+      res.error.dispose()
+      throw new TypeError(`Cannot read the keys of an object: ${msg}`)
+    }
+    const listH = res.value
+    try {
+      const keys = []
+      const length = lengthOfHandle(listH)
+      for (let i = 0; i < length; i++) {
+        const keyH = ctx.getProp(listH, i)
+        keys.push(ctx.getString(keyH))
+        keyH.dispose()
+      }
+      return keys
+    } finally {
+      listH.dispose()
+    }
+  }
+
+  function lengthOfHandle(handle) {
+    const lenH = ctx.getProp(handle, 'length')
+    try {
+      return ctx.typeof(lenH) === 'number' ? ctx.getNumber(lenH) : 0
+    } finally {
+      lenH.dispose()
+    }
+  }
+
+  // A value leaves the sandbox as JSON does it: an object is written out in full wherever the
+  // value refers to it, so a small value can need gigabytes. `room` counts down the bytes the
+  // JSON needs at least, and what cannot pass anyway is refused before it is built.
+  function fromGuestHandle(handle, maxBytes = MAX_VALUE_BYTES) {
+    const room = { maxBytes, left: maxBytes }
+    return readGuestValue(handle, [], room)
+  }
+
+  function takeRoom(room, bytes) {
+    room.left -= bytes
+    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script: more than ${room.maxBytes} bytes`)
+  }
+
+  function readGuestValue(handle, ancestors, room) {
+    if (cpuTimedOut || oomTriggered) throw new Error('Stopped while a value was read')
     const t = ctx.typeof(handle)
     if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined
+    takeRoom(room, 1)
     if (t === 'boolean') return ctx.dump(handle) === true
     if (t === 'number') {
       const n = ctx.getNumber(handle)
       return Number.isFinite(n) ? n : null
     }
-    if (t === 'string') return ctx.getString(handle)
+    if (t === 'string') {
+      const value = ctx.getString(handle)
+      takeRoom(room, value.length)
+      return value
+    }
     if (t === 'bigint') throw new TypeError('Cannot serialize BigInt value')
 
     if (isNullHandle(handle)) return null
 
-    for (let i = 0; i < ancestors.length; i++) {
-      if (isSameHandle(ancestors[i], handle)) {
-        throw new TypeError('Cannot serialize circular structure')
-      }
+    // One call for all of them: a call into the sandbox costs far more than the comparison.
+    if (ancestors.length > 0 && callBoolHelper(helpers.isOneOf, handle, ...ancestors)) {
+      throw new TypeError('Cannot serialize circular structure')
     }
 
     ancestors.push(handle)
@@ -1543,7 +1625,7 @@ function runEvaluation(quickjs, frame, onDone) {
         const converted = convertedRes.value
         try {
           if (!isSameHandle(converted, handle)) {
-            return fromGuestHandle(converted, ancestors)
+            return readGuestValue(converted, ancestors, room)
           }
         } finally {
           converted.dispose()
@@ -1567,18 +1649,12 @@ function runEvaluation(quickjs, frame, onDone) {
       }
 
       if (helpers && callBoolHelper(helpers.isArray, handle)) {
-        const lenH = ctx.getProp(handle, 'length')
-        let len = 0
-        try {
-          len = ctx.typeof(lenH) === 'number' ? ctx.getNumber(lenH) : 0
-        } finally {
-          lenH.dispose()
-        }
+        const len = lengthOfHandle(handle)
         const out = []
         for (let i = 0; i < len; i++) {
           const itemH = ctx.getProp(handle, i)
           try {
-            const val = fromGuestHandle(itemH, ancestors)
+            const val = readGuestValue(itemH, ancestors, room)
             out.push(val === undefined ? null : val)
           } finally {
             itemH.dispose()
@@ -1587,36 +1663,23 @@ function runEvaluation(quickjs, frame, onDone) {
         return out
       }
 
-      const namesRes = ctx.getOwnPropertyNames(
-        handle,
-        GetOwnPropertyNamesFlags.JS_GPN_STRING_MASK | GetOwnPropertyNamesFlags.JS_GPN_ENUM_ONLY,
-      )
-      if (namesRes.error) {
-        namesRes.error.dispose()
-        return {}
-      }
-      const keyHandles = namesRes.value
       const out = {}
-      try {
-        for (let i = 0; i < keyHandles.length; i++) {
-          const k = ctx.getString(keyHandles[i])
-          const valH = ctx.getProp(handle, k)
-          try {
-            const val = fromGuestHandle(valH, ancestors)
-            if (val !== undefined) {
-              Object.defineProperty(out, k, {
-                value: val,
-                writable: true,
-                enumerable: true,
-                configurable: true,
-              })
-            }
-          } finally {
-            valH.dispose()
+      for (const k of keysOfHandle(handle)) {
+        const valH = ctx.getProp(handle, k)
+        try {
+          const val = readGuestValue(valH, ancestors, room)
+          if (val !== undefined) {
+            takeRoom(room, k.length + 3)
+            Object.defineProperty(out, k, {
+              value: val,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            })
           }
+        } finally {
+          valH.dispose()
         }
-      } finally {
-        for (let i = 0; i < keyHandles.length; i++) keyHandles[i].dispose()
       }
       return out
     } finally {
@@ -1833,7 +1896,7 @@ function runEvaluation(quickjs, frame, onDone) {
     const ranOutBefore = cpuTimedOut || oomTriggered
     try {
       // A returned object can bring its own getters and toJSON().
-      returnValue = withStepCpuBudget(() => fromGuestHandle(valH))
+      returnValue = omitImageData(withStepCpuBudget(() => fromGuestHandle(valH)))
     } catch (err) {
       readError = err
     }
@@ -1863,6 +1926,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1876,6 +1940,7 @@ function runEvaluation(quickjs, frame, onDone) {
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1883,6 +1948,7 @@ function runEvaluation(quickjs, frame, onDone) {
       const header = { type: 'done', hasReturn: false }
       if (storeOpsError) header.storeOpsError = storeOpsError
       if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -1949,8 +2015,15 @@ function runEvaluation(quickjs, frame, onDone) {
 
     let input
     try {
-      input = inputH === undefined || ctx.typeof(inputH) === 'undefined' ? {} : fromGuestHandle(inputH)
+      input = inputH === undefined || ctx.typeof(inputH) === 'undefined' ? {} : fromGuestHandle(inputH, maxInflightInputBytes)
     } catch (err) {
+      if (err instanceof ValueTooLargeError) {
+        return makeBridgeErrorHandle(
+          ctx,
+          'RangeError',
+          `In-flight tool input size (more than ${maxInflightInputBytes} bytes) exceeds limit (${maxInflightInputBytes} bytes)`,
+        )
+      }
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
 
@@ -2085,6 +2158,7 @@ function runEvaluation(quickjs, frame, onDone) {
     if (ended || exited) return ctx.undefined
     const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
+    const droppedTimers = activeTimers.size
     clearAllTimers()
     if (storeOps.length > 0) {
       const { skeleton, slots, buffers } = liftStringSlots(storeOps)
@@ -2094,12 +2168,14 @@ function runEvaluation(quickjs, frame, onDone) {
         storeOps: skeleton,
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'exit' }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -2271,6 +2347,8 @@ function runEvaluation(quickjs, frame, onDone) {
     isError: ctx.getProp(helperObj, 'isError'),
     isNull: ctx.getProp(helperObj, 'isNull'),
     isSame: ctx.getProp(helperObj, 'isSame'),
+    isOneOf: ctx.getProp(helperObj, 'isOneOf'),
+    keysOf: ctx.getProp(helperObj, 'keysOf'),
     getStoreOps: ctx.getProp(helperObj, 'getStoreOps'),
   }
   helperObj.dispose()

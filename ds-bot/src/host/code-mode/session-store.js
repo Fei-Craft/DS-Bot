@@ -141,6 +141,7 @@ export class ScriptSessionStore {
     this._revisions = new Map()
     this._totalBytes = 0
     this._persistSeq = 0
+    this._destroyed = false
 
     this.reload()
   }
@@ -154,22 +155,26 @@ export class ScriptSessionStore {
     }
     try {
       const raw = readFileSync(this.filePath, 'utf8')
-      if (raw.trim().length > 0) this.restore(JSON.parse(raw), { persist: false })
+      if (raw.trim().length === 0) this._reset()
+      else this.restore(JSON.parse(raw), { persist: false })
     } catch (error) {
       this._onPersistError?.('load', error)
     }
   }
 
-  /** Drop the entries and the file. A script that still holds this store can no longer write it back. */
+  /** Drop the entries and the file. A script that still holds this store can save nothing more. */
   destroy() {
     const filePath = this.filePath
     this.filePath = null
+    this._destroyed = true
     this.clear()
     if (filePath) rmSync(filePath, { force: true })
   }
 
+  /** Returns why the entries are not on the disk. A store without a file never goes there. */
   _persist() {
-    if (!this.filePath || !this._canPersist()) return
+    if (!this.filePath) return null
+    if (!this._canPersist()) return 'another DS Bot holds the team'
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${++this._persistSeq}`
     try {
       mkdirSync(dirname(this.filePath), { recursive: true })
@@ -179,9 +184,11 @@ export class ScriptSessionStore {
       })
       writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
       replaceFileSync(tmpPath, this.filePath)
+      return null
     } catch (error) {
       try { rmSync(tmpPath, { force: true }) } catch {}
       this._onPersistError?.('save', error)
+      return error?.code ?? String(error?.message ?? error)
     }
   }
 
@@ -470,6 +477,11 @@ export class ScriptSessionStore {
 
       commit() {
         assertOpen()
+        if (store._destroyed) {
+          settled = true
+          overlay.clear()
+          throw new Error('Nothing was saved: the Bot or group this store belonged to was deleted')
+        }
         if (expectedRevMap) {
           for (const [key, expectedRev] of expectedRevMap.entries()) {
             const actualRev = store.revisionOf(key)
@@ -503,7 +515,7 @@ export class ScriptSessionStore {
         store._totalBytes = totalBytes
         overlay.clear()
         settled = true
-        store._persist()
+        return { unsaved: store._persist() }
       },
 
       rollback() {
