@@ -1,8 +1,9 @@
 // Conversation event row renderer for `role: 'event'` turns in both DSH and Desktop transcripts.
-// Uses the native `.bt-event` transcript vocabulary (never a user bubble or bespoke `.bt-q` card)
+// Reuses the canonical `DeepViewRow` collapsible row (same vocabulary as tool/status rows)
 // and clearly separates internal events from untrusted external sources.
-import { createElement as h } from 'react'
-import { ChevronRightIcon, ShieldIcon } from './icons.js'
+import { createElement as h, useState } from 'react'
+import { ShieldIcon } from './icons.js'
+import { DeepViewRow } from './ui/deep-view.js'
 import { t } from './i18n.js'
 import { clockLabel, contentText, messageClock } from './text.js'
 import { isExternalEventTrust, kindLabel, WatchIcon } from './events-format.js'
@@ -117,6 +118,7 @@ export function parseEventTrigger(source = {}, content = null) {
 }
 
 export function EventMessageRow({ event: rawEvent, source, content, time, actions }) {
+  const [open, setOpen] = useState(false)
   const event = rawEvent && typeof rawEvent === 'object'
     ? rawEvent
     : (source && typeof source === 'object' ? parseEventTrigger(source, content) : null)
@@ -132,46 +134,41 @@ export function EventMessageRow({ event: rawEvent, source, content, time, action
     event.actor ? `${t('Actor')}: ${event.actor}` : '',
     event.watchId ? `${t('Watch')}: ${event.watchId}` : '',
   ].filter(Boolean)
-  const hasDetail = Boolean(event.body) || metaParts.length > 0 || isExternal
+  const detailMeta = [sourceText, ...metaParts].filter(Boolean)
+  const fullSummary = event.summary || ''
+  const hasDetail = Boolean(fullSummary) || Boolean(event.body) || metaParts.length > 0 || isExternal
   const hasTime = Number.isFinite(time)
+  const summary = fullSummary || sourceText || null
 
-  const head = h('span', { className: 'bt-ev-msg-head' },
-    h('span', { className: 'bt-ev-msg-top' },
-      h('span', { className: 'bt-ev-trust', 'data-trust': trust },
-        isExternal ? h(ShieldIcon) : h(WatchIcon),
-        isExternal ? t('External source') : t('Internal event')),
-      sourceText ? h('span', { className: 'bt-ev-msg-source' }, sourceText) : null,
-      h('span', { className: 'bt-ev-msg-title' }, event.title),
-      hasTime ? h('span', { className: 'bt-ev-msg-time', title: clockLabel(time) }, messageClock(time)) : null,
-      hasDetail ? h('span', { className: 'bt-ev-msg-chev', 'aria-hidden': true }, h(ChevronRightIcon)) : null),
-    event.summary ? h('span', { className: 'bt-ev-msg-summary' }, event.summary) : null)
-
-  if (!hasDetail) {
-    return h('div', {
-      className: 'bt-event bt-ev-msg',
-      'data-event-msg': '',
-      'data-trust': trust,
-    }, head)
-  }
-
-  return h('details', {
+  return h(DeepViewRow, {
     className: 'bt-event bt-ev-msg',
-    'data-event-msg': '',
-    'data-trust': trust,
+    icon: isExternal ? ShieldIcon : WatchIcon,
+    label: event.title,
+    summary,
+    summaryTitle: summary ?? undefined,
+    badges: h('span', {
+      className: 'dsb-tool-pill',
+      'data-tone': isExternal ? 'warn' : undefined,
+    }, isExternal ? t('External source') : t('Internal event')),
+    duration: hasTime ? messageClock(time) : null,
+    hasBody: hasDetail,
+    expanded: open,
+    onToggle: hasDetail ? () => setOpen(value => !value) : null,
+    headTitle: hasTime ? clockLabel(time) : undefined,
+    dataAttrs: { 'data-event-msg': '', 'data-trust': trust },
   },
-  h('summary', { className: 'bt-ev-msg-trigger' }, head),
-  h('div', { className: 'bt-ev-msg-detail' },
-    isExternal
-      ? h('div', { className: 'bt-ev-msg-warn' }, h(ShieldIcon), t('Untrusted external content'))
-      : null,
-    metaParts.length > 0 ? h('div', { className: 'bt-ev-msg-meta' }, metaParts.join(' · ')) : null,
-    event.body ? h('pre', { className: 'bt-ev-msg-body' }, event.body) : null,
-    typeof actions?.openSettings === 'function'
-      ? h('div', { className: 'bt-ev-msg-foot' },
-          h('button', {
-            type: 'button',
-            className: 'bt-ev-msg-link',
-            onClick: () => actions.openSettings('events'),
-          }, t('Open Watches')))
-      : null))
+  isExternal
+    ? h('div', { className: 'bt-ev-msg-warn' }, h(ShieldIcon), t('Untrusted external content'))
+    : null,
+  fullSummary ? h('div', { className: 'bt-ev-msg-summary' }, fullSummary) : null,
+  detailMeta.length > 0 ? h('div', { className: 'bt-ev-msg-meta' }, detailMeta.join(' · ')) : null,
+  event.body ? h('pre', { className: 'dsb-tool-pre' }, event.body) : null,
+  typeof actions?.openSettings === 'function'
+    ? h('div', { className: 'bt-ev-msg-foot' },
+        h('button', {
+          type: 'button',
+          className: 'dsb-tool-action',
+          onClick: () => actions.openSettings('events'),
+        }, t('Open Watches')))
+    : null)
 }

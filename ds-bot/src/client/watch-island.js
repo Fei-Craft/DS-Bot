@@ -197,7 +197,6 @@ export function WatchIslandPod({
   const hasError = errorCount > 0
   const hasPaused = paused > 0
   const barTone = hasError ? 'error' : hasPaused ? 'warn' : total > 0 ? 'active' : 'muted'
-  const dotTone = hasError ? 'danger' : hasPaused ? 'warn' : total > 0 ? 'green' : null
   const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo })
   const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t('Watching') : undefined
 
