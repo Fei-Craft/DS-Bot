@@ -762,6 +762,7 @@ export class CodeModeExecutor {
           sharedTextBudget: effectiveSharedBudget,
           toolEchoBudget: Math.min(self.config.toolEchoBudget, effectiveSharedBudget),
           redact: self.redactSecrets,
+          storeImage: block => self.#storedImage(block),
         })
 
         let subCallCounter = 0
@@ -1013,6 +1014,7 @@ export class CodeModeExecutor {
               armWallTimer()
               const outcome = await run.result
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored()
 
               if (outcome.status === 'completed' || outcome.status === 'exited') {
                 if (outcome.returnValue !== undefined) {
@@ -1063,6 +1065,7 @@ export class CodeModeExecutor {
                 self.#finalizeApprovalDisposal()
               }
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored()
               ledger.close()
             }
           },
@@ -1171,7 +1174,7 @@ export class CodeModeExecutor {
   }
 
   async #formatSnapshotResult(snapshot) {
-    const blocks = await Promise.all((snapshot.blocks ?? []).map(block => (block.type === 'image' ? this.#storedImage(block) : block)))
+    const blocks = await Promise.all(snapshot.blocks ?? [])
     if (snapshot.status === 'running') {
       const summary = JSON.stringify({
         toolCallId: snapshot.toolCallId,

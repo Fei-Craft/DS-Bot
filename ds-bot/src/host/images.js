@@ -587,8 +587,8 @@ export function install(rt) {
       const session = bot
         ? (ctx.get?.('agents')?.get?.(options.sessionId)?.session ?? ctx.get?.('sessions')?.get?.(options.sessionId))
         : undefined
-      const saved = withoutUnsavedImages(incoming)
-      const projected = bot ? withOffloadedImagesAsText(saved, session) : saved
+      // Offloaded images first: they are looked up by their place among the images of the message.
+      const projected = withoutUnsavedImages(bot ? withOffloadedImagesAsText(incoming, session) : incoming)
       const hinted = withFileHints(projected, isTeamSession(options.sessionId))
       // `next` cannot take new messages, so a rewritten request starts over. Its
       // file blocks are already followed by their hints and its converted

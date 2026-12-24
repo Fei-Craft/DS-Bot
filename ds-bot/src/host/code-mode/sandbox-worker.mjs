@@ -20,7 +20,7 @@ import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
-const URL_OR_PATH_PATTERN = /^(?:https?:\/\/|file:\/\/|\/|[a-zA-Z]:[\\/])/
+const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
@@ -120,7 +120,8 @@ function validateAndNormalizeImage(value) {
   if (typeof source.data !== 'string' || source.data.length === 0) {
     return { error: `${errMsg}; source.data must be a non-empty base64 string` }
   }
-  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_OR_PATH_PATTERN.test(source.data)) {
+  // Not a test for a leading slash: the base64 of every JPEG starts with one.
+  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_PATTERN.test(source.data)) {
     return { error: `${errMsg}; source.data must contain raw base64 image bytes` }
   }
   const compact = source.data.replace(/\s+/g, '')
