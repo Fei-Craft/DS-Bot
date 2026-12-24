@@ -3158,3 +3158,74 @@ test('R14-P1: re-enabling a live entry in a multi-row bundle unmasks cleanly whe
   assert.equal(h.rt.state.plugins.knownTools[pkg], undefined, 're-enabling entryA must clear knownTools mask')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r14_tool_a'), false)
 })
+
+test('R15-P1 & R15-P2: bundle-level applied disable masks lingering pendingRestartEntries siblings, and enableDshPluginGated preserves sibling masks', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r15-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'mixed-hmr-bundle-pkg'
+  const entryA = 'entry:r15-non-hmr'
+  const entryB = 'entry:r15-hmr'
+  const calls = []
+  const rowStates = { [entryA]: true, [entryB]: true }
+  const bundle = {
+    ...makeBundle(pkg, dir, true),
+    rows: [
+      { entryId: entryA, moduleName: `${pkg}/a` },
+      { entryId: entryB, moduleName: `${pkg}/b` },
+    ],
+  }
+  const pm = makePluginManager([bundle], calls, {
+    disableApplication: 'applied',
+    enableApplication: 'applied',
+  })
+  pm.listPlugins = async () => [
+    { entryId: entryA, id: entryA, moduleName: `${pkg}/a`, bundleName: pkg, enabled: rowStates[entryA] },
+    { entryId: entryB, id: entryB, moduleName: `${pkg}/b`, bundleName: pkg, enabled: rowStates[entryB] },
+  ]
+  pm.setPluginEnabled = async (id, enabled) => {
+    calls.push(['setPluginEnabled', id, enabled])
+    if (id in rowStates) {
+      rowStates[id] = Boolean(enabled)
+      const b = pm._bundles.get(pkg)
+      if (b) b.enabled = rowStates[entryA] || rowStates[entryB]
+    }
+    if (!enabled && id === entryA) {
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: id, enabled: false }
+    }
+    return { changed: true, application: 'applied', target: id, enabled: Boolean(enabled) }
+  }
+  const h = startRuntime({
+    state: pluginState({
+      bundleTools: { [pkg]: ['r15_tool_a', 'r15_tool_b'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // 1. Disable non-HMR entryA with restart-required while HMR entryB stays enabled.
+  const disA = await h.call('engine-plugins-toggle-plugin', { id: entryA, enabled: false })
+  assert.equal(disA.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+
+  // 2. Disable bundle at bundle level via Engine Settings (returns `applied` because only HMR entryB unloads):
+  // must detect lingering pending entryA and apply restart-required mask immediately.
+  rowStates[entryB] = false
+  const disBundle = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: false })
+  assert.equal(disBundle.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'bundle-level applied disable with pending non-HMR sibling must mark pendingRestart')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r15_tool_a'), true, 'lingering non-HMR entryA tool must be masked')
+
+  // 3. Re-enable ONLY entryB via enableDshPluginGated (`applied`) while entryA is still pending restart:
+  // must NOT prematurely clear the bundle mask or pendingRestartEntries!
+  await h.rt.plugins.enableDshPluginGated(entryB)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'enableDshPluginGated on sibling entryB must keep pendingRestart while entryA stays pending')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r15_tool_a'), true, 'entryA tool must stay masked after sibling enableDshPluginGated')
+
+  // 4. Re-enable entryA via enableDshPluginGated (`applied`): clears pending entryA and unmasks cleanly.
+  await h.rt.plugins.enableDshPluginGated(entryA)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'r15_tool_a'), false)
+})

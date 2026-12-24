@@ -639,6 +639,9 @@ export function install(rt) {
     }
     return map
   }
+  function hasPendingRestartEntries(pkgName) {
+    return Boolean(pkgName && (pendingRestartEntriesMapFor().get(pkgName)?.size ?? 0) > 0)
+  }
   const pendingRestartPackages = {
     get size() { return pendingRestartMapFor().size },
     has(key) { return pendingRestartMapFor().has(key) },
@@ -3743,6 +3746,9 @@ function oversizedConsentMessage(hashError) {
       reason: reason ?? 'no-hmr',
       bundleWide: bundleWide !== false,
     })
+    if (bundleWide !== false) {
+      pendingRestartEntriesMapFor().delete(pkgName)
+    }
     if (mergedPrefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(mergedPrefixes)) {
       store.knownPrefixes[pkgName] = mergedPrefixes
       storeMutated = true
@@ -3949,8 +3955,10 @@ function oversizedConsentMessage(hashError) {
                   ?? (current?.enabled ? 'still enabled in the profile' : res?.application ?? 'unknown error'))
               } else {
                 enforcementDisabled.add(bundle.name)
-                if (res.application === 'restart-required') {
-                  await applyRestartRequiredDisableMask(bundle.name, res.restartReason, catalogEntries, store)
+                if (res.application === 'restart-required' || (res.application === 'applied' && hasPendingRestartEntries(bundle.name))) {
+                  await applyRestartRequiredDisableMask(bundle.name, res.restartReason ?? 'no-hmr', catalogEntries, store, {
+                    bundleWide: res.application === 'restart-required',
+                  })
                   if (stopped) return
                 }
                 if (!enforcementWarned.has(bundle.name)) {
@@ -3970,6 +3978,7 @@ function oversizedConsentMessage(hashError) {
               reason: pending?.reason ?? 'no-hmr',
               catalogEntries,
               store,
+              bundleWide: pending?.bundleWide !== false,
             })
             if (storeMutated) {
               rt.reapplyToolMasks?.()
@@ -4224,12 +4233,14 @@ function oversizedConsentMessage(hashError) {
                 ?? (current?.enabled ? 'still enabled in the profile' : res?.application ?? 'unknown error'))
             } else {
               enforcementDisabled.add(bundle.name)
-              if (res.application === 'restart-required') {
-                // DSH accepted the disable but cannot unload the bundle before a host
-                // restart. Record the pending disable and persist the bundle's known
-                // tool surface so its tools are masked for every Bot immediately,
-                // instead of staying callable until the restart completes.
-                await applyRestartRequiredDisableMask(bundle.name, res.restartReason, catalogEntries, store)
+              if (res.application === 'restart-required' || (res.application === 'applied' && hasPendingRestartEntries(bundle.name))) {
+                // DSH accepted the disable but cannot unload the bundle (or a previously
+                // disabled non-HMR sibling entry) before a host restart. Record the pending
+                // disable and persist the bundle's known tool surface so its tools are
+                // masked for every Bot immediately, instead of staying callable until restart.
+                await applyRestartRequiredDisableMask(bundle.name, res.restartReason ?? 'no-hmr', catalogEntries, store, {
+                  bundleWide: res.application === 'restart-required',
+                })
                 if (stopped) return
               }
               if (!enforcementWarned.has(bundle.name)) {
@@ -4525,13 +4536,14 @@ function oversizedConsentMessage(hashError) {
         })
         mutatedStore = true
       }
-      if (res?.application === 'restart-required') {
+      if (res?.application === 'restart-required' || (res?.application === 'applied' && hasPendingRestartEntries(pkgName))) {
         const { storeMutated: maskMutated } = recordRestartRequiredDisableMaskState(pkgName, {
           action: 'disable',
-          reason: res.restartReason,
+          reason: res?.restartReason ?? 'no-hmr',
           catalogEntries,
           store,
           extraPrefixes: prefixes,
+          bundleWide: res?.application === 'restart-required',
         })
         if (maskMutated) mutatedStore = true
       } else if (res?.application === 'applied' || res?.application === 'overridden') {
@@ -6522,13 +6534,14 @@ function oversizedConsentMessage(hashError) {
         // Explicit user disable must clear any session enforcement-disable marker so
         // subsequent reconciles never implicitly re-enable the bundle.
         enforcementDisabled.delete(pkgName)
-        if (res?.application === 'restart-required') {
+        if (res?.application === 'restart-required' || (res?.application === 'applied' && hasPendingRestartEntries(pkgName))) {
           const { storeMutated } = recordRestartRequiredDisableMaskState(pkgName, {
             action: 'disable',
-            reason: res.restartReason,
+            reason: res.restartReason ?? 'no-hmr',
             catalogEntries: peekCatalog().entries,
             store,
             extraPrefixes: cleanPrefixes(entry?.toolPrefixes),
+            bundleWide: res?.application === 'restart-required',
           })
           rt.reapplyToolMasks?.()
           if (storeMutated) {
@@ -6619,15 +6632,17 @@ function oversizedConsentMessage(hashError) {
             if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
               throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not remove plugin.'), { code: 'bot/refused' })
             }
-            if (removalResult?.application === 'restart-required') {
+            if (removalResult?.application === 'restart-required' || (removalResult?.application === 'applied' && hasPendingRestartEntries(pkgName))) {
               recordRestartRequiredDisableMaskState(pkgName, {
                 action: 'remove',
-                reason: removalResult.restartReason,
+                reason: removalResult?.restartReason ?? 'no-hmr',
                 catalogEntries: peekCatalog().entries,
                 store,
                 extraPrefixes: prefixes,
+                bundleWide: removalResult?.application === 'restart-required',
               })
-            } else if (removalResult?.application === 'applied' || removalResult?.application === 'overridden') {
+            }
+            if (removalResult?.application === 'applied' || removalResult?.application === 'overridden') {
               await refreshBundles()
               const remaining = cachedBundles.get(pkgName)
               if (!remaining || !isBundleResolvable(remaining)) {
@@ -6646,13 +6661,14 @@ function oversizedConsentMessage(hashError) {
             if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
               throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not disable plugin.'), { code: 'bot/refused' })
             }
-            if (removalResult?.application === 'restart-required') {
+            if (removalResult?.application === 'restart-required' || (removalResult?.application === 'applied' && hasPendingRestartEntries(pkgName))) {
               recordRestartRequiredDisableMaskState(pkgName, {
                 action: 'disable',
-                reason: removalResult.restartReason,
+                reason: removalResult?.restartReason ?? 'no-hmr',
                 catalogEntries: peekCatalog().entries,
                 store,
                 extraPrefixes: prefixes,
+                bundleWide: removalResult?.application === 'restart-required',
               })
             }
           }
@@ -6705,7 +6721,7 @@ function oversizedConsentMessage(hashError) {
       const capturedTools = removedPkg && Array.isArray(store.bundleTools[removedPkg])
         ? store.bundleTools[removedPkg].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
         : []
-      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && removalResult?.application === 'restart-required') {
+      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && (removalResult?.application === 'restart-required' || (removalResult?.application === 'applied' && pendingRestartPackages.has(removedPkg)))) {
         // `recordRestartRequiredDisableMaskState` already captured full prefixes/tools
         // before snapshot/custom entries were removed.
       } else if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && !removalResult && cachedBundles.has(removedPkg)) {
@@ -8212,8 +8228,24 @@ function oversizedConsentMessage(hashError) {
             } else if (app === 'applied') {
               const current = (await refreshBundles()).get(pkgName)
               if (!current || current.enabled === true) {
-                enforcementDisabled.delete(pkgName)
-                const maskCleared = clearLiveEnableMaskState(pkgName)
+                const entriesMap = pendingRestartEntriesMapFor(pm)
+                const pendingEntries = entriesMap.get(pkgName)
+                if (pendingEntries) {
+                  pendingEntries.delete(cleanEntryId)
+                  if (pendingEntries.size === 0) entriesMap.delete(pkgName)
+                }
+                const afterPlugins = typeof pm.listPlugins === 'function'
+                  ? await Promise.resolve(pm.listPlugins()).catch(() => [])
+                  : []
+                const { hasDisabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
+                const remainingPending = entriesMap.get(pkgName)?.size ?? 0
+                const pendingPkg = pendingRestartPackages.get(pkgName)
+                const keepMask = remainingPending > 0 || (pendingPkg && pendingPkg.bundleWide !== false && hasDisabledSibling)
+                let maskCleared = false
+                if (!keepMask) {
+                  enforcementDisabled.delete(pkgName)
+                  maskCleared = clearLiveEnableMaskState(pkgName)
+                }
                 const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
                 if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
                 if (maskCleared || discoveredChanged) {
@@ -8286,6 +8318,67 @@ function oversizedConsentMessage(hashError) {
     return resolved.pkgName
   }
 
+  function inspectBundlePluginRows(resolvedPkg, cleanEntryId, currentBundle, livePlugins = []) {
+    const cleanStr = v => (typeof v === 'string' && v.trim() ? v.trim() : null)
+    const targetLiveRow = Array.isArray(livePlugins)
+      ? livePlugins.find(r => cleanStr(r?.entryId ?? r?.id) === cleanEntryId) ?? null
+      : null
+    const targetPatchId = cleanStr(targetLiveRow?.patchId)
+    const targetModuleName = cleanStr(targetLiveRow?.moduleName)
+    /** @type {Array<{ entryId: string | null, patchId: string | null, moduleName: string | null, enabled: boolean | undefined }>} */
+    const logicalRows = []
+    if (Array.isArray(livePlugins)) {
+      for (const r of livePlugins) {
+        const rEntryId = cleanStr(r?.entryId ?? r?.id)
+        if (!rEntryId) continue
+        if (resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName !== resolvedPkg) continue
+        logicalRows.push({
+          entryId: rEntryId,
+          patchId: cleanStr(r?.patchId),
+          moduleName: cleanStr(r?.moduleName),
+          enabled: typeof r?.enabled === 'boolean' ? r.enabled : undefined,
+        })
+      }
+    }
+    if (Array.isArray(currentBundle?.rows)) {
+      for (const r of currentBundle.rows) {
+        const rEntryId = cleanStr(r?.entryId)
+        const rPatchId = cleanStr(r?.rowId ?? r?.patchId)
+        const rModuleName = cleanStr(r?.moduleName)
+        const matched = logicalRows.find(existing =>
+          (rEntryId && existing.entryId === rEntryId)
+          || (rPatchId && existing.patchId === rPatchId)
+          || (!rEntryId && !rPatchId && rModuleName && existing.moduleName === rModuleName)
+          || (rPatchId && !existing.patchId && rModuleName && existing.moduleName === rModuleName),
+        )
+        if (matched) {
+          if (!matched.patchId && rPatchId) matched.patchId = rPatchId
+          if (!matched.moduleName && rModuleName) matched.moduleName = rModuleName
+          if (matched.enabled === undefined && typeof r?.enabled === 'boolean') matched.enabled = r.enabled
+          continue
+        }
+        if (!rEntryId && !rPatchId && !rModuleName) continue
+        logicalRows.push({
+          entryId: rEntryId,
+          patchId: rPatchId,
+          moduleName: rModuleName,
+          enabled: typeof r?.enabled === 'boolean' ? r.enabled : undefined,
+        })
+      }
+    }
+    const isTargetRow = row => (row.entryId && row.entryId === cleanEntryId)
+      || (targetPatchId && row.patchId && row.patchId === targetPatchId)
+      || (!targetPatchId && targetModuleName && !row.entryId && row.moduleName === targetModuleName)
+      || (!targetLiveRow && row.patchId === cleanEntryId)
+    const siblingRows = logicalRows.filter(row => !isTargetRow(row))
+    const hasEnabledSibling = siblingRows.some((row) => {
+      if (typeof row.enabled === 'boolean') return row.enabled
+      return currentBundle?.enabled === true
+    })
+    const hasDisabledSibling = siblingRows.some(row => row.enabled === false)
+    return { targetLiveRow, siblingRows, hasEnabledSibling, hasDisabledSibling }
+  }
+
   function snapshotBundleToolSurface(pkgName) {
     const cleanPkg = String(pkgName ?? '').trim()
     if (!cleanPkg) return { prefixes: [], tools: [] }
@@ -8325,7 +8418,6 @@ function oversizedConsentMessage(hashError) {
         const current = (await refreshBundles()).get(cleanPkg)
         if (!current || !isBundleResolvable(current)) {
           enforcementDisabled.delete(cleanPkg)
-          pendingRestartEntriesMapFor().delete(cleanPkg)
           let storeMutated = false
           if (own(store.trustedOfficialBundles, cleanPkg) !== undefined) {
             delete store.trustedOfficialBundles[cleanPkg]
@@ -8335,6 +8427,22 @@ function oversizedConsentMessage(hashError) {
             delete store.customRegistries[cleanPkg]
             storeMutated = true
           }
+          if (app === 'applied' && hasPendingRestartEntries(cleanPkg)) {
+            recordRestartRequiredDisableMaskState(cleanPkg, {
+              action: 'remove',
+              reason: res?.restartReason ?? 'no-hmr',
+              catalogEntries: peekCatalog().entries,
+              store,
+              extraPrefixes: Array.isArray(beforeSurface?.prefixes) ? beforeSurface.prefixes : [],
+              extraTools: Array.isArray(beforeSurface?.tools) ? beforeSurface.tools : [],
+              bundleWide: false,
+            })
+            rt.reapplyToolMasks?.()
+            lastSyncSignature = fingerprint(store)
+            await rt.save()
+            return { masked: true }
+          }
+          pendingRestartEntriesMapFor().delete(cleanPkg)
           if (app === 'applied' && !pendingRestartPackages.has(cleanPkg) && !hasLiveMaskedToolFor(cleanPkg, store)) {
             const pm = pluginManager()
             if (pm) seenEnabledSetFor(pm).delete(cleanPkg)
@@ -8367,11 +8475,13 @@ function oversizedConsentMessage(hashError) {
       const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
       if (discoveredChanged) {
         if (pendingRestartPackages.has(cleanPkg) || hasBlockedRuntimeStatus(cleanPkg)) {
+          const prevPending = pendingRestartPackages.get(cleanPkg)
           recordRestartRequiredDisableMaskState(cleanPkg, {
-            action: pendingRestartPackages.get(cleanPkg)?.action ?? 'disable',
-            reason: pendingRestartPackages.get(cleanPkg)?.reason ?? 'no-hmr',
+            action: prevPending?.action ?? 'disable',
+            reason: prevPending?.reason ?? 'no-hmr',
             catalogEntries: peekCatalog().entries,
             store,
+            bundleWide: prevPending ? prevPending.bundleWide !== false : !hasPendingRestartEntries(cleanPkg),
           })
         }
         rt.reapplyToolMasks?.()
@@ -8434,11 +8544,12 @@ function oversizedConsentMessage(hashError) {
           }
         }
       } else if (enabled === false) {
-        if (app === 'restart-required') {
+        if (app === 'restart-required' || (app === 'applied' && hasPendingRestartEntries(cleanPkg))) {
           enforcementDisabled.delete(cleanPkg)
-          if (bundleWide !== false) pendingRestartEntriesMapFor().delete(cleanPkg)
-          await applyRestartRequiredDisableMask(cleanPkg, res.restartReason ?? 'no-hmr', peekCatalog().entries, store, {
-            bundleWide: bundleWide !== false,
+          const effectiveBundleWide = app === 'restart-required' && bundleWide !== false
+          if (effectiveBundleWide) pendingRestartEntriesMapFor().delete(cleanPkg)
+          await applyRestartRequiredDisableMask(cleanPkg, res?.restartReason ?? 'no-hmr', peekCatalog().entries, store, {
+            bundleWide: effectiveBundleWide,
           })
         } else if (app === 'applied') {
           enforcementDisabled.delete(cleanPkg)
@@ -8490,59 +8601,7 @@ function oversizedConsentMessage(hashError) {
       if (SYSTEM_BUNDLES.has(resolvedPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
         return { maskCleared: false, discoveredChanged: false }
       }
-      const targetPatchId = cleanStr(targetLiveRow?.patchId)
-      const targetModuleName = cleanStr(targetLiveRow?.moduleName)
-      /** @type {Array<{ entryId: string | null, patchId: string | null, moduleName: string | null, enabled: boolean | undefined }>} */
-      const logicalRows = []
-      if (Array.isArray(livePlugins)) {
-        for (const r of livePlugins) {
-          const rEntryId = cleanStr(r?.entryId ?? r?.id)
-          if (!rEntryId) continue
-          if (resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName !== resolvedPkg) continue
-          logicalRows.push({
-            entryId: rEntryId,
-            patchId: cleanStr(r?.patchId),
-            moduleName: cleanStr(r?.moduleName),
-            enabled: typeof r?.enabled === 'boolean' ? r.enabled : undefined,
-          })
-        }
-      }
-      if (Array.isArray(current?.rows)) {
-        for (const r of current.rows) {
-          const rEntryId = cleanStr(r?.entryId)
-          const rPatchId = cleanStr(r?.rowId ?? r?.patchId)
-          const rModuleName = cleanStr(r?.moduleName)
-          const matched = logicalRows.find(existing =>
-            (rEntryId && existing.entryId === rEntryId)
-            || (rPatchId && existing.patchId === rPatchId)
-            || (!rEntryId && !rPatchId && rModuleName && existing.moduleName === rModuleName)
-            || (rPatchId && !existing.patchId && rModuleName && existing.moduleName === rModuleName),
-          )
-          if (matched) {
-            if (!matched.patchId && rPatchId) matched.patchId = rPatchId
-            if (!matched.moduleName && rModuleName) matched.moduleName = rModuleName
-            if (matched.enabled === undefined && typeof r?.enabled === 'boolean') matched.enabled = r.enabled
-            continue
-          }
-          if (!rEntryId && !rPatchId && !rModuleName) continue
-          logicalRows.push({
-            entryId: rEntryId,
-            patchId: rPatchId,
-            moduleName: rModuleName,
-            enabled: typeof r?.enabled === 'boolean' ? r.enabled : undefined,
-          })
-        }
-      }
-      const isTargetRow = row => (row.entryId && row.entryId === cleanEntryId)
-        || (targetPatchId && row.patchId && row.patchId === targetPatchId)
-        || (!targetPatchId && targetModuleName && !row.entryId && row.moduleName === targetModuleName)
-        || (!targetLiveRow && row.patchId === cleanEntryId)
-      const siblingRows = logicalRows.filter(row => !isTargetRow(row))
-      const hasEnabledSibling = siblingRows.some((row) => {
-        if (typeof row.enabled === 'boolean') return row.enabled
-        return current?.enabled === true
-      })
-      const hasDisabledSibling = siblingRows.some(row => row.enabled === false)
+      const { hasEnabledSibling, hasDisabledSibling } = inspectBundlePluginRows(resolvedPkg, cleanEntryId, current, livePlugins)
       const app = res?.application ?? res?.outcome
       const entriesMap = pendingRestartEntriesMapFor(pm)
       const pendingEntries = entriesMap.get(resolvedPkg)
