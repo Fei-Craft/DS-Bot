@@ -346,11 +346,13 @@ test('images a script showed stay, once, in a message of their own', () => {
   assert.deepEqual(project([offloaded], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
 
   // The script went on in the background, and a later turn took over what it showed.
-  const wait = makeAssistant([{ type: 'tool-call', id: 'w-img', name: 'wait_for_script', arguments: '{"toolCallId":"rc-img"}' }])
-  const waited = createToolResultMessage({ callId: 'w-img', content: [image('a'), image('b')], isError: false })
-  const later = projectMessagesFromScriptRuns([user, run, result([]), makeUser('And?'), wait, waited, makeUser('Well?')], read)
-  assertValidLlmHistory(later)
-  assert.deepEqual(later.at(-2).content.slice(1), [image('b')])
+  for (const id of ['rc-img', 'rc-i']) {
+    const wait = makeAssistant([{ type: 'tool-call', id: 'w-img', name: 'wait_for_script', arguments: JSON.stringify({ toolCallId: id }) }])
+    const waited = createToolResultMessage({ callId: 'w-img', content: [image('a'), image('b')], isError: false })
+    const later = projectMessagesFromScriptRuns([user, run, result([]), makeUser('And?'), wait, waited, makeUser('Well?')], read)
+    assertValidLlmHistory(later)
+    assert.deepEqual(later.at(-2).content.slice(1), [image('b')])
+  }
 
   // One that names no stored image cannot be sent. The Bot is told, also if a tool result has such an image.
   const raw = { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }

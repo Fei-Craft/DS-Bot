@@ -25,12 +25,15 @@ function serializeToolArguments(args) {
   }
 }
 
-function waitedScriptOf(call) {
+// The tool results of the script that this wait_for_script call is for. The call may have only the
+// beginning of the script's id.
+function resultsWaitedFor(call, resultsOfScript) {
+  let id
   try {
-    return JSON.parse(call.arguments).toolCallId
-  } catch {
-    return undefined
-  }
+    id = JSON.parse(call.arguments).toolCallId
+  } catch {}
+  if (typeof id !== 'string' || id === '') return []
+  return resultsOfScript.get(id) ?? resultsOfScript.get([...resultsOfScript.keys()].findLast(key => key.startsWith(id))) ?? []
 }
 
 function normalizeToolContent(content) {
@@ -320,7 +323,7 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
       if (block.name === 'wait_for_script') {
         const waitResult = resultByCallId.get(block.id)
         scriptResults.push(waitResult)
-        earlierResults.push(...(resultsOfScript.get(waitedScriptOf(block)) ?? []))
+        earlierResults.push(...resultsWaitedFor(block, resultsOfScript))
         const note = scriptNote(waitResult, '[Script result]')
         if (note !== '') notes.push({ type: 'text', text: note })
         continue
