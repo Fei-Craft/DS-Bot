@@ -1344,7 +1344,7 @@ const AssistantRow = memo(function AssistantRow({
       useUi,
       lang,
       fold: FOLD_HUGE,
-      time: flat || row.streaming || hasImages || row.suppressTime ? undefined : row.time,
+      time: flat || row.streaming || hasImages ? undefined : row.time,
       tooltipTime: Number.isFinite(row.time) ? row.time : undefined,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
@@ -1355,7 +1355,7 @@ const AssistantRow = memo(function AssistantRow({
       title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
     },
       imageNodes,
-      !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)
+      !flat && !row.streaming && Number.isFinite(row.time)
         ? h('div', { className: 'bt-utime', title: clockLabel(row.time) })
         : null) : null)
 })

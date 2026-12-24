@@ -121,8 +121,8 @@ const RELAY_EVENT_VISIBLE = new Set(['failed', 'lookup', 'missed', 'admin-passed
 
 // Rows Item draws as null must not own a time separator; otherwise a divider
 // can hang above nothing (especially below the latest transcript row).
-function rendersInline(item: ChatItem): boolean {
-  if (item.kind === 'view') return item.pending !== true
+function rendersInline(item: ChatItem, inlineView: boolean): boolean {
+  if (item.kind === 'view') return item.pending !== true || inlineView
   if (item.kind === 'relay') {
     const kind = item.reply?.kind ?? item.reply?.event
     if (kind === 'paused') return true
@@ -131,8 +131,10 @@ function rendersInline(item: ChatItem): boolean {
     return RELAY_EVENT_VISIBLE.has(kind)
   }
   if (item.kind === 'bot' || item.kind === 'post') {
-    const hasText = (item.texts ?? []).some(text => typeof text === 'string' && text.trim() !== '') || (typeof item.text === 'string' && item.text !== '')
-    const hasImages = (item.imageRefs?.length ?? 0) > 0 || (item.images ?? 0) > 0
+    const hasText = item.texts !== undefined && item.texts.length > 0
+      ? item.texts.some(text => typeof text === 'string' && text.trim() !== '')
+      : typeof item.text === 'string' && item.text !== ''
+    const hasImages = (item.imageRefs?.length ?? 0) > 0
     const hasChips = (item.fileRefs?.length ?? 0) > 0 || (item.files?.length ?? 0) > 0
     const hasFullMessage = item.file?.attachmentId !== undefined || item.whole?.file?.attachmentId !== undefined
     return hasText || hasImages || hasChips || hasFullMessage
@@ -140,22 +142,24 @@ function rendersInline(item: ChatItem): boolean {
   return true
 }
 
-export function withTimeDividers(items: readonly ChatItem[], gapMs: number = TIME_SEPARATOR_GAP_MS): ChatItem[] {
+export function withTimeDividers(
+  items: readonly ChatItem[],
+  { gapMs = TIME_SEPARATOR_GAP_MS, inlineView = () => false }: { gapMs?: number; inlineView?: (item: ChatItem, index: number) => boolean } = {},
+): ChatItem[] {
   const out: ChatItem[] = []
   let before: number | undefined
-  for (const item of items) {
-    const visible = rendersInline(item)
+  for (const [index, item] of items.entries()) {
+    const visible = rendersInline(item, inlineView(item, index))
     const time = visible && typeof item.time === 'number' && Number.isFinite(item.time) ? item.time : undefined
     if (item.kind === 'divider') {
-      // A host part divider already prints its own clock label when it has time.
+      // A timed host divider prints its own clock label; a timeless one leaves the
+      // next visible row to carry the opening separator.
       before = time
       out.push(item)
       continue
     }
     if (time !== undefined) {
-      const prev = out[out.length - 1]
-      const afterTimedDivider = prev?.kind === 'divider' && typeof prev.time === 'number' && Number.isFinite(prev.time)
-      if (!afterTimedDivider && (before === undefined || time - before >= gapMs)) out.push({ kind: 'divider', time })
+      if (before === undefined || time - before >= gapMs) out.push({ kind: 'divider', time })
       before = time
     }
     out.push(item)

@@ -844,11 +844,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
   }, [chatKey, pending, visiblePending])
   const messageRows = useMemo<Row[]>(() => {
-    const all = withTimeDividers([...items, ...visiblePending.map(o => o.item)])
+    const base = [...items, ...visiblePending.map(o => o.item)]
+    const baseKeys = keysOf(base)
+    const baseRows = base.map((item, index) => ({ item, key: baseKeys[index] }))
+    const inlineByKey = splitChatViews(baseRows, shownViews).inlineByKey
+    const inlineKeys = new Set<string>()
+    base.forEach((_, index) => {
+      const key = baseKeys[index]
+      if (key !== undefined && inlineByKey.has(key)) inlineKeys.add(key)
+    })
+    const all = withTimeDividers(base, { inlineView: (_, index) => {
+      const key = baseKeys[index]
+      return key !== undefined && inlineKeys.has(key)
+    } })
     const keys = keysOf(all)
     // Inverted list: index 0 sits at the bottom, so the newest row comes first.
     return all.map((item, index) => ({ item, key: keys[index] })).reverse()
-  }, [items, visiblePending])
+  }, [items, visiblePending, shownViews])
 
   const { inline: inlineViews, tail: tailViews, inlineByKey } = useMemo(
     () => splitChatViews(messageRows, shownViews),

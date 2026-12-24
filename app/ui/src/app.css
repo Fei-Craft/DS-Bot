@@ -83,7 +83,6 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-changes-group{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
 .dsb-changes-group[data-attached]{margin-top:-2px}
 .dsb-changes-group>.bt-changes-row{margin-top:0}
-.dsb-changes-group>.bt-utime{margin-top:0}
 .dsb-vrow:empty{display:none}
 .dsb-vrow:has(> .dsb-tool-wrap:only-child > [data-bt-empty]):not(:has(> .dsb-tool-wrap > :not([data-bt-empty]))),
 .dsb-vrow:has(> .dsb-tool-wrap:only-child > .bt-q-inline[data-claimed]),

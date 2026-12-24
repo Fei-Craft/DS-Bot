@@ -209,6 +209,8 @@ test('a group reply hides its clock, carries the exact time as a title, and stil
   assert.equal(messages.some(node => node.props.title !== undefined), false)
   const names = findAll(out, node => node.props?.className === 'bt-group-name')
   assert.deepEqual(names.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
+  const bubbles = findAll(out, node => node.props?.className === 'bt-bubble')
+  assert.deepEqual(bubbles.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
   const tooks = findAll(out, node => node.props?.className === 'bt-group-took')
   assert.deepEqual(tooks.map(text), ['1m 8s', '2s'])
   assert.deepEqual(tooks.map(node => node.props.title), ['Ran for 1m 8s', 'Ran for 2s'])

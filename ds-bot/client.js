@@ -83874,7 +83874,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     filesOnly ? flat ? fileCards : (0, import_react67.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react67.createElement)(
       import_react67.Fragment,
       null,
-      (0, import_react67.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
+      (0, import_react67.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, tooltipTime: Number.isFinite(time) ? time : void 0, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
       fileCards
     ),
     changes === void 0 ? null : (0, import_react67.createElement)(ChangesCard, { changes, actions }),
@@ -83948,7 +83948,7 @@ function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, on
   if (cursor < text.length) nodes.push((0, import_react67.createElement)(import_react67.Fragment, { key: "t:end" }, text.slice(cursor)));
   return (0, import_react67.createElement)("div", { className: "bt-umasked", style: { whiteSpace: "pre-wrap" } }, nodes);
 }
-function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText, showTime = false }) {
+function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText }) {
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react67.useMemo)(() => detectSecrets(fullText), [fullText]);
@@ -83999,7 +83999,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
   return (0, import_react67.createElement)(
     "div",
-    { className: "bt-urow", title: showTime && Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
+    { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
     attachments,
     showBubble ? (0, import_react67.createElement)(
       "div",

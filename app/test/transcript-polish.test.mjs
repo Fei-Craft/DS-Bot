@@ -290,11 +290,12 @@ test('SessionTranscript folds consecutive events, attaches ChangesCard with unif
     assert.ok(groupList, 'clicking EventGroup pill must expand nested events')
     assert.equal(all(groupList, n => n.props?.className === 'bt-event').length, 3)
 
-    // 2. Assistant bubble has NO intermediate timestamp; the changes row keeps the
-    // exact time only as an empty hover strip title (no visible per-message clock).
+    // 2. Assistant bubble keeps its exact time on the visible bubble and empty
+    // hover strip (preserving the toolbar corridor); the attached changes group
+    // carries the exact time as a title without adding another strip.
     const bubbles = all(expandedTree, n => n.type === 'bubbles')[0]
-    assert.equal(bubbles.props.time, undefined, 'assistant bubble suppresses intermediate time when followed by same-turn changes')
-    assert.equal(typeof bubbles.props.tooltipTime, 'number', 'assistant bubble keeps hover time even when trailing strip is suppressed')
+    assert.equal(typeof bubbles.props.time, 'number', 'assistant bubble keeps the hover bridge strip when followed by same-turn changes')
+    assert.equal(typeof bubbles.props.tooltipTime, 'number', 'assistant bubble keeps hover time on the visible bubble')
     const changesGroup = all(expandedTree, n => n.props?.className === 'dsb-changes-group')[0]
     assert.ok(changesGroup, 'changes row renders inside .dsb-changes-group')
     assert.equal(all(changesGroup, n => n.type === 'button' && n.props?.['data-bt-changes'] === '').length, 1)

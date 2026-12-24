@@ -47,12 +47,19 @@ test('withTimeDividers adds desktop-style 30-minute time separators without dupl
   assert.equal(out[3].time, t0 + 31 * 60_000)
   assert.equal(out[5].time, t0 + 32 * 60_000, 'host part divider is kept once and resets the gap')
   assert.equal(out.filter(item => item.kind === 'divider').length, 3)
-  // A host divider followed by a >30m idle gap must not create two dividers back-to-back.
+  // A timed host divider followed by a >30m idle gap still gets the new message's
+  // own opening separator (matching desktop), but a message at/near divider time does not.
   const afterIdle = withTimeDividers([
     { kind: 'divider' as const, time: t0 },
     { kind: 'bot' as const, text: 'later', time: t0 + 45 * 60_000 },
   ])
-  assert.deepEqual(afterIdle.map(item => item.kind), ['divider', 'bot'])
+  assert.deepEqual(afterIdle.map(item => item.kind), ['divider', 'divider', 'bot'])
+  assert.equal(afterIdle[1].time, t0 + 45 * 60_000)
+  const nearDivider = withTimeDividers([
+    { kind: 'divider' as const, time: t0 },
+    { kind: 'bot' as const, text: 'soon', time: t0 + 60_000 },
+  ])
+  assert.deepEqual(nearDivider.map(item => item.kind), ['divider', 'bot'])
   // A timeless host divider still lets the next timed row open with its clock.
   const timeless = withTimeDividers([
     { kind: 'divider' as const },
@@ -66,6 +73,27 @@ test('withTimeDividers adds desktop-style 30-minute time separators without dupl
   ])
   assert.deepEqual(pending.map(item => item.kind), ['view', 'divider', 'user'])
   assert.equal(pending[1].time, t0 + 60_000)
+  // An inline pending view is visible and owns the divider.
+  const inlinePending = withTimeDividers(
+    [{ kind: 'view' as const, pending: true, time: t0 }],
+    { inlineView: () => true },
+  )
+  assert.deepEqual(inlinePending.map(item => item.kind), ['divider', 'view'])
+  // Image-count fallback without imageRefs renders null, so it must not own a divider.
+  const imageFallback = withTimeDividers([
+    { kind: 'bot' as const, images: 2, time: t0 },
+    { kind: 'user' as const, text: 'hi', time: t0 + 60_000 },
+  ])
+  assert.deepEqual(imageFallback.map(item => item.kind), ['bot', 'divider', 'user'])
+  assert.equal(imageFallback[1].time, t0 + 60_000)
+  // A non-empty texts array wins over item.text in Item, so whitespace-only
+  // texts hide the row even when a fallback item.text exists.
+  const blankTexts = withTimeDividers([
+    { kind: 'post' as const, texts: [' '], text: 'fallback', time: t0 },
+    { kind: 'user' as const, text: 'hi', time: t0 + 60_000 },
+  ])
+  assert.deepEqual(blankTexts.map(item => item.kind), ['post', 'divider', 'user'])
+  assert.equal(blankTexts[1].time, t0 + 60_000)
 })
 
 test('the empty state waits for messages, tail cards and the stream all to be empty', () => {
