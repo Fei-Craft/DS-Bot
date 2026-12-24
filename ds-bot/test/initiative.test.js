@@ -508,6 +508,26 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.open('a', ends)
     assert.equal(host.permission('a'), 'danger-full-access')
   })
+  await t.test('and it is over when its second try is called off, without touching what runs by then', async (t) => {
+    for (const next of [false, true]) {
+      const host = await start(t)
+      host.rt.botOf('a').permission = 'danger-full-access'
+      let asked = 0
+      host.rt.rotateCoordRetryDelivery = () => { asked += 1; return false }
+      const claim = { coordWorkId: 'w1', coordClaimToken: 'c1', coordDeliveryKey: 'd1' }
+      const request = exchangeId => ({ content: textBlock('Tidy the notes'), source: { kind: SOURCE_KIND, role: 'request', own: true, senderSessionId: 'b', exchangeId, ...claim } })
+      host.open('a', request('x1'))
+      assert.equal(host.permission('a'), 'review')
+      host.say('a', '<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>')
+      host.end('a')
+      assert.equal(host.permission('a'), 'review', 'still the same work')
+      if (next) host.open('a', request('x2'))
+      await host.until(() => asked === 1, 'the second try called off')
+      await delay(5)
+      assert.equal(host.permission('a'), next ? 'review' : 'danger-full-access')
+      assert.equal(host.started('retry').length, 0)
+    }
+  })
   await t.test('what a restart cut off goes on as what it was', async (t) => {
     for (const own of [true, false]) {
       const first = await start(t, { bot: FULL })
@@ -567,33 +587,29 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     await host.open('a', message)
     assert.equal(host.permission('a'), 'danger-full-access')
   })
-  await t.test('it calls on nobody in a group, sets up no schedule, and leaves the team as it is', async (t) => {
+  await t.test('it leaves the team and its groups as they are, and sets up no schedule', async (t) => {
     const host = await start(t)
-    const post = (intent = 'request') => host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent })
     const guard = (name = 'schedule_create', args = {}) => host.guards.map(check => check({ agent: host.agentOf('b'), name, arguments: args })).find(Boolean)
+    const TEAM = [
+      'create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
+      'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'post_to_group',
+    ].map(name => [name, { intent: 'notice' }])
+    for (const [name, looks] of [['group_goal', 'show'], ['group_todo', 'list']]) {
+      const { action } = host.rt.teamTools.find(tool => tool.name === name).parameters.properties
+      for (const each of action.enum) if (each !== looks) TEAM.push([name, { action: each }])
+    }
+    assert.ok(TEAM.length > 24)
+    for (const [name] of TEAM) assert.ok(host.rt.teamTools.some(tool => tool.name === name), `${name} is a tool`)
     await host.ownTurn()
-    assert.match(await post(), /^Not posted: the user has not asked for this/)
-    assert.doesNotMatch(await post('notice'), /^Not posted/)
+    for (const [name, args] of TEAM) assert.match(guard(name, args) ?? '', /the team, its groups and what they share stay as they are/, `${name} ${args.action ?? ''}`)
+    for (const [name, action] of [['group_goal', 'show'], ['group_todo', 'list'], ['delegate_work'], ['ask_user'], ['list_bots']]) assert.equal(guard(name, { action }), undefined, name)
     assert.match(guard(), /come_back/)
     assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
     for (const name of ['watch', 'unwatch']) assert.match(guard(name, { kind: 'github' }), /come_back/, `${name} would wake it as if the user had asked`)
     assert.match(guard('subagent'), /do not start subagents/, 'nothing it could leave running unmarked')
-    const TEAM = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section', 'save_capability', 'delete_capability']
-    for (const name of TEAM) {
-      assert.match(guard(name), /the team stays as they set it up/, name)
-      assert.ok(host.rt.teamTools.some(tool => tool.name === name), `${name} is a tool`)
-    }
-    // A goal under way keeps the members at work by itself. Looking and drafting do not.
-    host.rt.isMain = () => true
-    const goal = action => host.call('group_goal', { group: host.rt.roomOf('g').name, action, objective: 'Ship it', brief: 'Ship it' })
-    for (const action of ['start', 'revise', 'task', 'pass', 'rework', 'resume']) assert.match(await goal(action), /^Not changed: the user has not asked for this/, action)
-    for (const action of ['show', 'draft']) assert.doesNotMatch(await goal(action), /^Not changed/, action)
     host.end('b')
     host.open('b', host.userWrites('b'))
-    host.rt.roomOf('g').permission = 'danger-full-access'
-    assert.match(await post(), /^Posted in /)
-    assert.equal(guard(), undefined)
-    for (const name of ['watch', ...TEAM]) assert.equal(guard(name, { kind: 'github' }), undefined, name)
+    for (const [name, args] of [['schedule_create', {}], ['watch', { kind: 'github' }], ...TEAM]) assert.equal(guard(name, args), undefined, name)
   })
   await t.test('a busy teammate with Full access takes it up in its own chat afterwards, still under review', async (t) => {
     const host = await start(t)

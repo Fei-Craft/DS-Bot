@@ -243,17 +243,19 @@ export function install(rt) {
   }
 
   // `worked`: the turn used tools that do something. `userTurn`: the user wrote in it.
-  // `own`: nobody asked for it (`ownWork`, read before the turn was over).
-  function initiativeTurnEnded({ id, info, userTurn, own, worked, stoppedByUser, failed, hostStopped }) {
+  // `own`: nobody asked for it (`ownWork`, read before the turn was over). `noRetry`: it was to be
+  // tried again, which came to nothing. By then another turn can run here, whose marks stay.
+  function initiativeTurnEnded({ id, info, userTurn, own, worked, stoppedByUser, failed, hostStopped, noRetry }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
     lastAt.set(bot.id, Date.now())
     // What a restart cut off is put back on the next start.
     if (hostStopped) return
-    openings.delete(id)
+    const nextRuns = noRetry === true && rt.live?.get(id)?.turn !== undefined
+    if (!nextRuns) openings.delete(id)
     let changed = false
     // A turn that moves to a new part of the chat goes on there.
-    if (rt.chatOf(bot.id) === id && rt.isSwitchingPart?.(id) !== true) {
+    if (!nextRuns && rt.chatOf(bot.id) === id && rt.isSwitchingPart?.(id) !== true) {
       changed = dropEnded(bot, id)
       if (bot.pace?.alone === true) {
         delete bot.pace.alone

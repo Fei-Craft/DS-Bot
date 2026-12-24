@@ -200,8 +200,17 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-// What changes the team for good and asks nobody first. Not for work the user has not asked for.
-const TEAM_SETUP_TOOLS = ['create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section', 'save_capability', 'delete_capability']
+// The team, its groups and what they share are the user's. These change them, or speak there,
+// without asking anyone first, so work the user has not asked for has no use of them. In a group
+// nobody could tell, either, that the user did not ask: its members would go on as if they had.
+// A teammate asked directly is told (`own` in delegate_work).
+const TEAM_CHANGES = new Set([
+  'create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
+  'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'post_to_group',
+])
+// The same, but for the one action that only looks.
+const TEAM_LOOKS = { group_goal: 'show', group_todo: 'list' }
+const changesTeam = (name, args) => TEAM_CHANGES.has(name) || (Object.hasOwn(TEAM_LOOKS, name) && args?.action !== TEAM_LOOKS[name])
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
@@ -2003,11 +2012,6 @@ export function install(rt) {
       if (!notice && member && named.length === 0 && args.report_back === true) {
         return 'Nobody would answer: your post only calls the members you name. Write "@Name" for each member who should answer, or post with report_back: false.'
       }
-      // In a group nobody can tell any more that the user did not ask for this: its members would
-      // go on as if they had. A teammate asked directly is told (`own` in delegate_work).
-      if (!notice && rt.ownWork?.(exec.agent?.id)) {
-        return 'Not posted: the user has not asked for this, so it calls on nobody in a group. Do it here, hand it to one Bot with delegate_work, post it as a notice, or ask the user with ask_user first.'
-      }
       const reportBack = !notice && !(member && named.length === 0) && args.report_back !== false
       const groupId = rt.sessionOfRoom(room)
       const overflow = text.length > MESSAGE_INLINE_MAX
@@ -3527,8 +3531,8 @@ export function install(rt) {
     if (['schedule_create', 'schedule_script', 'schedule_edit', 'watch', 'unwatch'].includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
       return 'The user has not asked for this, so it cannot set up, change or remove a schedule or a watch. To look again later, use come_back; for something that stays, ask the user with ask_user.'
     }
-    if (TEAM_SETUP_TOOLS.includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
-      return 'The user has not asked for this, so the team stays as they set it up: its Bots, its groups and what it shares. Suggest the change with ask_user.'
+    if (changesTeam(exec.name, exec.arguments) && rt.ownWork?.(exec.agent?.id)) {
+      return 'The user has not asked for this, so the team, its groups and what they share stay as they are. Do it here, hand it to one Bot with delegate_work, or suggest it to the user with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

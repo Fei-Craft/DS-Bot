@@ -286,7 +286,7 @@ export function install(rt) {
 
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
-  const retryTurn = (id, info, note, text, { retryDeliveryKey, own } = {}) => {
+  const retryTurn = (id, info, note, text, { retryDeliveryKey, own, onDropped } = {}) => {
     // A turn the Bot started itself stays that turn: its return and, until the user joins, its
     // silence and its messaging chat hang on it.
     const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
@@ -327,13 +327,15 @@ export function install(rt) {
         ? {
             shouldEnqueue: () => {
               if (typeof rt.rotateCoordRetryDelivery !== 'function') return true
-              return rt.rotateCoordRetryDelivery({
+              const rotated = rt.rotateCoordRetryDelivery({
                 sessionId: id,
                 workId: info.coordWorkId,
                 claimToken: info.coordClaimToken,
                 expectedDeliveryKey: info.coordDeliveryKey,
                 nextDeliveryKey: nextCoordKey,
               }) === true
+              if (!rotated) onDropped?.()
+              return rotated
             },
           }
         : {}),
@@ -3834,6 +3836,8 @@ export function install(rt) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)
             ? `coord-retry:${info.coordWorkId}:${randomUUID()}`
             : undefined
+          // No second try comes: it could not be sent, or the work was called off or taken over meanwhile.
+          const onDropped = () => rt.initiativeTurnEnded?.({ id, info, userTurn, own, worked, failed: true, noRetry: true })
           const onRetryFailed = (label, error) => {
             entry.retrying = false
             rt.warn(label, id, error)
@@ -3842,7 +3846,7 @@ export function install(rt) {
               // flush error; retain the active claim and let the queued retry turn settle it.
               return
             }
-            rt.initiativeTurnEnded?.({ id, info, userTurn, own, worked, failed: true })
+            onDropped()
             if (typeof info?.coordWorkId === 'string' && info.coordWorkId !== '') {
               try {
                 const work = rt.coordDb?.getWork?.(info.coordWorkId)
@@ -3883,9 +3887,9 @@ export function install(rt) {
             if ((carryRoomSteps && shown) || opening.length > 0) rememberStopped(promisedOpenings, info.exchangeId)
             if (opening.length > 0) void rt.roomStepText?.(id, info, opening, !shown, { local: carryRoomSteps })?.catch(() => {})
             roomWaiters.get(info.exchangeId)?.touch()
-            void retryPromisedWork(id, info, { retryDeliveryKey, own }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
+            void retryPromisedWork(id, info, { retryDeliveryKey, own, onDropped }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
           } else {
-            void retryWrittenCall(id, info, { retryDeliveryKey, own }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
+            void retryWrittenCall(id, info, { retryDeliveryKey, own, onDropped }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
           }
         }
         const replyText = () => {

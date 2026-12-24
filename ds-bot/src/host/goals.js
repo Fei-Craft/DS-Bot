@@ -880,9 +880,6 @@ export function install(rt) {
     if (room !== undefined && markTasks(room, botId, from, to, note, Date.now(), options)) void rt.save().catch(() => {})
   }
 
-  // What gives the members of a group something to do.
-  const GOAL_WORK = new Set(['start', 'revise', 'task', 'pass', 'rework', 'resume'])
-
   rt.teamTools.push(defineTool({
     name: 'group_goal',
     description: 'Set and run a group chat\'s goal: one outcome for the whole group, how to check it is done, and stages whose tasks go to members. Only the group\'s admin or a Main Bot changes it; any member can show it. Inside that group\'s own conversation the group is implied; elsewhere name it. Actions: show; draft (you are aligning the goal with the user before writing it); start (write it and begin stage 1); revise (change it when the user corrects the direction; reason required); task (set one member\'s task status or note); pass (the current stage meets its check; evidence required); rework (the current stage falls short; reason required); complete (every stage passed and the overall check is met; evidence and summary required); pause; resume; stop (reason required).',
@@ -955,10 +952,6 @@ export function install(rt) {
       }
       if ((action === 'draft' || action === 'start' || action === 'resume') && admin === undefined) {
         return `"${room.name}" has no admin, and a goal needs one to run it. Set an admin with update_group first.`
-      }
-      // An active goal keeps the members at work by itself, as something the user wants.
-      if (GOAL_WORK.has(action) && rt.ownWork?.(sessionId)) {
-        return 'Not changed: the user has not asked for this. Ask them with ask_user first.'
       }
       const of = memberOf(room)
       const names = memberNames(room)
