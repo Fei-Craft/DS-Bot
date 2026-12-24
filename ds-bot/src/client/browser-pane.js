@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { STORAGE } from './storage.js'
 import { chatRoom } from './chat-room.js'
-import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useMorph } from './motion.js'
+import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useMorph } from './motion.js'
 import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
 import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems } from './browser-menu.js'
@@ -57,7 +57,7 @@ attachSideAppView('reader', {
 
 export { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost }
 
-export const PANEL_LINGER_MS = 300
+export const PANEL_LINGER_MS = SPRING_SLIDE.duration
 const WIDTH_KEY = STORAGE.browserWidth
 // One width for the unified panel, shared across tabs; each App's range lives in side-apps.js.
 const DETAILS_WIDTH = 320

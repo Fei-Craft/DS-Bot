@@ -127795,7 +127795,7 @@ attachSideAppView("reader", {
   label: ({ tab }) => t("Reader: {path}", { path: tab.displayPath }),
   render: ({ tab, mode, onMode, visible, actions, openFile }) => (0, import_react150.createElement)(ReaderView, { key: `reader:${tab.key}`, tab, mode, onMode, visible, actions, openFile })
 });
-var PANEL_LINGER_MS = 300;
+var PANEL_LINGER_MS = SPRING_SLIDE.duration;
 var WIDTH_KEY = STORAGE.browserWidth;
 var DETAILS_WIDTH = 320;
 var READ_FLASH_MS = 2400;
