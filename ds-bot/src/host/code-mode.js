@@ -18,7 +18,6 @@ import {
 } from './code-mode/discovery.js'
 import {
   CONTROL_PLANE_TOOLS,
-  HOT_DATA_PLANE_TOOLS,
   SessionCatalogLock,
   buildSoftDirectCallNudge,
   classifyToolTier,
@@ -454,7 +453,7 @@ export class CodeModeExecutor {
     const tier12 = visibleTools
       .filter(tool => {
         const name = typeof tool === 'string' ? tool : tool?.name
-        return typeof name === 'string' && (CONTROL_PLANE_TOOLS.has(name) || HOT_DATA_PLANE_TOOLS.has(name) || classifyToolTier(tool) !== 'long-tail')
+        return typeof name === 'string' && classifyToolTier(tool) !== 'long-tail'
       })
       .map(tool => (typeof tool === 'string' ? tool : tool?.name))
       .sort()

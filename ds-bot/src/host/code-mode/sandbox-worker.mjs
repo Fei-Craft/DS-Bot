@@ -1890,7 +1890,7 @@ function runEvaluation(quickjs, frame, onDone) {
     const ranOutBefore = cpuTimedOut || oomTriggered
     try {
       // A returned object can bring its own getters and toJSON().
-      returnValue = withStepCpuBudget(() => fromGuestHandle(valH))
+      returnValue = omitImageData(withStepCpuBudget(() => fromGuestHandle(valH)))
     } catch (err) {
       readError = err
     }

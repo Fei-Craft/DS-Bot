@@ -692,6 +692,15 @@ test('a script hears that what it stored did not reach the disk', async (t) => {
   assert.deepEqual(new ScriptSessionStore({ filePath: sessionStore.filePath }).keys().map(item => item.key), ['next', 'step'], 'the next save has all of it')
 })
 
+test('a returned image does not reach the model as text', async (t) => {
+  const { runCall } = await bootLayered(t)
+  const code = "return { shot: { type: 'image', data: 'iVBORw0KGgo='.repeat(400), mimeType: 'image/png' }, size: 3 }"
+  const text = (await runCall('run_code', { code })).content.map(block => block.text).join('\n')
+  assert.match(text, /pass this image block to image\(\) to view it/)
+  assert.match(text, /"size": ?3/)
+  assert.doesNotMatch(text, /iVBOR/)
+})
+
 test('a lost tool is named when others of its kind are left', async () => {
   const { renderRemovedTools } = await import('../src/host/code-mode/sdk-gen.js')
   const present = [{ name: 'mcp__github__get_issue' }, { name: 'read' }]
