@@ -188,6 +188,10 @@ export function install(rt) {
     const key = `worker:${batch ? w.batchId : w.runId}${waitingWorker(w) ? ':question' : ''}`
     const wake = !!batch || w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
     const origin = w.imOrigin && (!batch || batch.every(item => sameImOrigin(item.imOrigin, w.imOrigin))) ? w.imOrigin : undefined
+    const silentException = w.delivery === 'silent' && !['completed', 'reported'].includes(w.status)
+    if (origin && !batch && !w.report.askRouter && (!w.delivery || w.delivery === 'direct' || silentException || waitingWorker(w))) {
+      db.workers.stageDirectIm(w, receiptText(w))
+    }
     const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send with expected_revision from this request, only from the authorized brief or known facts. If the revision changed, discard this decision. If unclear, ask the user. Do not grant permissions or send secrets.'
       : wake ? 'Synthesize one concise answer for the user from these Worker receipts. Preserve uncertainty. Do not dispatch more work.'
       : w.delivery === 'silent' ? 'Silent Worker receipt. No response requested.' : 'Worker result already shown to the user.'
@@ -282,11 +286,7 @@ export function install(rt) {
     if (settled.status !== 'queued') {
       if (settled.roomId) void postRoom(settled.id)
       else if (settled.batchClosed || settled.report.askRouter || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
-      const silentException = settled.delivery === 'silent' && !['completed', 'reported'].includes(settled.status)
-      if (!settled.roomId && settled.imOrigin && !rt.deletingBots?.has(settled.botId)
-        && !settled.report.askRouter && (!settled.delivery || settled.delivery === 'direct' || silentException || waitingWorker(settled))) {
-        rt.sendWorkerToIm?.(settled.imOrigin, receiptText(settled), settled)
-      }
+      if (!settled.roomId && settled.imOrigin) rt.flushWorkerIm?.()
       // The adapter owns ordinary idle eviction. Only discard an unsafe or stopped process.
       if (settled.sessionId && rt.isLocalAgentRef?.(settled.model) && ['stopped', 'needs_verification'].includes(settled.status)) {
         void rt.closeLocalAgentSession?.(settled.sessionId, 'worker turn finished')?.catch(error => rt.warn('ds-bot: worker close: %s', error.message))

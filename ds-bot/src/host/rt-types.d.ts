@@ -1730,8 +1730,6 @@ export interface HostRuntime {
   sendUser: any
   /** @owner src/host/worker-sessions.js */
   sendWorker: any
-  /** @owner src/host/im/index.js */
-  sendWorkerToIm: any
   /** @owner src/host/deepseek-services.js */
   servicePrefs: any
   /** @owner src/host/deepseek-services.js */

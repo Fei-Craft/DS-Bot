@@ -318,7 +318,6 @@ test('silent IM delivery suppresses only successful receipts, not failures or un
   t.after(async () => { await ctx.fiber.dispose(); db.close() })
   const imOrigin = { connId: 'one', chatKey: 'from', binding: 'bot:b' }
   const events = new Map()
-  const sent = []
   for (const status of ['completed', 'reported', 'partial', 'failed', 'needs_verification', 'needs_input']) {
     const { worker } = db.workers.accept({ ...brief, imOrigin, delivery: 'silent', answerOnly: status === 'completed' }, status)
     db.workers.change(worker, ['queued'], {
@@ -331,11 +330,12 @@ test('silent IM delivery suppresses only successful receipts, not failures or un
   }
   const rt = runtime(ctx, db, {
     readSessionEvidence: async sid => ({ events: events.get(sid) }),
-    sendWorkerToIm: (target, text, w) => sent.push([target.chatKey, w.status]),
   })
   await rt.recoverWorkers()
   await rt.recoverWorkers()
-  assert.deepEqual(sent.sort(), ['failed', 'needs_input', 'needs_verification', 'partial'].map(status => ['from', status]))
+  const pending = db.workers.pendingRoomIm()
+  assert.deepEqual(pending.map(w => w.imOrigin.chatKey), Array(4).fill('from'))
+  assert.deepEqual(pending.map(w => db.workers.get(w.id).status).sort(), ['failed', 'needs_input', 'needs_verification', 'partial'])
 })
 
 test('a replaced foreground receives direct, IM, question and batch receipts exactly once, even before its first turn', async () => {
@@ -343,7 +343,6 @@ test('a replaced foreground receives direct, IM, question and batch receipts exa
   const db = openCoordinationDb({ path: ':memory:' })
   const origin = { connId: 'test', chatKey: 'from', binding: 'b' }
   const previous = { ...brief, parentSessionId: 'dm', parentTurn: 9, imOrigin: origin, generation: 'dm' }
-  const posted = []
   try {
     db.ensureForegroundWork({ botId: bot.id, sessionId: 'dm' })
     const jobs = [
@@ -364,7 +363,6 @@ test('a replaced foreground receives direct, IM, question and batch receipts exa
     const rt = runtime(ctx, db, {
       chatOf: () => replacement.sessionId, botOf: () => replacement,
       readSessionEvidence: async sid => ({ status: 'ok', events: events.get(sid) }),
-      sendWorkerToIm: (target, text) => posted.push({ target, text }),
     })
     await rt.recoverWorkers()
     await rt.recoverWorkers()
@@ -375,9 +373,10 @@ test('a replaced foreground receives direct, IM, question and batch receipts exa
     assert.equal(wakes.length, 2)
     assert.equal(wakes.filter(m => m.payload.senderName === 'Workers').length, 1)
     assert.ok(wakes.every(m => m.payload.imOrigin.chatKey === origin.chatKey))
+    const posted = db.workers.pendingRoomIm()
     assert.equal(posted.length, 2)
-    assert.ok(posted.every(m => m.target.binding === origin.binding))
-    assert.ok(posted.some(m => m.text.includes('Pick one?')))
+    assert.ok(posted.every(m => m.imOrigin.binding === origin.binding))
+    assert.ok(posted.some(m => m.imText.includes('Pick one?')))
     const direct = () => db.workers.get(jobs[0].id)
     assert.equal(direct().parentSessionId, 'dm')
     assert.equal(direct().resultSessionId, 'new-part')

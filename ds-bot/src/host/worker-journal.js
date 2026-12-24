@@ -245,7 +245,13 @@ export function workerJournal(db, transaction) {
       db.prepare('DELETE FROM worker_sessions WHERE id=?').run(id)
     })
   }
-  const pendingRooms = () => db.prepare('SELECT body FROM worker_room_receipts ORDER BY rowid').all().map(read)
+  // Keep the original outbox table name for existing teams. A DM has no
+  // room-log step and enters the IM stage in the settlement transaction.
+  const stageDirectIm = ({ id, runId, botId, imOrigin }, imText) =>
+    db.prepare('INSERT INTO worker_room_receipts VALUES (?,?,?)')
+      .run(runId, id, JSON.stringify({ id, runId, botId, imOrigin, imText }))
+  const pendingRooms = () => db.prepare(`SELECT body FROM worker_room_receipts
+    WHERE json_extract(body, '$.roomId') IS NOT NULL ORDER BY rowid`).all().map(read)
   // The same durable row moves from local publication to outbound IM. A
   // disconnected adapter must not hold up later lines in the room transcript.
   const nextRoom = id => read(db.prepare(`SELECT body FROM worker_room_receipts
@@ -260,5 +266,5 @@ export function workerJournal(db, transaction) {
     WHERE json_extract(body, '$.imRetry')=1 AND json_extract(body, '$.imOrigin.connId')=?`).run(connId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
   return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, forget,
-    pendingRooms, nextRoom, stageRoomIm, pendingRoomIm, parkRoomIm, retryRoomIm, ackRoom }
+    pendingRooms, nextRoom, stageRoomIm, stageDirectIm, pendingRoomIm, parkRoomIm, retryRoomIm, ackRoom }
 }

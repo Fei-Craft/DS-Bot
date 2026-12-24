@@ -1364,6 +1364,49 @@ const pairedConn = async (s) => {
   return { conn, one }
 }
 
+async function finishDmWorker(rt, imOrigin, summary, status = 'completed') {
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ botId: 'a', title: 'Check', imOrigin, model: 'test/m', input: ['Check'] }, summary)
+  journal.change(worker, ['queued'], { sessionId: worker.id, status: 'running', candidate: { status, summary } })
+  const read = rt.readSessionEvidence
+  rt.readSessionEvidence = async sid => sid === worker.id ? { status: 'ok', events: [
+    { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] } : read(sid)
+  try {
+    await rt.recoverWorkers()
+    await rt.imWhenIdle()
+    return worker
+  } finally {
+    rt.readSessionEvidence = read
+  }
+}
+
+for (const rotate of [false, true]) test(`offline DM Worker results and questions recover only to the original account (rotate=${rotate})`, async t => {
+  let s = await start()
+  t.after(() => s.stop())
+  const { one } = await pairedConn(s)
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.imEndpoint('im-update', { id: one.id, enabled: false })
+  const origin = { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a', accountEpoch: 0 }
+  const result = await finishDmWorker(s.rt, origin, 'Done')
+  const question = await finishDmWorker(s.rt, origin, 'Which file?', 'needs_input')
+  const ids = [result.runId, question.runId]
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm().map(w => w.runId), ids)
+  assert.equal(s.fake.sent.length, 0)
+  await s.close()
+  s = await start({ home: s.home })
+  await s.rt.load()
+  if (rotate) s.rt.state.im.connections[one.id].accountEpoch = 1
+  await s.rt.imEndpoint('im-update', { id: one.id, enabled: true })
+  await s.rt.imWhenIdle()
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => m.deliveryKey), rotate ? [] : ids)
+  if (!rotate) assert.match(s.fake.sent[1].text, /Which file/)
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm(), [])
+})
+
 test('DM Worker replies and retries cannot cross an account rotation with the same chat and binding', async t => {
   const s = await start()
   t.after(s.stop)
@@ -1373,18 +1416,16 @@ test('DM Worker replies and retries cannot cross an account rotation with the sa
   const saved = s.rt.captureImOrigin('a')
   const legacy = { ...saved }
   delete legacy.accountEpoch
-  const worker = { botId: 'a', runId: 'worker-run' }
   s.fake.sent.length = 0
   s.fake.fails.push(Object.assign(new Error('offline'), { permanent: true }))
-  s.rt.sendWorkerToIm(saved, 'parked', worker)
-  await s.rt.imWhenIdle()
+  await finishDmWorker(s.rt, saved, 'parked')
   assert.equal(s.fake.sent.length, 1)
   s.fake.sent.length = 0
   one.accountEpoch = 1
   await s.rt.imEndpoint('im-retry', { id: one.id })
-  s.rt.sendWorkerToIm(saved, 'stale receipt', worker)
-  s.rt.sendWorkerToIm(legacy, 'legacy receipt', worker)
-  await s.rt.imWhenIdle()
+  await finishDmWorker(s.rt, saved, 'stale receipt')
+  await finishDmWorker(s.rt, legacy, 'legacy receipt')
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm(), [])
   assert.deepEqual(s.fake.sent.map(m => m.text), [])
   assert.equal(saved.accountEpoch, 0)
   assert.equal(s.rt.captureImOrigin('a'), undefined, 'the old turn cannot acquire the new epoch')
@@ -1394,9 +1435,9 @@ test('DM Worker replies and retries cannot cross an account rotation with the sa
   const fresh = s.rt.captureImOrigin('a')
   assert.equal(fresh.accountEpoch, 1)
   s.fake.sent.length = 0
-  s.rt.sendWorkerToIm(fresh, 'fresh receipt', worker)
-  await s.rt.imWhenIdle()
-  assert.deepEqual(s.fake.sent.map(m => m.text), ['fresh receipt'])
+  const worker = await finishDmWorker(s.rt, fresh, 'fresh receipt')
+  assert.deepEqual(s.fake.sent.map(m => m.deliveryKey), [worker.runId])
+  assert.match(s.fake.sent[0].text, /fresh receipt/)
 })
 
 test('a queued request from a replaced IM account cannot claim a fresh Worker origin', async t => {

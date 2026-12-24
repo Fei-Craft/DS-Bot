@@ -1924,28 +1924,18 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
-  rt.sendWorkerToIm = (saved, body, { botId, runId }) => {
-    if (saved?.binding !== `bot:${botId}`) return
-    const origin = originFromSaved(saved)
-    if (!origin || stopped) return
-    enqueueAfterStage(origin.conn, origin.chatKey, {
-      chat: { ...origin.chat, key: origin.chatKey }, text: body, deliveryKey: runId,
-      beforeSend: () => Boolean(originFromSaved(saved)) && Boolean(rt.botOf(botId)),
-    })
-  }
-
   // Local ledger recovery and IM delivery have different commit points.
   // Keep the row through connection startup, backoff and manual retry. Only
   // one job per Worker may enter the adapter queue until its predecessor settles.
   const workerSends = new Map()
   const workerTarget = ({ imOrigin: saved, roomId, botId }) => {
     const conn = connections()[saved.connId]
-    if (!conn || saved.mixed || saved.binding !== `room:${roomId}`
+    if (!conn || saved.mixed || saved.binding !== (roomId ? `room:${roomId}` : `bot:${botId}`)
       || bindingOf(conn, saved.chatKey) !== saved.binding
-      || (conn.accountEpoch ?? 0) !== (saved.accountEpoch ?? 0)
+      || !currentAccount(saved)
       || (saved.senderId !== undefined && !paired(conn, saved.senderId))
-      || !rt.botOf(botId) || !rt.roomOf(roomId)?.members.includes(botId)
-      || rt.deletingRooms?.has(roomId) || rt.deletingBots?.has(botId)) return
+      || !rt.botOf(botId) || rt.deletingBots?.has(botId)
+      || (roomId && (!rt.roomOf(roomId)?.members.includes(botId) || rt.deletingRooms?.has(roomId)))) return
     return conn
   }
   function flushWorkerIm() {
