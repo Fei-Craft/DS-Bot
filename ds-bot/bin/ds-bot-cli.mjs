@@ -525,20 +525,35 @@ export async function main(argv) {
         let outputLocation = ''
         let pruned = []
         try {
+          const readSavedBackupConfig = () => {
+            const cfgPath = join(home, BACKUP_CONFIG_FILE)
+            if (!existsSync(cfgPath)) return {}
+            try {
+              const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'))
+              return parsed && typeof parsed === 'object' ? parsed : {}
+            } catch {
+              return {}
+            }
+          }
           if (explicitOut) {
             outputLocation = explicitOut
           } else if (targetKind === 'local') {
-            const dir = typeof flags.dir === 'string' && flags.dir.trim() !== '' ? resolve(flags.dir.trim()) : join(home, 'backups')
+            const cfg = readSavedBackupConfig()
+            const configuredDir = typeof cfg?.local?.dir === 'string' && cfg.local.dir.trim() !== ''
+              ? cfg.local.dir.trim()
+              : ''
+            const dir = typeof flags.dir === 'string' && flags.dir.trim() !== ''
+              ? flags.dir.trim()
+              : (configuredDir || join(home, 'backups'))
             const localTarget = buildBackupTarget({ target: 'local', local: { dir } })
             const uploaded = await localTarget.uploadFile(result.filename, result.archivePath)
             outputLocation = uploaded.location
-            const retention = flags.retention !== undefined ? Number(flags.retention) : 0
+            const retention = flags.retention !== undefined ? Number(flags.retention) : (cfg?.schedule?.retention ?? 0)
             if (Number.isInteger(retention) && retention > 0) {
               pruned = await pruneRetention({ list: () => localTarget.list(), remove: n => localTarget.remove(n), maxBackups: retention })
             }
           } else if (targetKind === 'webdav' || targetKind === 's3') {
-            const cfgPath = join(home, BACKUP_CONFIG_FILE)
-            const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, 'utf8')) : {}
+            const cfg = readSavedBackupConfig()
             const remoteTarget = buildBackupTarget(
               { ...cfg, target: targetKind },
               {
@@ -655,10 +670,11 @@ export async function main(argv) {
           for (const row of rawRows) {
             if (!row || typeof row.text !== 'string') continue
             // Skip lifecycle records (`round`, `anchor`, `dispatched`, `supersede`),
-            // superseded rows, and `session: true` mirror rows.
+            // superseded rows, `session: true` mirror rows, and `eventSource: true` system rows.
             if (row.event !== undefined) continue
             if (Number.isInteger(row.seq) && supersededSeqs.has(row.seq)) continue
             if (row.session === true) continue
+            if (row.eventSource === true) continue
             // Skip round system events (`kind` present and not `'user'`).
             if (row.kind !== undefined && row.kind !== 'user') continue
             const whoRaw = row.who ?? row.from ?? row.botId

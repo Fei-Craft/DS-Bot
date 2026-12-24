@@ -1939,6 +1939,97 @@ test('backup scheduler clamps anchorDayOfWeek, keeps config consistent on write 
   }
 })
 
+test('scheduler.restore waits for in-flight backup and host expands ~ in local.dir and archivePath', async () => {
+  const home = makeTempHome()
+  rmSync(join(home, 'state.lock'), { force: true })
+  const dshHome = mkdtempSync(join(tmpdir(), 'ds-bot-tilde-dsh-'))
+  const fakeHome = mkdtempSync(join(tmpdir(), 'ds-bot-tilde-home-'))
+  const origHome = process.env.HOME
+  const origUserProfile = process.env.USERPROFILE
+  try {
+    // 1. Create a valid archive to restore while a slow backup is running.
+    const seedArchive = await createBackupArchive({ home, dshHome, skipDeferralCheck: true })
+    assert.equal(seedArchive.deferred, false)
+    const archiveBase64 = seedArchive.buffer.toString('base64')
+
+    const timeline = []
+    let markUploadStarted
+    let releaseUpload
+    const uploadStarted = new Promise((resolveStart) => {
+      markUploadStarted = resolveStart
+    })
+    const uploadGate = new Promise((resolveGate) => {
+      releaseUpload = resolveGate
+    })
+    const slowFetch = async (_url, init = {}) => {
+      if (init.method === 'PUT') {
+        markUploadStarted()
+        await uploadGate
+        timeline.push('backup-upload-finished')
+        return new Response('', { status: 201 })
+      }
+      if (init.method === 'PROPFIND') {
+        return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>', { status: 207 })
+      }
+      return new Response('', { status: 200 })
+    }
+
+    const s1 = createBackupScheduler({
+      home,
+      dshHome,
+      fetchImpl: slowFetch,
+      readSecrets: () => ({ webdavPassword: 'pw', s3AccessKey: '', s3SecretKey: '' }),
+      reloadHost: async () => {
+        timeline.push('restore-reload')
+      },
+    })
+    await s1.saveConfig({ target: 'webdav', webdav: { url: 'https://dav.example.com/root', username: 'u' } })
+    const backupPromise = s1.runBackup({ trigger: 'manual' })
+    await uploadStarted
+    assert.equal(s1.status().scheduler.running, true)
+
+    const restorePromise = s1.restore({ archiveBase64, mode: 'merge' })
+    // Yield a few ticks; restore must not run reloadHost until in-flight backup settles.
+    await new Promise(r => setTimeout(r, 25))
+    assert.deepEqual(timeline, [])
+
+    releaseUpload()
+    const [backupRes, restoreRes] = await Promise.all([backupPromise, restorePromise])
+    assert.equal(backupRes.ok, true)
+    assert.equal(restoreRes.ok, true)
+    assert.deepEqual(timeline, ['backup-upload-finished', 'restore-reload'])
+    s1.dispose()
+
+    // 2. Host expands ~/... in createLocalTarget and scheduler archivePath/allowedRoots.
+    process.env.HOME = fakeHome
+    process.env.USERPROFILE = fakeHome
+    const localTarget = createLocalTarget({ dir: '~/my-backups' })
+    const tested = await localTarget.test()
+    assert.equal(tested.detail, join(fakeHome, 'my-backups'))
+
+    const s2 = createBackupScheduler({ home, dshHome })
+    await s2.saveConfig({ target: 'local', local: { dir: '~/my-backups' } })
+    const localRes = await s2.runBackup({ trigger: 'manual' })
+    assert.equal(localRes.ok, true)
+    assert.equal(localRes.entry.location, join(fakeHome, 'my-backups', localRes.entry.filename))
+    const restoredFromTilde = await s2.restore({
+      archivePath: `~/my-backups/${localRes.entry.filename}`,
+      mode: 'merge',
+    })
+    assert.equal(restoredFromTilde.ok, true)
+    s2.dispose()
+  } finally {
+    if (origHome === undefined) delete process.env.HOME
+    else process.env.HOME = origHome
+    if (origUserProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = origUserProfile
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+
 
 
 

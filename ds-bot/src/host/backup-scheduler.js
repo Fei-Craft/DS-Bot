@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
-import { within } from './folders.js'
+import { expandHome, within } from './folders.js'
 import { BACKUP_ARCHIVE_PREFIX, createBackupArchive, restoreBackupArchive } from './backup.js'
 import { BACKUP_SECRET_NAMES, buildBackupTarget, normalizeS3Prefix, pruneRetention } from './backup-targets.js'
 import { exportConversation } from './chat-export.js'
@@ -481,14 +481,17 @@ export function createBackupScheduler({
       throw Object.assign(new Error('Cannot restore a backup in read-only mode'), { code: 'bot/read-only' })
     }
     assertWriteLease?.('backup-restore')
+    while (running !== null) {
+      await running.catch(() => {})
+    }
     let archiveBuffer = null
     let validatedArchivePath = ''
     if (typeof archiveBase64 === 'string' && archiveBase64.trim() !== '') {
       archiveBuffer = Buffer.from(archiveBase64.trim(), 'base64')
     } else if (typeof archivePath === 'string' && archivePath.trim() !== '') {
-      const candidate = resolve(archivePath.trim())
+      const candidate = resolve(expandHome(archivePath.trim()))
       const allowedRoots = [
-        resolve(config.local?.dir || join(home, 'backups')),
+        resolve(expandHome(config.local?.dir || join(home, 'backups'))),
         resolve(join(home, 'backups')),
       ]
       const insideAllowed = allowedRoots.some(root => within(candidate, root))
@@ -506,6 +509,10 @@ export function createBackupScheduler({
       archiveBuffer = await adapter.download(filename.trim())
     } else {
       throw new Error('Provide an archive file, archivePath, or recent backup filename to restore')
+    }
+
+    while (running !== null) {
+      await running.catch(() => {})
     }
 
     const res = await restoreBackupArchive({

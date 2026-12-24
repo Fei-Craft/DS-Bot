@@ -315,6 +315,7 @@ test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersed
       JSON.stringify({ seq: 4, botId: 'bot-p', name: 'ParityBot', text: 'Revised reply', at: '2026-01-15T10:00:03Z' }),
       JSON.stringify({ seq: 5, event: 'member-joined', text: 'ParityBot joined', at: '2026-01-15T10:00:04Z' }),
       JSON.stringify({ seq: 6, session: true, botId: 'bot-p', text: 'Mirrored session text', at: '2026-01-15T10:00:05Z' }),
+      JSON.stringify({ seq: 7, eventSource: true, sourceName: 'Watch', text: 'System watch event text', at: '2026-01-15T10:00:06Z' }),
     ].join('\n') + '\n')
 
     const botOut = join(outDir, 'parity-bot.json')
@@ -348,4 +349,34 @@ test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersed
     rmSync(outDir, { recursive: true, force: true })
   }
 })
+
+test('ds-bot CLI backup local target reuses backup-config.json local.dir (with ~ expansion) and retention', () => {
+  const { dshRoot, home } = makeCliHome()
+  const fakeHome = mkdtempSync(join(tmpdir(), 'ds-bot-cli-tilde-'))
+  try {
+    const configuredDir = join(fakeHome, 'saved-backups')
+    mkdirSync(configuredDir, { recursive: true })
+    writeFileSync(join(configuredDir, 'ds-bot-2026-01-01-000000.zip'), 'old-archive')
+    writeFileSync(join(home, 'backup-config.json'), JSON.stringify({
+      version: 1,
+      target: 'local',
+      local: { dir: '~/saved-backups' },
+      schedule: { retention: 1 },
+    }, null, 2))
+
+    const out = JSON.parse(runCli(['backup', '--home', home, '--json'], {
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+    }))
+    assert.equal(out.ok, true)
+    assert.equal(out.location, join(configuredDir, out.filename))
+    assert.ok(existsSync(out.location))
+    assert.deepEqual(out.pruned, ['ds-bot-2026-01-01-000000.zip'])
+    assert.equal(existsSync(join(configuredDir, 'ds-bot-2026-01-01-000000.zip')), false)
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
 

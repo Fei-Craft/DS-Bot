@@ -10,7 +10,7 @@ import {
   formatConversationJson,
   formatConversationExport,
 } from '../src/host/chat-export-format.js'
-import { exportConversation } from '../src/host/chat-export.js'
+import { collectGroupTranscript, exportConversation } from '../src/host/chat-export.js'
 
 const SAMPLE_TRANSCRIPT = {
   title: 'Architect',
@@ -365,3 +365,34 @@ test('host exportConversation preserves attachments/deliverables, errors on pagi
   const errReport = JSON.parse(bulkEntries.get('_export-errors.json').toString('utf8'))
   assert.equal(errReport.errors[0].id, 'bot-bad')
 })
+
+test('collectGroupTranscript room.log fallback skips eventSource, lifecycle event, and session mirror rows', async () => {
+  const rt = {
+    state: {
+      bots: { 'bot-a': { id: 'bot-a', name: 'Alice' } },
+      rooms: {
+        'room-fallback': {
+          id: 'room-fallback',
+          name: 'FallbackRoom',
+          log: [
+            { text: 'User opener', time: 1736935100000 },
+            { eventSource: true, sourceName: 'Watch', text: 'System watch trigger', time: 1736935101000 },
+            { event: 'member-joined', text: 'Alice joined', time: 1736935102000 },
+            { session: true, botId: 'bot-a', text: 'Mirrored text', time: 1736935103000 },
+            { botId: 'bot-a', text: 'Alice reply', time: 1736935104000 },
+          ],
+        },
+      },
+    },
+    roomOf: id => rt.state.rooms[id],
+  }
+  const transcript = await collectGroupTranscript(rt, 'room-fallback')
+  assert.deepEqual(
+    transcript.messages.map(m => ({ role: m.role, speaker: m.speaker, text: m.text })),
+    [
+      { role: 'user', speaker: 'User', text: 'User opener' },
+      { role: 'assistant', speaker: 'Alice', text: 'Alice reply' },
+    ],
+  )
+})
+

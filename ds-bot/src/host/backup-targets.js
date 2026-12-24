@@ -5,6 +5,7 @@ import { createReadStream, existsSync } from 'node:fs'
 import { access, constants as fsConstants, copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
+import { expandHome } from './folders.js'
 import { BACKUP_ARCHIVE_PREFIX } from './backup.js'
 
 export const DEFAULT_CONTROL_TIMEOUT_MS = 30_000
@@ -138,7 +139,7 @@ export function createLocalTarget({ dir }) {
   if (typeof dir !== 'string' || dir.trim() === '') {
     throw new Error('Local backup folder path is required')
   }
-  const root = resolve(dir.trim())
+  const root = resolve(expandHome(dir.trim()))
   const resolveArchivePath = (filename) => {
     assertSafeArchiveFilename(filename)
     const dest = resolve(root, filename)

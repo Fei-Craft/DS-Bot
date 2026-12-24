@@ -198,6 +198,7 @@ function normalizeGroupItem(item, botsById) {
   // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined`:
   // rows without `botId`/`who`/`from` (or explicitly from User) are user messages (see groups.js).
   if (item.kind === undefined && typeof item.text === 'string') {
+    if (item.eventSource === true || item.event !== undefined || item.session === true) return null
     const whoRaw = item.who ?? item.from ?? item.botId
     const attachments = extractAttachments(item)
     if (whoRaw === undefined || whoRaw === null || whoRaw === '' || whoRaw === 'User' || whoRaw === 'user') {
