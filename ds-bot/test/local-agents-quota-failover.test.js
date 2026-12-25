@@ -3828,3 +3828,556 @@ test('true concurrent post-switch streaming isolates Turn 1 output from queued S
     }
   }
 })
+
+test('suspended bridged tool-call turn keeps queued post-switch followups serialized in FIFO order and preserves per-live mismatch retry', async () => {
+  // (a) Three concurrent streams (M1 -> M2 -> M3) plus a fourth stream (M4) queued
+  //     while M2 runs before suspending on a bridged tool call:
+  //     - M1 finishes -> M2 wakes and suspends on a bridged tool call (`live2.state === 'suspended'`).
+  //     - M3 (earlier followup) is re-queued onto `live2.queue` AHEAD of M4 (newer queued switch),
+  //       and NEITHER M3 nor M4 wakes prematurely while `live2` is suspended.
+  //     - M2 resumes with its tool result and completes (`done` AND `LOCAL_AGENT_QUOTA`).
+  //     - M3 wakes first and runs cleanly on M3 (never M2), followed by M4 on M4.
+  for (const m2ResumeOutcome of ['done', 'quota']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-suspended-handoff-${m2ResumeOutcome}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const executionOrder = []
+    const promptsByModel = []
+    const failovers = []
+    const sessionsByModel = new Map()
+    const startedByModel = {
+      'gemini-4-flash': Promise.withResolvers(),
+      'gemini-4-neon': Promise.withResolvers(),
+      'claude-opus-4-6-thinking': Promise.withResolvers(),
+      'claude-sonnet-4-6': Promise.withResolvers(),
+    }
+    const sid = `suspended-handoff-${m2ResumeOutcome}-sess`
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          executionOrder.push(model)
+          promptsByModel.push({ model, text })
+          sessionsByModel.set(model, session)
+          session.push({ type: 'text', text: `start-${model}` })
+          startedByModel[model]?.resolve()
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity', 'local-antigravity@backup'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: (info) => { failovers.push(info) },
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // Stream 1 starts on M1.
+      const stream1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-flash',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on M1' }] }],
+      }))
+      await startedByModel['gemini-4-flash'].promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining M1')
+
+      // Stream 2 (M2) and Stream 3 (M3) queue behind active Stream 1.
+      const stream2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on M1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on M2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued behind live1')
+
+      const stream3Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on M1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on M2' }] },
+          { id: 'm3', role: 'user', content: [{ type: 'text', text: 'turn 3 on M3' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 2, 'Stream 3 queued behind Stream 2')
+
+      // Finish Stream 1 -> Stream 2 wakes on M2 carrying Stream 3 as a pending followup.
+      sessionsByModel.get('gemini-4-flash').push({ type: 'done' })
+      const chunks1 = await stream1Promise
+      assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'start-gemini-4-flash')
+
+      await startedByModel['gemini-4-neon'].promise
+      const live2 = adapter.live.get(sid)
+      assert.equal(live2?.model, 'gemini-4-neon')
+      await waitUntil(() => live2.waiters.length === 1, 'Stream 2 draining M2')
+
+      // Queue Stream 4 (M4) onto live2 BEFORE live2 suspends so we also verify
+      // earlier followup Stream 3 is re-inserted AHEAD of newer Stream 4 (strict FIFO).
+      const stream4Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-sonnet-4-6',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on M1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on M2' }] },
+          { id: 'm3', role: 'user', content: [{ type: 'text', text: 'turn 3 on M3' }] },
+          { id: 'm4', role: 'user', content: [{ type: 'text', text: 'turn 4 on M4' }] },
+        ],
+      }))
+      await waitUntil(() => live2.queue.length === 1, 'Stream 4 queued on live2')
+
+      // Stream 2 suspends mid-turn on a bridged tool call.
+      const m2Session = sessionsByModel.get('gemini-4-neon')
+      let toolAnswerReceived
+      live2.pending.set('dsbot-call-m2', {
+        name: 'ask_user',
+        resolve: (result) => {
+          toolAnswerReceived = result?.text
+          if (m2ResumeOutcome === 'done') {
+            m2Session.push({ type: 'text', text: '-resumed-m2' })
+            m2Session.push({ type: 'done' })
+          } else {
+            m2Session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+          }
+        },
+      })
+      m2Session.push({ type: 'call', name: 'ask_user', args: { question: 'continue?' }, dshCallId: 'dsbot-call-m2' })
+
+      const chunks2 = await stream2Promise
+      assert.equal(chunks2.at(-1)?.reason?.kind, 'tool-calls')
+
+      // Give microtasks/timers time to prove Stream 3 and Stream 4 stay parked on live2.queue.
+      await sleep(25)
+      assert.equal(live2.state, 'suspended', 'live2 must stay suspended until tool result arrives')
+      assert.equal(live2.dead, false, 'live2 must remain alive while suspended')
+      assert.deepEqual(
+        live2.queue.map(entry => entry.targetModel),
+        ['claude-opus-4-6-thinking', 'claude-sonnet-4-6'],
+        'earlier followup Stream 3 must be re-queued ahead of newer Stream 4 on live2.queue',
+      )
+      assert.deepEqual(executionOrder, ['gemini-4-flash', 'gemini-4-neon'], 'Stream 3 must NOT wake prematurely while live2 is suspended')
+
+      // Resume Stream 2 with its bridged tool result.
+      const stream2ResumePromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on M1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on M2' }] },
+          { id: 'm2-tool', role: 'tool', toolCallId: 'dsbot-call-m2', content: [{ type: 'text', text: 'go ahead' }] },
+        ],
+      }))
+
+      if (m2ResumeOutcome === 'done') {
+        const resumeChunks = await stream2ResumePromise
+        assert.equal(resumeChunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), '-resumed-m2')
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), false)
+      } else {
+        await assert.rejects(stream2ResumePromise, err => err?.code === 'LOCAL_AGENT_QUOTA')
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'M2 quota must be cooled down')
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'M3 must NOT inherit M2 cooldown')
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-sonnet-4-6' }), false, 'M4 must NOT inherit M2 cooldown')
+        assert.equal(failovers.length, 0, 'handed-off M2 quota error must not fail over M2 while M3 is queued')
+      }
+      assert.equal(toolAnswerReceived, 'go ahead')
+
+      // Stream 3 must wake first and run cleanly on M3 (NOT M2).
+      await startedByModel['claude-opus-4-6-thinking'].promise
+      await sleep(15)
+      assert.deepEqual(
+        executionOrder,
+        ['gemini-4-flash', 'gemini-4-neon', 'claude-opus-4-6-thinking'],
+        'Stream 4 must wait until Stream 3 completes',
+      )
+      sessionsByModel.get('claude-opus-4-6-thinking').push({ type: 'done' })
+      const chunks3 = await stream3Promise
+      assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'start-claude-opus-4-6-thinking')
+
+      // Stream 4 wakes next and runs cleanly on M4.
+      await startedByModel['claude-sonnet-4-6'].promise
+      sessionsByModel.get('claude-sonnet-4-6').push({ type: 'done' })
+      const chunks4 = await stream4Promise
+      assert.equal(chunks4.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'start-claude-sonnet-4-6')
+
+      assert.deepEqual(executionOrder, [
+        'gemini-4-flash',
+        'gemini-4-neon',
+        'claude-opus-4-6-thinking',
+        'claude-sonnet-4-6',
+      ])
+      assert.equal(promptsByModel.some(p => p.model === 'gemini-4-neon' && /turn 3 on M3|turn 4 on M4/.test(p.text)), false, 'post-switch prompts must NEVER dispatch onto M2')
+      assert.ok(promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /turn 3 on M3/.test(p.text)))
+      assert.ok(promptsByModel.some(p => p.model === 'claude-sonnet-4-6' && /turn 4 on M4/.test(p.text)))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) If a suspended live2 holding re-queued followups closes via closeSession/closeLive,
+  //     the queued followup wakes cleanly without hanging and runs on M3.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-suspended-handoff-close-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const sessionsByModel = new Map()
+    const startedByModel = {
+      'gemini-4-flash': Promise.withResolvers(),
+      'gemini-4-neon': Promise.withResolvers(),
+      'claude-opus-4-6-thinking': Promise.withResolvers(),
+    }
+    const sid = 'suspended-close-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          sessionsByModel.set(model, session)
+          session.push({ type: 'text', text: `close-path-${model}` })
+          startedByModel[model]?.resolve()
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-flash',
+        messages: [{ id: 'c1', role: 'user', content: [{ type: 'text', text: 'one' }] }],
+      }))
+      await startedByModel['gemini-4-flash'].promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining before close-path suspend')
+
+      const s2 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'c1', role: 'user', content: [{ type: 'text', text: 'one' }] },
+          { id: 'c2', role: 'user', content: [{ type: 'text', text: 'two' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued')
+
+      const s3 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'c1', role: 'user', content: [{ type: 'text', text: 'one' }] },
+          { id: 'c2', role: 'user', content: [{ type: 'text', text: 'two' }] },
+          { id: 'c3', role: 'user', content: [{ type: 'text', text: 'three' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 2, 'Stream 3 queued')
+
+      sessionsByModel.get('gemini-4-flash').push({ type: 'done' })
+      await s1
+      await startedByModel['gemini-4-neon'].promise
+      const live2 = adapter.live.get(sid)
+      await waitUntil(() => live2.waiters.length === 1, 'Stream 2 draining M2')
+
+      live2.pending.set('dsbot-call-close', { name: 'ask_user', resolve() {} })
+      sessionsByModel.get('gemini-4-neon').push({ type: 'call', name: 'ask_user', args: {}, dshCallId: 'dsbot-call-close' })
+      const chunks2 = await s2
+      assert.equal(chunks2.at(-1)?.reason?.kind, 'tool-calls')
+      assert.equal(live2.state, 'suspended')
+      assert.equal(live2.queue.length, 1)
+
+      // Closing live2 while suspended must wake Stream 3 cleanly instead of hanging.
+      await adapter.closeLive(live2, { idle: true })
+      await startedByModel['claude-opus-4-6-thinking'].promise
+      sessionsByModel.get('claude-opus-4-6-thinking').push({ type: 'done' })
+      const chunks3 = await Promise.race([
+        s3,
+        sleep(2_000).then(() => { throw new Error('Stream 3 hung after closeLive on suspended live2') }),
+      ])
+      assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'close-path-claude-opus-4-6-thinking')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (c) Waking from waitingForOtherDrain on live1 must NOT burn mismatch-retry
+  //     eligibility for a different mismatched live2 (covers both idle-before-dispatch
+  //     recycling and old-model LOCAL_AGENT_QUOTA retry on live2).
+  for (const live2Scenario of ['idle-before-dispatch', 'quota-error']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-per-live-retry-${live2Scenario}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+    const sid = `per-live-retry-${live2Scenario}-sess`
+    let injectedLive2 = false
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'gemini-4-flash') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'm1-done' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `ran-on-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-flash',
+        messages: [{ id: 'p1', role: 'user', content: [{ type: 'text', text: 'm1' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining live1')
+
+      // Intercept liveFor once after Stream 2 wakes from live1 to simulate encountering
+      // a distinct mismatched live2 (M2) before Stream 2 acquires M3.
+      const origLiveFor = adapter.liveFor.bind(adapter)
+      adapter.liveFor = async function patchedLiveFor(opts, preset, extra) {
+        if (!injectedLive2 && opts.model === 'claude-opus-4-6-thinking' && live1.dead) {
+          injectedLive2 = true
+          const live2 = await origLiveFor({ ...opts, model: 'gemini-4-neon' }, preset, extra)
+          const fakeEvents = []
+          const fakeWaiters = []
+          live2.engineSession = {
+            acpSessionId: `local-antigravity-cli-injected-${live2Scenario}`,
+            dead: false,
+            next: () => (fakeEvents.length > 0 ? Promise.resolve(fakeEvents.shift()) : new Promise(resolve => fakeWaiters.push(resolve))),
+          }
+          if (live2Scenario === 'idle-before-dispatch') {
+            live2.state = 'idle'
+          } else {
+            live2.state = 'running'
+            live2.events.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+          }
+          return live2
+        }
+        return origLiveFor(opts, preset, extra)
+      }
+
+      const s2 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'p1', role: 'user', content: [{ type: 'text', text: 'm1' }] },
+          { id: 'p2', role: 'user', content: [{ type: 'text', text: 'run onto M3' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued on live1')
+
+      turn1Session.push({ type: 'done' })
+      await s1
+      const chunks2 = await s2
+      assert.equal(injectedLive2, true, 'test must exercise encountering a distinct mismatched live2 after waitingForOtherDrain')
+      assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ran-on-claude-opus-4-6-thinking')
+      assert.equal(promptsByModel.some(p => p.model === 'gemini-4-neon' && /run onto M3/.test(p.text)), false, 'Stream 2 must recycle live2 onto M3 instead of dispatching onto M2')
+      assert.ok(promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /run onto M3/.test(p.text)))
+      if (live2Scenario === 'quota-error') {
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'old mismatched live2 model must be cooled down')
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'newly requested M3 must NOT be cooled down')
+      }
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (d) Bounded per-live + hop cycle guards prevent infinite recursion when:
+  //     1. The exact same `live` instance mismatches twice (e.g. closeLive does not evict it), and
+  //     2. Brand-new `live` instances mismatch repeatedly on every retry.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-mismatch-cycle-guard-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const sidSame = 'same-live-guard-sess'
+    const sidHop = 'hop-cap-guard-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+        session.push({ type: 'text', text: 'bounded-ok' })
+        session.push({ type: 'done' })
+      }),
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // Subcase 1: Same `live` instance returned twice while still mismatched.
+      await collectStream(adapter.stream({
+        sessionId: sidSame,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'g1', role: 'user', content: [{ type: 'text', text: 'seed' }] }],
+      }))
+      const stuckLive = adapter.live.get(sidSame)
+      assert.equal(stuckLive?.model, 'gemini-4-neon')
+
+      const origLiveFor = adapter.liveFor.bind(adapter)
+      const origCloseLive = adapter.closeLive.bind(adapter)
+      let sameLiveCloseCount = 0
+      adapter.liveFor = async (opts, preset, extra) => {
+        if (String(opts.sessionId) === sidSame) {
+          extra?.onClaim?.(stuckLive)
+          return stuckLive
+        }
+        return origLiveFor(opts, preset, extra)
+      }
+      adapter.closeLive = async (target, opts) => {
+        if (target === stuckLive) {
+          sameLiveCloseCount += 1
+          return
+        }
+        return origCloseLive(target, opts)
+      }
+
+      const sameChunks = await collectStream(adapter.stream({
+        sessionId: sidSame,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'g1', role: 'user', content: [{ type: 'text', text: 'seed' }] },
+          { id: 'g2', role: 'user', content: [{ type: 'text', text: 'switch' }] },
+        ],
+      }))
+      assert.equal(sameLiveCloseCount, 1, 'per-live guard must stop retrying after the same live mismatches once')
+      assert.equal(sameChunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'bounded-ok')
+
+      // Subcase 2: Fresh `live` instances mismatch on every retry -> bounded hop cap stops recursion.
+      adapter.liveFor = origLiveFor
+      let hopCloseCount = 0
+      adapter.closeLive = async (target, opts) => {
+        if (String(target?.sessionId) === sidHop) hopCloseCount += 1
+        return origCloseLive(target, opts)
+      }
+      const origNeedsRouteSwitch = adapter.needsRouteSwitch.bind(adapter)
+      adapter.needsRouteSwitch = (target, targetModel, targetRequestedRoute) => {
+        if (String(target?.sessionId) === sidHop) return true
+        return origNeedsRouteSwitch(target, targetModel, targetRequestedRoute)
+      }
+
+      const hopChunks = await collectStream(adapter.stream({
+        sessionId: sidHop,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [{ id: 'h1', role: 'user', content: [{ type: 'text', text: 'hop-capped' }] }],
+      }))
+      assert.ok(hopCloseCount > 1 && hopCloseCount <= 8, `expected bounded hop retries (got ${hopCloseCount})`)
+      assert.equal(hopChunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'bounded-ok')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
