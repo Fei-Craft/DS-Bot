@@ -14,6 +14,7 @@ import { ANSWER_TYPES, INPUT_SET } from '../deep-view/core.js'
 import { MarkdownText } from './dsh-primitives.js'
 import { DotsIcon } from './icons.js'
 import { viewT } from './deep-view-copy.js'
+import { viewUnderTitle } from './deep-view-title.js'
 import { t } from './i18n.js'
 import { DeepView, setBlueprintRenderer } from './ui/deep-view.js'
 import { useOptionKeyCount, useOptionKeys } from './ui/deep-view-blocks.js'
@@ -88,7 +89,8 @@ export function ViewBody({ view, onSubmit, settled = false, answer = null, busy 
     h(WidgetView, { view, onSubmit, settled, answer, busy, footStart: settled ? null : footStart, registerChart, refreshCharts, resolveImage: resolveImage ?? autoResolveImage }))
 }
 
-export function SettledViewBody({ view, answer = null, sessionId, resolveImage }) {
+export function SettledViewBody({ title, view: sent, answer = null, sessionId, resolveImage }) {
+  const view = useMemo(() => viewUnderTitle(title, sent), [title, sent])
   const { charts, registerChart, refreshCharts } = useChartHandles()
   const body = h(ViewBody, { view, settled: true, answer, registerChart, refreshCharts, sessionId, resolveImage })
   if (!viewHasCharts(view)) return body
@@ -114,7 +116,8 @@ export function BlueprintCard({
   const display = !viewHasControls(view)
   useBlueprintOptionKeySync(!settled && !busy && viewHasOptions(view))
   const classes = ['bt-view-card', display ? 'bt-view-display' : '', className].filter(Boolean).join(' ')
-  const body = h(ViewBody, { view, onSubmit, settled, answer, busy, footStart, registerChart, refreshCharts, sessionId, resolveImage })
+  const shown = useMemo(() => viewUnderTitle(title, view), [title, view])
+  const body = h(ViewBody, { view: shown, onSubmit, settled, answer, busy, footStart, registerChart, refreshCharts, sessionId, resolveImage })
   const menu = viewHasCharts(view) ? h(ChartMenu, { charts }) : null
   const ariaLabel = title ? undefined : t('View')
   if (settled) {

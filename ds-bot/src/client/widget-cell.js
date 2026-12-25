@@ -162,7 +162,7 @@ export function SettledView({ id, title, view, answer = null, closed, sessionId 
       summary.kvRows.map((row, index) => h('div', { key: `${row.key}-${index}`, className: 'bt-q-kv-row' },
         h('span', { className: 'bt-q-kv-key' }, row.key),
         h('span', { className: 'bt-q-kv-val' }, row.value)))) : null,
-  }, h(SettledViewBody, { view, answer, sessionId }))
+  }, h(SettledViewBody, { title: prompt, view, answer, sessionId }))
 }
 
 // A view waiting for its answer, inline at its call or in the conversation tail.

@@ -9,6 +9,7 @@ import { richStyles } from '../src/deep-view/react/rich-styles.js'
 import { themeStyles } from '../src/deep-view/react/theme-styles.js'
 import { viewStyles } from '../src/deep-view/react/view-styles.js'
 import { ZH } from '../src/client/locales/zh.js'
+import { viewUnderTitle } from '../src/client/deep-view-title.js'
 import { chartInks } from '../src/client/themes.js'
 import { ACCENT_INKS, INKS } from '../src/shared/inks.js'
 
@@ -64,4 +65,19 @@ test('no chart series takes the color of the accent', () => {
     }
   }
   assert.equal(chartInks(INKS.tangerine[0], false)[0], 'var(--bt-ink-green)')
+})
+
+test('a view does not say the card title twice', () => {
+  const metric = { type: 'metric', label: 'Failed', value: 4 }
+  const stack = text => ({ type: 'stack', children: [{ type: 'text', text }, metric] })
+  for (const text of ['Health report', '## Health report', '**Health report**', ' Health  report ']) {
+    assert.deepEqual(viewUnderTitle('Health report', stack(text)).children, [metric], text)
+  }
+  for (const [title, view] of [
+    ['Health report', stack('Health report for March')],
+    ['', stack('')],
+    [undefined, stack('Health report')],
+    ['Health report', { type: 'stack', children: [{ type: 'text', text: 'Health report' }] }],
+    ['Health report', { type: 'text', text: 'Health report' }],
+  ]) assert.equal(viewUnderTitle(title, view), view)
 })

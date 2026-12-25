@@ -696,6 +696,32 @@ function decideCalls(body) {
     // blueprint just under the byte limit.
     return [tool('show_view', { title: 'A long note', view: { type: 'stack', children: [0, 1, 2, 3].map(() => ({ type: 'text', text: 'x'.repeat(1900) })) }, await_reply: false })]
   }
+  // 视图报告: a finished report whose first line repeats the card title.
+  if (/^\s*视图报告/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Weekly test report', await_reply: false,
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'text', text: 'Weekly test report' },
+          { type: 'progress', label: 'Step 4 of 4', percent: 100, tone: 'good' },
+          { type: 'steps', items: [
+            { label: 'Collect runs', detail: '1,200 runs read', status: 'done' },
+            { label: 'Compute percentiles', detail: 'p50 2s, p90 5s, p99 9s', status: 'done' },
+            { label: 'Draw charts', detail: '3 charts drawn', status: 'done' },
+            { label: 'Write the report', detail: 'Took 2s', status: 'done' },
+          ] },
+          { type: 'row', children: [
+            { type: 'metric', label: 'Runs', value: '1,200' },
+            { type: 'metric', label: 'Passed', value: '98.5%', tone: 'good' },
+            { type: 'metric', label: 'p50', value: '2 s', tone: 'warn' },
+            { type: 'metric', label: 'Failed', value: 18 },
+          ] },
+          { type: 'callout', tone: 'good', text: 'The suite is healthy. Most failures come from two slow tests that hit their time limit; the other tests passed on the first try.' },
+        ],
+      },
+    })]
+  }
   // 视图图表, 视图计算器 and 视图网页 cover the chart kinds, inputs with formulas
   // and a submit, and the sandboxed html frame.
   if (/^\s*视图图表/.test(userText) && tools.has('show_view')) {

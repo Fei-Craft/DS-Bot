@@ -13,6 +13,8 @@ const viewStyles = `
 .dvui-root .dvui-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .dvui-root .dvui-row { display: flex; flex-wrap: wrap; gap: 12px 24px; min-width: 0; align-items: flex-start; }
 .dvui-root .dvui-row > * { flex: 1 1 160px; min-width: 0; }
+.dvui-root .dvui-row > .dvui-metric { flex-basis: 120px; }
+.dvui-root .dvui-stack > .dvui-steps + * { margin-top: 6px; }
 .dvui-root .dvui-metric { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .dvui-root .dvui-metric-label,.dvui-root .dvui-caption,.dvui-root .dvui-field-label,.dvui-root .dvui-input-label { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .dvui-root .dvui-metric-delta { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
