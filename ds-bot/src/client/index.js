@@ -1430,6 +1430,15 @@ export function apply(ctx) {
     return () => { settingsShell?.dispose(); settingsShell = null; offStyles() }
   }, 'ds-bot: settings shell')
   const sidebarInject = () => ({ actions, hooks: { ...face().hooks, botCompletions } })
+  // Plugin mode delegates shortcuts to DSH and never runs in its own window, so pass an
+  // explicit `dsh` object when Overlays falls back to rendering SettingsDialog directly.
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null,
+  })
+  const overlayFace = () => ({ ...face(), dsh: PLUGIN_DSH })
   const installShell = () => [
     () => { shellSheets += 1; return () => { shellSheets -= 1 } },
     ...SHELL_SHEETS.map(([text, tag]) => () => installCompiledStyles(text, tag)),
@@ -1449,7 +1458,7 @@ export function apply(ctx) {
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow('settings.launcher', { priority: BOT_PRIORITY, inject: face }, AccountLauncher),
-    () => shadow('shell.overlay', { id: 'bot', order: 50, inject: face }, Overlays),
+    () => shadow('shell.overlay', { id: 'bot', order: 50, inject: overlayFace }, Overlays),
     () => shadow('shell.overlay', { id: 'bot-signin', order: 55, inject: face }, DeepSeekSignIn),
     () => shadow('shell.overlay', { id: 'bot-toast', order: 60, inject: face }, ErrorToast),
   ]
@@ -1461,7 +1470,7 @@ export function apply(ctx) {
     () => installCompiledStyles(ANNOTATION_CSS, 'text-annotation'),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow('conversation.chat.text-interaction', { key: 'quote', priority: BOT_PRIORITY, locale: 'messageQuotes', inject: face }, TextSelectionAction),
     () => shadow('conversation.chat.node', { key: 'assistant-step', priority: BOT_PRIORITY, locale: 'chat', inject: assistantFace }, AssistantCell),

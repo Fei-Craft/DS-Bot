@@ -34,7 +34,7 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
-function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
+function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, versionForBase, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
   const adapter = new LocalAgentAdapter({
@@ -64,6 +64,7 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     cwdFor: cwdFor ?? (async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-'))),
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     toolsFor: toolsFor ?? (() => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: { bot: { type: 'string' }, text: { type: 'string' } } } }]),
+    versionForBase,
   })
   adapter._spawned = spawned
   return adapter
@@ -2901,11 +2902,23 @@ test('replacing a completed Codex turn retains another queued approval', { timeo
   assert.notEqual(second.calls[0].id, first.calls[0].id)
 })
 
+test('opening an Antigravity session primes its base-route version probe', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const primed = []
+  adapter.deps.primeVersionForBase = baseRoute => primed.push(baseRoute)
+  adapter.createLive({
+    sessionId: 's-prime', route: 'local-antigravity', spec: ENGINES['local-antigravity'], engine: {},
+    secrets: {}, record: undefined, effectivePreset: 'workspace-write', model: 'fake-large',
+  })
+  assert.deepEqual(primed, ['local-antigravity'])
+})
+
 test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping', async (t) => {
   const spec = ENGINES['local-antigravity']
   assert.equal(spec.command, 'agy')
   assert.deepEqual(spec.args, ['acp'])
-  assert.equal(spec.signIn, 'agy acp --login')
+  assert.equal(spec.signIn, 'agy login')
   assert.equal(spec.cwdPerProcess, true)
   assert.equal(spec.sessionPerProcess, true)
   const listedModes = ['default', 'accept-edits', 'auto', 'plan'].map(id => ({ id }))
@@ -2932,7 +2945,20 @@ test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping',
   t.after(() => adapter.dispose())
   await assert.rejects(
     collect(adapter.stream(options('s1', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
-    err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy acp --login/.test(err.message),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy login/.test(err.message),
+  )
+
+  let agyVersion = 'agy 1.5.29'
+  const versioned = makeAdapter({ acpArgs: ['--omit-mcp-caps', '--auth-required'], versionForBase: () => agyVersion })
+  t.after(() => versioned.dispose())
+  await assert.rejects(
+    collect(versioned.stream(options('s-old', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /Sign in with: agy acp --login\./.test(err.message),
+  )
+  agyVersion = 'agy 1.5.32'
+  await assert.rejects(
+    collect(versioned.stream(options('s-new', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /Sign in with: agy login\./.test(err.message),
   )
 })
 
@@ -5345,7 +5371,7 @@ test('acp: stderr causes classify Antigravity exit(1) into sign-in, quota, overl
 
   await assert.rejects(
     () => collect(adapter.stream(options('s-auth', [user('m1', 'crash-stderr:unauthenticated')], { provider: 'local-antigravity' }))),
-    err => err.code === 'LOCAL_AGENT_SIGNIN' && /OAuth token has expired/.test(err.message) && /Sign in with: agy acp --login\./.test(err.message),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /OAuth token has expired/.test(err.message) && /Sign in with: agy login\./.test(err.message),
   )
 
   await assert.rejects(
@@ -5552,4 +5578,39 @@ test('an answered offloaded position in a delta-bearing history keeps the delive
   const input = bench.readInput()
   assert.match(input, /was delivered to you as an image on its original turn/, 'the answered position keeps the delivered wording')
   assert.doesNotMatch(input, /omitted/i)
+})
+
+test('Codex publishes a completed assistant item once, not its start snapshot or replay (#4562)', () => {
+  const engine = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = engine.threadFor('s1')
+  thread.threadId = 't1'
+  const pushed = []
+  thread.push = event => pushed.push(event)
+  const notify = (method, item, turnId = 'u1') => engine.onNotice(method, { threadId: 't1', turnId, item })
+  const reply = { type: 'agentMessage', id: 'm1', text: 'Final answer' }
+  notify('item/started', { ...reply, text: 'Partial' })
+  notify('item/completed', reply)
+  notify('item/completed', { ...reply, type: 'agent_message' })
+  assert.deepEqual(pushed, [{ type: 'text', turnId: 'u1', text: 'Final answer' }])
+  // Equal text is intentional when the item or turn differs. An empty
+  // completion must not reserve an id before a usable response arrives.
+  notify('item/completed', { ...reply, id: 'm2', text: '' })
+  notify('item/completed', { ...reply, id: 'm2' })
+  notify('item/completed', reply, 'u2')
+  notify('item/completed', reply)
+  assert.deepEqual(pushed.map(event => event.turnId), ['u1', 'u1', 'u2'])
+})
+
+test('Codex message IDs are local to the thread and missing IDs never collapse equal replies (#4562)', () => {
+  const engine = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  for (const id of ['one', 'two']) {
+    const thread = engine.threadFor(id)
+    thread.threadId = id
+    const pushed = []
+    thread.push = event => pushed.push(event.text)
+    for (const itemId of ['i1', 'i1', undefined, undefined]) {
+      engine.onNotice('item/completed', { threadId: id, turnId: 'u1', item: { type: 'agent_message', id: itemId, text: 'OK' } })
+    }
+    assert.deepEqual(pushed, ['OK', 'OK', 'OK'])
+  }
 })
