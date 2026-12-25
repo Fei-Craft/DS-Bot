@@ -2316,15 +2316,19 @@ export function createEventRouter(rt, eventLedger, {
           claimId: claim?.claimId,
         })) return true
       }
-      if (typeof rt.ctx?.sessionController?.page === 'function') {
+      const sc = rt.ctx?.sessionController
+      const readPage = typeof sc?.events === 'function'
+        ? (req, sig) => sc.events(req, sig)
+        : (typeof sc?.page === 'function' ? (req, sig) => sc.page(req, sig) : undefined)
+      if (readPage !== undefined) {
         try {
           let beforeSeq
           for (let p = 0; p < 10; p += 1) {
-            const page = await rt.ctx.sessionController.page({
+            const page = await readPage({
               address: { kind: 'session', sessionId: sid },
               ...(beforeSeq !== undefined ? { beforeSeq } : {}),
               maxMessages: 200,
-            })
+            }, AbortSignal.timeout(10000))
             const evs = Array.isArray(page?.records)
               ? page.records.map(r => r?.event).filter(Boolean)
               : (Array.isArray(page?.events) ? page.events : [])
