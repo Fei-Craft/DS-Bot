@@ -184,7 +184,11 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
     clearFailedAnswer(id)
     return withoutEntry(current, id)
   })
-  return h('div', { className: 'bt-learning-stack', 'data-bt-row-key': !dock && rowKey ? rowKey : undefined }, cards.map(proposal => h('div', { className: 'bt-q-inline', key: proposal.id },
+  return h('div', {
+    className: 'bt-learning-stack',
+    'data-bt-row-key': !dock && rowKey ? rowKey : undefined,
+    'data-bt-row-session': !dock && rowKey && sessionId ? sessionId : undefined,
+  }, cards.map(proposal => h('div', { className: 'bt-q-inline', key: proposal.id },
     h(ProposalCard, {
       proposal,
       initialError: failed[proposal.id]?.error ?? failedAnswerError(proposal.id),

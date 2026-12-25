@@ -83190,7 +83190,11 @@ function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey }) {
   const facts2 = useTurnFacts(sessionId, actions, partCards.length > 0);
   const cards = partCards.length > 0 ? tailCards(partCards, turn, facts2?.turns) : EMPTY_CARDS;
   if (cards.length === 0) return null;
-  return (0, import_react69.createElement)("div", { className: "bt-btw-stack", "data-bt-row-key": rowKey || void 0 }, cards.map((card) => (0, import_react69.createElement)(
+  return (0, import_react69.createElement)("div", {
+    className: "bt-btw-stack",
+    "data-bt-row-key": rowKey || void 0,
+    "data-bt-row-session": rowKey && sessionId ? sessionId : void 0
+  }, cards.map((card) => (0, import_react69.createElement)(
     "div",
     { key: card.id, className: "bt-q-inline" },
     (0, import_react69.createElement)(BtwCardView, { card, sessionId, actions })
@@ -85223,10 +85227,20 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     }
     case "event-group": {
       const items = Array.isArray(row.items) ? row.items : [];
+      const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId;
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale };
       return (0, import_react71.createElement)(
         EventGroup,
-        { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? "center" : "start" },
+        {
+          key,
+          groupKey: `${sessionId}:${key}`,
+          items,
+          roster,
+          sessionId,
+          actions,
+          align: roster?.roomsById?.[sessionId] ? "center" : "start",
+          dataAttrs: partSessionId ? { "data-bt-row-session": partSessionId } : null
+        },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps))
       );
     }
@@ -116685,7 +116699,11 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
     clearFailedAnswer(id);
     return withoutEntry(current2, id);
   });
-  return (0, import_react123.createElement)("div", { className: "bt-learning-stack", "data-bt-row-key": !dock && rowKey ? rowKey : void 0 }, cards.map((proposal) => (0, import_react123.createElement)(
+  return (0, import_react123.createElement)("div", {
+    className: "bt-learning-stack",
+    "data-bt-row-key": !dock && rowKey ? rowKey : void 0,
+    "data-bt-row-session": !dock && rowKey && sessionId ? sessionId : void 0
+  }, cards.map((proposal) => (0, import_react123.createElement)(
     "div",
     { className: "bt-q-inline", key: proposal.id },
     (0, import_react123.createElement)(ProposalCard, {

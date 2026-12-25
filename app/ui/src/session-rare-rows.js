@@ -17,13 +17,19 @@ import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-v
 import { Collapse, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
 import { DeliveredImage } from './delivered-image.js'
 
-export const CompactionRow = memo(function CompactionRow({ row, rowKey }) {
+const rowKeyAttrs = (rowKey, sessionId) => (
+  rowKey
+    ? { 'data-bt-row-key': rowKey, ...(sessionId ? { 'data-bt-row-session': sessionId } : {}) }
+    : null
+)
+
+export const CompactionRow = memo(function CompactionRow({ row, sessionId, rowKey }) {
   const [open, setOpen] = useState(false)
   const hasSummary = typeof row.summary === 'string' && row.summary !== ''
   const label = Number.isInteger(row.shadowedItemCount) && row.shadowedItemCount > 0
     ? t('{count} earlier messages compacted', { count: row.shadowedItemCount })
     : t('Conversation compacted')
-  return h('div', { className: 'dsb-compaction', role: 'separator', 'data-open': open || undefined, 'data-bt-row-key': rowKey || undefined },
+  return h('div', { className: 'dsb-compaction', role: 'separator', 'data-open': open || undefined, ...rowKeyAttrs(rowKey, sessionId) },
     h('div', { className: 'dsb-compaction-bar' },
       hasSummary
         ? h('button', {
@@ -42,8 +48,8 @@ export const CompactionRow = memo(function CompactionRow({ row, rowKey }) {
       : null)
 })
 
-export const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions, classic = false, rowKey }) {
-  const rowAttr = rowKey ? { 'data-bt-row-key': rowKey } : null
+export const SessionEventRow = memo(function SessionEventRow({ row, selfId, sessionId, roster, actions, classic = false, rowKey }) {
+  const rowAttr = rowKeyAttrs(rowKey, sessionId)
   switch (row.eventKind) {
     case 'update': return h('div', { className: 'bt-event', ...rowAttr }, t('Profile updated'))
     case 'resume': return h('div', { className: 'bt-event', ...rowAttr }, t('Picked up its work after a restart'))
@@ -91,7 +97,7 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
 })
 
 export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, rowKey, items, roster, sessionId, actions, align = 'start', children }) {
-  return h(EventGroup, { groupKey, items, roster, sessionId, actions, align, dataAttrs: rowKey ? { 'data-bt-row-key': rowKey } : null }, children)
+  return h(EventGroup, { groupKey, items, roster, sessionId, actions, align, dataAttrs: rowKeyAttrs(rowKey, sessionId) }, children)
 })
 
 function triggerTitle(row) {
@@ -118,14 +124,15 @@ function triggerTitle(row) {
   }
 }
 
-export const TurnTriggerRow = memo(function TurnTriggerRow({ row, rowKey }) {
+export const TurnTriggerRow = memo(function TurnTriggerRow({ row, sessionId, rowKey }) {
   const title = triggerTitle(row)
+  const rowAttr = rowKeyAttrs(rowKey, sessionId)
   if (row.compact) {
-    return h('div', { className: 'dsb-trigger-compact', 'data-turn-trigger': row.triggerKind, role: 'status', 'data-bt-row-key': rowKey || undefined }, title)
+    return h('div', { className: 'dsb-trigger-compact', 'data-turn-trigger': row.triggerKind, role: 'status', ...rowAttr }, title)
   }
   const body = typeof row.text === 'string' ? row.text.trim() : ''
   const hasTime = Number.isFinite(row.time)
-  return h('details', { className: 'dsb-trigger-row', 'data-turn-trigger': row.triggerKind, 'data-bt-row-key': rowKey || undefined },
+  return h('details', { className: 'dsb-trigger-row', 'data-turn-trigger': row.triggerKind, ...rowAttr },
     h('summary', { className: 'dsb-trigger-head' },
       h('span', { className: 'dsb-trigger-title' }, title),
       hasTime ? h('span', { className: 'dsb-trigger-time', title: clockTitle(row.time) }, messageClock(row.time)) : null,
@@ -133,12 +140,12 @@ export const TurnTriggerRow = memo(function TurnTriggerRow({ row, rowKey }) {
     body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
 })
 
-export const ContextInjectionRow = memo(function ContextInjectionRow({ row, rowKey }) {
+export const ContextInjectionRow = memo(function ContextInjectionRow({ row, sessionId, rowKey }) {
   const role = row.producer?.role === 'recall' ? 'recall' : 'inject'
   const label = row.producer?.label || row.source?.kind || ''
   const title = role === 'recall' ? t('Recalled context') : t('Injected context')
   const body = typeof row.text === 'string' ? row.text.trim() : ''
-  return h('details', { className: 'dsb-ctx-row', 'data-context-role': role, 'data-context-source': label || undefined, 'data-bt-row-key': rowKey || undefined },
+  return h('details', { className: 'dsb-ctx-row', 'data-context-role': role, 'data-context-source': label || undefined, ...rowKeyAttrs(rowKey, sessionId) },
     h('summary', { className: 'dsb-ctx-head' },
       h('span', { className: 'dsb-ctx-lead', 'aria-hidden': true },
         h('span', { className: 'dsb-ctx-ico' }, h(LayersIcon)),
@@ -149,14 +156,15 @@ export const ContextInjectionRow = memo(function ContextInjectionRow({ row, rowK
     body !== '' ? h('div', { className: 'dsb-ctx-body' }, body) : null)
 })
 
-export const TurnStatusRow = memo(function TurnStatusRow({ row, rowKey }) {
+export const TurnStatusRow = memo(function TurnStatusRow({ row, sessionId, rowKey }) {
+  const rowAttr = rowKeyAttrs(rowKey, sessionId)
   if (row.statusKind === 'max-tokens') {
-    return h('div', { className: 'dsb-turn-status is-warn', 'data-turn-status': 'max-tokens', role: 'status', 'data-bt-row-key': rowKey || undefined },
+    return h('div', { className: 'dsb-turn-status is-warn', 'data-turn-status': 'max-tokens', role: 'status', ...rowAttr },
       h('span', { className: 'dsb-turn-status-dot', 'aria-hidden': true }),
       h('span', { className: 'dsb-turn-status-text' }, t('Output token limit reached — send "continue" to resume')))
   }
   if (row.statusKind === 'aborted') {
-    return h('div', { className: 'dsb-turn-status is-stopped', 'data-turn-status': 'aborted', role: 'status', 'data-bt-row-key': rowKey || undefined },
+    return h('div', { className: 'dsb-turn-status is-stopped', 'data-turn-status': 'aborted', role: 'status', ...rowAttr },
       h('span', { className: 'dsb-turn-status-dot', 'aria-hidden': true }),
       h('span', { className: 'dsb-turn-status-text' }, t('Stopped')))
   }
@@ -173,7 +181,7 @@ function sanitizedRetryFailure(failure) {
   return failure.message || failure.code || ''
 }
 
-export const ModelRetryRow = memo(function ModelRetryRow({ row, rowKey }) {
+export const ModelRetryRow = memo(function ModelRetryRow({ row, sessionId, rowKey }) {
   const current = row.current ?? row.attempts?.[row.attempts.length - 1]
   const delayMs = Number.isFinite(current?.delayMs) ? Math.max(0, current.delayMs) : 0
   const active = current?.retryState === 'scheduled'
@@ -213,7 +221,7 @@ export const ModelRetryRow = memo(function ModelRetryRow({ row, rowKey }) {
     className: 'dsb-retry-row',
     'data-active': active ? '' : undefined,
     'data-retry-state': current.retryState,
-    'data-bt-row-key': rowKey || undefined,
+    ...rowKeyAttrs(rowKey, sessionId),
   },
   h('summary', { className: 'dsb-retry-summary' },
     h('span', { className: 'dsb-retry-dot', 'aria-hidden': true }),
@@ -237,14 +245,14 @@ export const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, us
       useRoster,
       useTurnClock,
       actions,
-      dataAttrs: rowKey ? { 'data-bt-row-key': rowKey } : null,
+      dataAttrs: rowKeyAttrs(rowKey, sessionId),
     })
   }
   const code = row.error?.code ?? ''
   const text = failureText(code, { name: bot?.name ?? t('This Bot'), provider: t('The model service'), status: row.error?.status })
   const title = isAuthLikeFailure(code, row.error?.status) ? code : (row.error?.message || code || undefined)
   const repeatLabel = repeatCount > 1 ? t('Repeated {count} times', { count: repeatCount }) : ''
-  return h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', title, 'data-bt-row-key': rowKey || undefined },
+  return h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', title, ...rowKeyAttrs(rowKey, sessionId) },
     h('div', { className: 'bt-fail-head' },
       h('span', { className: 'bt-fail-dot', 'aria-hidden': true }),
       h('span', { className: 'bt-fail-text' }, text),
@@ -337,7 +345,7 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
     files: items,
     collapseAt: COLLAPSED_DELIVERABLES,
     ariaLabel: t('Delivered files'),
-    dataAttrs: rowKey ? { 'data-bt-row-key': rowKey } : null,
+    dataAttrs: rowKeyAttrs(rowKey, sessionId) ?? (sessionId ? { 'data-bt-row-session': sessionId } : null),
     onOpen: typeof onOpenFile === 'function' ? item => onOpenFile(item.path) : null,
     actions: rowActions,
     renderImage: (item, card) => h(DeliveredImage, {
@@ -417,12 +425,13 @@ export const SessionChangesRow = memo(function SessionChangesRow({ row, sessionI
   }, [cacheKey, sessionId, row.seq])
   if (!changes) return null
   const hasGroupTime = showGroupTime && Number.isFinite(row.groupTime)
-  if (!hasGroupTime) return h(ChangesCard, { changes, actions, dataAttrs: rowKey ? { 'data-bt-row-key': rowKey } : null })
+  const rowAttr = rowKeyAttrs(rowKey, sessionId)
+  if (!hasGroupTime) return h(ChangesCard, { changes, actions, dataAttrs: rowAttr })
   return h('div', {
     className: 'dsb-changes-group',
     title: clockLabel(row.groupTime),
     'data-attached': row.attachedToAssistant ? '' : undefined,
-    'data-bt-row-key': rowKey || undefined,
+    ...rowAttr,
   }, h(ChangesCard, { changes, actions }))
 })
 

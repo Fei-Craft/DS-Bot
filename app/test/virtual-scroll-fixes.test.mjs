@@ -89,6 +89,7 @@ const entryCode = `
   } from './ui/src/session-chat.js'
   export {
     Transcript,
+    captureScrollAnchor,
     clearScrollPositionCache,
     findAnchorElement,
     getCachedScrollPosition,
@@ -138,6 +139,7 @@ const {
   computeAnchorDrift,
   resolveVirtualRowHeight,
   Transcript,
+  captureScrollAnchor,
   clearScrollPositionCache,
   findAnchorElement,
   getCachedScrollPosition,
@@ -675,7 +677,7 @@ test('P1-28: virtualLayout preserves measured heights for turn-tail cards and un
     byId: { 's-28': { id: 's-28', name: 'Bot', sessionId: 's-28' } },
     rooms: [],
     roomsById: {},
-    btwCards: { 's-28': [{ id: 'btw-1', partId: 's-28', anchorSeq: 2, status: 'done', question: 'Q', answer: 'A' }] },
+    btwCards: { 's-28': [{ id: 'btw-1', partId: 's-28', anchorSeq: 2, status: 'done', question: 'Status?', answer: 'All green' }] },
     prefs: {},
     exchangeTurns: {},
   }
@@ -702,9 +704,9 @@ test('P1-28: virtualLayout preserves measured heights for turn-tail cards and un
   assert.ok(resolveVirtualRowHeight(turnTailRow, undefined, ctx) > 0, 'turn-tail with roster card estimates non-zero before mount')
   assert.equal(resolveVirtualRowHeight(turnTailRow, 246, ctx), 246, 'turn-tail with roster card keeps measured height')
 
-  // 2. Dynamically self-measuring turn-tail (even without roster match, e.g. client-only failedAnswers) keeps real measured height!
+  // 2. Dismissed / empty turn-tail NOT in visibleTurnTails collapses stale cached height to 0.
   assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, undefined, ctx), 0, 'unmeasured empty turn-tail stays 0')
-  assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, 186, ctx), 186, 'measured non-empty turn-tail keeps real height')
+  assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, 186, ctx), 0, 'dismissed off-screen turn-tail must drop stale measured height to 0')
   assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, 0, ctx), 0, 'measured empty turn-tail stays 0')
 
   // 3. Unsettled non-Bot tool (may render InlineToolApprovals) keeps measured height, then drops to 0 once settled!
@@ -716,7 +718,32 @@ test('P1-28: virtualLayout preserves measured heights for turn-tail cards and un
   assert.equal(resolveVirtualRowHeight(compactionRow, 90, ctx), 0)
   assert.equal(resolveVirtualRowHeight(thinkingOnlyAssistant, 140, ctx), 0)
 
-  // 5. Real React SessionTranscript resolveAnchorRef resolves a turn-tail with BTW card instead of returning collapsed: true.
+  // 5. Real React SessionTranscript with a real turnFacts store renders the BTW card DOM inside
+  // turn-tail:1, resolves it via resolveAnchorRef, and drops stale measured height immediately
+  // if the card is dismissed while turn-tail:1 is unmounted off-screen.
+  const makeTurnFactsStore = () => {
+    const bySession = new Map()
+    const listeners = new Map()
+    const empty = { turns: new Map(), openTurn: undefined, closingReplies: new Map(), userMessages: [] }
+    return {
+      noteTurnFacts(sid, facts) {
+        if (facts) bySession.set(sid, facts)
+        else bySession.delete(sid)
+        for (const fn of listeners.get(sid) ?? []) fn()
+      },
+      turnFacts(sid) {
+        return bySession.get(sid) ?? empty
+      },
+      watchTurns(sid, fn) {
+        let set = listeners.get(sid)
+        if (!set) { set = new Set(); listeners.set(sid, set) }
+        set.add(fn)
+        return () => { set.delete(fn) }
+      },
+    }
+  }
+  const factsStore = makeTurnFactsStore()
+  const baseActions = { openSession() {}, noteTurnTime() {}, ...factsStore }
   const rowHeights = new Map([['turn-tail:1', 220]])
   const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 80, rowHeights })
   const root = createRoot(dom.flow)
@@ -731,7 +758,7 @@ test('P1-28: virtualLayout preserves measured heights for turn-tail cards and un
         sessionId: 's-28',
         bot: rosterWithBtw.bots[0],
         roster: rosterWithBtw,
-        actions: { openSession() {}, noteTurnTime() {}, turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} },
+        actions: baseActions,
         scrollerRef,
         following: false,
         followRef,
@@ -741,12 +768,49 @@ test('P1-28: virtualLayout preserves measured heights for turn-tail cards and un
     await flushPassive()
     dom.runRafs()
     await flushPassive()
-    const resolved = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', offset: 10 })
+    const btwStack = dom.flow.querySelector('[data-bt-row-key="turn-tail:1"]')
+    assert.ok(btwStack, 'TurnTailRow must render real [data-bt-row-key="turn-tail:1"] BTW card DOM via real turnFacts')
+    assert.equal(btwStack.getAttribute('data-bt-row-session'), 's-28', 'TurnTailRow must stamp data-bt-row-session')
+    assert.ok(btwStack.textContent.includes('Status?'), 'rendered BTW card must contain real question content')
+    assert.ok(btwStack.textContent.includes('All green'), 'rendered BTW card must contain real answer content')
+    assert.ok(btwStack.getBoundingClientRect().height > 0, 'rendered BTW card must measure non-zero height')
+
+    const resolved = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', rowSession: 's-28', offset: 10 })
     assert.equal(resolved?.found, true, `turn-tail with BTW card must resolve instead of aborting as collapsed: ${JSON.stringify(resolved)}`)
     assert.equal(Number.isFinite(resolved?.top), true)
     // An empty turn-tail with no card and 0 measured height still reports collapsed: true.
-    const resolvedEmpty = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:10', offset: 10 })
+    const resolvedEmpty = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:10', rowSession: 's-28', offset: 10 })
     assert.equal(resolvedEmpty?.collapsed, true)
+
+    // Scroll far away so turn-tail:1 unmounts from the virtual slice (keeping its 220px measured height cached),
+    // then dismiss the BTW card while off-screen -> turn-tail:1 must collapse immediately to 0!
+    dom.scroller.scrollTop = dom.scroller.scrollHeight - 600
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom.runRafs()
+    await flushPassive()
+    assert.equal(Boolean(dom.flow.querySelector('[data-bt-vrow="turn-tail:1"]')), false, 'turn-tail:1 unmounted off-screen')
+    const rosterDismissedBtw = { ...rosterWithBtw, btwCards: { 's-28': [] } }
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-28',
+        bot: rosterDismissedBtw.bots[0],
+        roster: rosterDismissedBtw,
+        actions: baseActions,
+        scrollerRef,
+        following: false,
+        followRef,
+        resolveAnchorRef,
+      }))
+    })
+    await flushPassive()
+    const resolvedAfterDismiss = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', rowSession: 's-28', offset: 10 })
+    assert.equal(resolvedAfterDismiss?.collapsed, true, 'dismissed off-screen turn-tail must immediately drop stale cached height and report collapsed')
+    // Scroll back near top and re-enable BTW card for subsequent assertions.
+    dom.scroller.scrollTop = 0
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom.runRafs()
+    await flushPassive()
 
     // 6. Unsettled non-Bot tool row rendering InlineToolApprovals keeps measured height in virtualLayout
     // while running, then collapses to 0 immediately once settled.
@@ -1399,4 +1463,169 @@ test('PR #4710 review: failedAnswers-only Learning card updates SessionTranscrip
     null,
     'findAnchorElement must not bypass a zero-height committed [data-bt-vrow] via an inner [data-bt-row-key]',
   )
+})
+
+test('PR #4710 R2 review: clearRestorePending prevents scrollTop=0 deadlock after async restore moves, and data-bt-row-session isolates cross-part non-message row-key anchors', async () => {
+  // Part A [P1 — Antigravity]: After onTailHydrated returns 'pending' (setting restorePendingRef=true),
+  // an async restore moving to scrollTop=1500 calls clearRestorePending() without re-rendering SessionTranscript.
+  // Jumping straight to scrollTop=0 (e.g. Home key) must immediately clear topSpacer and mount row 0.
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const root = createRoot(dom.flow)
+  const scrollerRef = { current: dom.scroller }
+  const followRef = { current: false }
+  const resolveAnchorRef = { current: null }
+  const log = makeTurnLog(45, { sessionId: 's-r2-pend' })
+  const bot = { id: 's-r2-pend', name: 'Bot', sessionId: 's-r2-pend', parts: [] }
+  const roster = { ready: true, bots: [bot], byId: { 's-r2-pend': bot }, rooms: [], roomsById: {}, prefs: {} }
+  try {
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-r2-pend',
+        bot,
+        roster,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef,
+        following: false,
+        followRef,
+        initialScrollTop: 4000,
+        resolveAnchorRef,
+        onDeferState: () => {},
+        onTailHydrated: () => 'pending',
+      }))
+    })
+    dom.runRafs()
+    await flushPassive()
+    // While restore is genuinely pending, topSpacer stays held at initialScrollTop=4000 even if scroller is at 0.
+    assert.ok(dom.flow.querySelector('[data-bt-vspacer="top"]'), 'pending restore holds topSpacer before async settle')
+
+    // Async restorePosition moves scroller to 4000 and clears restorePendingRef WITHOUT re-rendering SessionTranscript.
+    dom.scroller.scrollTop = 4000
+    resolveAnchorRef.current.clearRestorePending()
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom.runRafs()
+    await flushPassive()
+
+    // User now hits Home -> scroller.scrollTop jumps to 0 -> must NOT deadlock on blank topSpacer!
+    dom.scroller.scrollTop = 0
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom.runRafs()
+    await flushPassive()
+    assert.equal(Boolean(dom.flow.querySelector('[data-bt-vspacer="top"]')), false, 'jumping to scrollTop=0 after clearRestorePending must clear topSpacer')
+    assert.equal(Boolean(dom.flow.querySelector('[data-bt-vrow="user:2"]')), true, 'row 0 must mount at scrollTop=0')
+  } finally {
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+
+  // Part B [P1 — Devin]: Cross-part non-message row-key anchor (turn-tail:1 in part-0 vs part-1)
+  // carries data-bt-row-session and never falsely matches the current part's turn-tail:1.
+  const domB = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const rootB = createRoot(domB.flow)
+  const resolveB = { current: null }
+  const logPart1 = makeTurnLog(30, { sessionId: 'part-1' })
+  const botRoll = { id: 'bot-roll', name: 'Bot', sessionId: 'part-1', parts: ['part-0'] }
+  const rosterRoll = {
+    ready: true,
+    bots: [botRoll],
+    byId: { 'part-1': botRoll, 'part-0': botRoll },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    btwCards: {
+      'bot-roll': [{ id: 'btw-p1', partId: 'part-1', anchorSeq: 2, status: 'done', question: 'P1?', answer: 'Yes' }],
+    },
+  }
+  const factsBySid = new Map()
+  const factListeners = new Map()
+  const emptyFacts = { turns: new Map(), openTurn: undefined, closingReplies: new Map(), userMessages: [] }
+  const rollActions = {
+    openSession() {},
+    noteTurnTime() {},
+    noteTurnFacts(sid, facts) {
+      if (facts) factsBySid.set(sid, facts)
+      else factsBySid.delete(sid)
+      for (const fn of factListeners.get(sid) ?? []) fn()
+    },
+    turnFacts: sid => factsBySid.get(sid) ?? emptyFacts,
+    watchTurns(sid, fn) {
+      let set = factListeners.get(sid)
+      if (!set) { set = new Set(); factListeners.set(sid, set) }
+      set.add(fn)
+      return () => { set.delete(fn) }
+    },
+  }
+  try {
+    flushSync(() => {
+      rootB.render(h(SessionTranscript, {
+        log: logPart1,
+        sessionId: 'part-1',
+        bot: botRoll,
+        roster: rosterRoll,
+        actions: rollActions,
+        scrollerRef: { current: domB.scroller },
+        following: false,
+        followRef: { current: false },
+        resolveAnchorRef: resolveB,
+      }))
+    })
+    await flushPassive()
+    domB.runRafs()
+    await flushPassive()
+
+    // Verify SessionTranscript stamps data-bt-row-session="part-1" on [data-bt-vrow].
+    const curTurnTailVrow = domB.flow.querySelector('[data-bt-vrow="turn-tail:1"]')
+    assert.ok(curTurnTailVrow, 'part-1 turn-tail:1 vrow mounted')
+    assert.equal(curTurnTailVrow.getAttribute('data-bt-row-session'), 'part-1')
+
+    // Build synthetic scroller containing BOTH current part-1 turn-tail:1 AND earlier part-0 turn-tail:1 inside .bt-earlier.
+    const scroller = document.createElement('div')
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600, width: 600, left: 0, right: 600 })
+    const flow = document.createElement('div')
+    flow.setAttribute('data-bt-flow', '')
+    scroller.appendChild(flow)
+
+    const earlierWrap = document.createElement('div')
+    earlierWrap.setAttribute('data-bt-vrow', 'part-start:0')
+    earlierWrap.setAttribute('data-bt-row-session', 'part-1')
+    const earlierFeed = document.createElement('div')
+    earlierFeed.className = 'bt-earlier'
+    const part0Tail = document.createElement('div')
+    part0Tail.setAttribute('data-bt-row-key', 'turn-tail:1')
+    part0Tail.setAttribute('data-bt-row-session', 'part-0')
+    part0Tail.getBoundingClientRect = () => ({ top: 10, bottom: 130, height: 120, width: 600, left: 0, right: 600 })
+    earlierFeed.appendChild(part0Tail)
+    earlierWrap.appendChild(earlierFeed)
+
+    const part1Tail = document.createElement('div')
+    part1Tail.setAttribute('data-bt-vrow', 'turn-tail:1')
+    part1Tail.setAttribute('data-bt-row-session', 'part-1')
+    part1Tail.getBoundingClientRect = () => ({ top: 200, bottom: 320, height: 120, width: 600, left: 0, right: 600 })
+
+    flow.appendChild(earlierWrap)
+    flow.appendChild(part1Tail)
+
+    // 1. captureScrollAnchor on part-0's non-message row captures rowSession='part-0'.
+    const anchorPart0 = captureScrollAnchor(scroller)
+    assert.equal(anchorPart0?.kind, 'vrow')
+    assert.equal(anchorPart0?.key, 'turn-tail:1')
+    assert.equal(anchorPart0?.rowSession, 'part-0', 'earlier-part non-message row must capture rowSession=part-0')
+
+    // 2. While part-0 is loaded inside inline [data-bt-vrow] > .bt-earlier, findAnchorElement matches part-0 (NOT part-1).
+    assert.equal(findAnchorElement(scroller, anchorPart0), part0Tail, 'findAnchorElement matches part-0 inside inline EarlierParts')
+
+    // 3. Remove part-0 (simulating return to part-1 before EarlierParts loads part-0):
+    // Neither findAnchorElement nor resolveRestoreAnchor on part-1 may falsely match part-1's turn-tail:1!
+    earlierFeed.removeChild(part0Tail)
+    assert.equal(findAnchorElement(scroller, anchorPart0), null, 'part-0 anchor must NOT collide with part-1 turn-tail:1 in DOM')
+    assert.equal(resolveB.current?.(anchorPart0), null, 'part-0 anchor must NOT collide with part-1 turn-tail:1 in resolveRestoreAnchor')
+
+    // 4. Current part-1 anchor still resolves cleanly to part-1's turn-tail:1.
+    const anchorPart1 = { kind: 'vrow', key: 'turn-tail:1', rowSession: 'part-1', offset: 10 }
+    assert.equal(findAnchorElement(scroller, anchorPart1), part1Tail)
+    assert.equal(resolveB.current?.(anchorPart1)?.found, true)
+  } finally {
+    flushSync(() => { rootB.unmount() })
+    domB.cleanup()
+  }
 })

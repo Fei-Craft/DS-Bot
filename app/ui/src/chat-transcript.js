@@ -73,6 +73,21 @@ const readComposerInset = (cs) => {
   return Number.isFinite(legacy) && legacy >= 0 ? legacy : 88
 }
 
+const anchorSessionOf = anchor => (
+  anchor?.kind === 'msg' ? anchor.session : (anchor?.rowSession ?? anchor?.msgSession)
+)
+
+function rowSessionOf(el) {
+  if (!el) return undefined
+  const own = el.getAttribute?.('data-bt-row-session')
+  if (own) return own
+  const fromRowAncestor = el.closest?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session')
+  if (fromRowAncestor) return fromRowAncestor
+  const fromPartAncestor = el.closest?.('[data-bt-part-session]')?.getAttribute?.('data-bt-part-session')
+  if (fromPartAncestor) return fromPartAncestor
+  return el.querySelector?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session') || undefined
+}
+
 function normalizeScrollAnchor(value) {
   if (!value || typeof value !== 'object') return null
   if (value.kind !== 'vrow' && value.kind !== 'msg') return null
@@ -80,6 +95,7 @@ function normalizeScrollAnchor(value) {
   if (!Number.isFinite(value.offset)) return null
   const out = { kind: value.kind, key: value.key, offset: value.offset }
   if (value.kind === 'vrow') {
+    if (typeof value.rowSession === 'string' && value.rowSession !== '') out.rowSession = value.rowSession
     if (typeof value.msgKey === 'string' && value.msgKey !== '') out.msgKey = value.msgKey
     if (typeof value.msgSession === 'string' && value.msgSession !== '') out.msgSession = value.msgSession
   } else if (typeof value.session === 'string' && value.session !== '') {
@@ -91,7 +107,7 @@ function normalizeScrollAnchor(value) {
 // Capture the first readable row/element at the viewport top as a compact, pageable
 // anchor. Virtual rows use their stable row key; non-virtual rows fall back to the
 // message anchor (with its session id to prevent cross-part event:N collisions).
-function captureScrollAnchor(node) {
+export function captureScrollAnchor(node) {
   if (!node || typeof node.getBoundingClientRect !== 'function') return null
   const flow = node.querySelector?.('[data-bt-flow]')
   if (!flow || typeof flow.querySelectorAll !== 'function') return null
@@ -136,7 +152,9 @@ function captureScrollAnchor(node) {
       : picked.el.querySelector?.('[data-bt-message-id]')
     const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
     const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
+    const rowSession = rowSessionOf(picked.el) || msgSession
     const out = { kind: 'vrow', key, offset: picked.rect.top - top }
+    if (rowSession) out.rowSession = rowSession
     if (msgKey) out.msgKey = msgKey
     if (msgSession) out.msgSession = msgSession
     return out
@@ -149,44 +167,55 @@ function captureScrollAnchor(node) {
 
 export function findAnchorElement(root, anchor) {
   if (!root || !anchor || typeof root.querySelectorAll !== 'function') return null
+  const matchesRowSession = (el) => {
+    if (anchor.rowSession) {
+      const curRowSession = rowSessionOf(el)
+      if (curRowSession) return curRowSession === anchor.rowSession
+      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
+      const curMsgSession = msgEl?.getAttribute?.('data-bt-message-session')
+      return curMsgSession === anchor.rowSession
+    }
+    if (anchor.msgSession) {
+      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
+      const curSession = msgEl?.getAttribute?.('data-bt-message-session')
+      if (curSession && curSession !== anchor.msgSession) return false
+    }
+    return true
+  }
   const attr = anchor.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
   const elements = root.querySelectorAll(`[${attr}]`)
   for (let i = 0; i < elements.length; i += 1) {
     const el = elements[i]
     if (el.getAttribute(attr) !== anchor.key) continue
     if (anchor.kind === 'msg' && anchor.session && el.getAttribute('data-bt-message-session') !== anchor.session) continue
-    if (anchor.kind === 'vrow' && anchor.msgSession) {
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curSession = msgEl?.getAttribute?.('data-bt-message-session')
-      if (curSession && curSession !== anchor.msgSession) continue
-    }
+    if (anchor.kind === 'vrow' && !matchesRowSession(el)) continue
     if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
   }
   // Fallback for `kind: 'vrow'` anchors not found in `[data-bt-vrow]`:
   // - When non-virtualized (`elements.length === 0`, e.g. evicted >250-event DM reloading
   //   a <=48-row opening tail), match committed rows by `data-bt-row-key` or `msgKey`.
-  // - When virtualized (`elements.length > 0`), still match live non-message rows rendered
-  //   outside `[data-bt-vrow]` wrappers (skipping anything inside `[data-bt-vrow]` so zero-
-  //   height/collapsed committed rows are never bypassed).
+  // - When virtualized (`elements.length > 0`), still match live non-message rows and
+  //   `EarlierParts` rows rendered outside regular committed `[data-bt-vrow]` wrappers
+  //   (skipping non-earlier `[data-bt-vrow]` subtrees so zero-height committed rows are never bypassed).
   if (anchor.kind === 'vrow') {
     const rowElements = root.querySelectorAll('[data-bt-row-key]')
     for (let i = 0; i < rowElements.length; i += 1) {
       const el = rowElements[i]
       if (el.getAttribute('data-bt-row-key') !== anchor.key) continue
-      if (elements.length > 0 && el.closest?.('[data-bt-vrow]')) continue
-      if (anchor.msgSession) {
-        const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-        const curSession = msgEl?.getAttribute?.('data-bt-message-session')
-        if (curSession && curSession !== anchor.msgSession) continue
+      if (elements.length > 0) {
+        const parentVrow = el.closest?.('[data-bt-vrow]')
+        if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')) continue
       }
+      if (!matchesRowSession(el)) continue
       if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
     }
     if (elements.length === 0 && anchor.msgKey) {
+      const expectedMsgSession = anchor.msgSession || anchor.rowSession
       const msgElements = root.querySelectorAll('[data-bt-message-id]')
       for (let i = 0; i < msgElements.length; i += 1) {
         const el = msgElements[i]
         if (el.getAttribute('data-bt-message-id') !== anchor.msgKey) continue
-        if (anchor.msgSession && el.getAttribute('data-bt-message-session') !== anchor.msgSession) continue
+        if (expectedMsgSession && el.getAttribute('data-bt-message-session') !== expectedMsgSession) continue
         if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
       }
     }
@@ -1031,6 +1060,7 @@ export const Transcript = memo(function Transcript({
   const maybeAutoFillRef = useRef(null)
   const beforeBreakFollowRef = useRef(null)
   const reconcileAnchorRef = useRef(null)
+  const resolveAnchorRef = useRef(null)
   const notifyBreakFollow = () => {
     if (typeof beforeBreakFollowRef.current === 'function') beforeBreakFollowRef.current()
   }
@@ -1042,10 +1072,11 @@ export const Transcript = memo(function Transcript({
   }
   const clearPendingRestore = () => {
     cancelRestoreSettle()
+    resolveAnchorRef.current?.clearRestorePending?.()
     const prev = pendingRestoreRef.current
     if (!prev) return
     pendingRestoreRef.current = null
-    const s = prev.anchor?.kind === 'msg' ? prev.anchor.session : prev.anchor?.msgSession
+    const s = anchorSessionOf(prev.anchor)
     if (s && s !== dmDisplaySessionIdRef.current) setRestoreCleared(n => n + 1)
   }
   const breakFollow = useCallback((target) => {
@@ -1142,6 +1173,7 @@ export const Transcript = memo(function Transcript({
         lastScrollEndRef.current = initNode ? scrollEnd(initNode) : 0
         cancelRestoreSettle()
         pendingRestoreRef.current = null
+        resolveAnchorRef.current?.clearRestorePending?.()
         lastVisibleSnapshotRef.current = activeSessionId ? { sessionId: activeSessionId, atBottom: true, scrollTop: 0 } : null
         setFollowing(true)
       }
@@ -1310,7 +1342,6 @@ export const Transcript = memo(function Transcript({
     : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent)
   const contentLoadingRef = useRef(contentLoading)
   contentLoadingRef.current = contentLoading
-  const resolveAnchorRef = useRef(null)
   const locateAnchorInLoaded = useCallback((anchor) => {
     const node = scrollerRef.current
     if (!node || !anchor) return { found: false }
@@ -1323,7 +1354,10 @@ export const Transcript = memo(function Transcript({
   }, [scrollerRef])
   const restorePosition = useCallback(node => {
     const target = pendingRestoreRef.current
-    if (!target || target.sessionId !== activeSessionId) return false
+    if (!target || target.sessionId !== activeSessionId) {
+      resolveAnchorRef.current?.clearRestorePending?.()
+      return false
+    }
     // Wait until the target session's DOM is mounted, visible, and not truncated by tail-first
     // head deferral before applying or clearing `pendingRestoreRef`.
     if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return 'pending'
@@ -1348,6 +1382,7 @@ export const Transcript = memo(function Transcript({
           const moved = Math.abs(clamped - prevTop) > 0.5
           if (moved) {
             writeScrollTop(node, clamped)
+            resolveAnchorRef.current?.clearRestorePending?.()
           } else {
             // Even when `clamped === prevTop` (typically `0`), notify the virtual window so a stale
             // `activeMetrics.scrollTop > 0` syncs immediately instead of deadlocking on a blank `topSpacer`.
@@ -1828,6 +1863,7 @@ export const Transcript = memo(function Transcript({
     }
     cancelRestoreSettle()
     pendingRestoreRef.current = null
+    resolveAnchorRef.current?.clearRestorePending?.()
     follow.current = false
     smoothScrollRef.current = null
     keep.current = null
@@ -2008,7 +2044,7 @@ export const Transcript = memo(function Transcript({
       return
     }
     if (busy) return
-    const anchorSession = target.anchor.kind === 'msg' ? target.anchor.session : target.anchor.msgSession
+    const anchorSession = anchorSessionOf(target.anchor)
     const crossPart = !isRoom && Boolean(anchorSession) && Boolean(dmDisplaySessionId) && anchorSession !== dmDisplaySessionId
     if (crossPart && !dmChat.hasMore && !dmChat.pageFailed) {
       const ctrl = earlierCtrlRef.current
@@ -2148,7 +2184,7 @@ export const Transcript = memo(function Transcript({
   const activePendingAnchor = pendingRestoreRef.current?.sessionId === activeSessionId
     ? pendingRestoreRef.current.anchor
     : ((restoreInitSessionRef.current !== activeSessionId || returningFromSubagent) ? normalizeScrollAnchor(cachedRestoreEntry?.anchor) : null)
-  const activePendingAnchorSession = activePendingAnchor?.kind === 'msg' ? activePendingAnchor.session : activePendingAnchor?.msgSession
+  const activePendingAnchorSession = anchorSessionOf(activePendingAnchor)
   const forceEarlierParts = Boolean(
     !isRoom
     && !messageJump

@@ -1151,6 +1151,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     ref: container,
     className: 'bt-umsg',
     'data-bt-row-key': (pendingSteering || pendingClaimed) ? undefined : (rowKey || undefined),
+    'data-bt-row-session': (pendingSteering || pendingClaimed) ? undefined : (rowKey && sessionId ? sessionId : undefined),
     ...pendingAttrs,
     ...anchor,
   },
@@ -1356,6 +1357,7 @@ const AssistantRow = memo(function AssistantRow({
     imageNodes ? h('div', {
       className: 'bt-astack dsb-asst-img-stack',
       'data-bt-row-key': !hasTexts ? (rowKey || undefined) : undefined,
+      'data-bt-row-session': !hasTexts && rowKey && sessionId ? sessionId : undefined,
       title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
     }, imageNodes) : null)
 })
@@ -1515,6 +1517,7 @@ const SessionToolRow = memo(function SessionToolRow({
       className: 'dsb-tool-wrap',
       'data-bt-slot': '',
       'data-bt-row-key': rowKey || undefined,
+      'data-bt-row-session': rowKey && sessionId ? sessionId : undefined,
       'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
       'data-bt-call-id': callId || undefined,
     }, h(ToolCell, {
@@ -1646,6 +1649,7 @@ function renderTranscriptRows(props) {
         key: outerKey,
         className: 'dsb-vrow',
         'data-bt-vrow': wrapVirtualRow === 'committed' ? row.key : undefined,
+        'data-bt-row-session': wrapVirtualRow === 'committed' && sessionId ? sessionId : undefined,
         'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
         'data-after-u': isAfterUser ? '' : undefined,
       }, ...children)]
@@ -1734,7 +1738,7 @@ function renderTranscriptRows(props) {
           useBrowserTabs: resolvedUseBrowserTabs, useBrowserPages: resolvedUseBrowserPages,
           useComputer: resolvedUseComputer,
         })
-        case 'compaction': return h(CompactionRow, { row, lang, rowKey })
+        case 'compaction': return h(CompactionRow, { row, sessionId, lang, rowKey })
         case 'event-group': {
           const items = Array.isArray(row.items) ? row.items : []
           const inner = renderTranscriptRows({
@@ -1749,11 +1753,11 @@ function renderTranscriptRows(props) {
           })
           return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }, inner)
         }
-        case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang, classic, rowKey })
-        case 'turn-trigger': return h(TurnTriggerRow, { row, lang, rowKey })
-        case 'context': return h(ContextInjectionRow, { row, lang, rowKey })
-        case 'turn-status': return h(TurnStatusRow, { row, lang, rowKey })
-        case 'model-retry': return h(ModelRetryRow, { row, lang, rowKey })
+        case 'event': return h(SessionEventRow, { row, selfId, sessionId, roster, actions, lang, classic, rowKey })
+        case 'turn-trigger': return h(TurnTriggerRow, { row, sessionId, lang, rowKey })
+        case 'context': return h(ContextInjectionRow, { row, sessionId, lang, rowKey })
+        case 'turn-status': return h(TurnStatusRow, { row, sessionId, lang, rowKey })
+        case 'model-retry': return h(ModelRetryRow, { row, sessionId, lang, rowKey })
         case 'deliverables': return h(DeliverablesRow, { row, sessionId, cwd, onOpenFile: openSessionFile, onRevealFolder: revealSessionFolder, actions, lang, rowKey })
         case 'changes': return h(SessionChangesRow, {
           row,
@@ -1886,7 +1890,6 @@ function countLines(text) {
 
 function isDynamicallySelfMeasuringRow(row, classic) {
   if (!row) return false
-  if (row.kind === 'turn-tail') return true
   if (row.kind === 'tool' && !classic) {
     return row.block?.kind !== 'tool-result'
   }
@@ -2076,11 +2079,16 @@ function pickInnerAnchor(row, scrollerTop, scrollerBottom) {
 function anchorIdentityOf(el) {
   if (!el) return {}
   const rowKey = el.getAttribute?.('data-bt-vrow') || el.getAttribute?.('data-bt-row-key') || undefined
+  const rowSession = el.getAttribute?.('data-bt-row-session')
+    || el.closest?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session')
+    || el.closest?.('[data-bt-part-session]')?.getAttribute?.('data-bt-part-session')
+    || undefined
   const msgEl = el.hasAttribute?.('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
   const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
   const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
   return {
     ...(rowKey ? { rowKey } : {}),
+    ...(rowSession ? { rowSession } : {}),
     ...(msgKey ? { msgKey } : {}),
     ...(msgSession ? { msgSession } : {}),
   }
@@ -2116,11 +2124,11 @@ function resolveAnchorTarget(anchor, scroller) {
     el = findMatchingAnchorNode(root, 'data-bt-message-id', anchor.msgKey, 'data-bt-message-session', anchor.msgSession)
   }
   if (!el && anchor.anchoredToRowKey && anchor.rowKey) {
-    el = findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey)
+    el = findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
   }
   if (!el && anchor.rowKey) {
-    el = findMatchingAnchorNode(root, 'data-bt-vrow', anchor.rowKey)
-      ?? findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey)
+    el = findMatchingAnchorNode(root, 'data-bt-vrow', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
+      ?? findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
   }
   if (!el && anchor.msgKey) {
     el = findMatchingAnchorNode(root, 'data-bt-message-id', anchor.msgKey, 'data-bt-message-session', anchor.msgSession)
@@ -2131,7 +2139,7 @@ function resolveAnchorTarget(anchor, scroller) {
 
 function findCommittedIndexByAnchor(rows, anchor, sessionId) {
   if (!anchor || !Array.isArray(rows)) return -1
-  if (anchor.rowKey) {
+  if (anchor.rowKey && (!anchor.rowSession || anchor.rowSession === sessionId)) {
     const idx = rows.findIndex(row => row.key === anchor.rowKey)
     if (idx >= 0) return idx
   }
@@ -2699,9 +2707,14 @@ export function SessionTranscript({
       offsets[i] = acc
       if (skipLeadingPartStartKey !== null && rows[i].key === skipLeadingPartStartKey) continue
       const real = measured.get(rows[i].key)
-      // Structurally always-hidden rows stay at 0; dynamically self-measuring rows
-      // (`turn-tail` BTW/Learning cards and unsettled non-Bot tool rows) keep measured heights.
-      acc += resolveVirtualRowHeight(rows[i], real, rowHeightCtx)
+      // Structurally hidden rows and dismissed off-screen `turn-tail` rows collapse to 0
+      // (clearing any stale cached height); visible `turn-tail` cards and unsettled non-Bot
+      // tool rows keep measured heights.
+      const resolvedH = resolveVirtualRowHeight(rows[i], real, rowHeightCtx)
+      if (resolvedH === 0 && rows[i].kind === 'turn-tail' && real !== undefined && real > 0) {
+        measured.delete(rows[i].key)
+      }
+      acc += resolvedH
     }
     offsets[n] = acc
     const firstKey = n > 0 ? rows[0].key : null
@@ -2818,7 +2831,8 @@ export function SessionTranscript({
     if (!anchor || !virtualActive || !virtualLayout?.offsets) return null
     let index = -1
     if (anchor.kind === 'vrow') {
-      if (anchor.msgSession && anchor.msgSession !== sessionId) return null
+      const expectedSession = anchor.rowSession || anchor.msgSession
+      if (expectedSession && expectedSession !== sessionId) return null
       index = displayCommitted.findIndex(row => row.key === anchor.key)
     } else if (anchor.kind === 'msg') {
       if (anchor.session && anchor.session !== sessionId) return null
@@ -2842,6 +2856,9 @@ export function SessionTranscript({
     const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
     return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - seekOffset }
   }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId])
+  resolveRestoreAnchor.clearRestorePending = () => {
+    restorePendingRef.current = false
+  }
   resolveRestoreAnchor.syncViewport = () => {
     if (!virtualActive) return
     const scroller = scrollerRef?.current
@@ -3276,6 +3293,7 @@ export function SessionTranscript({
   const renderEarlierDeliverables = useCallback(row => h(DeliverablesRow, {
     row,
     sessionId: row.sessionId,
+    rowKey: row.key ?? (Number.isFinite(row.seq) ? `deliverables:${row.seq}` : undefined),
     onOpenFile: openSessionFile && (path => openSessionFile({ path, sessionId: row.sessionId })),
     lang,
   }), [openSessionFile, lang])
