@@ -157,7 +157,7 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
   const settledIds = (bot === undefined ? [] : roster.learningSettled?.[bot.id] ?? []).map(entry => entry.id)
   useEffect(() => {
     if (settledIds.length === 0) return
-    for (const id of settledIds) failedAnswers.delete(id)
+    for (const id of settledIds) clearFailedAnswer(id)
     setFailed(current => settledIds.reduce((next, id) => withoutEntry(next, id), current))
   }, [settledIds.join('|')])
   if (!bot || currentPart(bot) !== sessionId) return null

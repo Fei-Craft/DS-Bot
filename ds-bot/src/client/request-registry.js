@@ -7,6 +7,7 @@
 import { currentPart } from './text.js'
 import { heldCardKey } from './sources.js'
 import { foregroundApprovalsOf } from './approval-match.js'
+import { failedLearningProposalsForBot } from '../shared/learning-answer.js'
 
 const VALID_SCOPES = new Set(['any', 'dm', 'room'])
 
@@ -287,6 +288,7 @@ export function probeLearning(roster, sessionId, includeSettled = true) {
   if (!bot || currentPart(bot) !== sessionId) return false
   if ((roster.learning?.[bot.id]?.length ?? 0) > 0) return true
   if (includeSettled && (roster.learningSettled?.[bot.id]?.length ?? 0) > 0) return true
+  if (includeSettled && failedLearningProposalsForBot(bot.id).length > 0) return true
   return false
 }
 

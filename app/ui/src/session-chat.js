@@ -15,6 +15,7 @@ import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
 import { CheckIcon, CopyIcon, FileIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
+import { useFailedAnswersVersion } from '../../../ds-bot/src/client/learning-state.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { noHover, noteScrollTop } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
@@ -2250,7 +2251,9 @@ export function SessionTranscript({
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
   const lang = useUiLanguage()
+  const failedLearningVersion = useFailedAnswersVersion()
   const hasChatNodeSlot = useSlotEntries(registry, CHAT_NODE_SLOT).length > 0
+  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId, classic }), [log?.events, roster, sessionId, classic])
   const rowParts = useMemo(() => {
     const parts = buildSessionRowParts(log, { roster, sessionId, classic })
     if (classic) return parts
@@ -2287,8 +2290,9 @@ export function SessionTranscript({
       showThinking,
       firstUnreadKey,
       separatorGapMs: SEPARATOR_GAP_MS,
+      turns: turnFacts.turns,
     }),
-    [rowParts.committed, classic, roster, sessionId, showThinking, firstUnreadKey],
+    [rowParts.committed, classic, roster, sessionId, showThinking, firstUnreadKey, turnFacts.turns, failedLearningVersion],
   )
   const totalCommitted = displayCommitted.length
 
@@ -2687,7 +2691,7 @@ export function SessionTranscript({
     const rows = displayCommitted
     const n = rows.length
     const measured = measuredHeightsRef.current.map
-    const visibleTurnTails = visibleTurnTailSet(rows, roster, sessionId)
+    const visibleTurnTails = visibleTurnTailSet(rows, roster, sessionId, turnFacts.turns)
     const rowHeightCtx = { classic, showThinking, roster, sessionId, rooms: roster?.rooms, visibleTurnTails }
     const offsets = new Float64Array(n + 1)
     let acc = 0
@@ -2806,7 +2810,7 @@ export function SessionTranscript({
       livePrependDelta,
       offsets,
     }
-  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
+  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, turnFacts.turns, failedLearningVersion, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
   // Resolve a persisted scroll anchor to a scrollTop inside the current virtual row
   // list. The anchor row may be in `displayCommitted` while far outside the mounted
   // window, so callers cannot rely on finding it in the DOM until we position there.
@@ -3113,7 +3117,6 @@ export function SessionTranscript({
     (attachmentId, options) => loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: options?.preview ?? true }),
     [sessionId, parent, mode, ancestors],
   )
-  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId, classic }), [log?.events, roster, sessionId, classic])
   const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
   const turnFactsRef = useRef(turnFacts)
   turnFactsRef.current = turnFacts

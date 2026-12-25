@@ -80793,6 +80793,55 @@ function peekEarlierPage(sessionId) {
   return entries3?.[0]?.page ?? null;
 }
 
+// src/shared/learning-answer.js
+var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
+var failedAnswers = /* @__PURE__ */ new Map();
+var failedAnswerListeners = /* @__PURE__ */ new Set();
+var failedAnswersRev = 0;
+var failedAnswersVersion = () => failedAnswersRev;
+var notifyFailedAnswers = () => {
+  failedAnswersRev += 1;
+  for (const listener of failedAnswerListeners) listener();
+};
+var subscribeFailedAnswers = (listener) => {
+  if (typeof listener !== "function") return () => {
+  };
+  failedAnswerListeners.add(listener);
+  return () => {
+    failedAnswerListeners.delete(listener);
+  };
+};
+function failedLearningProposalsForBot(botId) {
+  if (!botId || failedAnswers.size === 0) return [];
+  const out = [];
+  for (const entry of failedAnswers.values()) {
+    if (entry?.proposal && entry.proposal.botId === botId) out.push(entry.proposal);
+  }
+  return out;
+}
+function mergeLearningProposals(proposals = [], settled = [], failedProposals = []) {
+  const pendingIds = /* @__PURE__ */ new Set();
+  for (const entry of proposals) if (entry?.id) pendingIds.add(entry.id);
+  const visible = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const entry of settled) {
+    if (!entry || entry.id && pendingIds.has(entry.id)) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  for (const entry of proposals) {
+    if (!entry) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  for (const entry of failedProposals) {
+    if (!entry || entry.id && seenIds.has(entry.id)) continue;
+    visible.push(entry);
+    if (entry.id) seenIds.add(entry.id);
+  }
+  return visible;
+}
+
 // src/client/btw-model.js
 function seqNum(value) {
   const seq = value !== null && typeof value === "object" ? value.seq : value;
@@ -81079,46 +81128,63 @@ function learningProposalTurn(proposal, turns2) {
 }
 function deriveTurnsFromRows(rows2) {
   const turns2 = /* @__PURE__ */ new Map();
-  for (const r of rows2) {
-    if (r?.kind === "turn-tail" && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
-      turns2.set(r.turnInfo.turn, r.turnInfo);
-    }
-  }
-  if (turns2.size > 0) return turns2;
   const bounds = /* @__PURE__ */ new Map();
   for (const r of rows2) {
-    if (!r || !Number.isInteger(r.turn)) continue;
+    if (!r || typeof r !== "object") continue;
+    if (r.kind === "turn-tail" && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
+      turns2.set(r.turnInfo.turn, r.turnInfo);
+      continue;
+    }
+    if (!Number.isInteger(r.turn)) continue;
     let entry = bounds.get(r.turn);
     if (!entry) {
-      entry = { turn: r.turn, minSeq: void 0, maxSeq: void 0, maxTime: void 0, closed: false };
+      entry = { turn: r.turn, minSeq: void 0, maxSeq: void 0, minTime: void 0, maxTime: void 0, closed: false };
       bounds.set(r.turn, entry);
     }
     if (Number.isFinite(r.seq)) {
       if (entry.minSeq === void 0 || r.seq < entry.minSeq) entry.minSeq = r.seq;
       if (entry.maxSeq === void 0 || r.seq > entry.maxSeq) entry.maxSeq = r.seq;
     }
+    if (Array.isArray(r.seqs)) {
+      for (const s of r.seqs) {
+        if (!Number.isFinite(s)) continue;
+        if (entry.minSeq === void 0 || s < entry.minSeq) entry.minSeq = s;
+        if (entry.maxSeq === void 0 || s > entry.maxSeq) entry.maxSeq = s;
+      }
+    }
     const ts = rowTime(r);
-    if (Number.isFinite(ts) && (entry.maxTime === void 0 || ts > entry.maxTime)) entry.maxTime = ts;
+    if (Number.isFinite(ts)) {
+      if (entry.minTime === void 0 || ts < entry.minTime) entry.minTime = ts;
+      if (entry.maxTime === void 0 || ts > entry.maxTime) entry.maxTime = ts;
+    }
     if (r.kind === "turn-tail") entry.closed = true;
   }
   for (const entry of bounds.values()) {
-    if (!entry.closed) continue;
+    if (turns2.has(entry.turn)) continue;
     if (entry.minSeq === void 0 && entry.maxSeq === void 0 && entry.maxTime === void 0) continue;
     const startSeq = entry.minSeq ?? entry.maxSeq;
     const endSeq = entry.maxSeq ?? entry.minSeq;
-    turns2.set(entry.turn, {
-      turn: entry.turn,
-      status: "closed",
-      ...startSeq !== void 0 ? { start: { seq: startSeq } } : {},
-      end: {
-        ...endSeq !== void 0 ? { seq: endSeq } : {},
-        ...entry.maxTime !== void 0 ? { time: entry.maxTime } : {}
-      }
-    });
+    if (entry.closed) {
+      turns2.set(entry.turn, {
+        turn: entry.turn,
+        status: "closed",
+        ...startSeq !== void 0 ? { start: { seq: startSeq, ...entry.minTime !== void 0 ? { time: entry.minTime } : {} } } : {},
+        end: {
+          ...endSeq !== void 0 ? { seq: endSeq } : {},
+          ...entry.maxTime !== void 0 ? { time: entry.maxTime } : {}
+        }
+      });
+    } else if (startSeq !== void 0) {
+      turns2.set(entry.turn, {
+        turn: entry.turn,
+        status: "open",
+        start: { seq: startSeq, ...entry.minTime !== void 0 ? { time: entry.minTime } : {} }
+      });
+    }
   }
   return turns2;
 }
-function visibleTurnTailSet(rows2, roster, sessionId) {
+function visibleTurnTailSet(rows2, roster, sessionId, knownTurns = null) {
   if (!Array.isArray(rows2) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null;
   const bot = roster.byId?.[sessionId];
   if (!bot) return null;
@@ -81127,15 +81193,16 @@ function visibleTurnTailSet(rows2, roster, sessionId) {
   const onCurrentPart = currentPart(bot) === sessionId;
   const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : [];
   const rawSettled = onCurrentPart && Array.isArray(roster.learningSettled?.[bot.id]) ? roster.learningSettled[bot.id] : [];
-  const learningCards = rawLearning.length > 0 || rawSettled.length > 0 ? [...rawSettled, ...rawLearning] : [];
+  const rawFailed = onCurrentPart ? failedLearningProposalsForBot(bot.id) : [];
+  const learningCards = rawLearning.length > 0 || rawSettled.length > 0 || rawFailed.length > 0 ? mergeLearningProposals(rawLearning, rawSettled, rawFailed) : [];
   if (btwCards.length === 0 && learningCards.length === 0) return null;
-  const turns2 = deriveTurnsFromRows(rows2);
+  const turns2 = knownTurns && typeof knownTurns.values === "function" && knownTurns.size > 0 ? knownTurns : deriveTurnsFromRows(rows2);
   const visible = /* @__PURE__ */ new Set();
   for (const card of btwCards) {
     if (turns2.size > 0) {
       const owner = owningTurn(card, turns2);
-      if (owner && owner.end !== void 0 && Number.isInteger(owner.turn)) {
-        visible.add(owner.turn);
+      if (owner !== void 0) {
+        if (owner.end !== void 0 && Number.isInteger(owner.turn)) visible.add(owner.turn);
         continue;
       }
     }
@@ -81206,9 +81273,9 @@ function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
   }
   return { run: run2, bridged, lastTs, end: cur - 1 };
 }
-function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
+function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS, turns: turns2 = null } = {}) {
   if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
-  const visibleTurnTails = visibleTurnTailSet(rows2, roster, sessionId);
+  const visibleTurnTails = visibleTurnTailSet(rows2, roster, sessionId, turns2);
   const inv = (r) => isInvisible(r, classic, showThinking, visibleTurnTails);
   const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
   const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
@@ -116315,9 +116382,6 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 @media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `;
 
-// src/shared/learning-answer.js
-var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
-
 // src/shared/learning-card-model.js
 function proposalPlacement(proposal, turns2) {
   const settled = proposal?.outcome !== void 0;
@@ -116410,16 +116474,27 @@ function proposalCards({ proposals = [], settled = [], failures = {} }) {
 // src/client/learning-state.js
 var import_react122 = require("react");
 init_text();
-var failedAnswers = /* @__PURE__ */ new Map();
 var MAX_FAILED_ANSWERS = 128;
 var recordFailedAnswer = (proposal, failure) => {
-  if (answerKeepsCard(failure)) lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS);
-  else failedAnswers.delete(proposal.id);
+  if (answerKeepsCard(failure)) {
+    lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS);
+    notifyFailedAnswers();
+  } else if (failedAnswers.delete(proposal.id)) {
+    notifyFailedAnswers();
+  }
 };
 var clearFailedAnswer = (id) => {
-  failedAnswers.delete(id);
+  if (failedAnswers.delete(id)) notifyFailedAnswers();
 };
 var failedAnswerError = (id) => lruGet(failedAnswers, id)?.error;
+function useFailedAnswersVersion() {
+  const [version2, setVersion] = (0, import_react122.useState)(failedAnswersVersion);
+  (0, import_react122.useEffect)(() => {
+    setVersion(failedAnswersVersion());
+    return subscribeFailedAnswers(() => setVersion(failedAnswersVersion()));
+  }, []);
+  return version2;
+}
 function usePendingLearning(sessionId, useRoster) {
   const roster = useRoster((value) => value);
   const bot = roster.byId?.[sessionId];
@@ -116427,7 +116502,7 @@ function usePendingLearning(sessionId, useRoster) {
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react122.useEffect)(() => {
     if (settledIds.length === 0) return;
-    for (const id of settledIds) failedAnswers.delete(id);
+    for (const id of settledIds) clearFailedAnswer(id);
   }, [settledIds.join("|")]);
   return { proposals, onFailure: recordFailedAnswer, onResolved: clearFailedAnswer };
 }
@@ -116589,7 +116664,7 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react123.useEffect)(() => {
     if (settledIds.length === 0) return;
-    for (const id of settledIds) failedAnswers.delete(id);
+    for (const id of settledIds) clearFailedAnswer(id);
     setFailed((current2) => settledIds.reduce((next, id) => withoutEntry(next, id), current2));
   }, [settledIds.join("|")]);
   if (!bot || currentPart(bot) !== sessionId) return null;
@@ -122262,6 +122337,7 @@ function probeLearning(roster, sessionId, includeSettled = true) {
   if (!bot || currentPart(bot) !== sessionId) return false;
   if ((roster.learning?.[bot.id]?.length ?? 0) > 0) return true;
   if (includeSettled && (roster.learningSettled?.[bot.id]?.length ?? 0) > 0) return true;
+  if (includeSettled && failedLearningProposalsForBot(bot.id).length > 0) return true;
   return false;
 }
 function probeBtw(roster, sessionId) {

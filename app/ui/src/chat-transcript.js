@@ -162,15 +162,18 @@ export function findAnchorElement(root, anchor) {
     }
     if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
   }
-  // When an evicted >250-event DM reloads a <=48-row opening tail, data-bt-vrow wrappers
-  // are omitted; first match non-virtualized committed rows by their stable data-bt-row-key
-  // (covering deliverables, tools, changes, event groups, events, turn errors, and turn tails),
-  // then fall back to the captured message id + session.
-  if (anchor.kind === 'vrow' && elements.length === 0) {
+  // Fallback for `kind: 'vrow'` anchors not found in `[data-bt-vrow]`:
+  // - When non-virtualized (`elements.length === 0`, e.g. evicted >250-event DM reloading
+  //   a <=48-row opening tail), match committed rows by `data-bt-row-key` or `msgKey`.
+  // - When virtualized (`elements.length > 0`), still match live non-message rows rendered
+  //   outside `[data-bt-vrow]` wrappers (skipping anything inside `[data-bt-vrow]` so zero-
+  //   height/collapsed committed rows are never bypassed).
+  if (anchor.kind === 'vrow') {
     const rowElements = root.querySelectorAll('[data-bt-row-key]')
     for (let i = 0; i < rowElements.length; i += 1) {
       const el = rowElements[i]
       if (el.getAttribute('data-bt-row-key') !== anchor.key) continue
+      if (elements.length > 0 && el.closest?.('[data-bt-vrow]')) continue
       if (anchor.msgSession) {
         const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
         const curSession = msgEl?.getAttribute?.('data-bt-message-session')
@@ -178,7 +181,7 @@ export function findAnchorElement(root, anchor) {
       }
       if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
     }
-    if (anchor.msgKey) {
+    if (elements.length === 0 && anchor.msgKey) {
       const msgElements = root.querySelectorAll('[data-bt-message-id]')
       for (let i = 0; i < msgElements.length; i += 1) {
         const el = msgElements[i]

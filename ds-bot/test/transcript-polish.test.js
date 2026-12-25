@@ -11,6 +11,8 @@ const { outputFiles } = await build({
       "import './src/client/locales/all.js'",
       "export { EventGroup, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
       "export { EVENT_TOOLS, visibleTurnTailSet } from './src/client/transcript-compaction.js'",
+      "export { clearFailedAnswer, failedAnswers, recordFailedAnswer } from './src/client/learning-state.js'",
+      "export { probeLearning } from './src/client/request-registry.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
       "export { CONVERSATION_CSS, SHELL_CSS } from './src/client/styles.js'",
@@ -87,6 +89,10 @@ const {
   summarizeEventGroup,
   EVENT_TOOLS,
   visibleTurnTailSet,
+  clearFailedAnswer,
+  failedAnswers,
+  recordFailedAnswer,
+  probeLearning,
   turnErrorSignature,
   ChangesCard,
   CHANGES_CSS,
@@ -659,6 +665,58 @@ test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Le
   const outOther = compactSessionRows(makeTurnRows(), { classic: false, roster: otherPartRoster, sessionId: 'old-part' })
   assert.equal(outOther[0].kind, 'event-group')
   assert.equal(outOther[0].items.length, 3, 'unrelated part cards must not prevent folding empty turn-tails')
+
+  // 6. Client-only failedAnswers Learning card (absent from roster.learning / learningSettled)
+  // stays visible to visibleTurnTailSet, probeLearning, and compactSessionRows until cleared or stale.
+  const emptyLearningRoster = { ...roster, ready: true, learning: {}, learningSettled: {} }
+  const failedProposal = { id: 'learn-failed-1', botId: 'self', at: 1500, name: 'retry-skill' }
+  try {
+    recordFailedAnswer(failedProposal, Object.assign(new Error('network down'), { code: 'NETWORK' }))
+    assert.equal(probeLearning(emptyLearningRoster, 'self', true), true, 'probeLearning must see failedAnswers-only card')
+    assert.equal(probeLearning(emptyLearningRoster, 'self', false), false, 'pending-only probeLearning stays scoped to roster.learning')
+    const visFailed = visibleTurnTailSet(makeTurnRows(), emptyLearningRoster, 'self')
+    assert.equal(visFailed?.has?.(1), true, 'visibleTurnTailSet must include failedAnswers-only Learning card on turn 1')
+    const outFailed = compactSessionRows(makeTurnRows(), { classic: false, roster: emptyLearningRoster, sessionId: 'self' })
+    assert.deepEqual(
+      Array.from(outFailed, r => r.key),
+      ['ev:1', 'turn-tail:1', 'event-group:ev:2', 'turn-tail:2', 'turn-tail:3'],
+      'failedAnswers-only Learning card must block event compaction across turn-tail:1',
+    )
+    // A bot/stale rejection or clearFailedAnswer drops the card and re-enables folding.
+    recordFailedAnswer(failedProposal, Object.assign(new Error('gone'), { code: 'bot/stale' }))
+    assert.equal(probeLearning(emptyLearningRoster, 'self', true), false)
+    assert.equal(visibleTurnTailSet(makeTurnRows(), emptyLearningRoster, 'self'), null)
+    const outCleared = compactSessionRows(makeTurnRows(), { classic: false, roster: emptyLearningRoster, sessionId: 'self' })
+    assert.equal(outCleared[0].kind, 'event-group')
+    assert.equal(outCleared[0].items.length, 3)
+  } finally {
+    clearFailedAnswer(failedProposal.id)
+    failedAnswers.clear()
+  }
+
+  // 7. Open turns in rows (no turn-tail yet) prevent legacy atSeq-only BTW cards from
+  // falsely attributing to the prior closed turn-tail.
+  const openTurnRows = [
+    { kind: 'event', key: 'ev:1', seq: 2, eventKind: 'reply', botId: 'b1', time: 1010, turn: 1 },
+    { kind: 'turn-tail', key: 'turn-tail:1', seq: 4, time: null, turn: 1, turnInfo: { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 4, time: 1020 } } },
+    { kind: 'event', key: 'ev:2', seq: 5, eventKind: 'note', botId: 'b2', time: 2010, turn: 2 },
+    { kind: 'event', key: 'ev:3', seq: 6, eventKind: 'update', time: 2020, turn: 2 },
+  ]
+  const legacyOpenBtwRoster = {
+    ...roster,
+    ready: true,
+    btwCards: {
+      self: [{ id: 'btw-legacy-open', partId: 'self', atSeq: 6, status: 'done', question: 'Q', answer: 'A' }],
+    },
+  }
+  assert.equal(
+    visibleTurnTailSet(openTurnRows, legacyOpenBtwRoster, 'self'),
+    null,
+    'legacy atSeq-only BTW card in open turn 2 must not mark closed turn-tail:1 visible',
+  )
+  const outLegacyOpen = compactSessionRows(openTurnRows, { classic: false, roster: legacyOpenBtwRoster, sessionId: 'self' })
+  assert.equal(outLegacyOpen[0].kind, 'event-group', 'empty turn-tail:1 stays foldable when legacy BTW belongs to open turn 2')
+  assert.equal(outLegacyOpen[0].items.length, 3)
 })
 
 test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGroup, DeepViewRow Collapse, and non-redundant clockTitle', () => {

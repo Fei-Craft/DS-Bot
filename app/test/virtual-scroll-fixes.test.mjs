@@ -94,6 +94,7 @@ const entryCode = `
     getCachedScrollPosition,
   } from './ui/src/chat-transcript.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
+  export { clearFailedAnswer, recordFailedAnswer } from '../ds-bot/src/client/learning-state.js'
 `
 
 const { outputFiles } = await build({
@@ -142,6 +143,8 @@ const {
   getCachedScrollPosition,
   applyFrame,
   emptyLog,
+  clearFailedAnswer,
+  recordFailedAnswer,
 } = await import(pathToFileURL(bundlePath).href)
 
 globalThis.__vsFixCall = async () => ({})
@@ -1281,4 +1284,119 @@ test('P1-26 & P1-29 end-to-end Transcript: evicted >250-event DM restores delive
     globalThis.fetch = prevFetch
     globalThis.__vsFixCall = prevCall
   }
+})
+
+test('PR #4710 review: failedAnswers-only Learning card updates SessionTranscript virtual height reactively, and findAnchorElement matches live [data-bt-row-key] rows alongside [data-bt-vrow]', async () => {
+  // Part A [P1]: Client-only failedAnswers Learning card keeps its turn-tail non-collapsed in SessionTranscript.
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const log = makeTurnLog(30, { sessionId: 's-fail-learn' })
+  const bot = { id: 's-fail-learn', name: 'Bot', sessionId: 's-fail-learn', parts: [] }
+  const roster = {
+    ready: true,
+    bots: [bot],
+    byId: { 's-fail-learn': bot },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    learning: {},
+    learningSettled: {},
+  }
+  const resolveAnchorRef = { current: null }
+  const root = createRoot(dom.flow)
+  const failedProposal = { id: 'lp-client-only', botId: 's-fail-learn', at: 1700000010500, name: 'failed-tip' }
+  try {
+    const render = () => flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-fail-learn',
+        bot,
+        roster,
+        actions: { openSession() {}, openFile() {}, revealFolder() {}, noteTurnTime() {}, turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} },
+        scrollerRef: { current: dom.scroller },
+        following: true,
+        resolveAnchorRef,
+        onDeferState: () => {},
+        onTailHydrated: () => false,
+      }))
+    })
+    render()
+    dom.runRafs()
+    await flushPassive()
+
+    // Before failure: turn-tail:1 has no card and is collapsed (0 height).
+    const before = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', offset: 0 })
+    assert.equal(before?.collapsed, true, 'empty turn-tail:1 starts collapsed')
+
+    // Record client-only failed answer while roster.learning & learningSettled remain empty.
+    flushSync(() => {
+      recordFailedAnswer(failedProposal, Object.assign(new Error('network error'), { code: 'NETWORK' }))
+    })
+    await flushPassive()
+    const afterFail = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', offset: 0 })
+    assert.equal(afterFail?.found, true, 'failedAnswers-only Learning card must keep turn-tail:1 resolvable (not collapsed)')
+    assert.ok(Number.isFinite(afterFail?.top), 'turn-tail:1 must resolve to a finite scrollTop')
+
+    // Clear failed answer -> SessionTranscript reacts and collapses empty turn-tail:1 again.
+    flushSync(() => {
+      clearFailedAnswer(failedProposal.id)
+    })
+    await flushPassive()
+    const afterClear = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', offset: 0 })
+    assert.equal(afterClear?.collapsed, true, 'clearing failedAnswers restores collapsed state on empty turn-tail:1')
+  } finally {
+    clearFailedAnswer(failedProposal.id)
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+
+  // Part B [P2]: findAnchorElement in a virtualized DM (elements.length > 0) matches a live
+  // non-message row carrying [data-bt-row-key] outside [data-bt-vrow], while never bypassing
+  // a zero-height committed [data-bt-vrow] wrapper.
+  const container = document.createElement('div')
+  const committedVrow = document.createElement('div')
+  committedVrow.setAttribute('data-bt-vrow', 'user:1')
+  committedVrow.getBoundingClientRect = () => ({ top: 0, bottom: 80, height: 80, width: 600, left: 0, right: 600 })
+
+  const collapsedVrow = document.createElement('div')
+  collapsedVrow.setAttribute('data-bt-vrow', 'turn-tail:2')
+  collapsedVrow.getBoundingClientRect = () => ({ top: 80, bottom: 80, height: 0, width: 600, left: 0, right: 600 })
+  const collapsedInner = document.createElement('div')
+  collapsedInner.setAttribute('data-bt-row-key', 'turn-tail:2')
+  collapsedInner.getBoundingClientRect = () => ({ top: 80, bottom: 120, height: 40, width: 600, left: 0, right: 600 })
+  collapsedVrow.appendChild(collapsedInner)
+
+  const liveWrap = document.createElement('div')
+  liveWrap.className = 'dsb-vrow'
+  const liveTool = document.createElement('div')
+  liveTool.setAttribute('data-bt-row-key', 'call:live-bash')
+  liveTool.getBoundingClientRect = () => ({ top: 120, bottom: 320, height: 200, width: 600, left: 0, right: 600 })
+  liveWrap.appendChild(liveTool)
+
+  container.appendChild(committedVrow)
+  container.appendChild(collapsedVrow)
+  container.appendChild(liveWrap)
+
+  // Patch closest on mini-dom nodes for `[data-bt-vrow]` check.
+  for (const el of [collapsedInner, liveTool]) {
+    el.closest = (sel) => {
+      if (sel !== '[data-bt-vrow]') return null
+      let cur = el
+      while (cur) {
+        if (cur.hasAttribute?.('data-bt-vrow')) return cur
+        cur = cur.parentNode
+      }
+      return null
+    }
+  }
+
+  assert.equal(
+    findAnchorElement(container, { kind: 'vrow', key: 'call:live-bash', offset: 0 }),
+    liveTool,
+    'findAnchorElement must match live [data-bt-row-key] outside [data-bt-vrow] even when [data-bt-vrow] elements exist',
+  )
+  assert.equal(
+    findAnchorElement(container, { kind: 'vrow', key: 'turn-tail:2', offset: 0 }),
+    null,
+    'findAnchorElement must not bypass a zero-height committed [data-bt-vrow] via an inner [data-bt-row-key]',
+  )
 })

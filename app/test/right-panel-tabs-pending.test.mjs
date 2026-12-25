@@ -335,3 +335,82 @@ test('P2-21: after 3 chunk failures with rightPluginEntries keeping needsRightPa
   assert.deepEqual(calls2, [0, 1, 2, 3, 4, 5, 6])
   assert.equal(app2.workspaceOf(tree2).tabs[0].label, 'REAL:files')
 })
+
+test('PR #4710 review: opening the right panel while Wave 1 is still in flight queues one bounded retry wave instead of swallowing the trigger', async () => {
+  const calls = []
+  const pending = []
+  const mod = {
+    buildWorkspaceTabs: panel => (panel?.tab ? [{ id: panel.tab, label: `REAL:${panel.tab}`, closable: true }] : []),
+    buildWorkspacePluginMenuItems: entries => entries.map(e => ({ id: `plugin:${e.id}`, label: e.meta.label })),
+  }
+  const loadTabs = (attempt) => {
+    calls.push(attempt)
+    if (attempt === 0) {
+      return new Promise((_, reject) => { pending.push(() => reject(new Error('slow chunk fail #0'))) })
+    }
+    if (attempt < 3) return Promise.reject(new Error(`chunk 404 #${attempt}`))
+    return Promise.resolve(mod)
+  }
+  const ui = { details: null, view: 'details', rightPanel: null }
+  const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
+  const slotEntries = [{ id: 'notes', meta: { label: 'Notes' } }]
+  const app = mountApp(loadTabs, { ui, roster, slotEntries })
+
+  // Wave 1 starts attempt 0 in background while panel is still closed.
+  app.render()
+  assert.deepEqual(calls, [0])
+
+  // User opens the right panel WHILE attempt 0 is still in flight (not yet exhausted).
+  ui.details = 'b1'
+  app.render()
+  assert.deepEqual(calls, [0], 'must not spawn concurrent overlapping import while attempt 0 is in flight')
+
+  // Wave 1 fails through attempts 0 -> 1 -> 2, then automatically runs the queued Wave 2 at attempt 3.
+  pending.shift()()
+  for (let i = 0; i < 6; i += 1) {
+    await flush()
+    app.render()
+  }
+  assert.deepEqual(calls, [0, 1, 2, 3], 'queued open trigger must run a fresh wave at attempt=3 once Wave 1 exhausts')
+  const workspace = app.workspaceOf(app.render())
+  assert.deepEqual(
+    Array.from(workspace.menuItems, item => ({ id: item.id, label: item.label })),
+    [{ id: 'plugin:notes', label: 'Notes' }],
+  )
+
+  // Verify boundedness: if Wave 2 also fails completely, it stops cleanly at attempt 5 (no loop).
+  const uiBounded = { details: null, view: 'details', rightPanel: null }
+  const callsBounded = []
+  const pendingBounded = []
+  const appBounded = mountApp((attempt) => {
+    callsBounded.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingBounded.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiBounded, roster, slotEntries })
+  appBounded.render()
+  uiBounded.details = 'b1'
+  appBounded.render()
+  pendingBounded.shift()()
+  for (let i = 0; i < 10; i += 1) {
+    await flush()
+    appBounded.render()
+  }
+  assert.deepEqual(callsBounded, [0, 1, 2, 3, 4, 5], 'queued Wave 2 must stop cleanly after attempts 3, 4, 5')
+
+  // Verify a first-time open (prev.needs: false -> true) runs only 0, 1, 2 without doubling.
+  const uiFirstOpen = { details: null, view: 'details', rightPanel: null }
+  const callsFirstOpen = []
+  const appFirstOpen = mountApp((attempt) => {
+    callsFirstOpen.push(attempt)
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiFirstOpen, roster, slotEntries: [] })
+  appFirstOpen.render()
+  assert.deepEqual(callsFirstOpen, [])
+  uiFirstOpen.details = 'b1'
+  uiFirstOpen.rightPanel = { tab: 'files', tabs: ['files'] }
+  for (let i = 0; i < 8; i += 1) {
+    appFirstOpen.render()
+    await flush()
+  }
+  assert.deepEqual(callsFirstOpen, [0, 1, 2], 'initial first-time open must run a single 3-attempt wave (0, 1, 2)')
+})

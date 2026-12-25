@@ -3,6 +3,7 @@
 //   1. Collapse consecutive identical failures into one entry carrying `repeatCount`.
 //   2. Group runs of >= 2 consecutive quiet system/collaboration events into one `event-group`.
 //   3. Attach a same-turn DM `changes` row to its owning assistant reply as one changes group.
+import { failedLearningProposalsForBot, mergeLearningProposals } from '../shared/learning-answer.js'
 import { owningTurn } from './btw-model.js'
 import { extractProviderReason, shouldShowProviderReason } from './diagnostics.js'
 import { contentText, currentPart, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
@@ -97,50 +98,68 @@ function learningProposalTurn(proposal, turns) {
 
 function deriveTurnsFromRows(rows) {
   const turns = new Map()
-  for (const r of rows) {
-    if (r?.kind === 'turn-tail' && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
-      turns.set(r.turnInfo.turn, r.turnInfo)
-    }
-  }
-  if (turns.size > 0) return turns
   const bounds = new Map()
   for (const r of rows) {
-    if (!r || !Number.isInteger(r.turn)) continue
+    if (!r || typeof r !== 'object') continue
+    if (r.kind === 'turn-tail' && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
+      turns.set(r.turnInfo.turn, r.turnInfo)
+      continue
+    }
+    if (!Number.isInteger(r.turn)) continue
     let entry = bounds.get(r.turn)
     if (!entry) {
-      entry = { turn: r.turn, minSeq: undefined, maxSeq: undefined, maxTime: undefined, closed: false }
+      entry = { turn: r.turn, minSeq: undefined, maxSeq: undefined, minTime: undefined, maxTime: undefined, closed: false }
       bounds.set(r.turn, entry)
     }
     if (Number.isFinite(r.seq)) {
       if (entry.minSeq === undefined || r.seq < entry.minSeq) entry.minSeq = r.seq
       if (entry.maxSeq === undefined || r.seq > entry.maxSeq) entry.maxSeq = r.seq
     }
+    if (Array.isArray(r.seqs)) {
+      for (const s of r.seqs) {
+        if (!Number.isFinite(s)) continue
+        if (entry.minSeq === undefined || s < entry.minSeq) entry.minSeq = s
+        if (entry.maxSeq === undefined || s > entry.maxSeq) entry.maxSeq = s
+      }
+    }
     const ts = rowTime(r)
-    if (Number.isFinite(ts) && (entry.maxTime === undefined || ts > entry.maxTime)) entry.maxTime = ts
+    if (Number.isFinite(ts)) {
+      if (entry.minTime === undefined || ts < entry.minTime) entry.minTime = ts
+      if (entry.maxTime === undefined || ts > entry.maxTime) entry.maxTime = ts
+    }
     if (r.kind === 'turn-tail') entry.closed = true
   }
   for (const entry of bounds.values()) {
-    if (!entry.closed) continue
+    if (turns.has(entry.turn)) continue
     if (entry.minSeq === undefined && entry.maxSeq === undefined && entry.maxTime === undefined) continue
     const startSeq = entry.minSeq ?? entry.maxSeq
     const endSeq = entry.maxSeq ?? entry.minSeq
-    turns.set(entry.turn, {
-      turn: entry.turn,
-      status: 'closed',
-      ...(startSeq !== undefined ? { start: { seq: startSeq } } : {}),
-      end: {
-        ...(endSeq !== undefined ? { seq: endSeq } : {}),
-        ...(entry.maxTime !== undefined ? { time: entry.maxTime } : {}),
-      },
-    })
+    if (entry.closed) {
+      turns.set(entry.turn, {
+        turn: entry.turn,
+        status: 'closed',
+        ...(startSeq !== undefined ? { start: { seq: startSeq, ...(entry.minTime !== undefined ? { time: entry.minTime } : {}) } } : {}),
+        end: {
+          ...(endSeq !== undefined ? { seq: endSeq } : {}),
+          ...(entry.maxTime !== undefined ? { time: entry.maxTime } : {}),
+        },
+      })
+    } else if (startSeq !== undefined) {
+      turns.set(entry.turn, {
+        turn: entry.turn,
+        status: 'open',
+        start: { seq: startSeq, ...(entry.minTime !== undefined ? { time: entry.minTime } : {}) },
+      })
+    }
   }
   return turns
 }
 
 // Identifies closed turn numbers whose `turn-tail` row currently owns a visible
-// BTW or Learning card so compaction never collapses/reorders rows across them
-// and virtual scroll preserves non-zero heights for them.
-export function visibleTurnTailSet(rows, roster, sessionId) {
+// BTW or Learning card (including client-retained failed Learning answers) so
+// compaction never collapses/reorders rows across them and virtual scroll preserves
+// non-zero heights for them.
+export function visibleTurnTailSet(rows, roster, sessionId, knownTurns = null) {
   if (!Array.isArray(rows) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null
   const bot = roster.byId?.[sessionId]
   if (!bot) return null
@@ -149,16 +168,21 @@ export function visibleTurnTailSet(rows, roster, sessionId) {
   const onCurrentPart = currentPart(bot) === sessionId
   const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : []
   const rawSettled = onCurrentPart && Array.isArray(roster.learningSettled?.[bot.id]) ? roster.learningSettled[bot.id] : []
-  const learningCards = (rawLearning.length > 0 || rawSettled.length > 0) ? [...rawSettled, ...rawLearning] : []
+  const rawFailed = onCurrentPart ? failedLearningProposalsForBot(bot.id) : []
+  const learningCards = (rawLearning.length > 0 || rawSettled.length > 0 || rawFailed.length > 0)
+    ? mergeLearningProposals(rawLearning, rawSettled, rawFailed)
+    : []
   if (btwCards.length === 0 && learningCards.length === 0) return null
 
-  const turns = deriveTurnsFromRows(rows)
+  const turns = (knownTurns && typeof knownTurns.values === 'function' && knownTurns.size > 0)
+    ? knownTurns
+    : deriveTurnsFromRows(rows)
   const visible = new Set()
   for (const card of btwCards) {
     if (turns.size > 0) {
       const owner = owningTurn(card, turns)
-      if (owner && owner.end !== undefined && Number.isInteger(owner.turn)) {
-        visible.add(owner.turn)
+      if (owner !== undefined) {
+        if (owner.end !== undefined && Number.isInteger(owner.turn)) visible.add(owner.turn)
         continue
       }
     }
@@ -229,9 +253,9 @@ function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
   return { run, bridged, lastTs, end: cur - 1 }
 }
 
-export function compactSessionRows(rows, { classic = false, roster = null, sessionId = '', showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
+export function compactSessionRows(rows, { classic = false, roster = null, sessionId = '', showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS, turns = null } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return rows
-  const visibleTurnTails = visibleTurnTailSet(rows, roster, sessionId)
+  const visibleTurnTails = visibleTurnTailSet(rows, roster, sessionId, turns)
   const inv = r => isInvisible(r, classic, showThinking, visibleTurnTails)
   const isUnread = r => firstUnreadKey !== null && r?.key === firstUnreadKey
   const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : undefined
