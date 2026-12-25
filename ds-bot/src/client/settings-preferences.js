@@ -5,6 +5,8 @@ import { RiskConfirmation } from './dsh-primitives.js'
 import { CheckIcon } from './icons.js'
 import { useAnchoredMenu } from './model-menu.js'
 import { t } from './i18n.js'
+import { LAYER } from './ui/layers.js'
+import { readServiceMember } from './host-service.js'
 
 export const PREFERENCE_ITEMS = new Set(['language', 'transcript-view', 'link-opening', 'composer-enter', 'performance-usage', 'permission'])
 
@@ -50,6 +52,7 @@ export function PreferenceSelect({ label, value, options, disabled, pick }) {
   return h(Fragment, null,
     h('button', {
       ref: menu.button, type: 'button', className: 'bt-select', 'aria-label': label,
+      'data-danger': selected?.danger ? '' : undefined,
       'aria-haspopup': 'menu', 'aria-expanded': menu.isOpen, disabled: disabled || options.length === 0,
       onClick: () => { if (menu.isOpen) menu.close(); else menu.open() },
       onKeyDown: (event) => {
@@ -58,10 +61,11 @@ export function PreferenceSelect({ label, value, options, disabled, pick }) {
     }, selected?.label ?? (options.length === 0 ? t('Loading…') : value ?? '')),
     menu.shownPlace ? createPortal(h('div', {
       ref: menu.menu, role: 'menu', 'aria-label': label, className: 'bt-menu',
-      'data-leaving': menu.leaving ? '' : undefined, style: { ...menu.shownPlace, overflowY: 'auto', zIndex: 1100 },
+      'data-leaving': menu.leaving ? '' : undefined, style: { ...menu.shownPlace, overflowY: 'auto', zIndex: LAYER.SELECT },
       onKeyDown: (event) => { if (event.key === 'Tab') menu.close() },
     }, options.map(option => h('button', {
       key: option.id, type: 'button', role: 'menuitemradio', 'aria-checked': option.id === value,
+      'data-danger': option.danger ? '' : undefined,
       onClick: () => choose(option.id),
     }, h('span', { className: 'bt-menu-label' }, option.label), option.id === value ? h(CheckIcon) : null))), document.body) : null)
 }
@@ -138,7 +142,7 @@ export function permissionOptions(catalog, translate) {
     const title = name ?? value
     const label = builtin && (title === value || title === builtin[1]) ? translate(builtin[0])
       : /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(title) ? title.split('-').map(part => part[0].toUpperCase() + part.slice(1)).join(' ') : title
-    return { id: value, label }
+    return value === 'danger-full-access' ? { id: value, label, danger: true } : { id: value, label }
   })
 }
 
@@ -179,7 +183,7 @@ function PermissionPreference({ preferences }) {
   const options = permissionOptions(catalog, tr)
   return h(Fragment, null,
     h(PreferenceRow, {
-      title: tr('title'), description: tr('description'), value, options,
+      title: t('Default permissions'), value, options,
       disabled: snapshot.status !== 'ready' || !snapshot.writable || catalog === null,
       save: next => next !== 'danger-full-access' ? savePreference(form, 'defaultPreset', next)
         : new Promise((resolve, reject) => { setAcknowledged(false); setConfirmation({ value: next, resolve, reject }) }),
@@ -218,7 +222,7 @@ export function settingsPreferences(ctx) {
       getSnapshot: () => ctx.get('sidebarRightTabs')?.get('browser') !== undefined,
       subscribe: listener => ctx.get('sidebarRightTabs')?.subscribe(listener) ?? (() => {}),
     },
-    permissionCatalog: () => Promise.resolve().then(() => ctx.get('remote.permissionPresets')?.catalog() ?? { ok: false }),
+    permissionCatalog: () => Promise.resolve().then(() => readServiceMember(ctx, 'remote', 'permissionPresets')?.catalog() ?? { ok: false }),
     subscribePermission: (listener) => {
       const stop = ctx.get('remote')?.$on?.('permission-presets/catalog-changed', listener)
       const reset = ctx.on?.('connection/reset', listener)

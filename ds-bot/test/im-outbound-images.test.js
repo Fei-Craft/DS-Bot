@@ -411,6 +411,43 @@ test('prepareOutboundReply deduplicates repeated paths and surfaces unavailable/
   assert.ok(!out.text.includes('./a.png'))
 })
 
+test('prepareOutboundReply preserves code fence blank lines, indentation, and two-space hard breaks', async () => {
+  const md = [
+    '![Shot](./a.png)',
+    '',
+    '    indented lead',
+    'Hard break line  ',
+    'Next line',
+    '',
+    '```python',
+    'def first():',
+    '    return 1  ',
+    '',
+    '',
+    'def second():',
+    '    return 2',
+    '```',
+  ].join('\n')
+  const out = await prepareOutboundReply(md, {
+    resolveImage: async () => ({ mime: 'image/png', bytes: PNG.toString('base64') }),
+  })
+  assert.equal(out.images.length, 1)
+  assert.equal(out.text, [
+    '    indented lead',
+    'Hard break line  ',
+    'Next line',
+    '',
+    '```python',
+    'def first():',
+    '    return 1  ',
+    '',
+    '',
+    'def second():',
+    '    return 2',
+    '```',
+  ].join('\n'))
+})
+
 test('IM outbound delivers private and group workspace images, blocks traversal/mixed-source, and retries partial failures without duplicates (#1761)', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dsb-im-outimg-'))
   const home = join(root, 'data')
@@ -498,12 +535,25 @@ test('IM outbound delivers private and group workspace images, blocks traversal/
     llm: { listProviders: () => [] },
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
     sessionController: {
-      prompt: async (request) => { prompts.push(request); return { ok: true } },
+      prompt: async (request) => {
+        prompts.push(request)
+        // Record the admission on the receiving session the way a live DSH Session
+        // exposes it, so the real confirmSessionFlushed can verify durability.
+        const session = agentOf(request.sessionId).session
+        if (session !== undefined && !Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session?.promptEvents.push({ type: 'user/message', data: { content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+        return { ok: true }
+      },
       resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
       selectModel: async () => {},
     },
-    sessions: { flush: async () => {} },
+    sessions: { flush: async () => true },
   })
+  const imDurabilityGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : imDurabilityGet(name))
   const rt = createRuntime(ctx, { home })
   t.after(async () => {
     adapters.feishu = realFeishu
@@ -736,23 +786,43 @@ test('QQ coalescing never lets an unclosed code fence swallow a following image 
   adapters.qq = fake
   const ctx = fakeContext()
   const prompts = []
-  Object.assign(ctx, {
-    llm: { listProviders: () => [] },
-    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
-    sessionController: {
-      prompt: async (request) => { prompts.push(request); return { ok: true } },
-      resolveAgent: async sessionId => ({ agent: {
-        id: sessionId,
-        session: { id: sessionId, workspace: { path: workspace }, requestHeader: () => undefined },
+  const agents = new Map()
+  const agentOf = (id) => {
+    if (!agents.has(id)) {
+      agents.set(id, {
+        id,
+        session: { id, workspace: { path: workspace }, requestHeader: () => undefined },
         followup() {},
         cancel() {},
         inbox: { nextStep: [], nextTurn: [], remove: () => false },
         async whenIdle() {},
-      } }),
+      })
+    }
+    return agents.get(id)
+  }
+  Object.assign(ctx, {
+    llm: { listProviders: () => [] },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+    sessionController: {
+      prompt: async (request) => {
+        prompts.push(request)
+        // Record the admission on the receiving session the way a live DSH Session
+        // exposes it, so the real confirmSessionFlushed can verify durability.
+        const session = agentOf(request.sessionId).session
+        if (session !== undefined && !Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session?.promptEvents.push({ type: 'user/message', data: { content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+        return { ok: true }
+      },
+      resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
       selectModel: async () => {},
     },
-    sessions: { flush: async () => {} },
+    sessions: { flush: async () => true },
   })
+  const imDurabilityGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : imDurabilityGet(name))
   const rt = createRuntime(ctx, { home })
   t.after(async () => {
     adapters.qq = realQq
@@ -1143,12 +1213,25 @@ test('an image-only reply over the QQ upload cap leaves an unavailable notice in
     llm: { listProviders: () => [] },
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
     sessionController: {
-      prompt: async (request) => { prompts.push(request); return { ok: true } },
+      prompt: async (request) => {
+        prompts.push(request)
+        // Record the admission on the receiving session the way a live DSH Session
+        // exposes it, so the real confirmSessionFlushed can verify durability.
+        const session = agent.session
+        if (session !== undefined && !Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session?.promptEvents.push({ type: 'user/message', data: { content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+        return { ok: true }
+      },
       resolveAgent: async () => ({ agent }),
       selectModel: async () => {},
     },
-    sessions: { flush: async () => {} },
+    sessions: { flush: async () => true },
   })
+  const imDurabilityGet3 = ctx.get
+  ctx.get = name => (name === 'agents' ? new Map([['a', agent]]) : imDurabilityGet3(name))
   const rt = createRuntime(ctx, { home })
   t.after(async () => {
     adapters.qq = realQq
@@ -1185,4 +1268,14 @@ test('an image-only reply over the QQ upload cap leaves an unavailable notice in
   emitEvent('assistant/message', { message: { content: [{ type: 'text', text: 'Pass' }, { type: 'text', text: '(done)' }] } })
   await until(() => events.length === 1)
   assert.deepEqual(events, [['text', 'Pass\n\n(done)']])
+})
+
+test('prepareOutboundReply cleanRewrittenText stays linear on repeated blockquote prefixes', async () => {
+  const started = Date.now()
+  const md = `${'> '.repeat(120)}\`\n\n![ok](./ok.png)`
+  const res = await prepareOutboundReply(md, {
+    resolveImage: async () => ({ mime: 'image/png', bytes: 'iVBORw0KGgo=' }),
+  })
+  assert.equal(res.images.length, 1)
+  assert.ok(Date.now() - started < 500, `cleanRewrittenText must stay linear (took ${Date.now() - started}ms)`)
 })

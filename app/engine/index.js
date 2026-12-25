@@ -5,15 +5,20 @@
 // picker backend (never DSH Web's `dsh-client-ui-directory-picker-*` rows).
 import { createHash } from 'node:crypto'
 import { accessSync, constants, existsSync } from 'node:fs'
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { delimiter, dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import BrowseDirectoryPicker from '@deepseek-ai/dsh-host-directory-picker-browse'
 import NativeDirectoryPicker from '@deepseek-ai/dsh-host-directory-picker-native'
 import {
   UI_PLUGINS_API_PREFIX,
+  UI_PLUGINS_CONSENT_PATH,
+  UI_PLUGINS_MANIFEST_PATH,
+  createUiPluginConsentHandler,
   createUiPluginsResource,
   discoverUiPlugins,
+  grantLocalUiPluginConsent,
+  resolveBotHome,
   resolveUiPluginsDir,
 } from './ui-plugins.js'
 
@@ -46,6 +51,9 @@ const MIME = {
 
 const STATIC_MISS_CODES = new Set(['ENOENT', 'EISDIR', 'ENOTDIR'])
 const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff' }
+const IMMUTABLE_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|mjs|css|woff|woff2|ttf|svg|png|jpe?g|webp|gif|ico|wasm)$/u
+const MAX_STATIC_CACHE_ENTRIES = 160
+const MAX_STATIC_CACHE_BYTES = 24 * 1024 * 1024
 
 /** Resolve DS Bot's built UI directory in dev, asar, or unpacked layouts. */
 export function resolveDistDir(config, { env = process.env, moduleUrl = import.meta.url, exists = existsSync } = {}) {
@@ -84,15 +92,6 @@ export function shouldUseNativeDirectoryPicker({
     if (executable(join(dir, 'zenity')) || executable(join(dir, 'kdialog'))) return true
   }
   return false
-}
-
-function bytesBody(bytes) {
-  return new ReadableStream({
-    start(controller) {
-      controller.enqueue(bytes)
-      controller.close()
-    },
-  })
 }
 
 function withSep(dir) {
@@ -152,6 +151,36 @@ export function createUiResource({ distDir, authorizeIndex, uiPluginsResource = 
     return realDistRootPromise
   }
 
+  // Bounded in-memory static asset cache keyed by resolved path and validated by
+  // lstat stamp (dev/ino/size/mtimeMs) so repeated loads skip disk reads and SHA-1 hashing
+  // while immediately noticing rebuilt files or replaced symlinks.
+  const staticCache = new Map()
+  let staticCacheBytes = 0
+  let cachedIndex = null
+
+  const touchCache = (key, entry) => {
+    staticCache.delete(key)
+    staticCache.set(key, entry)
+  }
+  const putCache = (key, entry) => {
+    const prev = staticCache.get(key)
+    if (prev) {
+      staticCacheBytes -= prev.body.byteLength
+      staticCache.delete(key)
+    }
+    if (entry.body.byteLength > MAX_STATIC_CACHE_BYTES / 2) return
+    while (staticCache.size >= MAX_STATIC_CACHE_ENTRIES || staticCacheBytes + entry.body.byteLength > MAX_STATIC_CACHE_BYTES) {
+      const oldestKey = staticCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = staticCache.get(oldestKey)
+      staticCacheBytes -= oldest?.body?.byteLength ?? 0
+      staticCache.delete(oldestKey)
+    }
+    staticCache.set(key, entry)
+    staticCacheBytes += entry.body.byteLength
+  }
+  const statStamp = st => `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+
   return async (request, peer) => {
     if (uiPluginsResource !== null) {
       let rawPathname = ''
@@ -187,13 +216,31 @@ export function createUiResource({ distDir, authorizeIndex, uiPluginsResource = 
     let headers
     try {
       if (isIndex) {
-        body = await readFile(distIndex, 'utf8')
+        let indexFile = distIndex
+        let stamp = 'asar'
+        if (checkRealpath) {
+          const realRoot = await getRealDistRoot()
+          if (realRoot === null) return new Response(null, { status: 404, headers: SECURITY_HEADERS })
+          indexFile = await realpath(distIndex)
+          if (!indexFile.startsWith(withSep(realRoot))) {
+            return new Response(null, { status: 403, headers: SECURITY_HEADERS })
+          }
+          stamp = statStamp(await stat(indexFile))
+        }
+        if (cachedIndex !== null && cachedIndex.file === indexFile && cachedIndex.stamp === stamp) {
+          body = cachedIndex.body
+        } else {
+          body = await readFile(indexFile, 'utf8')
+          cachedIndex = { file: indexFile, stamp, body }
+        }
         headers = { ...SECURITY_HEADERS, 'content-type': HTML_MIME, 'cache-control': 'no-store' }
       } else {
         const target = resolve(distRoot, decodedPath.slice(1))
         if (!target.startsWith(distRootPrefix) || target.toLowerCase() === distIndex.toLowerCase()) {
           return new Response(null, { status: 403, headers: SECURITY_HEADERS })
         }
+        let cacheKey = target
+        let stamp = 'asar'
         if (checkRealpath) {
           const realRoot = await getRealDistRoot()
           if (realRoot === null) return new Response(null, { status: 404, headers: SECURITY_HEADERS })
@@ -201,20 +248,38 @@ export function createUiResource({ distDir, authorizeIndex, uiPluginsResource = 
           if (!realTarget.startsWith(withSep(realRoot))) {
             return new Response(null, { status: 403, headers: SECURITY_HEADERS })
           }
+          const st = await stat(realTarget)
+          if (st.isDirectory()) return new Response(null, { status: 404, headers: SECURITY_HEADERS })
+          cacheKey = realTarget
+          stamp = statStamp(st)
         }
-        body = await readFile(target)
-        if (isHtml) {
-          headers = { ...SECURITY_HEADERS, 'content-type': HTML_MIME, 'cache-control': 'no-store' }
-        } else {
-          const etag = `W/"${createHash('sha1').update(body).digest('base64url')}"`
-          const cache = { 'cache-control': 'no-cache', etag }
-          if (etagMatches(request.headers.get('if-none-match'), etag)) {
+        const cached = !isHtml ? staticCache.get(cacheKey) : undefined
+        if (cached && cached.stamp === stamp) {
+          touchCache(cacheKey, cached)
+          const cache = { 'cache-control': cached.cacheControl, etag: cached.etag }
+          if (etagMatches(request.headers.get('if-none-match'), cached.etag)) {
             return new Response(null, { status: 304, headers: { ...SECURITY_HEADERS, ...cache } })
           }
-          headers = {
-            ...SECURITY_HEADERS,
-            'content-type': MIME[extname(target).toLowerCase()] ?? 'application/octet-stream',
-            ...cache,
+          body = cached.body
+          headers = { ...SECURITY_HEADERS, 'content-type': cached.contentType, ...cache }
+        } else {
+          body = await readFile(cacheKey)
+          if (isHtml) {
+            headers = { ...SECURITY_HEADERS, 'content-type': HTML_MIME, 'cache-control': 'no-store' }
+          } else {
+            const etag = `W/"${createHash('sha1').update(body).digest('base64url')}"`
+            const cacheControl = IMMUTABLE_ASSET_RE.test(decodedPath) ? 'public, max-age=31536000, immutable' : 'no-cache'
+            const contentType = MIME[extname(target).toLowerCase()] ?? 'application/octet-stream'
+            putCache(cacheKey, { stamp, body, etag, cacheControl, contentType })
+            const cache = { 'cache-control': cacheControl, etag }
+            if (etagMatches(request.headers.get('if-none-match'), etag)) {
+              return new Response(null, { status: 304, headers: { ...SECURITY_HEADERS, ...cache } })
+            }
+            headers = {
+              ...SECURITY_HEADERS,
+              'content-type': contentType,
+              ...cache,
+            }
           }
         }
       }
@@ -224,7 +289,7 @@ export function createUiResource({ distDir, authorizeIndex, uiPluginsResource = 
     }
 
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
-    return new Response(typeof body === 'string' ? body : bytesBody(body), { status: 200, headers })
+    return new Response(body, { status: 200, headers })
   }
 }
 
@@ -267,16 +332,28 @@ export function apply(ctx, config) {
     return appBootPromise
   }
 
-  const getUiSnapshot = async ({ refresh = false } = {}) => {
-    if (!refresh && cachedUiSnapshot !== null) return cachedUiSnapshot
+  const resolveUiPaths = () => {
     const profileContext = ctx.get?.('profileContext') ?? null
     const uiPluginsDir = typeof config?.uiPluginsDir === 'string' && config.uiPluginsDir.trim() !== ''
       ? resolve(config.uiPluginsDir.trim())
       : resolveUiPluginsDir(profileContext, process.env.DSH_HOME ?? '')
+    const botHome = typeof config?.botHome === 'string' && config.botHome.trim() !== ''
+      ? resolve(config.botHome.trim())
+      : resolveBotHome(profileContext, process.env.DSH_HOME ?? '')
+    return { profileContext, uiPluginsDir, botHome }
+  }
+
+  const getUiSnapshot = async ({ refresh = false } = {}) => {
+    if (!refresh && cachedUiSnapshot !== null) return cachedUiSnapshot
+    const { profileContext, uiPluginsDir, botHome } = resolveUiPaths()
     const pm = ctx.get?.('pluginManager') ?? null
     let bundles = []
     if (typeof pm?.listBundles === 'function') {
       try { bundles = await pm.listBundles() } catch { bundles = [] }
+    }
+    let profilePlugins = []
+    if (typeof pm?.listPlugins === 'function') {
+      try { profilePlugins = await pm.listPlugins() } catch { profilePlugins = [] }
     }
     const appBoot = profileContext?.installAnchor && profileContext?.dir ? await loadAppBoot() : null
     const resolveBundleDir = typeof appBoot?.resolveBundleDir === 'function' && profileContext?.installAnchor && profileContext?.dir
@@ -289,7 +366,14 @@ export function apply(ctx, config) {
         }
       }
       : null
-    cachedUiSnapshot = await discoverUiPlugins({ uiPluginsDir, bundles, resolveBundleDir })
+    cachedUiSnapshot = await discoverUiPlugins({
+      uiPluginsDir,
+      botHome,
+      bundles,
+      plugins: profilePlugins,
+      profileDir: typeof profileContext?.dir === 'string' && profileContext.dir.trim() !== '' ? profileContext.dir.trim() : null,
+      resolveBundleDir,
+    })
     return cachedUiSnapshot
   }
 
@@ -309,14 +393,61 @@ export function apply(ctx, config) {
     return undefined
   }
 
+  const grantConsent = async (id) => {
+    const { uiPluginsDir, botHome } = resolveUiPaths()
+    return await grantLocalUiPluginConsent({ uiPluginsDir, botHome, id })
+  }
   const uiPluginsResource = createUiPluginsResource({
     getSnapshot: getUiSnapshot,
     authorizeRequest: authorizeUiPlugins,
+    grantConsent,
+  })
+  const uiPluginConsentHandler = createUiPluginConsentHandler({
+    getSnapshot: getUiSnapshot,
+    grantConsent,
   })
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'prefix', path: UI_PLUGINS_API_PREFIX, resource: uiPluginsResource }),
-    'dsbot-engine: ui plugins route',
+    () => ctx.webServer.register({ kind: 'exact', path: UI_PLUGINS_MANIFEST_PATH, resource: uiPluginsResource }),
+    'dsbot-engine: ui plugins manifest route',
   )
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'prefix', path: `${UI_PLUGINS_API_PREFIX}/files`, resource: uiPluginsResource }),
+    'dsbot-engine: ui plugins files route',
+  )
+  ctx.inject(['workspaceRegistry'], (scope) => {
+    scope.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path: `${UI_PLUGINS_API_PREFIX}/workspaces`,
+      resource: (request) => {
+        if (new URL(request.url).searchParams.has('token')) {
+          return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
+        }
+        const denied = authorizeUiPlugins(request)
+        if (denied) return denied
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET' } })
+        const registry = scope.workspaceRegistry
+        const items = registry.list().map(({ id, path, title, sessionIds, createdAt, updatedAt }) => ({
+          workspaceId: id, path, title, sessionIds: Array.from(sessionIds ?? []), createdAt, updatedAt,
+        }))
+        return Response.json({
+          items,
+          archivedSessionIds: Array.from(registry.archivedSessionIds ?? []),
+          pinnedSessionIds: Array.from(registry.pinnedSessionIds ?? []),
+        }, { headers: { ...SECURITY_HEADERS, 'cache-control': 'no-store' } })
+      },
+    }), 'dsbot-engine: ui plugins workspaces route')
+  })
+  if (typeof ctx.connection?.fetch?.register === 'function') {
+    ctx.effect(
+      () => ctx.connection.fetch.register({
+        path: UI_PLUGINS_CONSENT_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: uiPluginConsentHandler,
+      }),
+      'dsbot-engine: ui plugins consent route',
+    )
+  }
   const resource = createUiResource({ distDir, authorizeIndex, uiPluginsResource })
   ctx.effect(() => ctx.webServer.registerFallback({ resource }), 'dsbot-engine: ui dist fallback')
 }

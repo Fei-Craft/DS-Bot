@@ -229,11 +229,14 @@ describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', (
     db.ensureForegroundWork({ botId: 'caller', sessionId: 'sess-caller' })
     db.ensureForegroundWork({ botId: 'worker', sessionId: 'sess-worker' })
 
-    // Seed >1,050 settled history rows so a `limit: 1000` scan would silently miss active legacy works.
-    for (let i = 0; i < 1050; i += 1) {
-      const id = `settled-hist-${i}`
-      db.createWork({ workId: id, botId: 'worker', kind: 'task', logicalAddress: `hist:${id}`, sessionId: 'sess-worker', status: 'done' })
-    }
+    // Seed >1,050 settled history rows inside one SQLite transaction so Windows NTFS
+    // does not pay 1,050 separate fsync commits while still testing >1000-row scans.
+    db.transaction(() => {
+      for (let i = 0; i < 1050; i += 1) {
+        const id = `settled-hist-${i}`
+        db.createWork({ workId: id, botId: 'worker', kind: 'task', logicalAddress: `hist:${id}`, sessionId: 'sess-worker', status: 'done' })
+      }
+    })
 
     // 1) Legacy `task:t-root` with an active child delegation (`ex-child-of-task`).
     db.createWork({ workId: 'task:t-root', botId: 'worker', kind: 'task', logicalAddress: 'task:t-root', sessionId: 'sess-t-root', status: 'running' })
@@ -275,7 +278,12 @@ describe('Retire per-Bot background task sub-sessions and fg-handoff (#2808)', (
     db.updateApiMeta('ex-handoff-running', { taskId: 't-handoff-run', origin: 'bot-handoff' })
     db.markDelivered('ex-handoff-running', 1)
 
+    // The rebind is durable before any scheduler pass; keep that fire-and-forget
+    // pass from racing the assertion of the intermediate queued state.
+    const kickScheduler = rt.kickScheduler
+    rt.kickScheduler = () => Promise.resolve()
     const res = await rt.reconcileTasksAfterRestart()
+    rt.kickScheduler = kickScheduler
     assert.ok(res.retiredCoordWorks >= 3)
 
     // `task:t-root` AND its child `ex-child-of-task` are both cascaded to stopped.

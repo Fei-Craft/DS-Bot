@@ -264,11 +264,22 @@ test('bare HTTP 413 / byte-payload errors never poison learned token-window ceil
   const resolvedAfterExplicit413 = await explicit413.rt.contextRuntime.resolveWindow(explicit413.fresh.session)
   assert.equal(resolvedAfterExplicit413.window, 32_768)
   assert.equal(resolvedAfterExplicit413.source, 'learned')
+
+  // (c) Standalone max_tokens / output-limit config error mentioning maximum context length
+  // must NOT trigger overflow recovery or learn a ceiling.
+  const outputConfig = makeHarness({ declaredWindow: 128_000, currentTokens: 20_000 })
+  await outputConfig.fireRequestError({
+    code: 'INVALID_REQUEST',
+    status: 400,
+    message: '400 max_tokens is too large: maximum context length is 32768 tokens',
+  })
+  assert.equal(outputConfig.rt.liveOf('s1').switched, undefined)
+  assert.equal(outputConfig.rt.contextRuntime.learnedCeilingOf('gateway', 'vision-128k'), undefined)
 })
 
 test('learned ceilings reset cleanly on provider endpoint/metadata updates without wiping unrelated pi-ai providers', async () => {
-  let providerUrl = 'http://old-gateway.local:8000/v1'
-  let otherUrl = 'http://other.local:8000/v1'
+  let providerUrl = 'http://old-gateway.example:8000/v1'
+  let otherUrl = 'http://other.example:8000/v1'
   let revision = 1
   const fullCompat = { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true }
   const settings = {
@@ -335,7 +346,7 @@ test('learned ceilings reset cleanly on provider endpoint/metadata updates witho
 
   // 1) Saving gateway (which fires shared-namespace settings/document-updated('llm-pi-ai') AND
   // llm/adapters-updated) clears gateway's learned ceiling without wiping unchanged `other`.
-  await rt.saveProvider({ provider: 'gateway', revision, patch: { baseURL: 'http://new-gateway.local:8000/v1' } })
+  await rt.saveProvider({ provider: 'gateway', revision, patch: { baseURL: 'http://new-gateway.example:8000/v1' } })
   const gwAfterSave = await cr.resolveWindow(gwSession)
   assert.equal(gwAfterSave.window, 128_000)
   assert.equal(gwAfterSave.source, 'model-declared')
@@ -358,7 +369,7 @@ test('learned ceilings reset cleanly on provider endpoint/metadata updates witho
   // preserving `other`'s learned ceiling.
   cr.learnWindowCeiling({ provider: 'gateway', model: 'qwen-32k' }, { message: 'maximum context length is 32768 tokens' })
   cr.learnWindowCeiling({ provider: 'other', model: 'llama-32k' }, { message: 'maximum context length is 16384 tokens' })
-  providerUrl = 'http://external-edit-gateway.local:8000/v1'
+  providerUrl = 'http://external-edit-gateway.example:8000/v1'
   for (const fn of ctx.listeners.get('settings/document-updated') ?? []) fn('llm-pi-ai', revision + 1)
   assert.equal((await cr.resolveWindow(gwSession)).window, 65_536, 'modified gateway clears on settings/document-updated')
   assert.equal((await cr.resolveWindow(otherSession)).window, 16_384, 'unchanged sibling provider survives shared-namespace settings update')
@@ -614,7 +625,7 @@ test('real DSH pi-ai adapter HTTP 413 (mapped to CONTEXT_WINDOW_EXCEEDED) and by
 })
 
 test('stale in-flight request from old endpoint is discarded after provider switch and never re-poisons the new endpoint', async () => {
-  let providerUrl = 'http://old-32k.local:8000/v1'
+  let providerUrl = 'http://old-gateway.example:8000/v1'
   let revision = 1
   const fullCompat = { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true }
   const settings = {
@@ -625,13 +636,13 @@ test('stale in-flight request from old endpoint is discarded after provider swit
         value: {
           providers: {
             gateway: { api: 'openai-completions', baseURL: providerUrl, compat: fullCompat, models: [{ id: 'qwen' }] },
-            other: { api: 'openai-completions', baseURL: 'http://other.local:8000/v1', compat: fullCompat, models: [{ id: 'llama' }] },
+            other: { api: 'openai-completions', baseURL: 'http://other.example:8000/v1', compat: fullCompat, models: [{ id: 'llama' }] },
           },
         },
         user: {
           providers: {
             gateway: { api: 'openai-completions', baseURL: providerUrl, compat: fullCompat, models: [{ id: 'qwen' }] },
-            other: { api: 'openai-completions', baseURL: 'http://other.local:8000/v1', compat: fullCompat, models: [{ id: 'llama' }] },
+            other: { api: 'openai-completions', baseURL: 'http://other.example:8000/v1', compat: fullCompat, models: [{ id: 'llama' }] },
           },
         },
         base: {},
@@ -731,7 +742,7 @@ test('stale in-flight request from old endpoint is discarded after provider swit
 
   // 2) While request is in flight, user switches `gateway` to a new 128k endpoint via saveProvider.
   const detail = await rt.providerDetail('gateway')
-  await rt.saveProvider({ provider: 'gateway', revision: detail.revision, patch: { baseURL: 'http://new-128k.local:8000/v1' } })
+  await rt.saveProvider({ provider: 'gateway', revision: detail.revision, patch: { baseURL: 'http://new-128k.example:8000/v1' } })
 
   // 3) Late overflow error from the old endpoint arrives on agent/request-error.
   const reqErrListeners = ctx.listeners.get('agent/request-error') ?? []
@@ -760,7 +771,7 @@ test('stale in-flight request from old endpoint is discarded after provider swit
   )
 
   const staleEpoch = rt.contextRuntime.captureRouteEpoch({ provider: 'gateway', model: 'qwen' })
-  providerUrl = 'http://even-newer-gateway.local:8000/v1'
+  providerUrl = 'http://even-newer-gateway.example:8000/v1'
   for (const fn of ctx.listeners.get('settings/document-updated') ?? []) fn('llm-pi-ai', revision + 1)
   assert.equal(
     rt.contextRuntime.learnWindowCeiling({ provider: 'gateway', model: 'qwen' }, {
@@ -1385,4 +1396,83 @@ test('local CLI overflow never learns a DSH-log heuristic ceiling and keeps cli-
   const unreportedWin = await rt.contextRuntime.resolveWindow(sessionUnreported)
   assert.equal(unreportedWin.window, 128_000, 'unreported local CLI session still benefits from explicit learned limit')
   assert.equal(unreportedWin.source, 'learned')
+})
+
+test('isSyntheticPiAiDefaultWindow does not cache empty discovery, normalizes model lookup, and refreshes after catalog TTL', async (t) => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+
+  let discoverCalls = 0
+  let discovered = []
+  const settings = {
+    describe: () => [
+      {
+        ns: 'llm-pi-ai',
+        revision: 1,
+        value: { providers: { google: { models: [{ id: 'gemini-2.5-pro' }] } } },
+        user: { providers: { google: { models: [{ id: 'gemini-2.5-pro' }] } } },
+        base: {},
+      },
+    ],
+  }
+  const ctx = fakeContext({ services: { settings } })
+  ctx.llm = {
+    listConfigurableProviders: () => [
+      { provider: 'google', displayName: 'Google', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'google'], declared: false },
+    ],
+    discoverModels: async () => {
+      discoverCalls += 1
+      return discovered
+    },
+    resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 }, defaultMaxTokens: 8_192 }),
+  }
+  const rt = { ctx, config: {}, state: {} }
+  const cr = installContextRuntime(rt)
+
+  const resolve = model => cr.resolveWindow({
+    id: `s-${model}`,
+    requestHeader: () => ({ config: { provider: 'google', model } }),
+  })
+
+  // 1) Empty catalog discovery must NOT be cached and must NOT slash a real 1M model to 128k.
+  discovered = []
+  const whileEmpty = await resolve('gemini-2.5-pro')
+  assert.equal(whileEmpty.window, 1_000_000)
+  assert.equal(whileEmpty.source, 'model-declared')
+  assert.equal(discoverCalls, 1)
+
+  // Entries lacking valid contextWindow also yield empty map -> still uncached & safe.
+  discovered = [{ id: 'gemini-2.5-pro' }]
+  const whileInvalid = await resolve('gemini-2.5-pro')
+  assert.equal(whileInvalid.window, 1_000_000)
+  assert.equal(whileInvalid.source, 'model-declared')
+  assert.equal(discoverCalls, 2)
+
+  // 2) Once discovery returns real entries, cache is populated and normalized matching works
+  // (exact, case-insensitive, and provider/ prefix both ways), while unknown custom models fall back to 128k.
+  discovered = [
+    { id: 'gemini-2.5-pro', contextWindow: 1_000_000 },
+    { id: 'google/gemini-2.5-flash', contextWindow: 1_000_000 },
+  ]
+  assert.equal((await resolve('gemini-2.5-pro')).window, 1_000_000)
+  assert.equal(discoverCalls, 3)
+  assert.equal((await resolve('Gemini-2.5-Pro')).window, 1_000_000, 'case-insensitive catalog match preserves 1M')
+  assert.equal((await resolve('google/gemini-2.5-pro')).window, 1_000_000, 'provider/ prefix on model matches bare catalog id')
+  assert.equal((await resolve('gemini-2.5-flash')).window, 1_000_000, 'bare model matches provider/-prefixed catalog id')
+  assert.equal((await resolve('Google/Gemini-2.5-Flash')).window, 1_000_000, 'case + prefix normalization preserves 1M')
+  const unknownCustom = await resolve('my-custom-undeclared')
+  assert.equal(unknownCustom.window, 128_000, 'truly absent custom model still falls back to conservative 128k')
+  assert.equal(unknownCustom.source, 'default')
+  assert.equal(discoverCalls, 3, 'all lookups within TTL hit catalogWindowCache')
+
+  // 3) After 5-minute TTL expires, catalog is re-queried and picks up newly added 1M models.
+  now += 5 * 60_000 + 1
+  discovered = [
+    { id: 'gemini-2.5-pro', contextWindow: 1_000_000 },
+    { id: 'gemini-3-pro', contextWindow: 1_000_000 },
+  ]
+  const newlyAdded = await resolve('gemini-3-pro')
+  assert.equal(newlyAdded.window, 1_000_000, 'expired TTL refreshes catalog and recognizes new 1M model')
+  assert.equal(newlyAdded.source, 'model-declared')
+  assert.equal(discoverCalls, 4)
 })

@@ -9,34 +9,51 @@ export { name, inject } from './src/host/entry.js'
 
 export async function apply(ctx, config = {}) {
   const host = await import('./index.js')
-  if (config.codeMode?.enabled === true) {
-    const [codeMode, { installBotCodeMode }] = await Promise.all([
+  // On unless switched off. A profile's own `bot` row replaces the whole config of the shipped
+  // one, so a row that only sets `workspace` (the Docker image has one) says nothing about it.
+  // `mode: off` is what the setting of a Bot calls it.
+  const { enabled: enabledSetting, mode, ...options } = config.codeMode ?? {}
+  const enabled = enabledSetting !== false && mode !== 'off'
+  let codeMode
+  let codeConfig
+  let installBotCodeMode
+  let failure
+  // Code Mode needs packages that an older host lacks. It is on by default, so whoever runs
+  // that host never asked for it: their Bots start without it and call tools directly.
+  try {
+    ;[codeMode, { installBotCodeMode }] = await Promise.all([
       import('./code-mode.js'),
       import('./src/host/bot-code-mode.js'),
     ])
-    const { enabled: _enabled, ...options } = config.codeMode
-    const codeConfig = codeMode.Config(options)
-    // Always keep the Bot team runtime on the parent ctx so a missing, late-starting,
-    // or reloading ptcRuntime never blocks or tears down the team.
+    codeConfig = codeMode.Config(mode === undefined || mode === 'off' ? options : { ...options, mode })
+  } catch (error) {
+    failure = error
+  }
+  if (codeConfig !== undefined && typeof ctx.plugin === 'function') {
     const rt = host.apply(ctx, config)
-    let active = false
     const pending = ctx.plugin({
       name: 'ds-bot-code-mode-scopes',
       inject: codeMode.inject,
       apply(child) {
-        active = true
-        installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeConfig })
+        // A profile can keep the executor package of DSH 0.2.2 next to a newer registry, which
+        // takes its tools another way. Then the import works, but nothing could be mounted.
+        const missing = ['setExecutor', 'definitions', 'executable'].filter(name => typeof child.tools[name] !== 'function')
+        if (missing.length > 0) {
+          rt.warn('ds-bot: Code Mode is off, the tool registry of this DSH has no %s', missing.map(name => `${name}()`).join(', '))
+          return
+        }
+        installBotCodeMode(rt, {
+          ctx: child,
+          plugin: codeMode,
+          config: codeConfig,
+          defaultEnabled: enabled,
+        })
       },
     })
-    if (ctx.get('ptcRuntime') === undefined) {
-      await Promise.resolve()
-      if (!active) {
-        rt.warn('ds-bot: code mode needs the PTC runtime (ctx.ptcRuntime); enable ptc-runtime (@deepseek-ai/dsh-ptc-runtime-node) or turn off bot.config.codeMode.enabled, then restart the engine. Using the normal executor.')
-      }
-      return
-    }
     await pending
     return
   }
-  host.apply(ctx, config)
+  const rt = host.apply(ctx, config)
+  // Said when it is switched off as well: a Bot with a mode of its own does not get it either.
+  if (failure !== undefined) rt.warn('ds-bot: Code Mode is off, it could not load: %s', failure)
 }

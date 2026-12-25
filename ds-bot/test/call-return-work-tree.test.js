@@ -546,7 +546,7 @@ test('F8: 3-Bot chain completes without false pause while hard-signal stagnation
   })
 
   // 1) 3-Bot chain: Chief -> Writer (0 own work tools) -> Reviewer (runs bash) x3 -> NEVER false pause!
-  //    Writer yields its workspace write lock when Turn 1 ends, allowing Reviewer's write-mode work to dispatch.
+  //    Reviewer dispatches concurrently without waiting on a folder-level write lock.
   for (let i = 1; i <= 3; i += 1) {
     const out = await tool('delegate_work', { to: 'Writer', goal: `coordinate task ${i}` }, 'dm-a')
     assert.match(out, /^Delegated work #W/, `round ${i} must not pause`)
@@ -555,7 +555,7 @@ test('F8: 3-Bot chain completes without false pause while hard-signal stagnation
     emit('dm-b', 'user/message', { content: reqW.content, source: reqW.source })
     await tool('delegate_work', { to: 'Reviewer', goal: `execute bash ${i}` }, 'dm-b')
     emit('dm-b', 'turn/end', { turn: i * 10 + 1, reason: { kind: 'completed' } })
-    await settle(() => agents.get('dm-c').calls.length >= i, 2000, 'Reviewer must dispatch once Writer yields workspace write lock')
+    await settle(() => agents.get('dm-c').calls.length >= i, 2000, 'Reviewer must dispatch immediately')
     const reqR = agents.get('dm-c').calls.at(-1)[1]
 
     // Reviewer runs a real work tool (`bash`) and returns to Writer.
@@ -626,8 +626,9 @@ test('Empirical #1 (real ReactLoopAgent): preStep hard error (info === undefined
   )
   await settle(() => {
     const events = rig.agents.get('dm-a').session.snapshotEvents()
-    return events.some(ev => ev.type === 'user/message' && ev.data?.source?.role === 'reply' && textOf(ev.data?.content).includes('LOCAL_AGENT_MISSING'))
-  }, 4000, 'Chief must receive failure notice for preStep-errored work')
+    const replyAt = events.findIndex(ev => ev.type === 'user/message' && ev.data?.source?.role === 'reply' && textOf(ev.data?.content).includes('LOCAL_AGENT_MISSING'))
+    return replyAt !== -1 && events.slice(replyAt + 1).some(ev => ev.type === 'turn/end')
+  }, 4000, 'Chief must receive and finish the failure notice for preStep-errored work')
 
   // Case 2: Turn fails with BLOCKING_CODES (LOCAL_AGENT_QUOTA) while another peer work sits queued in SQLite `ready`
   // AND a user-facing message sits in nextTurn.

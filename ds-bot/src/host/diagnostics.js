@@ -630,11 +630,17 @@ export function cleanText(text, { redact = value => value, home = homedir(), max
 
 const errorText = error => `${error.name && error.name !== 'Error' ? `${error.name}: ` : ''}${error.message}`
 
+const isAuthLikeTurnEntry = entry => entry?.source === 'turn' && (
+  entry.code === 'AUTH' || entry.code === 'HTTP_401' || entry.code === 'HTTP_403'
+  || (entry.code !== 'CONTENT_POLICY' && entry.code !== 'CONTENT_REFUSED' && (Number(entry.status) === 401 || Number(entry.status) === 403))
+)
+
 // One log line, as the downloaded log and the report show it.
 export function entryLine(entry) {
   const where = [entry.bot, entry.where].filter(Boolean).join(' · ')
   const code = entry.code ? ` [${entry.code}${entry.status ? ` ${entry.status}` : ''}]` : ''
-  return `${new Date(entry.time).toISOString()} ${entry.level.toUpperCase()} ${entry.source}${where ? ` (${where})` : ''}${code} ${entry.text}`
+  const text = isAuthLikeTurnEntry(entry) ? 'the model call failed' : entry.text
+  return `${new Date(entry.time).toISOString()} ${entry.level.toUpperCase()} ${entry.source}${where ? ` (${where})` : ''}${code} ${text}`
 }
 
 // The Markdown block for an issue. `facts` come from this host, `client` from the
@@ -690,8 +696,16 @@ export const dshVersion = () => {
 }
 
 const KNOWN_MODEL_PROVIDERS = new Set([
-  'deepseek', 'deepseek-official', 'deepseek-account', 'openai', 'anthropic', 'google',
-  'openrouter', 'xai', 'mistral', 'groq', 'ollama', 'lmstudio', 'chatgpt',
+  'deepseek', 'deepseek-official', 'deepseek-account', 'openai', 'openai-chatgpt', 'anthropic', 'google',
+  'openrouter', 'modelgo', 'xai', 'xai-plan', 'mistral', 'groq', 'ollama', 'lmstudio', 'chatgpt',
+  'stepfun', 'stepfun-cn', 'stepfun-plan', 'stepfun-plan-cn',
+  'xiaomi', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp', 'xiaomi-token-plan-ams',
+  'minimax', 'minimax-cn', 'minimax-token-plan', 'minimax-token-plan-cn',
+  'moonshotai', 'moonshotai-cn', 'kimi-coding', 'kimi-coding-global',
+  'zai', 'zai-coding-cn', 'zai-api', 'zai-api-cn',
+  'qwen', 'qwen-cn', 'qwen-token-plan', 'qwen-token-plan-cn', 'qwen-token-plan-individual', 'qwen-token-plan-individual-cn',
+  'volcengine-cn', 'volcengine-coding-cn', 'byteplus', 'byteplus-coding',
+  'siliconflow', 'siliconflow-cn', 'opencode-go', 'ant-ling',
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
@@ -989,7 +1003,7 @@ export function install(rt) {
     const cleanBody = value => cleanStrict(value, privateSource)
     const out = {
       ...entry,
-      text: cleanBody(entry.text),
+      text: isAuthLikeTurnEntry(entry) ? 'the model call failed' : cleanBody(entry.text),
       ...(entry.stack ? { stack: cleanBody(entry.stack) } : {}),
     }
     for (const key of ['code', 'status', 'requestId']) {
@@ -1171,4 +1185,27 @@ export function install(rt) {
     return [botVersion && `DS Bot: ${botVersion}`, dshVersion && `DSH: ${dshVersion}`, `OS: ${os}`].filter(Boolean).join('\n')
   }
   Object.assign(rt, { warn, noteFailure: note, diagnostics: { report, logText, clear, entries, issueFacts } })
+}
+
+export function diagnosticsRoutes(rt) {
+  return {
+    diagnostics: {
+      readOnly: true,
+      handler: async ({ body }) => {
+        await rt.load()
+        return await rt.diagnostics.report(body)
+      },
+    },
+    'diagnostics-log': {
+      readOnly: true,
+      handler: async () => await rt.diagnostics.logText(),
+    },
+    'diagnostics-clear': {
+      readOnly: true,
+      handler: async () => {
+        await rt.diagnostics.clear()
+        return true
+      },
+    },
+  }
 }

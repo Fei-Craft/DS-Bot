@@ -14,6 +14,7 @@ const stubs = {
 const entryCode = `
   export { createTeam } from './ui/src/team.js'
   export { matchGlobalShortcut } from './ui/src/shortcuts.js'
+  export { closeActiveSurface, reloadActiveSurface } from './ui/src/surface-shortcuts.js'
   export { paintMode } from './ui/src/mode.js'
 `
 
@@ -353,9 +354,32 @@ test('createTeam wires Bot Browser actions, unified right sidebar coexistence, s
       { key: ['bot:b1', 'bot:b2'], pending: 'pend-2', options: { sites: ['github.com'] } },
     )
 
-    // Closing one of two browser tabs stays in 'browser' view on the remaining tab.
-    await team.actions.browserCloseTab('b1', tab1)
-    assert.equal(readHook(team.hooks.useUi).view, 'browser')
+    // Real team.snapshots.browserTabs() seam: Cmd/Ctrl+R reloads the active tab and
+    // Cmd/Ctrl+W closes only the active tab (tab1), keeping the right panel in 'browser' on tab2.
+    assert.equal(team.snapshots.browserTabs().b1.active, tab1)
+    const reloadsBefore = bridge.log.filter(([op, botId, tId, cmd]) => op === 'command' && botId === 'b1' && tId === tab1 && cmd === 'reload').length
+    assert.equal(exports.reloadActiveSurface({
+      fromBrowserView: true,
+      uiSnap: team.snapshots.ui(),
+      rosterSnap: team.snapshots.roster(),
+      surfaceMode: team.snapshots.surface().mode,
+      browserTabsSnap: team.snapshots.browserTabs(),
+      actions: team.actions,
+    }), true)
+    assert.equal(
+      bridge.log.filter(([op, botId, tId, cmd]) => op === 'command' && botId === 'b1' && tId === tab1 && cmd === 'reload').length,
+      reloadsBefore + 1,
+      'reloadActiveSurface reloads the active Bot browser tab via team.snapshots.browserTabs()',
+    )
+    assert.equal(exports.closeActiveSurface({
+      uiSnap: team.snapshots.ui(),
+      rosterSnap: team.snapshots.roster(),
+      surfaceMode: team.snapshots.surface().mode,
+      browserTabsSnap: team.snapshots.browserTabs(),
+      actions: team.actions,
+    }), true)
+    await tick()
+    assert.equal(readHook(team.hooks.useUi).view, 'browser', 'closing one of two browser tabs via closeActiveSurface stays in browser view')
     assert.equal(readHook(team.hooks.useBrowserTabs).b1.active, tab2)
 
     // Closing the last browser tab while workspace tabs are open falls back to 'workspace'!
@@ -812,6 +836,47 @@ test('createTeam wires host speech service, switches back from Classic mode on B
   assert.doesNotMatch(appSrc, /\bNotificationWatcher\b/)
 })
 
+test('a desktop renderer reload reopens the selected chat on its current part', async () => {
+  const { sandbox, exports, readHook } = createHarness()
+  const selection = new Map()
+  sandbox.sessionStorage = {
+    getItem: key => selection.get(key) ?? null,
+    setItem: (key, value) => selection.set(key, value),
+    removeItem: key => selection.delete(key),
+  }
+  const main = { id: 'chief', name: 'Chief' }
+  let worker = { id: 'worker', name: 'Worker', sessionId: 'worker-first' }
+  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
+    revision: 1, modelsKey: 'm1', mainBotId: main.id,
+    bots: worker ? [main, worker] : [main], rooms: [], agents: [],
+  } : {}
+
+  const first = exports.createTeam()
+  const stopFirst = first.start()
+  try {
+    await tick()
+    assert.equal(readHook(first.hooks.useShown), 'chief')
+    first.actions.openSession('worker')
+    assert.equal(readHook(first.hooks.useShown), 'worker-first')
+  } finally { stopFirst() }
+
+  worker = { ...worker, sessionId: 'worker-current' }
+  const reloaded = exports.createTeam()
+  const stopReloaded = reloaded.start()
+  try {
+    await tick()
+    assert.equal(readHook(reloaded.hooks.useShown), 'worker-current')
+  } finally { stopReloaded() }
+
+  worker = undefined
+  const afterRemoval = exports.createTeam()
+  const stopAfterRemoval = afterRemoval.start()
+  try {
+    await tick()
+    assert.equal(readHook(afterRemoval.hooks.useShown), 'chief')
+  } finally { stopAfterRemoval() }
+})
+
 test('sidebar toggles cleanly between shown and 0px hidden, persists width, and keeps single-column Bot layout and macOS rail toggle rules', () => {
   const { sandbox, exports, readHook } = createHarness()
   const team = exports.createTeam()
@@ -851,15 +916,17 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.equal(readHook(reloaded.hooks.useLayout).pref, 'rail')
   assert.equal(readHook(reloaded.hooks.useLayout).width, 340)
 
-  // Opening Files sets panelYield; hiding and restoring the sidebar preserves panelYield so the
-  // workspace stays visible when restored in a tight window, while closing the panel clears it.
+  // Opening Files sets panelYield; toggling the left sidebar clears panelYield (clearPanelYieldOnToggle)
+  // so the user's explicit sidebar toggle is never stuck yielded, and closing the panel also clears it.
   team.actions.openFiles()
   assert.equal(readHook(team.hooks.useUi).panelYield, true)
   team.actions.toggleLeftHidden()
   assert.equal(readHook(team.hooks.useLayout).pref, 'hidden')
-  assert.equal(readHook(team.hooks.useUi).panelYield, true)
+  assert.equal(readHook(team.hooks.useUi).panelYield, false)
   team.actions.toggleLeftHidden()
   assert.equal(readHook(team.hooks.useLayout).pref, 'rail')
+  assert.equal(readHook(team.hooks.useUi).panelYield, false)
+  team.actions.openFiles()
   assert.equal(readHook(team.hooks.useUi).panelYield, true)
   team.actions.closePanel()
   assert.equal(readHook(team.hooks.useUi).panelYield, false)
@@ -868,12 +935,13 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   // full 0px Classic collapse, narrow Classic drawer keeps its close button, material.css still
   // matches live Bot DOM (.bt-leftcol), and macOS rail toggle rules live in app.css.
   const appSrc = readFileSync(fileURLToPath(new URL('../ui/src/app.js', import.meta.url)), 'utf8')
+  const teamSrc = readFileSync(fileURLToPath(new URL('../ui/src/team.js', import.meta.url)), 'utf8')
   const appCss = readFileSync(fileURLToPath(new URL('../ui/src/app.css', import.meta.url)), 'utf8')
   const macosCss = readFileSync(fileURLToPath(new URL('../src/macos.css', import.meta.url)), 'utf8')
   const materialCss = readFileSync(fileURLToPath(new URL('../src/material.css', import.meta.url)), 'utf8')
   assert.doesNotMatch(appSrc, /\bdsb-side-host\b/)
   assert.doesNotMatch(appSrc, /\bdata-mac-titlebar\b/)
-  assert.match(appSrc, /sidebarWidth:\s*effectiveSideW,\s*collapsedWidth:\s*0/)
+  assert.match(teamSrc, /sidebarWidth:\s*effectiveSideW,\s*collapsedWidth:\s*0/)
   assert.match(appSrc, /document\.body\.dataset\.btOs\s*=\s*'macos'/)
   assert.match(appCss, /\.dsb-frame\[data-surface=bot\],\.dsb-frame\[data-surface=agent\]\[data-collapsed\]\{grid-template-columns:minmax\(0,1fr\)\}/)
   assert.match(appCss, /@media \(min-width:769px\)\{html\[data-windows-titlebar\] \.dsb-classic-collapse\{display:none\}\}/)
@@ -883,13 +951,53 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.doesNotMatch(macosCss, /\.bt-title-toggle|\.bt-leftcol/)
 })
 
+test('createTeam carries side-app opens on an unchanged state answer and persists file tabs', async () => {
+  const { sandbox, exports, readHook, storageMap } = createHarness()
+  let stateCalls = 0
+  const open = { openId: 'open-1', v: 1, app: 'canvas', sessionId: 's1', workspaceTag: 'tag', displayPath: 'draft.html' }
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      stateCalls += 1
+      if (stateCalls === 1) {
+        return {
+          revision: 1, modelsKey: 'm1', browser: false, mainBotId: 'b1',
+          bots: [{ id: 'b1', name: 'Alpha', sessions: ['s1'] }], rooms: [], agents: [],
+        }
+      }
+      return { revision: 1, modelsKey: 'm1', unchanged: true, sideAppOpens: { s1: open } }
+    }
+    if (endpoint === 'update-check') return { available: false, phase: 'idle' }
+    return {}
+  }
+  const team = exports.createTeam()
+  const stop = team.start()
+  try {
+    await tick(); await tick()
+    assert.equal(readHook(team.hooks.useRoster).ready, true)
+    assert.deepEqual(plain(readHook(team.hooks.useUi).fileTabs), {})
+    await team.actions.refreshLocale()
+    await tick()
+    assert.deepEqual(plain(readHook(team.hooks.useRoster).sideAppOpens), { s1: open })
+    await team.actions.openSideApp('b1', { v: 1, app: 'reader', sessionId: 's1', workspaceTag: 'tag', displayPath: 'docs/a.md' })
+    const ui = readHook(team.hooks.useUi)
+    assert.equal(ui.view, 'reader')
+    assert.equal(ui.fileTab !== null, true)
+    assert.equal((storageMap.get('ds-bot:side-apps') ?? '').includes('docs/a.md'), true)
+  } finally {
+    stop()
+  }
+})
+
 test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores focus only on dismiss', async () => {
   const appStubs = {
     'characters.js': 'export const maskOf = () => ""',
     'error-boundary.js': 'export const ChatErrorBoundary = ({ children }) => children; export const CardErrorBoundary = ({ children }) => children',
-    'enter-key.js': 'export const sendsOnEnter = () => true',
+    'enter-key.js': 'export const sendsOnEnter = () => true; export const isImeComposing = () => false',
     'feedback.js': 'export const ErrorToast = () => null',
-    'header.js': 'export const HeaderPill = () => null',
+    'header.js': 'export const HeaderPill = () => null; export const ConnectionIslandPod = () => null',
+    'todo-island.js': 'export const TodoIslandPod = () => null; export const hasActiveTodos = () => false',
+    'classic-goal-island.js': 'export const ClassicGoalIslandPod = () => null',
+    'island.js': 'export const DynamicIsland = () => null',
     'i18n.js': 'export const t = s => s; export const language = () => "en"',
     'icons.js': 'export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
     'inks.js': 'export const inkText = () => ""; export const paintCss = () => ""',
@@ -898,13 +1006,16 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'model-menu.js': 'export const DeepSeekSignIn = () => null',
     'motion.js': 'export const useLinger = (v) => [v, false]',
     'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
+    'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
-    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useInert = () => {}',
+    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
     'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
     'styles.js': 'export const installStyles = () => {}',
+    'style-install.js': 'export const installStyles = () => {}',
     'text.js': 'export const MENTION_ORIGIN = "https://bot.mention.invalid/"; export const currentPart = x => x?.sessionId ?? x?.id ?? ""',
     'themes.js': 'export const allThemes = () => ({ deepseek: {} }); export const effectsOf = () => "full"; export const flatWidthOf = () => 100; export const layoutOf = () => "bubbles"; export const themeCss = () => ""; export const themesOf = () => ({}); export const widthOf = () => 100',
-    'appearance.js': 'export const appearanceCss = () => ""; export const onSafeAppearance = () => () => {}; export const pictureUrl = () => ""; export const safeAppearance = () => false; export const watchSafeAppearance = () => () => {}',
+    'appearance.js': 'export const appearanceCss = () => ""; export const backgroundShown = () => false; export const effectiveBackground = () => undefined; export const onSafeAppearance = () => () => {}; export const pictureUrl = () => ""; export const safeAppearance = () => false; export const setPinnedPicture = () => {}; export const watchSafeAppearance = () => () => {}',
+    'computer.js': 'export const ComputerIndicator = () => null',
     'api.js': 'export const call = async () => ({})',
     'shared-appearance.js': 'export const readAppearance = () => ({})',
     'mode.js': 'export const paintMode = () => {}',
@@ -912,12 +1023,15 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'classic-sidebar.js': 'export const AgentEmptyHero = () => null; export const ClassicHeader = () => null; export const ClassicSidebar = (props) => ({ type: "classic-sidebar", props })',
     'engine-settings-bridge.js': 'export const useDshSettingsBridge = () => ({})',
     'locale.js': 'export const getAppLocale = () => ({ subscribe: () => () => {} })',
-    'plugin-runtime.js': 'export const pluginRuntime = {}; export const usePluginPage = () => {}',
+    'plugin-runtime.js': 'export const pluginRuntime = { provide: () => () => {} }; export const usePluginPage = () => {}',
     'right-panel.js': 'export const WorkspacePaneBody = () => null; export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
-    'shortcuts.js': 'export const ShortcutsDialog = () => null; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
-    'shortcuts-model.js': 'export const SHORTCUT_BY_ID = {}; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
+    'right-panel-tabs.js': 'export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
+    'retryable-lazy.js': 'export const createChunkLoader = fn => fn; export const createRetryableLazy = () => () => null',
+    'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
+    'shortcuts-dialog.js': 'export const ShortcutsDialog = () => null',
+    'shortcuts-model.js': 'export const MOUSE_BACK_CODE = "MouseBack"; export const MOUSE_FORWARD_CODE = "MouseForward"; export const SHORTCUT_BY_ID = {}; export const dispatchShortcutMouseRecord = () => false; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const mouseButtonCodeOfEvent = () => ""; export const resolveMouseShortcutEvent = () => ({ id: null, matchedId: null, bound: false, binding: null }); export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
-    'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const slots = {}; export const useSlotEntries = () => []',
+    'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const SIDEBAR_SETTINGS_SLOT = "sidebar.settings"; export const ShellOverlayHost = () => null; export const slots = { register: () => () => {} }; export const useSlotEntries = () => []',
     'team.js': 'export const createTeam = () => globalThis.__testTeam',
     'window-title.js': 'export const conversationTitleOf = () => ""; export const useWindowTitle = () => {}',
   }
@@ -1009,6 +1123,8 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     },
     hooks: {
       useLayout: selector => selector({ pref: 'open', width: 280 }),
+      useFrame: selector => selector({ viewport: 600, sidebarWidth: 280, collapsedWidth: 0 }),
+      useSidebarPref: selector => selector('open'),
       useSurface: selector => selector({ mode: surfaceMode }),
       useShown: selector => selector(shownId),
       useUi: selector => selector({}),

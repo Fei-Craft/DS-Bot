@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
@@ -11,8 +11,8 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
-import { ENGINES } from '../src/host/local-agents/engines.js'
-import { cmdkeyHasTarget, probeSignIn, refreshSearchDirs } from '../src/host/local-agents/discover.js'
+import { ENGINES, signedInFor, signInFor } from '../src/host/local-agents/engines.js'
+import { cmdkeyHasTarget, findExecutable, probeSignIn, refreshSearchDirs } from '../src/host/local-agents/discover.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -70,7 +70,7 @@ const module = { exports: {} }
 const nav = { clipboard: { writeText: async () => {} } }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  btoa,
+  btoa, TextEncoder, setTimeout, clearTimeout,
   document: dom.window.document,
   navigator: nav,
   window: { matchMedia: () => ({ matches: false }), dshDesktop: {}, open: () => null },
@@ -200,7 +200,7 @@ test('a browser without a clipboard shows the error instead of doing nothing', a
   assert.match(text(line), /cursor-agent login/)
 })
 
-test('an agent that is already signed in shows Signed in without a Sign in button', () => {
+test('an agent that is already signed in shows Signed in without a Sign in button', async () => {
   props = {
     agent: { route: 'local-devin-cli', name: 'Devin CLI', path: '/bench/bin/devin', version: 'devin 3000.12.28 (91c3aec41579)', signIn: 'devin auth login', signedIn: true },
     Row,
@@ -213,31 +213,45 @@ test('an agent that is already signed in shows Signed in without a Sign in butto
   const logo = collect(n => n.type === 'img' && String(n.props?.className ?? '').includes('bt-cli-logo'))[0]
   assert.ok(logo, 'renders the agent logo')
   const ver = collect(n => String(n.props?.className ?? '').includes('bt-la-ver'))[0]
-  const path = collect(n => String(n.props?.className ?? '').includes('bt-la-path'))[0]
   assert.equal(text(ver), '3000.12.28')
-  assert.equal(text(path), '/bench/bin/devin')
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-path')).length, 0, 'path stays hidden until hover')
+  const hoverRow = collect(n => String(n.props?.className ?? '').includes('bt-la-item'))[0]
+  assert.ok(hoverRow?.props?.onMouseEnter, 'hover handler reveals unified detail popover')
+  hoverRow.props.onMouseEnter({ target: { closest: () => null } })
+  await new Promise(resolve => setTimeout(resolve, 500))
+  const tip = collect(n => String(n.props?.className ?? '').includes('bt-la-q-pop'))[0]
+  assert.ok(tip, 'unified detail popover renders on hover')
+  assert.equal(text(tip), '/bench/bin/devin')
+  collect(n => String(n.props?.className ?? '').includes('bt-la-item'))[0].props.onMouseLeave()
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-q-pop')).length, 0, 'path-only detail popover hides immediately on leave')
 })
 
-test('OpenCode has no sign-in check or Sign in button', () => {
-  assert.equal(ENGINES['local-opencode'].signedIn, undefined)
+test('OpenCode reports a sign-in check and shows its Sign in button (#2918)', () => {
+  assert.notEqual(ENGINES['local-opencode'].signedIn, undefined)
+  // A probe answers true or null; "not signed in" is null, which shows Sign in and no state.
   props = {
-    agent: { route: 'local-opencode', name: 'OpenCode', path: '/opt/homebrew/bin/opencode', version: 'opencode v2.2.5', signIn: undefined, signedIn: null },
+    agent: { route: 'local-opencode', name: 'OpenCode', path: '/opt/homebrew/bin/opencode', version: 'opencode v2.2.5', signIn: 'opencode auth login', signedIn: null },
     Row,
   }
   render()
-  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 0, 'no Sign in button for OpenCode')
-  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-state')).length, 0, 'no Found tag or sign-in state for OpenCode')
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 1, 'shows Sign in when signed out')
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-state')).length, 0, 'no state label when signedIn is null')
   assert.equal(shortVersion('opencode v2.2.5'), 'v2.2.5')
   assert.equal(shortVersion('codex-cli 0.166.0'), '0.166.0')
   assert.equal(shortVersion('1.5.9'), '1.5.9')
 })
 
-test('Antigravity with unknown sign-in renders its logo, Sign in button, no state label, and copies agy acp --login', async () => {
-  assert.equal(ENGINES['local-antigravity'].signIn, 'agy acp --login')
+test('Antigravity with unknown sign-in renders its logo, Sign in button, no state label, and copies agy login', async () => {
+  assert.equal(ENGINES['local-antigravity'].signIn, 'agy login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.29' }), 'agy acp --login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.30-rc.1' }), 'agy acp --login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.30' }), 'agy login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy'), 'agy login', 'a missing version keeps the current-CLI manual hint')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'unparseable' }), 'agy login', 'an unparseable version keeps the current-CLI manual hint')
   const written = []
   nav.clipboard = { writeText: async (value) => { written.push(value) } }
   props = {
-    agent: { route: 'local-antigravity', name: 'Antigravity', path: '/usr/local/bin/agy', version: '1.5.9', signIn: 'agy acp --login', signedIn: null },
+    agent: { route: 'local-antigravity', name: 'Antigravity', path: '/usr/local/bin/agy', version: '1.6.1', signIn: 'agy login', signedIn: null },
     Row,
   }
   render()
@@ -246,10 +260,275 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
   const logo = collect(n => n.type === 'img' && String(n.props?.className ?? '').includes('bt-cli-logo'))[0]
   assert.ok(logo?.props?.src?.startsWith('data:image/png;base64,'), 'renders the Antigravity PNG logo')
   const ver = collect(n => String(n.props?.className ?? '').includes('bt-la-ver'))[0]
-  assert.equal(text(ver), '1.5.9')
+  assert.equal(text(ver), '1.6.1')
   click('Sign in')
   await flush()
-  assert.deepEqual(written, ['agy acp --login'])
+  assert.deepEqual(written, ['agy login'])
+})
+
+test('a CLI with no sign-in check shows Sign-in unknown instead of looking signed out (#2648)', () => {
+  props = {
+    agent: { route: 'local-copilot-cli', name: 'GitHub Copilot', path: '/opt/homebrew/bin/copilot', version: '1.0.0', signIn: 'copilot', signedIn: null, signInCheckable: false },
+    Row,
+  }
+  render()
+  const state = collect(n => String(n.props?.className ?? '').includes('bt-la-state'))[0]
+  assert.ok(state, 'shows a sign-in state')
+  assert.equal(text(state), 'Sign-in unknown')
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 1, 'keeps the Sign in action')
+})
+
+test('a CLI whose sign-in check answered null still reads as signed out, not unknown (#2648)', () => {
+  props = {
+    agent: { route: 'local-opencode', name: 'OpenCode', path: '/opt/homebrew/bin/opencode', version: 'v2.2.5', signIn: 'opencode auth login', signedIn: null, signInCheckable: true },
+    Row,
+  }
+  render()
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-state')).length, 0, 'a check that answered null is not labelled unknown')
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 1, 'shows Sign in when signed out')
+})
+
+function writeCommandShim(root, name, script) {
+  if (process.platform === 'win32') {
+    const cmd = join(root, `${name}.cmd`)
+    writeFileSync(cmd, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
+    return cmd
+  }
+  const shim = join(root, name)
+  writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`)
+  chmodSync(shim, 0o755)
+  return shim
+}
+
+async function waitForArgs(file, timeoutMs = 5000) {
+  const start = Date.now()
+  for (;;) {
+    if (existsSync(file)) {
+      const lines = readFileSync(file, 'utf8').trim().split('\n').filter(Boolean)
+      if (lines.length > 0) return JSON.parse(lines.at(-1))
+    }
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${file}`)
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+}
+
+function installAntigravityLoginHarness(t, { version = 'agy 1.5.32', probeSignIn: signInProbe } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-agy-begin-version-'))
+  const argsFile = join(root, 'argv.jsonl')
+  const fakeScript = join(root, 'fake-agy.mjs')
+  writeFileSync(fakeScript, `
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+process.exit(1)
+`)
+  const writeShim = name => writeCommandShim(root, name, fakeScript)
+  let executable = writeShim('agy')
+  let nextVersion = version
+  let probeHook
+  const versionProbes = []
+  const signInChecks = []
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-antigravity'] = { ...saved['local-antigravity'] }
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+  installLocalAgents(rt, {
+    probeSignIn: (path, check) => {
+      signInChecks.push(check)
+      return Promise.resolve(signInProbe?.(path, check) ?? null)
+    },
+    probeVersion: (path) => {
+      versionProbes.push(path)
+      if (probeHook !== undefined) return probeHook(path)
+      return Promise.resolve({ ok: true, version: nextVersion })
+    },
+    findExecutable: name => (name === 'agy' ? executable : undefined),
+    refreshSearchDirs: async () => {},
+  })
+  t.after(async () => {
+    try {
+      await ctx.dispose()
+      await owner.fiber.dispose()
+    } finally {
+      for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+      Object.assign(ENGINES, saved)
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  })
+  return {
+    rt,
+    argsFile,
+    versionProbes,
+    signInChecks,
+    get executable() { return executable },
+    setVersion(value) { nextVersion = value },
+    setProbeHook(hook) { probeHook = hook },
+    moveExecutable(name) {
+      executable = writeShim(name)
+      return executable
+    },
+  }
+}
+
+async function waitForCondition(check, label, timeoutMs = 2000) {
+  const start = Date.now()
+  for (;;) {
+    if (await check()) return
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+const settleInitialScan = () => new Promise(resolve => setTimeout(resolve, 0))
+
+const unifiedCredentialProbe = (_path, check) => {
+  for (let node = check; node !== undefined; node = node.fallback) {
+    if (node.macKeychain?.account === 'antigravity-unified' || node.winCred?.target === 'gemini:antigravity-unified') return true
+  }
+  return false
+}
+
+test('the inventory sign-in probe uses a known legacy Antigravity version', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.29' })
+  await settleInitialScan()
+  await harness.rt.localAgentsEndpoint('local-agents', {})
+  await harness.rt.localAgentsEndpoint('local-agent-refresh', {})
+  const check = harness.signInChecks.at(-1)
+  const keychainAccounts = []
+  const winTargets = []
+  for (let node = check; node !== undefined; node = node.fallback) {
+    if (node.macKeychain?.account !== undefined) keychainAccounts.push(node.macKeychain.account)
+    if (node.winCred?.target !== undefined) winTargets.push(node.winCred.target)
+  }
+  assert.deepEqual(keychainAccounts, ['antigravity'])
+  assert.deepEqual(winTargets, ['gemini:antigravity'])
+})
+
+test('a cold-start inventory probe waits for a legacy Antigravity version before trusting unified credentials', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.20', probeSignIn: unifiedCredentialProbe })
+  let releaseVersion
+  harness.setProbeHook(() => new Promise((resolve) => { releaseVersion = resolve }))
+  const pending = harness.rt.localAgentsEndpoint('local-agents', {})
+  await waitForCondition(() => harness.versionProbes.length === 1, 'cold-start version probe')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releaseVersion({ ok: true, version: 'agy 1.5.20' })
+  const list = await pending
+  const agy = list.detected.find(entry => entry.route === 'local-antigravity')
+  assert.equal(agy?.signedIn, false, 'legacy agy must not treat a leftover unified Keychain item as its own credential')
+})
+
+test('one refresh after a same-path Antigravity upgrade probes the unified credential mode', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.29', probeSignIn: unifiedCredentialProbe })
+  const initial = await harness.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(initial.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, false)
+  const probesBefore = harness.versionProbes.length
+
+  harness.setVersion('agy 1.5.32')
+  const refreshed = await harness.rt.localAgentsEndpoint('local-agent-refresh', {})
+  const agy = refreshed.detected.find(entry => entry.route === 'local-antigravity')
+  assert.equal(agy?.version, 'agy 1.5.32')
+  assert.equal(agy?.signedIn, true, 'the same refresh must use the upgraded version before choosing the credential probe')
+  assert.equal(harness.versionProbes.length, probesBefore + 1, 'the parallel version and sign-in lanes share one refresh probe')
+})
+
+test('a fresh Antigravity downgrade probe invalidates a cached unified sign-in answer', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.32', probeSignIn: unifiedCredentialProbe })
+  const initial = await harness.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(initial.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, true)
+
+  harness.setVersion('agy 1.5.29')
+  await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['acp', '--login'])
+  const list = await harness.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(list.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, false, 'the legacy credential mode must not keep the unified answer cached')
+})
+
+test('beginLogin probes a cold-start Antigravity version before choosing unified login', async (t) => {
+  const harness = installAntigravityLoginHarness(t)
+  await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'])
+  assert.equal(harness.versionProbes.at(-1), harness.executable)
+})
+
+test('beginLogin supersedes an in-flight Antigravity version probe with a fresh one', async (t) => {
+  const harness = installAntigravityLoginHarness(t)
+  await settleInitialScan()
+  const resolvers = []
+  harness.setProbeHook(() => new Promise((resolve) => { resolvers.push(resolve) }))
+  const list = harness.rt.localAgentsEndpoint('local-agents', {})
+  await waitForCondition(() => harness.versionProbes.length === 1, 'inventory version probe')
+
+  const begin = harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  await waitForCondition(() => harness.versionProbes.length === 2, 'fresh login version probe')
+  resolvers[0]({ ok: true, version: 'agy 1.5.29' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  resolvers[1]({ ok: true, version: 'agy 1.5.32' })
+  await Promise.all([list, begin])
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'], 'the fresh probe, never the stale in-flight one, chooses the login syntax')
+})
+
+test('beginLogin re-probes an in-place Antigravity upgrade instead of trusting the cached version', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.29' })
+  await settleInitialScan()
+  await harness.rt.localAgentsEndpoint('local-agents', {})
+  const probesBefore = harness.versionProbes.length
+  assert.ok(probesBefore > 0, 'the inventory probe cached the old version')
+  harness.setVersion('agy 1.5.32')
+
+  await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'])
+  assert.equal(harness.versionProbes.length, probesBefore + 1, 'explicit login performs one fresh probe')
+})
+
+test('beginLogin reprobes the replacement entry when a scan wins the version-probe race', async (t) => {
+  const harness = installAntigravityLoginHarness(t)
+  await settleInitialScan()
+  const resolvers = []
+  harness.setProbeHook(() => new Promise((resolve) => { resolvers.push(resolve) }))
+  const original = harness.executable
+  const begin = harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  await waitForCondition(() => harness.versionProbes.length === 1, 'first version probe')
+  assert.equal(harness.versionProbes[0], original)
+
+  const replacement = harness.moveExecutable('agy-replacement')
+  const list = harness.rt.localAgentsEndpoint('local-agents', {})
+  await waitForCondition(() => harness.versionProbes.length === 2, 'replacement version probe')
+  assert.equal(harness.versionProbes[1], replacement)
+
+  resolvers[0]({ ok: true, version: 'agy 1.5.29' })
+  await waitForCondition(() => harness.versionProbes.length === 3, 'fresh replacement version probe')
+  assert.equal(harness.versionProbes[2], replacement, 'explicit login supersedes even the replacement scan probe')
+  resolvers[1]({ ok: true, version: 'agy 1.5.29' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  resolvers[2]({ ok: true, version: 'agy 1.5.32' })
+  await Promise.all([list, begin])
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'])
+})
+
+test('beginLogin drops a stale Antigravity version when the fresh probe fails', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.32' })
+  await settleInitialScan()
+  await harness.rt.localAgentsEndpoint('local-agents', {})
+  harness.setProbeHook(() => Promise.resolve({ ok: false }))
+
+  await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['acp', '--login'], 'unknown after a failed fresh probe fails closed to the legacy syntax')
+})
+
+test('beginLogin probes the replacement executable after an Antigravity path change', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.29' })
+  await settleInitialScan()
+  await harness.rt.localAgentsEndpoint('local-agents', {})
+  const probesBefore = harness.versionProbes.length
+  const replacement = harness.moveExecutable('agy-new')
+  harness.setVersion('agy 1.5.32')
+
+  await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'])
+  assert.equal(harness.versionProbes.at(-1), replacement, 'the fresh probe targets the replacement path')
+  assert.equal(harness.versionProbes.length, probesBefore + 1, 'the path reset leads to exactly one fresh probe')
 })
 
 test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager, or file fallbacks (#2479, #2684)', async (t) => {
@@ -267,22 +546,33 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   const hit = fromExit(0)
   const miss = fromExit(44) // security returns 44 for an item not found.
   const winMiss = fromStdout('\nCurrently stored credentials:\n\n* NONE *\n')
-  const winHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n    Local machine persistence\n')
-  const winHitZh = fromStdout('\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity\n    类型: 普通\n    用户: antigravity\n')
+  const winHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n    Type: Generic\n    User: antigravity\n    Local machine persistence\n')
+  const winHitZh = fromStdout('\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity-unified\n    类型: 普通\n    用户: antigravity\n')
+  const winLegacyHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n')
 
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: hit, spawnWinCred: winHit }), true)
   const [file, args, options] = hit.mock.calls[0].arguments
   assert.equal(file, '/usr/bin/security')
-  assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'])
+  assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity-unified'])
   assert.equal(options.stdio, 'ignore')
   assert.equal(winHit.mock.callCount(), 0, 'darwin never invokes Windows cmdkey')
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: miss, spawnWinCred: winHit }), null)
   assert.equal(winHit.mock.callCount(), 0, 'darwin never invokes Windows cmdkey even after keychain miss')
 
+  // agy 1.5.30+'s unified Google session writes `antigravity-unified`; older
+  // installations may still hold only the legacy `antigravity` item.
+  const legacyAccountOnly = t.mock.fn((_file, spawnArgs, spawnOptions) => spawn(
+    process.execPath,
+    ['-e', 'process.exit(process.argv[1] === "antigravity" ? 0 : 44)', spawnArgs[4]],
+    spawnOptions,
+  ))
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: legacyAccountOnly, spawnWinCred: winMiss }), true)
+  assert.deepEqual(legacyAccountOnly.mock.calls.map(call => call.arguments[1][4]), ['antigravity-unified', 'antigravity'])
+
   const unavailable = t.mock.fn((_file, _args, options) => spawn(join(process.execPath, 'missing'), [], options))
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: unavailable, spawnWinCred: winHit }), null)
 
-  // Windows Credential Manager (`zalando/go-keyring` -> `gemini:antigravity`)
+  // Windows Credential Manager (`zalando/go-keyring` -> `gemini:antigravity-unified`, legacy `gemini:antigravity`)
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, spawnKeychain: hit, spawnWinCred: winHit }), true)
   assert.equal(hit.mock.callCount(), 1, 'win32 never invokes macOS Keychain')
   const [winFile, winArgs, winOpts] = winHit.mock.calls[0].arguments
@@ -294,10 +584,14 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: {}, spawnKeychain: hit, spawnWinCred: winHitZh }), true)
   assert.equal(winHitZh.mock.calls[0].arguments[0], 'cmdkey.exe')
 
+  // Windows installs before the unified session keep only the legacy target.
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: {}, spawnWinCred: winLegacyHit }), true)
+  assert.equal(winLegacyHit.mock.callCount(), 2, 'unified target is probed before the legacy target')
+
   // ENOENT on SystemRoot\System32\cmdkey.exe falls back to bare cmdkey.exe
   const enoentThenHit = t.mock.fn((cmd, _args, opts) => {
     if (cmd !== 'cmdkey.exe') return spawn(join(root, 'missing-cmdkey'), [], opts)
-    return spawn(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n'], opts)
+    return spawn(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n'], opts)
   })
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, spawnWinCred: enoentThenHit }), true)
   assert.deepEqual(enoentThenHit.mock.calls.map(c => c.arguments[0]), ['C:\\Windows\\System32\\cmdkey.exe', 'cmdkey.exe'])
@@ -311,9 +605,13 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   assert.equal(hit.mock.callCount(), 1)
   assert.equal(winHit.mock.callCount(), 1)
 
-  // Isolated profile never reads global Windows Credential Manager
-  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', isolated: true, spawnKeychain: hit, spawnWinCred: winHit }), null)
-  assert.equal(winHit.mock.callCount(), 1)
+  // Isolated profiles never read either global OS credential store.
+  const isolatedMacHit = fromExit(0)
+  const isolatedWinHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n')
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', isolated: true, spawnKeychain: isolatedMacHit, spawnWinCred: isolatedWinHit }), null)
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', isolated: true, spawnKeychain: isolatedMacHit, spawnWinCred: isolatedWinHit }), null)
+  assert.equal(isolatedMacHit.mock.callCount(), 0, 'isolated profile never invokes macOS Keychain')
+  assert.equal(isolatedWinHit.mock.callCount(), 0, 'isolated profile never invokes Windows Credential Manager')
 
   // File fallbacks: CLI `antigravity-oauth-token` and legacy `acp_token.json`
   const home = join(root, 'home')
@@ -360,7 +658,57 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   assert.equal(await probeSignIn(agy, signedIn, { home, platform: 'win32', isolated: true, spawnKeychain: hit, spawnWinCred: winMiss }), null, 'isolated profile never falls back to global acp_token.json')
 })
 
+test('a known legacy Antigravity version skips unified OS credentials but keeps file fallbacks', async (t) => {
+  const spec = ENGINES['local-antigravity']
+  const agy = '/bench/bin/agy'
+  const root = mkdtempSync(join(tmpdir(), 'dsb-agy-legacy-probe-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const emptyHome = join(root, 'empty')
+  const legacyCheck = signedInFor(spec, agy, { platform: 'darwin', version: 'agy 1.5.29' })
+  const accountAware = t.mock.fn((_file, spawnArgs, spawnOptions) => spawn(
+    process.execPath,
+    ['-e', 'process.exit(process.argv[1] === "antigravity" ? 0 : 44)', spawnArgs[4]],
+    spawnOptions,
+  ))
+  assert.equal(await probeSignIn(agy, legacyCheck, { home: emptyHome, platform: 'darwin', spawnKeychain: accountAware }), true)
+  assert.deepEqual(accountAware.mock.calls.map(call => call.arguments[1][4]), ['antigravity'], 'legacy agy never trusts the unified keychain item')
+
+  const winLegacyHit = t.mock.fn((_file, _args, spawnOptions) => spawn(
+    process.execPath,
+    ['-e', 'process.stdout.write(process.argv[1])', '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n'],
+    spawnOptions,
+  ))
+  assert.equal(await probeSignIn(agy, legacyCheck, { home: emptyHome, platform: 'win32', spawnWinCred: winLegacyHit }), true)
+  assert.equal(winLegacyHit.mock.callCount(), 1, 'legacy agy never trusts the unified Windows credential target')
+
+  const home = join(root, 'home')
+  const cliFile = join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+  const legacyFile = join(home, '.gemini', 'antigravity-acp', 'acp_token.json')
+  mkdirSync(dirname(cliFile), { recursive: true })
+  writeFileSync(cliFile, JSON.stringify({ refresh_token: 'rt-cli-file' }))
+  assert.equal(await probeSignIn(agy, legacyCheck, { home, platform: 'linux' }), true, 'legacy agy keeps its pre-unified CLI file fallback')
+  mkdirSync(dirname(legacyFile), { recursive: true })
+  writeFileSync(legacyFile, JSON.stringify({ refresh_token: 'rt-legacy' }))
+  assert.equal(await probeSignIn(agy, legacyCheck, { home, platform: 'linux' }), true, 'legacy agy still accepts its legacy token file')
+
+  for (const version of [undefined, 'unparseable', 'agy 1.5.30']) {
+    const unifiedFirst = t.mock.fn((_file, spawnArgs, spawnOptions) => spawn(
+      process.execPath,
+      ['-e', 'process.exit(process.argv[1] === "antigravity" ? 0 : 44)', spawnArgs[4]],
+      spawnOptions,
+    ))
+    const check = signedInFor(spec, agy, { platform: 'darwin', version })
+    assert.equal(await probeSignIn(agy, check, { home: emptyHome, platform: 'darwin', spawnKeychain: unifiedFirst }), true)
+    assert.deepEqual(unifiedFirst.mock.calls.map(call => call.arguments[1][4]), ['antigravity-unified', 'antigravity'], `version ${version} keeps the unified-first probe`)
+
+    const fileCheck = signedInFor(spec, agy, { platform: 'linux', version })
+    rmSync(legacyFile, { force: true })
+    assert.equal(await probeSignIn(agy, fileCheck, { home, platform: 'linux' }), true, `version ${version} keeps the CLI file fallback`)
+  }
+})
+
 test('cmdkeyHasTarget matches exact Windows Credential Manager targets across locales and rejects spoofs (#2684)', () => {
+  assert.equal(cmdkeyHasTarget('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n    Type: Generic\n    User: antigravity\n', 'gemini:antigravity-unified'), true)
   assert.equal(cmdkeyHasTarget('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n', 'gemini:antigravity'), true)
   assert.equal(cmdkeyHasTarget('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=GEMINI:ANTIGRAVITY\n    Type: Generic\n', 'gemini:antigravity'), true)
   assert.equal(cmdkeyHasTarget('\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity\n    类型: 普通\n', 'gemini:antigravity'), true)
@@ -443,7 +791,10 @@ test('Grok CLI uses the selected auth file before GROK_HOME or the default home 
   assert.equal(await probe({ GROK_AUTH_PATH: 'relative.json' }), null)
   assert.equal(await probe({ GROK_AUTH_PATH: ' ' }), null)
   assert.equal(await probe(env, { isolated: true }), null)
-  assert.equal(await probe({}, { isolated: true, extraEnv: { GROK_AUTH_PATH: selected } }), true)
+  // An isolated profile must never honor GROK_AUTH_PATH: the single-file escape
+  // hatch would let two named accounts share one auth store. PR 1a blocks the
+  // override in profile env (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
+  assert.equal(await probe({}, { isolated: true, extraEnv: { GROK_AUTH_PATH: selected } }), null)
 })
 
 test('CodeBuddy Code is signed in while its session file holds a login and it has not logged out (#1835)', async (t) => {
@@ -490,20 +841,33 @@ test('Local Agents detects Qoder CN sign-in without using its credential for glo
   }
   selectCli('qoderclicn')
   const rt = { ctx, state: { bots: {} } }
+  // Most probes resolve the real CLI file on disk; the backslash Windows path
+  // regression below overrides the lookup for one iteration because such a path
+  // cannot exist on POSIX. Restrict the fallback to the Qoder fixture commands
+  // so refreshing does not probe unrelated real CLIs installed on the host.
+  let pathOverride
   installLocalAgents(rt, {
+    platform: 'win32',
     probeSignIn: (path, check, opts) => probeSignIn(path, check, { ...opts, home, platform: 'win32' }),
     probeVersion: async () => ({ version: '1.0.0' }),
+    findExecutable: (name) => {
+      if (pathOverride !== undefined) return name === pathOverride ? pathOverride : undefined
+      return ENGINES[route].commands.includes(name) ? findExecutable(name) : undefined
+    },
   })
   const refresh = async () => (await rt.localAgentsEndpoint('local-agent-refresh', {})).detected.find(entry => entry.route === route)
   const unknown = await refresh()
   assert.equal(unknown.signIn, 'qoderclicn')
   assert.equal(unknown.signedIn, null)
 
-  const auth = join(home, '.qoder-cn', '.auth')
-  mkdirSync(auth, { recursive: true })
-  writeFileSync(join(auth, 'user'), 'fixture')
+  const cnAuth = join(home, '.qoder-cn', '.auth')
+  const intlAuth = join(home, '.qoder', '.auth')
+  const writeCn = () => { mkdirSync(cnAuth, { recursive: true }); writeFileSync(join(cnAuth, 'user'), 'fixture') }
+  const writeIntl = () => { mkdirSync(intlAuth, { recursive: true }); writeFileSync(join(intlAuth, 'user'), 'fixture') }
+  writeCn()
   const signedIn = await refresh()
   assert.equal(signedIn.signedIn, true)
+  assert.equal(signedIn.signInCheckable, true, 'CN command must be checkable through signedInBy')
   props = { agent: signedIn, Row }
   render()
   assert.equal(text(collect(n => n.props?.className === 'bt-la-state')[0]), 'Signed in')
@@ -513,8 +877,177 @@ test('Local Agents detects Qoder CN sign-in without using its credential for glo
     selectCli(alias)
     assert.equal((await refresh()).signedIn, true, alias)
   }
+
+  // The international commands are checkable too (#4139): without their own
+  // credential they probe null (file existence says nothing more, like every
+  // file-based engine) instead of staying uncheckable unknown forever.
   selectCli('qodercli')
-  assert.equal((await refresh()).signedIn, null)
+  const intlWithoutCred = await refresh()
+  assert.equal(intlWithoutCred.signInCheckable, true, 'international qodercli must not stay Sign-in unknown')
+  assert.equal(intlWithoutCred.signedIn, null, 'qodercli must not read the CN credential')
+
+  // With only the international credential the international commands sign in…
+  writeIntl()
+  rmSync(join(cnAuth, 'user'))
+  assert.equal((await refresh()).signedIn, true, 'qodercli reads ~/.qoder/.auth/user')
+  selectCli('qoder')
+  assert.equal((await refresh()).signedIn, true, 'qoder reads ~/.qoder/.auth/user')
+
+  // …while the CN commands keep preferring their own store and never fall back
+  // to the international one, whichever file exists.
+  for (const alias of ['qoderclicn', 'qodercn', 'qoder-cn']) {
+    selectCli(alias)
+    assert.equal((await refresh()).signedIn, null, `${alias} must not read the international credential`)
+  }
+
+  // Both editions installed side by side stay independent in both directions.
+  writeCn()
+  selectCli('qodercli')
+  assert.equal((await refresh()).signedIn, true, 'qodercli stays signed in next to a CN credential')
+  selectCli('qoderclicn')
+  assert.equal((await refresh()).signedIn, true, 'qoderclicn stays signed in next to an international credential')
+
+  // An empty international credential still counts as signed in (file presence
+  // is the credential contract, identical to the CN variant), while a missing
+  // one probes null without ever losing checkability.
+  rmSync(join(intlAuth, 'user'))
+  rmSync(join(cnAuth, 'user'))
+  writeFileSync(join(intlAuth, 'user'), '')
+  selectCli('qodercli')
+  assert.equal((await refresh()).signedIn, true, 'file presence is the credential contract, even empty')
+  rmSync(join(intlAuth, 'user'))
+  const bare = await refresh()
+  assert.equal(bare.signedIn, null, 'no international credential anywhere says nothing, never signed in')
+  assert.equal(bare.signInCheckable, true, 'still checkable, never back to Sign-in unknown')
+
+  // Mixed-case Windows CN executable names must still resolve through signedInBy:
+  // the Windows filesystem is case-insensitive, so `QODERCLICN.CMD` is the CN
+  // command and must never fall back to the international probe. Regression for
+  // the case-folding hole Reviewer-Sec caught in R1.
+  writeCn()
+  for (const mixed of ['QODERCLICN.CMD', 'QoderCn.EXE', 'Qoder-Cn.Cmd']) {
+    writeFileSync(join(home, mixed), '')
+    ENGINES[route] = { ...qoder, commands: [join(home, mixed)] }
+    assert.equal((await refresh()).signedIn, true, `${mixed} reads the CN credential through signedInBy`)
+    rmSync(join(home, mixed))
+  }
+
+  // With only the international credential present, the same mixed-case variants
+  // probe null through their own CN store instead of misreading ~/.qoder.
+  rmSync(join(cnAuth, 'user'))
+  writeIntl()
+  for (const mixed of ['QODERCLICN.CMD', 'QoderCn.EXE', 'Qoder-Cn.Cmd']) {
+    writeFileSync(join(home, mixed), '')
+    ENGINES[route] = { ...qoder, commands: [join(home, mixed)] }
+    const entry = await refresh()
+    assert.equal(entry.signInCheckable, true, `${mixed} keeps checkability`)
+    assert.equal(entry.signedIn, null, `${mixed} must not fall back to the international credential`)
+    assert.equal(entry.signIn, 'qoderclicn', `${mixed} still signs in through the CN command`)
+    rmSync(join(home, mixed))
+  }
+
+  // Backslash Windows paths normalize the same way, whatever the host platform.
+  // Such a path cannot exist on POSIX, so the scan lookup is stubbed for this
+  // one iteration to feed the discovered path into the end-to-end pipeline.
+  const backslashPath = 'C:\\Users\\tester\\bin\\Qoder-Cn.Cmd'
+  pathOverride = backslashPath
+  ENGINES[route] = { ...qoder, commands: [backslashPath] }
+  const backslashed = await refresh()
+  assert.equal(backslashed.signInCheckable, true, 'backslashed CN path keeps checkability')
+  assert.equal(backslashed.signedIn, null, 'backslashed CN path must not read the international credential')
+  assert.equal(backslashed.signIn, 'qoderclicn', 'backslashed CN path signs in through the CN command')
+  pathOverride = undefined
+})
+
+test('Qoder sign-in lookup keeps POSIX paths case-sensitive end to end (#4139 R2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-qoder-posix-'))
+  const route = 'local-qoder'
+  const qoder = ENGINES[route]
+  const owner = new Context()
+  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    ENGINES[route] = qoder
+    rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+  })
+
+  let activeCli
+  const selectCli = (name) => {
+    // Use a synthetic POSIX path for command discovery so running this test on
+    // Windows (where `join(home, name)` uses backslashes) still exercises the
+    // `platform: 'linux'` posix.basename() pipeline; credential files under
+    // `home` continue using native paths.
+    const cli = `/fixture/${name}`
+    activeCli = cli
+    ENGINES[route] = { ...qoder, commands: [cli] }
+  }
+  selectCli('qoderclicn')
+  const rt = { ctx, state: { bots: {} } }
+  installLocalAgents(rt, {
+    platform: 'linux',
+    probeSignIn: (path, check, opts) => probeSignIn(path, check, { ...opts, home, platform: 'linux' }),
+    probeVersion: async () => ({ version: '1.0.0' }),
+    // Simulate POSIX executable discovery even on Windows where PATHEXT skips extensionless files.
+    findExecutable: name => (name === activeCli ? activeCli : undefined),
+  })
+  const refresh = async () => (await rt.localAgentsEndpoint('local-agent-refresh', {})).detected.find(entry => entry.route === route)
+
+  // The lowercase POSIX shim still strips its extension and hits the CN store.
+  mkdirSync(join(home, '.qoder-cn', '.auth'), { recursive: true })
+  writeFileSync(join(home, '.qoder-cn', '.auth', 'user'), 'fixture')
+  assert.equal((await refresh()).signedIn, true, 'lowercase qoderclicn hits the CN credential on POSIX')
+
+  // POSIX paths stay case-sensitive: an uppercase extensionless POSIX name is not
+  // the CN command, so it falls back to the international probe like qodercli.
+  rmSync(join(home, '.qoder-cn', '.auth', 'user'))
+  mkdirSync(join(home, '.qoder', '.auth'), { recursive: true })
+  writeFileSync(join(home, '.qoder', '.auth', 'user'), 'fixture')
+  selectCli('QODERCLICN')
+  const posixMixed = await refresh()
+  assert.equal(posixMixed.signedIn, true, 'POSIX uppercase names keep case-sensitive semantics')
+  assert.equal(posixMixed.signIn, 'qodercli', 'POSIX uppercase names fall back to the international sign-in')
+
+  // R2-P2 regression: a POSIX file that legitimately ends in a Windows executable
+  // extension must NOT be case-folded into the CN command. `/opt/bin/QODERCLICN.CMD`
+  // keeps POSIX semantics and reads the international credential, never the CN one.
+  rmSync(join(home, '.qoder', '.auth', 'user'))
+  mkdirSync(join(home, '.qoder-cn', '.auth'), { recursive: true })
+  writeFileSync(join(home, '.qoder-cn', '.auth', 'user'), 'fixture')
+  selectCli('QODERCLICN.CMD')
+  const posixExt = await refresh()
+  assert.equal(posixExt.signInCheckable, true, 'POSIX uppercase .CMD name stays checkable through the international probe')
+  assert.equal(posixExt.signedIn, null, 'POSIX uppercase .CMD name must never be case-folded into the CN store')
+  assert.equal(posixExt.signIn, 'qodercli', 'POSIX uppercase .CMD name keeps the international sign-in')
+  writeFileSync(join(home, '.qoder', '.auth', 'user'), 'fixture')
+  assert.equal((await refresh()).signedIn, true, 'POSIX uppercase .CMD name reads the international credential')
+})
+
+test('executable command keys fold case strictly by platform, never by extension (#4139 R2)', () => {
+  const spec = ENGINES['local-qoder']
+  const win = { platform: 'win32' }
+  const linux = { platform: 'linux' }
+  const darwin = { platform: 'darwin' }
+
+  // Windows semantics: mixed-case shims case-fold into the lowercase CN keys.
+  for (const mixed of ['C:\\tools\\QODERCLICN.CMD', 'QoderCn.EXE', 'C:\\tools\\Qoder-Cn.Cmd', '/mnt/c/bin/qoderclicn.bat']) {
+    assert.deepEqual(signedInFor(spec, mixed, win), { file: ['.qoder-cn', '.auth', 'user'] }, `win32 ${mixed} hits the CN signed-in check`)
+    assert.equal(signInFor(spec, mixed, win), 'qoderclicn', `win32 ${mixed} signs in through the CN command`)
+  }
+  // With no CN spelling, Windows falls back to the international entries.
+  assert.deepEqual(signedInFor(spec, 'qodercli', win), { file: ['.qoder', '.auth', 'user'] }, 'win32 qodercli uses the international check')
+  assert.equal(signInFor(spec, 'qodercli', win), 'qodercli')
+
+  // POSIX semantics: the same spellings keep their case and never hit the CN keys.
+  for (const mixed of ['/opt/bin/QODERCLICN.CMD', 'QoderCn.EXE', '/usr/local/bin/Qoder-Cn.Cmd']) {
+    assert.deepEqual(signedInFor(spec, mixed, linux), { file: ['.qoder', '.auth', 'user'] }, `linux ${mixed} must not case-fold into the CN store`)
+    assert.equal(signInFor(spec, mixed, linux), 'qodercli', `linux ${mixed} keeps the international sign-in`)
+    assert.deepEqual(signedInFor(spec, mixed, darwin), { file: ['.qoder', '.auth', 'user'] }, `darwin ${mixed} must not case-fold into the CN store`)
+  }
+  // Lowercase POSIX spellings still strip the extension and hit the CN keys.
+  assert.deepEqual(signedInFor(spec, '/opt/bin/qoderclicn.cmd', linux), { file: ['.qoder-cn', '.auth', 'user'] }, 'linux lowercase .cmd shim hits the CN check')
+  assert.deepEqual(signedInFor(spec, 'qodercn', linux), { file: ['.qoder-cn', '.auth', 'user'] })
+  assert.equal(signInFor(spec, 'qoder-cn', linux), 'qoderclicn')
 })
 
 test('AgentBadge adapts dark monochrome SVG logos to theme ink and preserves brand colors', () => {
@@ -743,7 +1276,7 @@ test('probeSignIns retries inconclusive null after 20s, skips probe-less CLIs, d
   const saved = { ...ENGINES }
   for (const route of Object.keys(ENGINES)) delete ENGINES[route]
   ENGINES['local-devin-cli'] = { ...saved['local-devin-cli'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
-  ENGINES['local-opencode'] = { ...saved['local-opencode'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  ENGINES['local-minimax-code'] = { ...saved['local-minimax-code'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
   t.after(() => {
     for (const route of Object.keys(ENGINES)) delete ENGINES[route]
     Object.assign(ENGINES, saved)
@@ -763,18 +1296,18 @@ test('probeSignIns retries inconclusive null after 20s, skips probe-less CLIs, d
     now: () => clock,
     probeSignIn: async () => {
       calls++
-      if (gates.length > 0) return gates.shift()
+      if (gates.length > 0) return gates.shift()()
       return nextResult
     },
   })
 
   const devinOf = res => res.detected.find(entry => entry.route === 'local-devin-cli').signedIn
-  const opencodeOf = res => res.detected.find(entry => entry.route === 'local-opencode').signedIn
+  const probeLessOf = res => res.detected.find(entry => entry.route === 'local-minimax-code').signedIn
 
-  // Initial inconclusive null is cached for 20s (not 60s), and probe-less CLIs (OpenCode) never invoke probeSignIn.
+  // Initial inconclusive null is cached for 20s (not 60s), and probe-less CLIs (MiniMax Code) never invoke probeSignIn.
   let list = await rt.localAgentsEndpoint('local-agents', {})
   assert.equal(devinOf(list), null)
-  assert.equal(opencodeOf(list), null)
+  assert.equal(probeLessOf(list), null)
   assert.equal(calls, 1)
 
   clock += 19_000
@@ -797,44 +1330,74 @@ test('probeSignIns retries inconclusive null after 20s, skips probe-less CLIs, d
 
   // Concurrent local-agents calls share one in-flight probe; refresh superseding it never causes earlier callers to return null.
   clock += 35_000
-  let releaseFirst
-  let releaseRefresh
-  gates.push(new Promise((resolve) => { releaseFirst = resolve }))
-  gates.push(new Promise((resolve) => { releaseRefresh = resolve }))
+  const holdProbe = () => {
+    const started = Promise.withResolvers()
+    const result = Promise.withResolvers()
+    gates.push(() => { started.resolve(); return result.promise })
+    return { started: started.promise, release: result.resolve }
+  }
+  const first = holdProbe()
+  const refresh = holdProbe()
   const p1 = rt.localAgentsEndpoint('local-agents', {})
   const p2 = rt.localAgentsEndpoint('local-agents', {})
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await first.started
   assert.equal(calls, 3, 'concurrent callers reuse the single in-flight probe')
 
   const refreshPromise = rt.localAgentsEndpoint('local-agent-refresh', {})
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await refresh.started
   assert.equal(calls, 4, 'refresh starts a superseding probe')
 
   // First probe settles BEFORE refresh completes: p1/p2 must wait for the superseding refresh rather than returning null.
-  releaseFirst(false)
+  first.release(false)
   await new Promise(resolve => setTimeout(resolve, 20))
-  releaseRefresh(true)
+  refresh.release(true)
   const [r1, r2, refreshed] = await Promise.all([p1, p2, refreshPromise])
   assert.equal(devinOf(refreshed), true)
   assert.equal(devinOf(r1), true, 'superseded caller waits for refresh result instead of returning null')
   assert.equal(devinOf(r2), true)
 
   // Stale pre-refresh probe resolving AFTER refresh still cannot clobber refreshed state.
-  let releaseSlow
-  gates.push(new Promise((resolve) => { releaseSlow = resolve }))
+  const slow = holdProbe()
   clock += 65_000
   const staleCall = rt.localAgentsEndpoint('local-agents', {})
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await slow.started
   nextResult = true
   const fastRefresh = await rt.localAgentsEndpoint('local-agent-refresh', {})
   assert.equal(devinOf(fastRefresh), true)
-  releaseSlow(false)
+  slow.release(false)
   await staleCall
   const after = await rt.localAgentsEndpoint('local-agents', {})
   assert.equal(devinOf(after), true, 'late pre-refresh probe cannot overwrite refreshed state')
 
   // A probe rejection degrades that entry to null instead of failing the endpoint.
-  gates.push(Promise.reject(new Error('probe crashed')))
+  gates.push(() => { throw new Error('probe crashed') })
   const degraded = await rt.localAgentsEndpoint('local-agent-refresh', {})
   assert.equal(devinOf(degraded), null)
+})
+
+test('a detected CLI without a sign-in check reports signInCheckable=false so the page can say unknown (#2648)', async (t) => {
+  await refreshSearchDirs()
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-devin-cli'] = { ...saved['local-devin-cli'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  ENGINES['local-minimax-code'] = { ...saved['local-minimax-code'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  t.after(() => {
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+  t.after(async () => { await ctx.dispose(); await owner.fiber.dispose() })
+  installLocalAgents(rt, { probeSignIn: async () => null })
+
+  const list = await rt.localAgentsEndpoint('local-agents', {})
+  const entryOf = route => list.detected.find(entry => entry.route === route)
+  assert.equal(entryOf('local-devin-cli').signedIn, null)
+  assert.equal(entryOf('local-devin-cli').signInCheckable, true, 'a CLI with a check is checkable')
+  assert.equal(entryOf('local-minimax-code').signedIn, null)
+  assert.equal(entryOf('local-minimax-code').signInCheckable, false, 'a CLI with no check is not checkable')
+  assert.equal(ENGINES['local-minimax-code'].signedIn, undefined, 'the fixture really has no sign-in check')
 })

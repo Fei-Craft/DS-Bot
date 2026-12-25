@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Linking, Platform, Text, useColorScheme, View } from 'react-native'
 import { takePairingFragment } from './src/team/pair-fragment.ts'
+import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
 import { setLang } from './src/ui/i18n.ts'
@@ -13,11 +14,12 @@ import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
 import { currentAppVersion } from './src/team/app-version.ts'
 import { checkMobileReleaseNotes, openMobileReleaseNotes, seedFreshInstallReleaseNotes } from './src/team/release-notes.ts'
 import { ReleaseNotesModal } from './src/ui/ReleaseNotesModal.tsx'
-import { stopHeadlessKeepalive } from './src/team/background-task.ts'
+import { stopBackgroundSync, stopHeadlessKeepalive } from './src/team/background-task.ts'
 import { errorText } from './src/team/link.ts'
+import { refreshNativeLocaleChannels } from './src/team/live-activity-bridge.ts'
 import { applyBackgroundDeliveryPrefs } from './src/team/notification-bridge.ts'
 import { parseOpenChatUrl, type OpenChatLink } from './src/team/notifications.ts'
-import { setNativeUiState } from './src/team/notifications-native'
+import { clearIosBadge, setNativeUiState } from './src/team/notifications-native'
 import { loadSeen } from './src/team/seen.ts'
 import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.tsx'
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
@@ -48,6 +50,7 @@ function useLang(): string | undefined {
       const next = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
       setLang(next)
       setLangState(next)
+      void refreshNativeLocaleChannels()
     }
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     read()
@@ -59,7 +62,15 @@ function useLang(): string | undefined {
 function ThemeProvider({ children }: { children: React.ReactNode }) {
   const dark = useDark()
   const { team } = useTeam()
-  const value = useMemo(() => ({ dark, p: palette(dark, team?.prefs?.theme, team?.prefs?.accent) }), [dark, team?.prefs?.theme, team?.prefs?.accent])
+  const prefs = team?.prefs
+  const theme = prefs?.theme
+  const accent = prefs?.accent
+  const themesKey = JSON.stringify(prefs?.themes ?? null)
+  const value = useMemo(
+    () => ({ dark, p: palette(dark, { theme, accent, themes: prefs?.themes }) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dark, theme, accent, themesKey],
+  )
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }
 
@@ -71,7 +82,15 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   // strings; the saved navigation state keeps the user where they were.
   const navState = useRef<NavigationState | undefined>(undefined)
   const { team } = useTeam()
-  const value = useMemo(() => ({ dark, p: palette(dark, team?.prefs?.theme, team?.prefs?.accent) }), [dark, team?.prefs?.theme, team?.prefs?.accent])
+  const prefs = team?.prefs
+  const theme = prefs?.theme
+  const accent = prefs?.accent
+  const themesKey = JSON.stringify(prefs?.themes ?? null)
+  const value = useMemo(
+    () => ({ dark, p: palette(dark, { theme, accent, themes: prefs?.themes }) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dark, theme, accent, themesKey],
+  )
   // The marks move at the computer's motion levels (Settings → Appearance there), set
   // before the marks below are made (their effects run after this one).
   useLayoutEffect(() => { avatarClock.setPrefs(team?.prefs) }, [team?.prefs])
@@ -126,9 +145,22 @@ function Boot({ lang }: { lang?: string }) {
     let appSub: { remove(): void } | undefined
     if (Platform.OS === 'android') {
       stopHeadlessKeepalive()
-      const syncUiState = (state: string | null | undefined) => setNativeUiState(true, state !== 'background' && state !== 'inactive').catch(() => {})
+      stopBackgroundSync()
+      const syncUiState = (state: string | null | undefined) => {
+        const foreground = state !== 'background' && state !== 'inactive'
+        if (foreground) {
+          stopHeadlessKeepalive()
+          stopBackgroundSync()
+        }
+        return setNativeUiState(true, foreground).catch(() => {})
+      }
       uiReadyRef.current = syncUiState(AppState.currentState)
       appSub = AppState.addEventListener('change', next => { void syncUiState(next) })
+    } else if (Platform.OS === 'ios') {
+      if (AppState.currentState === 'active') void clearIosBadge()
+      appSub = AppState.addEventListener('change', next => {
+        if (next === 'active') void clearIosBadge()
+      })
     }
     const stopUpdater = startAppUpdateMonitor()
     const applyDeepLink = async (url?: string | null) => {
@@ -137,12 +169,28 @@ function Boot({ lang }: { lang?: string }) {
         if (active) { setOffer(url); setAdding(true) }
         return true
       }
+      const authCb = parseMobileAuthCallbackUrl(url)
+      if (authCb !== null) {
+        const finished = await completeCloudSignIn(authCb, { isWeb: false }).catch(() => null)
+        if (active && finished?.ok && finished.pendingOffer) {
+          setOffer(finished.pendingOffer)
+          setAdding(true)
+        }
+        return true
+      }
       const target = parseOpenChatUrl(url)
       if (target === null) return false
       if (!DEMO && target.hostId) {
         const { computers } = await listComputers()
         const matched = computers.find(item => item.hostDeviceId === target.hostId)
-        if (matched === undefined) return false
+        if (matched === undefined) {
+          if (target.kind !== 'needs') return false
+          if (active) {
+            setAdding(false)
+            setOpenLink({ kind: 'needs' })
+          }
+          return true
+        }
         await setActiveComputer(matched.hostDeviceId)
         if (active) {
           setAdding(false)
@@ -159,6 +207,15 @@ function Boot({ lang }: { lang?: string }) {
     }
 
     if (Platform.OS === 'web') {
+      const webAuthCb = takeWebAuthCallbackParams(window.location, window.history)
+      if (webAuthCb !== null) {
+        void completeCloudSignIn(webAuthCb, { isWeb: true }).then((finished) => {
+          if (active && finished.ok && finished.pendingOffer) {
+            setOffer(finished.pendingOffer)
+            setAdding(true)
+          }
+        }).catch(() => {})
+      }
       const uri = takePairingFragment(window.location, window.history)
       if (uri !== undefined) { setOffer(uri); setAdding(true) }
     }

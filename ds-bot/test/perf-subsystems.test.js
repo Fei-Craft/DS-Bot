@@ -634,7 +634,8 @@ test('connectors/mail Google OAuth callback delivers complete 200 HTML without T
   const cbResp = await fetch(`${redirectUri}?code=auth-code-1&state=${encodeURIComponent(stateParam)}`)
   assert.equal(cbResp.status, 200)
   const html = await cbResp.text()
-  assert.match(html, /Signed in — you can close this tab/)
+  assert.match(html, /Signed in/)
+  assert.match(html, /close this tab/)
 
   // Wait for async token exchange to persist account & secrets.
   for (let i = 0; i < 40 && savedCount === 0; i += 1) await delay(20)
@@ -1267,7 +1268,7 @@ test('im/index.js sends typing for IM-originated DM and group turns while suppre
     onSaved: () => {},
     approvalsView: () => [],
     displayItems: () => [],
-    sendUser: async (req) => { sentUsers.push(req) },
+    sendUser: async (req) => { sentUsers.push(req); return { sessionId: req.sessionId, durable: true } },
     own: (obj, key) => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined),
   }
   const { adapters } = await import('../src/host/im/platforms/index.js')
@@ -1375,7 +1376,7 @@ test('im/index.js failedSends evicts oldest images when buffered image bytes exc
     onSaved: () => {},
     approvalsView: () => [],
     displayItems: (_sid, events) => events.filter(e => e.type === 'test/bot').map(e => ({ kind: 'bot', text: e.text })),
-    sendUser: async (req) => { sentUsers.push(req) },
+    sendUser: async (req) => { sentUsers.push(req); return { sessionId: req.sessionId, durable: true } },
     mobileEndpoint: async (_ep, { path }) => ({ mime: 'image/png', bytes: bigPngB64, path }),
     own: (obj, key) => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined),
   }

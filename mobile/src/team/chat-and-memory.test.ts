@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createChatCache, createChatHistory, refreshChatHistory, roomHeadPart } from './chat-cache.ts'
+import { canCarryBackfilledRoomHistory, createChatCache, createChatHistory, refreshChatHistory, roomHeadPart } from './chat-cache.ts'
 import { memorySummaryText } from './memory.ts'
 
 test('chat cache ignores stale page writes whose ownerKey does not match the active chatKey', () => {
@@ -29,7 +29,7 @@ test('room rollover makes history reachable after an exhausted first part', () =
   const cursor = { part: 0 }
   const rolled = refreshChatHistory(first, cursor, roomHeadPart(cursor))
   assert.notEqual(rolled, first)
-  assert.deepEqual(rolled, { cursor, part: 1, loading: false })
+  assert.deepEqual(rolled, { cursor, head: 1, loading: false })
 })
 
 test('room refresh preserves paging progress within a part but replaces it on rollover', () => {
@@ -44,7 +44,57 @@ test('room refresh preserves paging progress within a part but replaces it on ro
   const newerPart = { part: 1 }
   const rolled = refreshChatHistory(history, newerPart, roomHeadPart(newerPart))
   assert.notEqual(rolled, history)
-  assert.deepEqual(rolled, { cursor: newerPart, part: 2, loading: false })
+  assert.deepEqual(rolled, { cursor: newerPart, head: 2, loading: false })
+})
+
+test('bot handoff replaces an exhausted cursor with the previous-part cursor', () => {
+  const first = createChatHistory(null, 'session-1')
+  const previousPart = { part: 0 }
+  const rolled = refreshChatHistory(first, previousPart, 'session-2')
+  assert.notEqual(rolled, first)
+  assert.equal(rolled.cursor, previousPart)
+
+  rolled.cursor = null
+  assert.equal(refreshChatHistory(rolled, previousPart, 'session-2'), rolled)
+  assert.equal(rolled.cursor, null)
+})
+
+test('canCarryBackfilledRoomHistory keeps archived items visible when first message lands in the same empty head part', () => {
+  const backfilled = {
+    items: ['part-0-a', 'part-0-b'],
+    cursor: null,
+    tip: { part: 1, sessionId: 'room-p2' },
+  }
+  const firstInHead = {
+    items: ['part-1-a'],
+    cursor: { part: 0 },
+    tip: { part: 1, sessionId: 'room-p2' },
+  }
+  assert.equal(canCarryBackfilledRoomHistory(backfilled, firstInHead), true)
+
+  // Also carries when multiple archived empty parts sat between part 0 and the already-active head part 2.
+  const multiBackfilled = {
+    items: ['part-0-tail'],
+    cursor: { part: 0, beforeSeq: 40 },
+    tip: { part: 2, sessionId: 'room-p3' },
+  }
+  const firstInPart2 = {
+    items: ['part-2-a'],
+    cursor: { part: 1 },
+    tip: { part: 2, sessionId: 'room-p3' },
+  }
+  assert.equal(canCarryBackfilledRoomHistory(multiBackfilled, firstInPart2), true)
+
+  // Rejects when head part already wrapped past one page (beforeSeq present), or rolled again, or sessionId differs.
+  assert.equal(canCarryBackfilledRoomHistory(backfilled, { ...firstInHead, cursor: { part: 1, beforeSeq: 5 } }), false)
+  assert.equal(canCarryBackfilledRoomHistory(backfilled, { items: ['part-2-a'], cursor: { part: 1 }, tip: { part: 2, sessionId: 'room-p3' } }), false)
+  assert.equal(canCarryBackfilledRoomHistory(backfilled, { ...firstInHead, tip: { part: 1, sessionId: 'room-other' } }), false)
+  // Rejects normal live part-0 -> part-1 rollover where prev was still live (`tip.part === 0`), so late part-0 rows are never skipped.
+  assert.equal(canCarryBackfilledRoomHistory({ items: ['part-0-a'], cursor: null, tip: { part: 0, sessionId: 'room-p1' } }, firstInHead), false)
+  // Rejects older hosts omitting tip or empty pages.
+  assert.equal(canCarryBackfilledRoomHistory({ items: ['part-0-a'], cursor: null }, firstInHead), false)
+  assert.equal(canCarryBackfilledRoomHistory({ ...backfilled, items: [] }, firstInHead), false)
+  assert.equal(canCarryBackfilledRoomHistory(backfilled, { ...firstInHead, items: [] }), false)
 })
 
 test('memorySummaryText extracts string text from real host { text, at } summary objects', () => {

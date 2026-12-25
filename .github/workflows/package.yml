@@ -444,6 +444,8 @@ jobs:
           # Packaging downloads/reuses Electron via @electron/get after seed-electron-checksums.mjs
           # under dist.mjs retries, avoiding an unused binary download during npm ci.
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Build desktop UI bundle (Windows)
+        run: npm run build
       - name: Run desktop app unit tests (Windows)
         run: npm test
       - run: node scripts/seed-electron-checksums.mjs
@@ -601,6 +603,9 @@ jobs:
           # Packaging downloads/reuses Electron via @electron/get after seed-electron-checksums.mjs
           # under dist.mjs retries, avoiding an unused binary download during npm ci.
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Build desktop UI bundle (macOS)
+        if: matrix.arch == 'arm64'
+        run: npm run build
       - name: Run desktop app unit tests (macOS)
         if: matrix.arch == 'arm64'
         run: npm test

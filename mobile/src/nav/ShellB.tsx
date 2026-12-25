@@ -1,7 +1,7 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Dimensions, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, AppState, Dimensions, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from '../storage'
 import { onPrefsChange, readPrefs } from '../store.ts'
@@ -9,14 +9,17 @@ import { canBackOpenDrawer } from './drawer-back.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
+import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
-import { ALL_NOTICE_KINDS, formatNoticeNotification, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
+import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
+import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
-import { FishLogo, GearIcon, PeopleIcon, PlusIcon, SearchIcon, SidebarIcon, SideIcon } from '../ui/icons.tsx'
+import { FishLogo, GearIcon, InboxIcon, PeopleIcon, PlusIcon, SearchIcon, SidebarIcon, SideIcon } from '../ui/icons.tsx'
+import { Account } from '../screens/Account.tsx'
 import { AppUpdate } from '../screens/AppUpdate.tsx'
 import { ChatView, prefetchChat } from '../screens/Chat.tsx'
 import { NeedsYou } from '../screens/NeedsYou.tsx'
@@ -28,13 +31,17 @@ import { Providers, Connectors, Capabilities, TeamUsage, Location, Updates, Abou
 import { Side } from '../screens/side.tsx'
 import { BotBrowser } from '../screens/manage.tsx'
 import type { Agent, Bot, Room } from '../connection.ts'
-import { pendingCountOf } from './pending.ts'
+import { formatInboxBadge, pendingCountOf } from './pending.ts'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
+import { connectorCanConnectOnMobile } from '../team/connectors.ts'
+import { RECONNECT_BANNER_DELAY_MS, resolveHeaderBannerMode, shouldShowReconnectImmediately } from '../screens/chat/activity.ts'
 import { botMarkState } from '../team/mark-state.ts'
 import { activeChatTarget, openChat } from './open-chat.ts'
 import { Sheet, SheetHeader } from './sheet.tsx'
 
 const Stack = createNativeStackNavigator()
 const LAST_KEY = 'dsbot.lastChat'
+const NOTICE_AVATAR = 40
 
 // Drawer content = the desktop sidebar as a drawer: "Needs you" row on top when
 // anything is pending, the team list, and a footer with the You mark + gear.
@@ -88,13 +95,27 @@ function DrawerContent() {
   }
   return (
     <View style={{ flex: 1, backgroundColor: p.sidebar }}>
-      {/* The desktop sidebar's head: the product name, search and New. */}
-      <View style={[styles.drawerHead, { paddingTop: insets.top + 6 }]}>
+      {/* The desktop sidebar's head: product name, search, Inbox (with count badge), and New. */}
+      <View style={[styles.drawerHead, { paddingTop: insets.top + 8 }]}>
         <Text style={{ color: p.ink, fontSize: 17, fontWeight: '600', flex: 1 }}>DS Bot</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Search')} onPress={() => setSearching(on => !on)} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
           <SearchIcon size={16} color={p.ink2} />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('New')} onPress={() => setNewOpen(true)} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={pending > 0 ? t('Inbox, {count} waiting for you', { count: pending }) : t('Inbox')}
+          onPress={() => open({ kind: 'needs' })}
+          hitSlop={4}
+          style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}
+        >
+          <InboxIcon size={16} color={p.ink2} />
+          {pending > 0 ? (
+            <View style={[styles.inboxBadge, { backgroundColor: p.accent, borderColor: p.sidebar }]}>
+              <Text style={[styles.inboxBadgeText, { color: p.accentInk }]}>{formatInboxBadge(pending)}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('New')} onPress={() => { setAddError(null); setNewOpen(true) }} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
           <PlusIcon size={16} color={p.ink2} />
         </Pressable>
       </View>
@@ -105,18 +126,12 @@ function DrawerContent() {
             style={{ flex: 1, fontSize: 15, paddingVertical: 4, color: p.ink }} autoCapitalize="none" autoCorrect={false} />
         </View>
       ) : null}
-      {pending > 0 ? (
-        <Pressable accessibilityRole="button" onPress={() => open({ kind: 'needs' })}
-          style={({ pressed }) => [styles.needsRow, { backgroundColor: pressed ? p.hover : 'transparent' }]}>
-          <Text style={[typeScale.rowName, { color: p.accent, flex: 1 }]}>{t('Needs you')}</Text>
-          <View style={[styles.badge, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk, fontSize: 12, fontWeight: '600' }}>{pending}</Text></View>
-        </Pressable>
-      ) : null}
       <View style={{ flex: 1 }}>
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
       </View>
       <Modal visible={newOpen} transparent animationType="fade" onRequestClose={() => { setNewOpen(false); setAddError(null) }}>
-        <Pressable style={styles.sheetScrim} onPress={() => { setNewOpen(false); setAddError(null) }} accessibilityLabel={t('Close')}>
+        <View style={styles.sheetScrim}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => { setNewOpen(false); setAddError(null) }} accessibilityLabel={t('Close')} />
           <View style={[styles.newSheet, { backgroundColor: p.card, borderColor: p.line, marginBottom: insets.bottom + 12 }, shadow(3)]}>
             <Pressable accessibilityRole="button" onPress={() => create('NewBot')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
               <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PlusIcon size={18} color={p.ink} /></View>
@@ -137,7 +152,7 @@ function DrawerContent() {
             </> : null}
             {addError !== null ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 16, paddingBottom: 12 }]} accessibilityRole="alert">{addError}</Text> : null}
           </View>
-        </Pressable>
+        </View>
       </Modal>
       <View style={[styles.foot, { paddingBottom: insets.bottom + 8 }]}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Settings')} onPress={() => open({ kind: 'settings' })} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
@@ -162,15 +177,85 @@ function Pill({ title, bot, room, agent, bots }: { title: string; bot?: Paramete
   )
 }
 
-function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide }: { title: string; bot?: Parameters<typeof Avatar>[0]['bot']; room?: Room; agent?: Agent; bots?: Bot[]; onMenu: () => void; onPill?: () => void; onSide?: () => void }) {
+// A Bot holding the computer: its state and Stop stay with the title, in reach wherever
+// the chat is scrolled. Mounted per host and bot, so switching computers rebuilds it
+// instead of dragging the old machine's error along.
+function ComputerControl({ botId, team, call }: { botId: string; team: unknown; call: (endpoint: string, payload?: unknown) => Promise<unknown> }) {
   const { p } = useTheme()
-  const { team, online } = useTeam()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const aliveRef = useRef(true)
+  useEffect(() => () => { aliveRef.current = false }, [])
+  const control = (team as { computerLive?: { bots?: Record<string, { state?: string; app?: string }> } } | null)?.computerLive?.bots?.[botId]
+  const active = control?.state !== undefined && control.state !== 'idle'
+  const app = control?.app ?? ''
+  useEffect(() => {
+    setError('')
+    if (!active) {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [active, app])
+  if (!active) return null
+  const canStop = canCallEndpoint('computer-stop', Platform.OS)
+  const stop = () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError('')
+    call('computer-stop', { botId })
+      .then(() => { if (aliveRef.current) setError('') })
+      .catch((failure: Error) => { if (aliveRef.current) setError(failure?.message ?? String(failure)) })
+      .finally(() => { busyRef.current = false; if (aliveRef.current) setBusy(false) })
+  }
+  return (
+    <View style={styles.computer}>
+      <View style={[styles.pill, { backgroundColor: p.card, borderColor: p.line2, paddingRight: canStop ? 4 : 14 }]}>
+        <Text style={[typeScale.caption, { color: p.ink, flexShrink: 1 }]} numberOfLines={1}>{app !== '' ? `${t('Computer use')} · ${app}` : t('Computer use')}</Text>
+        {canStop ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ busy }} disabled={busy} onPress={stop} hitSlop={6} style={styles.computerStop}>
+            <Text style={[typeScale.caption, { color: p.danger, fontWeight: '600' }]}>{busy ? t('Stopping…') : t('Stop')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {error !== '' ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+          <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, flexShrink: 1 }]}>{error}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('Dismiss')} onPress={() => setError('')} hitSlop={8} style={{ minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={[typeScale.caption, { color: p.ink3 }]}>✕</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  )
+}
+
+function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, onSignIn }: { title: string; bot?: Parameters<typeof Avatar>[0]['bot']; room?: Room; agent?: Agent; bots?: Bot[]; onMenu: () => void; onPill?: () => void; onSide?: () => void; onSignIn?: () => void }) {
+  const { p } = useTheme()
+  const { team, online, authError, error, call, computer } = useTeam()
   const pending = pendingCountOf(team) > 0
   const insets = useSafeAreaInsets()
-  // The link dropped after the team loaded: the screen keeps what it shows and says so.
-  const reconnecting = team !== null && !online
+  // Delay non-auth Reconnecting… so sub-second transparent reconnects do not flash or jump the page.
+  const offlineWithTeam = team !== null && !online
+  const immediateAuth = shouldShowReconnectImmediately({ hasTeam: team !== null, online, hasAuthError: Boolean(authError) })
+  const [delayedOffline, setDelayedOffline] = useState(false)
+  useEffect(() => {
+    if (!offlineWithTeam || immediateAuth) {
+      setDelayedOffline(false)
+      return undefined
+    }
+    const timer = setTimeout(() => setDelayedOffline(true), RECONNECT_BANNER_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [offlineWithTeam, immediateAuth])
+  const bannerMode = resolveHeaderBannerMode({
+    hasTeam: team !== null,
+    online,
+    hasAuthError: Boolean(authError),
+    delayedOffline,
+  })
   return (
-    <View style={{ backgroundColor: p.main }}>
+    <View style={{ backgroundColor: p.main, zIndex: 5 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: insets.top + 4, paddingBottom: 8, paddingHorizontal: 10 }}>
       <Pressable accessibilityRole="button" accessibilityLabel={t('Open team list')} onPress={onMenu} hitSlop={8} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
         <SidebarIcon size={20} color={p.ink2} />
@@ -188,10 +273,24 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide }: 
         </Pressable>
       ) : <View style={{ width: 44 }} />}
     </View>
-    {reconnecting ? (
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingBottom: 6 }} accessibilityRole="alert">
-        <ActivityIndicator size="small" color={p.ink3} />
-        <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Reconnecting…')}</Text>
+    {bot !== undefined ? <ComputerControl key={`${computer?.hostDeviceId ?? ''}:${bot.id}`} botId={bot.id} team={team} call={call} /> : null}
+    {bannerMode === 'auth-inline' ? (
+      <View style={styles.authBannerRow}>
+        <View style={[styles.reconnectPill, { backgroundColor: p.card, borderColor: p.line2 }, shadow(1)]} accessibilityRole="alert">
+          <Text style={[typeScale.caption, { color: p.danger, flexShrink: 1 }]} numberOfLines={2}>{error ?? t('Sign in with your DS Bot account to use this Relay Server.')}</Text>
+          {onSignIn !== undefined ? (
+            <Pressable accessibilityRole="button" onPress={onSignIn} hitSlop={8}>
+              <Text style={[typeScale.caption, { color: p.accent, fontWeight: '600' }]}>{t('Sign in')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    ) : bannerMode === 'reconnecting-float' ? (
+      <View pointerEvents="none" style={styles.reconnectFloat}>
+        <View style={[styles.reconnectPill, { backgroundColor: p.card, borderColor: p.line2 }, shadow(1)]} accessibilityRole="alert">
+          <ActivityIndicator size="small" color={p.ink3} />
+          <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Reconnecting…')}</Text>
+        </View>
       </View>
     ) : null}
     </View>
@@ -199,7 +298,7 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide }: 
 }
 
 function ChatScreenB({ route, navigation }: any) {
-  const { team, error, linked, call, computer } = useTeam()
+  const { team, error, authError, linked, call, computer } = useTeam()
   const { p, dark } = useTheme()
   const drawer = useDrawer()
   const params = route.params as ChatTarget | undefined
@@ -222,13 +321,19 @@ function ChatScreenB({ route, navigation }: any) {
     void SecureStore.deleteItemAsync(LAST_KEY)
     if (fallback !== undefined) navigation.setParams({ kind: 'bot', id: fallback.id })
   }, [missing])
-  const header = <Header title={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} bot={bot} room={room} agent={agent} bots={team?.bots ?? []} onMenu={() => drawer.open()} onPill={agent !== undefined ? undefined : () => { if (bot) navigation.navigate('BotDetails', { botId: bot.id }); else if (room) navigation.navigate('GroupDetails', { roomId: room.id }) }} onSide={bot !== undefined && bot.sessionId !== undefined ? () => navigation.navigate('Side', { bot, sessionId: bot.sessionId }) : undefined} />
+  const openAccount = () => navigation.navigate('Settings', { screen: 'Account', initial: false })
+  const header = <Header title={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} bot={bot} room={room} agent={agent} bots={team?.bots ?? []} onMenu={() => drawer.open()} onPill={agent !== undefined ? undefined : () => { if (bot) navigation.navigate('BotDetails', { botId: bot.id }); else if (room) navigation.navigate('GroupDetails', { roomId: room.id }) }} onSide={bot !== undefined && bot.sessionId !== undefined ? () => navigation.navigate('Side', { bot, sessionId: bot.sessionId }) : undefined} onSignIn={openAccount} />
   if (team === null) return (
     <View style={{ flex: 1, backgroundColor: p.main }}>
       {header}
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
-        <ActivityIndicator color={p.accent} />
-        <Text style={[typeScale.caption, { color: p.ink3, textAlign: 'center' }]}>{error ?? t('Connecting…')}</Text>
+        {authError ? null : <ActivityIndicator color={p.accent} />}
+        <Text style={[typeScale.caption, { color: authError ? p.danger : p.ink3, textAlign: 'center' }]}>{error ?? t('Connecting…')}</Text>
+        {authError ? (
+          <Pressable accessibilityRole="button" onPress={openAccount} hitSlop={8} style={{ minHeight: 40, borderRadius: 20, paddingHorizontal: 18, backgroundColor: p.accent, justifyContent: 'center' }}>
+            <Text style={[typeScale.settingsRow, { color: p.accentInk, fontWeight: '600' }]}>{t('Sign in')}</Text>
+          </Pressable>
+        ) : null}
         <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Settings', { screen: 'Computers', initial: false })} hitSlop={8} style={{ minHeight: 44, justifyContent: 'center' }}>
           <Text style={[typeScale.caption, { color: p.accent }]}>{t('Computers')}</Text>
         </Pressable>
@@ -242,8 +347,15 @@ function ChatScreenB({ route, navigation }: any) {
 function NeedsSheet({ navigation }: any) {
   return (
     <Sheet>
-      <SheetHeader title={t('Needs you')} right={{ label: t('Done'), onPress: () => navigation.goBack(), strong: true }} />
-      <NeedsYou onOpen={target => openChat(navigation, target)} />
+      <SheetHeader title={t('Inbox')} right={{ label: t('Done'), onPress: () => navigation.goBack(), strong: true }} />
+      <NeedsYou
+        onOpen={target => openChat(navigation, target)}
+        onOpenConnector={connectorId => {
+          if (connectorCanConnectOnMobile(connectorId)) {
+            navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false })
+          }
+        }}
+      />
     </Sheet>
   )
 }
@@ -265,6 +377,7 @@ function SettingsSheet() {
     <Sheet>
       <SettingsStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: p.main }, animation: Platform.OS === 'android' ? 'slide_from_right' : 'default' }}>
         <SettingsStack.Screen name="SettingsHome" component={SettingsHome} />
+        <SettingsStack.Screen name="Account" component={Account} />
         <SettingsStack.Screen name="NotificationsSettings" component={NotificationsSettings} />
         <SettingsStack.Screen name="AppUpdate" component={AppUpdate} />
         <SettingsStack.Screen name="Computers" component={Computers} />
@@ -286,11 +399,17 @@ function SettingsSheet() {
 // it belongs to another chat; while backgrounded on Android it posts a native
 // system notification. Opening a chat clears any system notification for it.
 function NoticeBanner() {
-  const { p } = useTheme()
+  const { p, dark } = useTheme()
   const { team, computer, hello, onFeed } = useTeam()
   const navigation = useNavigation<NavigationProp<ParamListBase>>()
   const insets = useSafeAreaInsets()
-  const [notice, setNotice] = useState<{ text: string; target: ChatTarget; seq: number } | null>(null)
+  const [notice, setNotice] = useState<BannerNotice | null>(null)
+  const noticeSeq = useRef(0)
+  const noticeTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
+  useEffect(() => () => {
+    for (const timer of noticeTimers.current) clearTimeout(timer)
+    noticeTimers.current.clear()
+  }, [])
   const banners = useRef(true)
   const fallbackRef = useRef<string | undefined>(undefined)
   const hostIdRef = useRef<string>('')
@@ -322,14 +441,11 @@ function NoticeBanner() {
   }, [navigation, fallbackId, computer?.hostDeviceId])
   useEffect(() => {
     if (onFeed === undefined) return
-    let seq = 0
     return onFeed((event, data) => {
       if (event !== 'notice' || !ALL_NOTICE_KINDS.has(String(data?.kind ?? ''))) return
       const entry = data as NoticeEntry
-      const target: ChatTarget = entry.roomId !== undefined && entry.roomId !== null && entry.roomId !== ''
-        ? { kind: 'room', id: entry.roomId }
-        : { kind: 'bot', id: entry.botId ?? '' }
-      if (!target.id) return
+      const target = noticeTarget(entry)
+      if (target === null) return
       const active = activeChatTarget(navigation.getState(), fallbackRef.current)
       if (AppState.currentState !== 'active') {
         const entryBoot = typeof (entry as { boot?: unknown }).boot === 'string' && (entry as { boot: string }).boot.length > 0
@@ -348,20 +464,49 @@ function NoticeBanner() {
       if (!banners.current) return
       // The chat on screen already shows its own messages and cards.
       if (active?.kind === target.kind && active.id === target.id) return
-      const copy = formatNoticeNotification(entry, { preview: true })
-      const text = copy.title && copy.title !== 'DS Bot' ? `${copy.title}：${copy.body}` : copy.body
-      const mine = ++seq
-      setNotice({ text, target, seq: mine })
-      setTimeout(() => setNotice(current => (current?.seq === mine ? null : current)), 8000)
+      const mine = ++noticeSeq.current
+      const next = bannerNotice(entry, mine)
+      if (next === null) return
+      setNotice(next)
+      const timer = setTimeout(() => {
+        noticeTimers.current.delete(timer)
+        setNotice(current => dismissNotice(current, mine))
+      }, 8000)
+      noticeTimers.current.add(timer)
     })
   }, [onFeed, navigation])
   if (notice === null) return null
+  const sender = noticeSender(notice, team?.bots ?? [], team?.rooms ?? [])
   return (
-    <Pressable accessibilityRole="button" onPress={() => { openChat(navigation, notice.target); setNotice(null) }}
-      style={[{ position: 'absolute', top: insets.top + 8, left: 12, right: 12, zIndex: 10, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: p.card, borderColor: p.accent, borderWidth: 1 }, shadow(2)]}>
-      <Text style={[typeScale.small, { color: p.ink }]} numberOfLines={2}>{notice.text}</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={noticeAccessibilityLabel(notice.copy)} onPress={() => { openChat(navigation, notice.target); setNotice(null) }}
+      style={[styles.notice, { top: insets.top + 8, backgroundColor: p.card, borderColor: p.line2 }, shadow(2)]}>
+      <Image source={require('../../assets/icon.png')} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.noticeIcon} />
+      <View style={styles.noticeCopy}>
+        <Text style={[typeScale.rowName, { color: p.ink }]} numberOfLines={1}>{notice.copy.title}</Text>
+        {notice.copy.body !== '' ? <Text style={[typeScale.small, { color: p.ink2 }]} numberOfLines={2}>{notice.copy.body}</Text> : null}
+      </View>
+      <View style={styles.noticeSender} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {sender.kind === 'bot' ? <Avatar bot={sender.bot} dark={dark} size={NOTICE_AVATAR} ring={p.card} badge={false} />
+          : sender.kind === 'room' ? <RoomAvatar room={sender.room} bots={team?.bots ?? []} dark={dark} size={NOTICE_AVATAR} ring={p.card} /> : null}
+      </View>
     </Pressable>
   )
+}
+
+function LiveActivityHost() {
+  const { team } = useTeam()
+  const navigation = useNavigation<NavigationProp<ParamListBase>>()
+  const fallbackId = (team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0])?.id
+  const [activeChat, setActiveChat] = useState<ChatTarget | null>(() => activeChatTarget(navigation.getState(), fallbackId) ?? null)
+
+  useEffect(() => {
+    const sync = () => setActiveChat(activeChatTarget(navigation.getState(), fallbackId) ?? null)
+    sync()
+    return navigation.addListener('state', sync)
+  }, [navigation, fallbackId])
+
+  useLiveActivitySync(activeChat)
+  return null
 }
 
 // The chat is the base. Details of a Bot or group push in from the side, with a
@@ -374,6 +519,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
   return (
     <View style={{ flex: 1 }}>
     <NoticeBanner />
+    <LiveActivityHost />
     <Stack.Navigator initialRouteName="Chat" screenOptions={{ headerShown: false, animation: PUSH, contentStyle: { backgroundColor: p.main } }}>
       <Stack.Screen name="Chat" component={ChatScreenB} initialParams={initial ?? undefined} />
       <Stack.Screen name="BotDetails" component={BotDetails} />
@@ -385,7 +531,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
       <Stack.Screen name="Folder" component={Folder} />
       <Stack.Screen name="Usage" component={Usage} />
       <Stack.Screen name="BotBrowser">{({ route, navigation }: any) => <BotBrowser bot={route.params.bot} navigation={navigation} />}</Stack.Screen>
-      <Stack.Screen name="Side">{({ route, navigation }: any) => <Side bot={route.params.bot} sessionId={route.params.sessionId} navigation={navigation} />}</Stack.Screen>
+      <Stack.Screen name="Side">{({ route, navigation }: any) => <Side bot={route.params.bot} sessionId={route.params.sessionId} initialChatId={route.params.chatId} navigation={navigation} />}</Stack.Screen>
       <Stack.Group screenOptions={{ presentation: 'modal', animation: RISE }}>
         <Stack.Screen name="Settings" component={SettingsSheet} />
         <Stack.Screen name="Needs" component={NeedsSheet} />
@@ -446,16 +592,25 @@ export default function ShellB({ openLink, onOpenLinkHandled }: { openLink?: Ope
 }
 
 const styles = StyleSheet.create({
-  needsRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 4, borderRadius: 10, paddingHorizontal: 12, height: 44 },
-  badge: { minWidth: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   foot: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 8 },
   drawerHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   round: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  inboxBadge: { position: 'absolute', top: -5, right: -5, minWidth: 16, height: 16, paddingHorizontal: 3.5, borderRadius: 8, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  inboxBadgeText: { fontSize: 9, lineHeight: 11, fontWeight: '700', fontVariant: ['tabular-nums'], textAlign: 'center' },
+  authBannerRow: { paddingHorizontal: 16, paddingBottom: 8, alignItems: 'center' },
+  reconnectFloat: { position: 'absolute', left: 16, right: 16, top: '100%', alignItems: 'center', paddingTop: 2 },
+  reconnectPill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, maxWidth: '100%' },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 14, marginBottom: 8, borderRadius: 10, paddingHorizontal: 10, height: 36 },
   you: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, height: 44 },
   sheetScrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', justifyContent: 'flex-end' },
   newSheet: { marginHorizontal: 12, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   newRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 14 },
   newIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  notice: { position: 'absolute', left: 12, right: 12, zIndex: 10, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 12, paddingLeft: 14, paddingRight: 14 },
+  noticeIcon: { width: NOTICE_AVATAR, height: NOTICE_AVATAR, borderRadius: 10 },
+  noticeCopy: { flex: 1, minWidth: 0 },
+  noticeSender: { width: NOTICE_AVATAR, height: NOTICE_AVATAR },
   pill: { flexDirection: 'row', alignItems: 'center', height: 40, borderRadius: 20, paddingHorizontal: 14, borderWidth: 0.5, maxWidth: '100%', ...shadow(1) },
+  computer: { alignItems: 'center', paddingBottom: 6, paddingHorizontal: 16 },
+  computerStop: { minHeight: 32, justifyContent: 'center', paddingHorizontal: 10, marginLeft: 6 },
 })

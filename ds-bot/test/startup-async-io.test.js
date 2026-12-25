@@ -1403,10 +1403,13 @@ test('Round 2 P1-3: cross-runtime read-only window refuses to freeze uncommitted
   const rtA = createRuntime(ctxA, { home, memoryReview: false })
   await rtA.load()
   assert.equal(rtA.readOnly(), undefined)
+  const lockA = readFileSync(join(home, 'state.lock'), 'utf8')
   writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'writer-host-a', since: Date.now() }))
   const rtB = createRuntime(ctxB, { home, memoryReview: false })
   await rtB.load()
   assert.notEqual(rtB.readOnly(), undefined)
+  // Restore Runtime A's lock token so Runtime A holds a valid write lease while Runtime B stays read-only.
+  writeFileSync(join(home, 'state.lock'), lockA)
 
   const journalPath = join(home, 'memory', 'journal.jsonl')
   const memoryPath = join(home, 'memory', 'bots', 'b1', 'MEMORY.md')
@@ -1782,8 +1785,8 @@ test('Review fix 3: memory dispose waits for in-flight pruneMemorySnapshots and 
   const home = mkdtempSync(join(tmpdir(), 'dsb-mem-dispose-prune-'))
   seedLargeHome(home, { segmentCount: 0, topicCount: 0, orphanSnapshots: 0, ledgerBooks: 0 })
   const snapshotsDir = join(home, 'memory', 'snapshots')
+  writeFileSync(join(snapshotsDir, 'orphan-startup.md'), 'orphan snapshot')
   const orphanFile = join(snapshotsDir, 'orphan-dispose.md')
-  writeFileSync(orphanFile, 'orphan snapshot')
 
   const ctx = fakeContext()
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
@@ -1792,9 +1795,9 @@ test('Review fix 3: memory dispose waits for in-flight pruneMemorySnapshots and 
   assert.equal(typeof rt.pruneMemorySnapshots, 'function')
   assert.equal(rt.pruneMemorySnapshotsAsync, undefined, 'duplicate pruneMemorySnapshotsAsync alias should be removed')
   await rt.load()
-  // Wait for initial startup prune, then re-seed the orphan file for deterministic barrier testing.
+  // The prune at startup may still be deleting its orphan here. The file of the barrier has a
+  // name of its own, or that late unlink takes it and the barrier below is never reached.
   await rt.pruneMemorySnapshots()
-  writeFileSync(orphanFile, 'orphan snapshot for dispose test')
 
   const atUnlink = Promise.withResolvers()
   const resumeUnlink = Promise.withResolvers()
@@ -1809,8 +1812,11 @@ test('Review fix 3: memory dispose waits for in-flight pruneMemorySnapshots and 
   })
 
   try {
+    // Use a fresh path so the startup sweep cannot have already queued its unlink.
+    writeFileSync(orphanFile, 'orphan snapshot for dispose test')
     const pruning = rt.pruneMemorySnapshots()
-    await atUnlink.promise
+    const reachedUnlink = await Promise.race([atUnlink.promise.then(() => true), pruning.then(() => false)])
+    assert.equal(reachedUnlink, true, 'snapshot pruning must reach the unlink barrier')
     let disposed = false
     const disposing = ctx.dispose().then(() => { disposed = true })
     // Give microtasks/timers a chance to run: dispose MUST still be waiting for the in-flight unlink.

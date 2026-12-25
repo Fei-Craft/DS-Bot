@@ -35,7 +35,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   },
   queueMicrotask,
 })
-const { Bubbles, ChatRows, ThinkingRow, thinkingPreviewLine, syncGroupChains, claimLines, GroupMessage, TriggerCell, earlierClosedKey, mergeEarlierPage, earlierItems } = module.exports
+const { Bubbles, ChatRows, ThinkingRow, liveThinkingAt, thinkingPreviewLine, syncGroupChains, claimLines, GroupMessage, TriggerCell, earlierClosedKey, mergeEarlierPage, earlierItems, earlierJumpHit, earlierJumpStep } = module.exports
 
 const roster = { byId: { b: { id: 'b', name: 'Writer' } }, roomsById: {} }
 const MINUTE = 60_000
@@ -73,6 +73,27 @@ test('a Bot\'s messages in a row are one block', () => {
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {} })), ['EarlierUser', 'bot:one+two', 'EarlierUser', 'bot:three'])
 })
 
+test('Bubbles sets each bubble title from per-text times or tooltipTime, never from mentionTime alone', () => {
+  const plain = Bubbles({ texts: ['hi'], roster, selfId: 'b', actions: {}, mentionTime: 123, tooltipTime: undefined })
+  assert.equal(plain.children.find(child => child?.type?.name === 'Bubble').props.time, undefined)
+  const stacked = Bubbles({
+    texts: ['first', 'second'], roster, selfId: 'b', actions: {}, time: 30, tooltipTime: 30, mentionTime: 30,
+    mentionTimesByText: [10, 20],
+  })
+  assert.deepEqual(stacked.children.filter(child => child?.type?.name === 'Bubble').map(child => child.props.time), [10, 20])
+})
+
+test('earlier Bot rows keep the hover corridor strip in bubble layout and skip it under the flat speaker head', () => {
+  const items = [{ kind: 'bot', text: 'hi', time: 2 * MINUTE }]
+  const [bubbleRow] = ChatRows({ items, sessionId: 'b', roster, actions: {} })
+  assert.equal(bubbleRow.type.name, 'Bubbles')
+  assert.equal(bubbleRow.props.time, 2 * MINUTE)
+  const [flatRow] = ChatRows({ items, sessionId: 'b', roster: { ...roster, prefs: { layout: 'flat' } }, actions: {} })
+  assert.equal(flatRow.type, 'fragment')
+  const flatBubbles = flatRow.children.find(child => child?.type?.name === 'Bubbles')
+  assert.equal(flatBubbles.props.time, undefined)
+})
+
 test('a view row renders as a view card from its blueprint', () => {
   const items = [
     { kind: 'user', text: 'show me', time: MINUTE },
@@ -80,11 +101,27 @@ test('a view row renders as a view card from its blueprint', () => {
     { kind: 'bot', text: 'done', time: 3 * MINUTE },
   ]
   const rows = [...ChatRows({ items, sessionId: 'b', roster, actions: {} })]
-  assert.deepEqual(shape(rows), ['EarlierUser', 'WidgetCell', 'bot:done'])
+  assert.deepEqual(shape(rows), ['EarlierUser', 'TranscriptView', 'bot:done'])
   // The card draws the blueprint, not nothing: run the cell and look inside.
   const cell = rows[1]
   const rendered = cell.type(cell.props)
   assert.equal(rendered.props.className, 'bt-q-inline')
+})
+
+test('an earlier table retains its persisted blueprint when a newer call reuses its id', () => {
+  const view = { type: 'table', columns: [{ key: 'status', label: 'Status' }], rows: [['Ready']] }
+  const unrelated = { title: 'New card', view: { type: 'confirm', id: 'confirm' }, interactive: true }
+  const [cell] = ChatRows({
+    items: [{ kind: 'view', title: 'Milestones', view, callId: 'call_0', sessionId: 'older' }],
+    sessionId: 'b',
+    roster: { ...roster, resolvedViews: { b: { call_0: unrelated } } },
+    actions: {},
+  })
+  const rendered = cell.type(cell.props)
+  assert.equal(rendered.props.className, 'bt-q-inline')
+  assert.equal(rendered.children[0].props.title, 'Milestones')
+  assert.equal(rendered.children[0].props.view, view)
+  assert.equal(rendered.children[0].props.sessionId, 'older')
 })
 
 test('with the clock, a time separator sits above the first entry and after each pause of half an hour', () => {
@@ -96,6 +133,36 @@ test('with the clock, a time separator sits above the first entry and after each
     { kind: 'user', text: 'back', time: 75 * MINUTE },
   ]
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {}, clock: true })), ['PartLine', 'clock', 'EarlierUser', 'bot:one+two', 'clock', 'EarlierUser'])
+})
+
+// Time separators divide the flow; the messages between them show no visible clock.
+test('time separators render their clock while messages around them render none', () => {
+  const items = [
+    { kind: 'divider', time: 0 },
+    { kind: 'user', text: 'hi', time: MINUTE },
+    { kind: 'bot', text: 'one', time: 2 * MINUTE },
+    { kind: 'user', text: 'back', time: 75 * MINUTE },
+  ]
+  const rows = ChatRows({ items, sessionId: 'b', roster, actions: {}, clock: true })
+  const every = []
+  const walk = node => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    if (node === null || typeof node !== 'object') return
+    every.push(node)
+    walk(node.children ?? node.props?.children)
+  }
+  walk(rows)
+  const separators = every.filter(node => node.props?.className === 'bt-time-sep')
+  assert.ok(separators.length >= 2, 'separators still render')
+  for (const sep of separators) {
+    assert.equal(typeof sep.children[0], 'string', 'separator keeps its clock text')
+    assert.match(sep.children[0], /\d{1,2}:\d{2}/)
+  }
+  assert.equal(every.filter(node => node.props?.className === 'bt-group-time').length, 0, 'no inline speaker clock')
+  for (const strip of every.filter(node => node.props?.className === 'bt-utime')) {
+    const visible = [strip.children ?? []].flat(Infinity).filter(child => typeof child === 'string' && child.trim() !== '')
+    assert.deepEqual(visible, [], 'time strip shows no clock text')
+  }
 })
 
 test('a reasoning row the reader opened stays open when the turn moves it to a later step', () => {
@@ -136,6 +203,12 @@ test('a live reasoning row titles "Thinking" with a ticking clock', () => {
   assert.equal(title.children[0], 'Thinking')
   assert.equal(title.children[1]?.type?.name, 'Elapsed')
   assert.equal(title.children[1]?.props.at <= Date.now() - 4000, true)
+  // liveThinkingAt subtracts settled ms from valid step.time and falls back to server turnAt when step.time is 0/missing.
+  assert.equal(liveThinkingAt({ thinking: { time: 20_000 }, ms: 3_000, turnAt: 10_000 }), 17_000)
+  assert.equal(liveThinkingAt({ thinking: { time: 0 }, ms: 3_000, turnAt: 10_000 }), 10_000)
+  assert.equal(liveThinkingAt({ thinking: {}, ms: undefined, turnAt: 10_000 }), 10_000)
+  assert.equal(liveThinkingAt({ thinking: { time: 0 }, ms: undefined, turnAt: 0 }), undefined)
+  assert.equal(liveThinkingAt({ thinking: undefined, ms: 3_000, turnAt: 10_000 }), undefined)
 })
 
 test('a settled reasoning row shows the turn’s thinking time when known', () => {
@@ -358,4 +431,25 @@ test('MessageTools copy uses writeClipboard fallback and reports clipboard failu
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(reported.length, 1)
   assert.equal(reported[0][1], 'copy')
+})
+
+test('earlierJumpHit finds the target line in a page of posts, including stacked ids', () => {
+  assert.equal(earlierJumpHit([], 'line:42'), false)
+  assert.equal(earlierJumpHit([{ kind: 'post', messageId: 'line:41' }], 'line:42'), false)
+  assert.equal(earlierJumpHit([{ kind: 'post', messageId: 'line:42' }], 'line:42'), true)
+  assert.equal(earlierJumpHit([{ kind: 'post', messageId: 'line:40', messageIds: ['line:40', 'line:42'] }], 'line:42'), true)
+  assert.equal(earlierJumpHit([{ kind: 'user', messageId: 'line:42' }], 'line:42'), false)
+  assert.equal(earlierJumpHit([{ kind: 'post', messageId: 'line:42' }], undefined), false)
+})
+
+test('earlierJumpStep steers paging until the target mounts or history ends', () => {
+  const base = { pages: [], cursor: { part: 0 }, loading: false, failed: false }
+  assert.equal(earlierJumpStep(base, { messageId: 'line:42', pages: 0, retried: false }), 'page')
+  assert.equal(earlierJumpStep({ ...base, loading: true }, { messageId: 'line:42', pages: 0, retried: false }), 'wait')
+  const hit = { ...base, pages: [{ partIndex: 0, items: [{ kind: 'post', messageId: 'line:42' }] }] }
+  assert.equal(earlierJumpStep(hit, { messageId: 'line:42', pages: 1, retried: false }), 'hit')
+  assert.equal(earlierJumpStep({ ...base, cursor: null }, { messageId: 'line:42', pages: 3, retried: false }), 'done')
+  assert.equal(earlierJumpStep({ ...base, failed: true }, { messageId: 'line:42', pages: 1, retried: false }), 'retry')
+  assert.equal(earlierJumpStep({ ...base, failed: true }, { messageId: 'line:42', pages: 1, retried: true }), 'error')
+  assert.equal(earlierJumpStep(base, { messageId: 'line:42', pages: 20, retried: false }), 'capped')
 })
