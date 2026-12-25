@@ -3440,6 +3440,105 @@ export function install(rt) {
     }
   }
 
+  const adoptDispatchedSessionContinuation = (sessionId, { workId, childSessionId, turn } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return undefined
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb) || coordDb.readonly) return undefined
+    const work = coordDb.getWork(workId)
+    if (!work || work.status !== 'waiting' || work.kind === 'foreground') return undefined
+    if (rt.startupDispatchHoldReason?.(work) !== undefined) return undefined
+    const existingForWork = activeWorkClaims.get(workId)
+    if (existingForWork !== undefined && pruneStaleActiveClaim(existingForWork) !== undefined) return undefined
+    if (pruneStaleActiveClaim(sessionId) !== undefined) return undefined
+    const deliveryKey = `coord-dispatched:${workId}:${childSessionId ?? randomUUID()}:${randomUUID()}`
+    let claim
+    try {
+      claim = coordDb.claimDirectContinuation?.({
+        workId,
+        owner: 'dispatched-session-receipt',
+        sessionId,
+        idempotencyKey: deliveryKey,
+      })
+    } catch (error) {
+      if (!disposed && !isWriteLeaseLossError(error)) {
+        rt.warn?.('ds-bot: claiming dispatched-session continuation for work %s failed: %s', workId, error?.message ?? error)
+      }
+      return undefined
+    }
+    if (claim?.claimed !== true) return undefined
+    const claimRecord = {
+      workId,
+      claimToken: claim.claimToken,
+      claimedRevision: claim.claimedRevision,
+      claimedInboxSeq: claim.claimedInboxSeq,
+      deliveryKey: claim.deliveryKey,
+      throughSeq: claim.throughSeq,
+      exactSeq: null,
+      consumesInbox: false,
+      logicalAddress: claim.work?.logicalAddress,
+    }
+    activeClaims.set(sessionId, claimRecord)
+    activeWorkClaims.set(workId, sessionId)
+    if (Number.isInteger(turn)) {
+      recordTurnDeliveryEvidence(sessionId, turn, {
+        idempotencyKey: claim.deliveryKey,
+        coordWorkId: workId,
+        coordClaimToken: claim.claimToken,
+        coordDeliveryKey: claim.deliveryKey,
+      })
+      try {
+        coordDb.recordActiveTurn(workId, turn, { claimToken: claim.claimToken })
+      } catch (error) {
+        warnPersistenceError(rt, `recording active turn for ${workId}`, error, { disposed })
+      }
+    }
+    return claimRecord
+  }
+
+  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label } = {}) => {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb) || coordDb.readonly) return
+    if (typeof workId !== 'string' || workId === '') {
+      void kickScheduler()
+      return
+    }
+    if (rt.hasDispatchedSessions?.(sessionId, workId) === true) return
+    const work = coordDb.getWork(workId)
+    if (!work || work.status !== 'waiting' || work.kind === 'foreground') {
+      void kickScheduler({ workId })
+      return
+    }
+    const idLabel = childSessionId ?? childKey ?? 'dispatched session'
+    const tag = label ? `${idLabel} (${label})` : idLabel
+    const outcomeText = outcome === 'timeout'
+      ? `Dispatched session ${tag} timed out without returning a receipt.`
+      : outcome === 'error'
+        ? `Dispatched session ${tag} ended with an error without returning a receipt.`
+        : outcome === 'aborted'
+          ? `Dispatched session ${tag} was aborted without returning a receipt.`
+          : `Dispatched session ${tag} finished without sending a receipt.`
+    const renderedText = `[${outcomeText} Check its result if needed, or finish and report on this work.]`
+    try {
+      coordDb.receiveMessage({
+        workId,
+        kind: 'revise',
+        dedupKey: `dispatched-end:${workId}:${childKey ?? childSessionId ?? randomUUID()}:${outcome ?? 'ended'}`,
+        bodyPreview: headOf(renderedText, 400),
+        payload: {
+          role: 'continue',
+          text: renderedText,
+          renderedText,
+          source: { dispatchedSessionId: childSessionId ?? childKey, outcome },
+        },
+        wake: true,
+      })
+    } catch (error) {
+      warnPersistenceError(rt, `waking work ${workId} after dispatched session ${idLabel} ended`, error, { disposed })
+    }
+    void kickScheduler({ workId })
+  }
+
   const clearPendingContinuationRetryTimer = () => {
     if (pendingContinuationRetryTimer !== null) {
       clearTimeout(pendingContinuationRetryTimer)
@@ -4404,6 +4503,7 @@ export function install(rt) {
         if (!sid || busy.has(sid)) continue
         if ((rt.runningJobs?.(sid)?.length ?? 0) > 0
           || rt.hasSubagents?.(sid) === true
+          || rt.hasDispatchedSessions?.(sid, work.workId) === true
           || rt.waitsForApproval?.(sid) === true
           || rt.hasPendingApproval?.(sid) === true
           || isSessionPartTransitioning(sid)
@@ -4418,13 +4518,14 @@ export function install(rt) {
     return busy
   }
 
-  const anyCandidateSessionActive = (sessionIds) => {
+  const anyCandidateSessionActive = (sessionIds, workId) => {
     for (const s of sessionIds) {
       if (typeof s !== 'string' || s === '') continue
       if (isSessionTurnLive(s)
         || liveInboxHasPendingMessages(s)
         || (rt.runningJobs?.(s)?.length ?? 0) > 0
         || rt.hasSubagents?.(s) === true
+        || rt.hasDispatchedSessions?.(s, workId) === true
         || rt.waitsForApproval?.(s) === true
         || rt.hasPendingApproval?.(s) === true
         || isSessionPartTransitioning(s)) {
@@ -4495,7 +4596,7 @@ export function install(rt) {
     if (isExcludedStrandedWork(work)) return { requeued: false, reason: 'excluded_work', work }
     const claimSid = activeWorkClaims.get(workId)
     const candidateSids = candidateSessionsForWork(work, claimSid)
-    if (anyCandidateSessionActive(candidateSids) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
+    if (anyCandidateSessionActive(candidateSids, work.workId) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
       return { requeued: false, reason: 'session_active' }
     }
     const activeClaim = claimSid !== undefined ? activeClaims.get(claimSid) : undefined
@@ -4615,7 +4716,7 @@ export function install(rt) {
         }
         const currentSids = candidateSessionsForWork(current, currentClaimSid)
         if (typeof querySid === 'string' && querySid !== '') currentSids.add(querySid)
-        if (anyCandidateSessionActive(currentSids) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
+        if (anyCandidateSessionActive(currentSids, current.workId) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
           return { ok: false, result: { requeued: false, reason: 'session_active' } }
         }
         return { ok: true, db, work: current, claimSid: currentClaimSid, candidateSids: currentSids }
@@ -4949,7 +5050,7 @@ export function install(rt) {
           if (isExcludedStrandedWork(current)) return { action: 'excluded', reason: 'excluded_work', work: current }
           const txSids = candidateSessionsForWork(current, activeWorkClaims.get(workId))
           txSids.add(querySid)
-          if (anyCandidateSessionActive(txSids) || hasUnownedOrOwnSessionCard(latestDb, current, txSids)) {
+          if (anyCandidateSessionActive(txSids, current.workId) || hasUnownedOrOwnSessionCard(latestDb, current, txSids)) {
             return { action: 'excluded', reason: 'session_active', work: current }
           }
 
@@ -6329,6 +6430,7 @@ export function install(rt) {
           } else if (retryCount < TRANSIENT_RETRY_MAX_ATTEMPTS) {
             const openWaits = coordDb.listWaits({ workId: active.workId, status: 'open' })
             const hasDurableWake = openWaits.some(wait => wait.required === true || wait.kind === 'approval' || wait.kind === 'subagent')
+              || rt.hasDispatchedSessions?.(sessionId, active.workId) === true
             if (hasDurableWake) {
               if (activeAuth) {
                 if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
@@ -6434,7 +6536,8 @@ export function install(rt) {
         const hasRunningJobs = (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
         const hasPendingApproval = rt.waitsForApproval?.(sessionId) === true
         const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
-        if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents) {
+        const hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(sessionId, active.workId) === true
+        if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents || hasActiveDispatchedSessions) {
           if (activeAuth) {
             ackExactDeliveryIfNeeded(coordDb, active, event.turn)
             coordDb.yieldWork({
@@ -7045,6 +7148,9 @@ export function install(rt) {
           await rt.stopSubagents?.(sessionId).catch((error) => {
             warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
           })
+          await rt.stopDispatchedSessions?.(sessionId, workId ? { workId } : undefined).catch((error) => {
+            warnPersistenceError(rt, `stopping dispatched sessions for ${sessionId}`, error, { disposed })
+          })
         } else if (workId) {
           for (const childId of rt.subagentsForWork?.(sessionId, workId) ?? []) {
             ownedSubagentChildIds.add(childId)
@@ -7054,6 +7160,9 @@ export function install(rt) {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
             })
           }
+          await rt.stopDispatchedSessions?.(sessionId, { workId }).catch((error) => {
+            warnPersistenceError(rt, `stopping dispatched sessions for ${sessionId} (${workId})`, error, { disposed })
+          })
         }
         const matchesWorkInput = msg => workId && (
           msg?.source?.coordWorkId === workId || msg?.source?.exchangeId === workId
@@ -7490,9 +7599,15 @@ export function install(rt) {
       if (typeof sessionId !== 'string' || sessionId === '') return false
       return pruneStaleActiveClaim(sessionId) !== undefined
     },
+    activeWorkIdOf(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      return pruneStaleActiveClaim(sessionId)?.workId
+    },
     adoptActiveDelivery,
     seedAdoptedLiveTurnEvidence,
     adoptDirectContinuation,
+    adoptDispatchedSessionContinuation,
+    onDispatchedSessionEnded,
     rotateCoordRetryDelivery,
     sendDirectContinuation,
     scanPendingDirectContinuations,

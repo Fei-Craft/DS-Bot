@@ -194,6 +194,82 @@ export const stripWrittenCalls = text => text
 const PROGRAM_TOOLS = new Set(['run_code', 'cua_run_code'])
 // DSH's delegation tools, named by the tool instance: a spawn child and a fork.
 const SUBAGENT_TOOLS = new Set(['subagent', 'subagent_fork'])
+const DISPATCHED_SESSION_TIMEOUT_MS = 15 * 60_000
+const DISPATCHED_SESSION_SETTLE_GRACE_MS = 1_500
+const TERMINAL_DISPATCHED_SESSION_STATUSES = new Set([
+  'completed', 'done', 'finished', 'settled', 'failed', 'error',
+  'cancelled', 'canceled', 'stopped', 'aborted', 'closed',
+])
+const CLOSE_SESSION_TOOLS = new Set([
+  'cancel_session', 'stop_session', 'close_session', 'abort_session',
+  'delete_session', 'interrupt_session', 'kill_session', 'archive_session',
+])
+const toolBaseName = (name) => {
+  if (typeof name !== 'string' || name === '') return ''
+  const sep = name.lastIndexOf('__')
+  return sep >= 0 ? name.slice(sep + 2) : name
+}
+const isCreateSessionTool = name => toolBaseName(name) === 'create_session'
+const isCloseSessionTool = name => CLOSE_SESSION_TOOLS.has(toolBaseName(name))
+const safeParseJsonObject = (raw) => {
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return raw
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '' || (trimmed[0] !== '{' && trimmed[0] !== '[')) return undefined
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+const extractSessionIdFromObject = (obj) => {
+  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return undefined
+  const directKeys = [
+    'session_id', 'sessionId', 'child_session_id', 'childSessionId',
+    'work_session_id', 'workSessionId', 'target_session_id', 'targetSessionId', 'id',
+  ]
+  for (const key of directKeys) {
+    const value = obj[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  if (obj.session !== null && typeof obj.session === 'object' && !Array.isArray(obj.session)) {
+    for (const key of ['id', 'session_id', 'sessionId']) {
+      const value = obj.session[key]
+      if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    }
+  }
+  return undefined
+}
+const extractSessionIdFromText = (text) => {
+  if (typeof text !== 'string' || text === '') return undefined
+  const match = /(?:session_id|sessionId|child_session_id|childSessionId|work_session_id|workSessionId)\s*[:=]\s*["']?([A-Za-z0-9._:-]+)["']?/i.exec(text)
+  return match?.[1]
+}
+const extractDispatchedSessionLabel = (args) => {
+  if (args === null || typeof args !== 'object') return undefined
+  const raw = [args.title, args.description, args.label, args.role, args.purpose, args.task, args.prompt, args.goal]
+    .find(value => typeof value === 'string' && value.trim() !== '')
+  return raw ? raw.replace(/\s+/g, ' ').trim().slice(0, 120) : undefined
+}
+const isNoReceiptCreateSession = (args) => {
+  if (args === null || typeof args !== 'object') return false
+  return args.report_back === false
+    || args.reportBack === false
+    || args.notify === false
+    || args.callback === false
+    || args.detached === true
+    || args.fire_and_forget === true
+    || args.fireAndForget === true
+}
+const extractReceiptSenderId = (source) => {
+  if (source === null || typeof source !== 'object') return undefined
+  for (const key of ['senderSessionId', 'childSessionId', 'sourceSessionId', 'fromSessionId', 'sessionId']) {
+    const value = source[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return undefined
+}
 // A settled child's closing text, or why it ended without one. A child that did
 // not finish says so: output it left behind can be partial, so the reason it
 // ended is part of its result.
@@ -499,6 +575,353 @@ export function install(rt) {
   }
 
   const hasSubagents = id => (subagentsByParent.get(id)?.size ?? 0) > 0
+
+  // Dispatched external/out-of-band work sessions created via `create_session`:
+  // parentSessionId -> Map<childKey, record>, and childKey -> parentSessionId.
+  // Unlike DSH `ctx.subagents`, these sessions do not emit `subagent/start` / `subagent/end`,
+  // so tracking them here keeps tracked `#W...` works in `waiting` until receipt, completion,
+  // cancellation, or bounded timeout (#4620).
+  /** @type {Map<string, Map<string, {childKey:string, childSessionId?:string, parentSessionId:string, workId?:string, parentTurn?:number, callId?:string, label?:string, since:number, lastActivityAt:number, timer:any, graceTimer:any, sawChildTurnStart:boolean}>>} */
+  const dispatchedSessionsByParent = new Map()
+  /** @type {Map<string, string>} childKey -> parentSessionId */
+  const dispatchedSessionParent = new Map()
+  /** @type {Map<string, Map<string, {name:string, args?:object, workId?:string, parentTurn?:number, since:number}>>} */
+  const pendingCreateSessionCalls = new Map()
+  /** @type {Map<string, Map<string, {name:string, args?:object}>>} */
+  const pendingCloseSessionCalls = new Map()
+  let dispatchedSessionTimeoutMs = DISPATCHED_SESSION_TIMEOUT_MS
+  let dispatchedSessionSettleGraceMs = DISPATCHED_SESSION_SETTLE_GRACE_MS
+
+  const configureDispatchedSessions = ({ timeoutMs, settleGraceMs } = {}) => {
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) dispatchedSessionTimeoutMs = Math.trunc(timeoutMs)
+    if (Number.isFinite(settleGraceMs) && settleGraceMs >= 0) dispatchedSessionSettleGraceMs = Math.trunc(settleGraceMs)
+  }
+
+  const clearDispatchedRecordTimers = (record) => {
+    if (record?.timer) {
+      clearTimeout(record.timer)
+      record.timer = null
+    }
+    if (record?.graceTimer) {
+      clearTimeout(record.graceTimer)
+      record.graceTimer = null
+    }
+  }
+
+  const resolveActiveWorkId = (parentSessionId, parentEntry) => {
+    const entryWorkId = parentEntry?.info !== undefined
+      ? (parentEntry.info.coordWorkId ?? rt.workOf?.(parentEntry.info))
+      : undefined
+    if (typeof entryWorkId === 'string' && entryWorkId !== '') return entryWorkId
+    const claimedWorkId = rt.activeWorkIdOf?.(parentSessionId)
+    if (typeof claimedWorkId === 'string' && claimedWorkId !== '') return claimedWorkId
+    const taskRecord = rt.taskBySession?.(parentSessionId)?.task
+    return taskRecord?.workId ?? (taskRecord?.origin === 'bot-handoff' ? taskRecord.exchangeId : undefined)
+  }
+
+  const removeDispatchedRecord = (parentSessionId, childKey) => {
+    const map = dispatchedSessionsByParent.get(parentSessionId)
+    const record = map?.get(childKey)
+    if (record === undefined) return undefined
+    clearDispatchedRecordTimers(record)
+    map.delete(childKey)
+    if (map.size === 0) dispatchedSessionsByParent.delete(parentSessionId)
+    if (dispatchedSessionParent.get(childKey) === parentSessionId) {
+      dispatchedSessionParent.delete(childKey)
+    }
+    return record
+  }
+
+  const armDispatchedTimeout = (record) => {
+    if (record.timer) {
+      clearTimeout(record.timer)
+      record.timer = null
+    }
+    const timeout = Math.max(10, dispatchedSessionTimeoutMs)
+    record.timer = setTimeout(() => {
+      record.timer = null
+      const removed = removeDispatchedRecord(record.parentSessionId, record.childKey)
+      if (removed === undefined) return
+      rt.onDispatchedSessionEnded?.(removed.parentSessionId, {
+        workId: removed.workId,
+        childSessionId: removed.childSessionId,
+        childKey: removed.childKey,
+        outcome: 'timeout',
+        label: removed.label,
+      })
+    }, timeout)
+    record.timer.unref?.()
+  }
+
+  const noteDispatchedSessionStart = (parentSessionId, { childSessionId, callId, workId, parentTurn, label, since = Date.now() } = {}) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return undefined
+    if (!rt.isBotSession(parentSessionId) && !rt.roomOf(parentSessionId)) return undefined
+    const rawChildId = typeof childSessionId === 'string' && childSessionId.trim() !== '' && childSessionId.trim() !== parentSessionId
+      ? childSessionId.trim()
+      : undefined
+    // Never register a team Bot or group session as a disposable dispatched child session.
+    const cleanChildId = rawChildId !== undefined && !rt.isBotSession(rawChildId) && rt.roomOf(rawChildId) === undefined
+      ? rawChildId
+      : undefined
+    const childKey = cleanChildId ?? (rawChildId === undefined && typeof callId === 'string' && callId !== '' ? `call:${callId}` : undefined)
+    if (childKey === undefined) return undefined
+    // If a local DSH agent already exists and already ended after this call started, do not arm a stale wait.
+    if (cleanChildId !== undefined) {
+      const liveChild = ctx.get?.('agents')?.get?.(cleanChildId)
+      if (liveChild !== undefined && liveChild.status !== 'running') {
+        const events = typeof liveChild.session?.snapshotEvents === 'function' ? liveChild.session.snapshotEvents() : undefined
+        const lastEnd = Array.isArray(events) ? events.findLast(ev => ev?.type === 'turn/end') : undefined
+        if (lastEnd !== undefined && (lastEnd.time ?? 0) >= since) return undefined
+      }
+    }
+    let map = dispatchedSessionsByParent.get(parentSessionId)
+    if (map === undefined) dispatchedSessionsByParent.set(parentSessionId, map = new Map())
+    // Upgrade a synthetic `call:${callId}` entry when a structured `tools/result` supplies the real `childSessionId`.
+    if (cleanChildId !== undefined && typeof callId === 'string' && callId !== '') {
+      const syntheticKey = `call:${callId}`
+      if (map.has(syntheticKey) && !map.has(cleanChildId)) {
+        const prev = removeDispatchedRecord(parentSessionId, syntheticKey)
+        if (prev !== undefined) {
+          workId ??= prev.workId
+          parentTurn ??= prev.parentTurn
+          label ??= prev.label
+          since = prev.since
+          map = dispatchedSessionsByParent.get(parentSessionId)
+          if (map === undefined) dispatchedSessionsByParent.set(parentSessionId, map = new Map())
+        }
+      }
+    }
+    const existing = map.get(childKey)
+    const redact = rt.groupVaultMask?.(parentSessionId) ?? (value => value)
+    const record = existing ?? {
+      childKey,
+      childSessionId: cleanChildId,
+      parentSessionId,
+      workId,
+      parentTurn,
+      callId,
+      label: redact(label) || undefined,
+      since,
+      lastActivityAt: since,
+      timer: null,
+      graceTimer: null,
+      sawChildTurnStart: false,
+    }
+    if (cleanChildId !== undefined) record.childSessionId = cleanChildId
+    if (typeof workId === 'string' && workId !== '' && !record.workId) record.workId = workId
+    if (label && !record.label) record.label = redact(label) || undefined
+    map.set(childKey, record)
+    dispatchedSessionParent.set(childKey, parentSessionId)
+    armDispatchedTimeout(record)
+    return record
+  }
+
+  const settleDispatchedSession = (parentSessionId, childKey, { outcome = 'completed', notify = true, reason } = {}) => {
+    const removed = removeDispatchedRecord(parentSessionId, childKey)
+    if (removed === undefined) return undefined
+    if (notify) {
+      rt.onDispatchedSessionEnded?.(parentSessionId, {
+        workId: removed.workId,
+        childSessionId: removed.childSessionId,
+        childKey: removed.childKey,
+        outcome,
+        label: removed.label,
+        ...(reason !== undefined ? { reason } : {}),
+      })
+    }
+    return removed
+  }
+
+  const handleDispatchedChildEvent = (childSessionId, event) => {
+    const parentSessionId = dispatchedSessionParent.get(childSessionId)
+    if (parentSessionId === undefined) return false
+    const record = dispatchedSessionsByParent.get(parentSessionId)?.get(childSessionId)
+    if (record === undefined) return false
+    if (event.type === 'turn/start') {
+      record.sawChildTurnStart = true
+      record.lastActivityAt = event.time ?? Date.now()
+      if (record.graceTimer) {
+        clearTimeout(record.graceTimer)
+        record.graceTimer = null
+      }
+      armDispatchedTimeout(record)
+      return true
+    }
+    if (event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
+      record.lastActivityAt = event.time ?? Date.now()
+      armDispatchedTimeout(record)
+      return true
+    }
+    if (event.type === 'turn/end') {
+      const reasonKind = event.data?.reason?.kind
+      if (reasonKind === 'yielded') {
+        record.lastActivityAt = event.time ?? Date.now()
+        armDispatchedTimeout(record)
+        return true
+      }
+      if ((rt.runningJobs?.(childSessionId)?.length ?? 0) > 0
+        || rt.waitsForApproval?.(childSessionId) === true
+        || hasSubagents(childSessionId)) {
+        record.lastActivityAt = event.time ?? Date.now()
+        armDispatchedTimeout(record)
+        return true
+      }
+      if (reasonKind === 'error' || reasonKind === 'aborted') {
+        settleDispatchedSession(parentSessionId, childSessionId, {
+          outcome: reasonKind === 'error' ? 'error' : 'aborted',
+          notify: true,
+          reason: event.data?.reason,
+        })
+        return true
+      }
+      // Normal completion: allow a brief grace window for the child session's receipt message
+      // to land in the parent's inbox before waking the waiting work with a fallback notice.
+      if (dispatchedSessionSettleGraceMs === 0) {
+        settleDispatchedSession(parentSessionId, childSessionId, { outcome: 'completed', notify: true })
+        return true
+      }
+      if (record.graceTimer) clearTimeout(record.graceTimer)
+      record.graceTimer = setTimeout(() => {
+        record.graceTimer = null
+        settleDispatchedSession(parentSessionId, childSessionId, { outcome: 'completed', notify: true })
+      }, dispatchedSessionSettleGraceMs)
+      record.graceTimer.unref?.()
+      return true
+    }
+    return false
+  }
+
+  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError }) => {
+    if (!isCreateSessionTool(name)) return
+    const pendingMap = pendingCreateSessionCalls.get(parentSessionId)
+    const pending = callId !== undefined ? pendingMap?.get(callId) : undefined
+    if (callId !== undefined && pendingMap !== undefined) {
+      pendingMap.delete(callId)
+      if (pendingMap.size === 0) pendingCreateSessionCalls.delete(parentSessionId)
+    }
+    if (isError === true) return
+    const effectiveArgs = args ?? pending?.args
+    if (isNoReceiptCreateSession(effectiveArgs)) return
+    const contentText = typeof content === 'string' ? content : textOf(content)
+    const parsed = safeParseJsonObject(rawResultValue) ?? safeParseJsonObject(contentText)
+    if (parsed !== undefined) {
+      if (parsed.ok === false || parsed.error != null) return
+      const status = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : ''
+      if (TERMINAL_DISPATCHED_SESSION_STATUSES.has(status) || parsed.completed === true || parsed.done === true) return
+    }
+    const childSessionId = extractSessionIdFromObject(parsed) ?? extractSessionIdFromText(contentText)
+    const workId = pending?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry)
+    const label = extractDispatchedSessionLabel(effectiveArgs)
+    noteDispatchedSessionStart(parentSessionId, {
+      childSessionId,
+      callId,
+      workId,
+      parentTurn: pending?.parentTurn ?? parentEntry?.turn,
+      label,
+      since: pending?.since ?? Date.now(),
+    })
+  }
+
+  const recordCloseSessionResult = (parentSessionId, { callId, name, args, rawResultValue, content, isError }) => {
+    if (!isCloseSessionTool(name)) return
+    const pendingMap = pendingCloseSessionCalls.get(parentSessionId)
+    const pending = callId !== undefined ? pendingMap?.get(callId) : undefined
+    if (callId !== undefined && pendingMap !== undefined) {
+      pendingMap.delete(callId)
+      if (pendingMap.size === 0) pendingCloseSessionCalls.delete(parentSessionId)
+    }
+    if (isError === true) return
+    const contentText = typeof content === 'string' ? content : textOf(content)
+    const targetId = extractSessionIdFromObject(args ?? pending?.args)
+      ?? extractSessionIdFromObject(safeParseJsonObject(rawResultValue) ?? safeParseJsonObject(contentText))
+      ?? extractSessionIdFromText(contentText)
+    if (targetId === undefined) return
+    const map = dispatchedSessionsByParent.get(parentSessionId)
+    if (map?.has(targetId)) {
+      settleDispatchedSession(parentSessionId, targetId, { outcome: 'aborted', notify: true })
+    }
+  }
+
+  const matchDispatchedReceipt = (parentSessionId, source, content, ownerComposer) => {
+    const map = dispatchedSessionsByParent.get(parentSessionId)
+    if (map === undefined || map.size === 0) return undefined
+    if (ownerComposer === true) return undefined
+    const senderSid = extractReceiptSenderId(source)
+    if (senderSid !== undefined && map.has(senderSid)) {
+      return map.get(senderSid)
+    }
+    const kind = source?.kind
+    const isHumanPrompt = kind === 'user' || kind === REPLY_KIND
+    const isBotRelay = kind === SOURCE_KIND
+    if (isBotRelay) return undefined
+    const messageText = textOf(content)
+    if (!isHumanPrompt || (kind === 'user' && source?.rpcId === undefined)) {
+      for (const record of map.values()) {
+        if (record.childSessionId !== undefined && messageText.includes(record.childSessionId)) {
+          return record
+        }
+      }
+    }
+    if (!isHumanPrompt) {
+      for (const record of map.values()) {
+        if (record.childSessionId === undefined) return record
+      }
+    }
+    return undefined
+  }
+
+  const hasDispatchedSessions = (sessionId, workId) => {
+    const map = dispatchedSessionsByParent.get(sessionId)
+    if (map === undefined || map.size === 0) return false
+    if (typeof workId !== 'string' || workId === '') return true
+    for (const record of map.values()) {
+      if (record.workId === workId) return true
+    }
+    return false
+  }
+
+  const dispatchedSessionsForWork = (sessionId, workId) => {
+    const map = dispatchedSessionsByParent.get(sessionId)
+    if (map === undefined || map.size === 0) return []
+    const out = []
+    for (const record of map.values()) {
+      if (workId === undefined || record.workId === workId) {
+        out.push(record.childSessionId ?? record.childKey)
+      }
+    }
+    return out
+  }
+
+  async function stopDispatchedSessions(sessionId, { workId } = {}) {
+    const map = dispatchedSessionsByParent.get(sessionId)
+    if (map === undefined || map.size === 0) return []
+    const targets = [...map.values()].filter(record => workId === undefined || record.workId === workId)
+    const stopped = []
+    for (const record of targets) {
+      removeDispatchedRecord(sessionId, record.childKey)
+      stopped.push(record.childSessionId ?? record.childKey)
+      if (record.childSessionId !== undefined) {
+        const childAgent = ctx.get?.('agents')?.get?.(record.childSessionId)
+        if (childAgent?.status === 'running' && typeof childAgent.cancel === 'function') {
+          try {
+            childAgent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
+          } catch {}
+        }
+      }
+    }
+    return stopped
+  }
+
+  const clearAllDispatchedSessions = () => {
+    for (const map of dispatchedSessionsByParent.values()) {
+      for (const record of map.values()) clearDispatchedRecordTimers(record)
+    }
+    dispatchedSessionsByParent.clear()
+    dispatchedSessionParent.clear()
+    pendingCreateSessionCalls.clear()
+    pendingCloseSessionCalls.clear()
+  }
+  ctx.effect?.(() => () => clearAllDispatchedSessions(), 'ds-bot: dispatched session cleanup')
   rt.activeRoomSubagentTurn = (id, { since, turn, afterSince } = {}) => {
     for (const sub of subagentsByParent.get(id)?.values() ?? []) {
       if (sub.parentTurn === undefined) continue
@@ -1637,6 +2060,11 @@ export function install(rt) {
       errors.push(error)
     }
     try {
+      await stopDispatchedSessions(sessionId)
+    } catch (error) {
+      errors.push(error)
+    }
+    try {
       await stoppedReplay
     } catch (error) {
       errors.push(error)
@@ -1913,6 +2341,7 @@ export function install(rt) {
     for (const id of sessionIds) {
       rt.abortRoomWaiters?.(id, { left: true })
       await stopSubagents(id)
+      await stopDispatchedSessions(id)
       const entry = live.get(id)
       const held = [entry?.info, entry?.pending]
       for (const source of held) {
@@ -2857,6 +3286,10 @@ export function install(rt) {
     const parentId = carrierKeyOf(this)?.session?.id ?? subagentParent.get(info?.id)
     const helper = subagentsByParent.get(parentId)?.get(info?.id)?.label ?? endedSubagentLabels.get(info?.id)
     noteSubagentEnd(info?.id)
+    if (typeof info?.id === 'string' && dispatchedSessionParent.has(info.id)) {
+      const parent = dispatchedSessionParent.get(info.id)
+      settleDispatchedSession(parent, info.id, { outcome: 'completed', notify: false })
+    }
     endedSubagentLabels.delete(info?.id)
     const owner = rt.groupOwners.get(parentId)
     if (owner === undefined) return
@@ -2932,6 +3365,9 @@ export function install(rt) {
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    if (dispatchedSessionParent.has(id)) {
+      handleDispatchedChildEvent(id, event)
+    }
     const ownerComposer = event.type === 'user/message' && rt.takeOwnerComposerPrompt?.(id, event.data?.source?.rpcId) === true
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
@@ -2984,6 +3420,21 @@ export function install(rt) {
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (callId !== undefined) {
           guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: false })
+          if (isCreateSessionTool(name)) {
+            let map = pendingCreateSessionCalls.get(id)
+            if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
+            map.set(callId, {
+              name,
+              args: safeParseJsonObject(rawArgs),
+              workId: resolveActiveWorkId(id, entry),
+              parentTurn: entry.turn,
+              since: event.time ?? Date.now(),
+            })
+          } else if (isCloseSessionTool(name)) {
+            let map = pendingCloseSessionCalls.get(id)
+            if (map === undefined) pendingCloseSessionCalls.set(id, map = new Map())
+            map.set(callId, { name, args: safeParseJsonObject(rawArgs) })
+          }
         }
         // Starting a work tool only arms the 15s group grace timer; clearing idle streaks
         // and marking worked wait until `tool/result` succeeds without error.
@@ -3010,6 +3461,21 @@ export function install(rt) {
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (subCallId !== undefined) {
           guardOf(id).pendingArgs.set(subCallId, { name, sig: callSignatureOf(name, rawArgs) })
+          if (isCreateSessionTool(name)) {
+            let map = pendingCreateSessionCalls.get(id)
+            if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
+            map.set(subCallId, {
+              name,
+              args: safeParseJsonObject(event.data?.arguments ?? rawArgs),
+              workId: resolveActiveWorkId(id, entry),
+              parentTurn: entry.turn,
+              since: event.time ?? Date.now(),
+            })
+          } else if (isCloseSessionTool(name)) {
+            let map = pendingCloseSessionCalls.get(id)
+            if (map === undefined) pendingCloseSessionCalls.set(id, map = new Map())
+            map.set(subCallId, { name, args: safeParseJsonObject(event.data?.arguments ?? rawArgs) })
+          }
         }
         if (isWorkTool(name) && rt.groupOwners.has(id)) rt.touchRoomWorkGrace?.(id, name)
         break
@@ -3061,6 +3527,28 @@ export function install(rt) {
             }
             const taskOwner = rt.taskOwners?.get(id)
             if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+          }
+        }
+        const ptcToolName = meta?.name
+          ?? (typeof event.data?.name === 'string' ? event.data.name : undefined)
+          ?? pendingCreateSessionCalls.get(id)?.get(subCallId)?.name
+          ?? pendingCloseSessionCalls.get(id)?.get(subCallId)?.name
+        if (ptcToolName !== undefined) {
+          const ptcIsError = event.data?.isError === true || event.data?.ok === false || event.data?.error !== undefined
+          if (isCreateSessionTool(ptcToolName)) {
+            recordCreateSessionResult(id, entry, {
+              callId: subCallId,
+              name: ptcToolName,
+              content: event.data?.content,
+              isError: ptcIsError,
+            })
+          } else if (isCloseSessionTool(ptcToolName)) {
+            recordCloseSessionResult(id, {
+              callId: subCallId,
+              name: ptcToolName,
+              content: event.data?.content,
+              isError: ptcIsError,
+            })
           }
         }
         break
@@ -3125,6 +3613,29 @@ export function install(rt) {
             }
             guard.recentCalls.push(meta.sig)
             if (guard.recentCalls.length > RECENT_CALL_WINDOW) guard.recentCalls.shift()
+          }
+        }
+        const resultToolName = meta?.name
+          ?? (typeof message?.source?.toolName === 'string' ? message.source.toolName : undefined)
+          ?? (typeof event.data?.name === 'string' ? event.data.name : undefined)
+          ?? pendingCreateSessionCalls.get(id)?.get(callId)?.name
+          ?? pendingCloseSessionCalls.get(id)?.get(callId)?.name
+        if (resultToolName !== undefined) {
+          const resultIsError = message?.isError === true || event.data?.isError === true || event.data?.error !== undefined
+          if (isCreateSessionTool(resultToolName)) {
+            recordCreateSessionResult(id, entry, {
+              callId,
+              name: resultToolName,
+              content: message?.content ?? event.data?.content,
+              isError: resultIsError,
+            })
+          } else if (isCloseSessionTool(resultToolName)) {
+            recordCloseSessionResult(id, {
+              callId,
+              name: resultToolName,
+              content: message?.content ?? event.data?.content,
+              isError: resultIsError,
+            })
           }
         }
         break
@@ -3279,6 +3790,43 @@ export function install(rt) {
         }
         // Pure context notices inform the model without opening/claiming a turn or expecting a reply.
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
+        const matchedDispatched = matchDispatchedReceipt(id, source, event.data?.content, ownerComposer)
+        let dispatchedReceiptAdopted = false
+        if (matchedDispatched !== undefined) {
+          const settledRecord = settleDispatchedSession(id, matchedDispatched.childKey, { outcome: 'receipt', notify: false })
+          if (settledRecord?.workId && !hasDispatchedSessions(id, settledRecord.workId)) {
+            if (entry.opened !== true && entry.userInput !== true && entry.info === undefined) {
+              const adopted = rt.adoptDispatchedSessionContinuation?.(id, {
+                workId: settledRecord.workId,
+                childSessionId: settledRecord.childSessionId ?? settledRecord.childKey,
+                turn: entry.turn,
+              })
+              if (adopted !== undefined) {
+                const adoptedInfo = {
+                  kind: SOURCE_KIND,
+                  role: 'continue',
+                  coordWorkId: adopted.workId,
+                  coordClaimToken: adopted.claimToken,
+                  coordDeliveryKey: adopted.deliveryKey,
+                  idempotencyKey: adopted.deliveryKey,
+                  work: adopted.workId,
+                }
+                if (entry.turn === undefined) {
+                  entry.pending = adoptedInfo
+                } else {
+                  entry.opened = true
+                  entry.answers = true
+                  entry.hadUserMessage = true
+                  entry.info = adoptedInfo
+                }
+                dispatchedReceiptAdopted = true
+              }
+            }
+            if (!dispatchedReceiptAdopted) {
+              void rt.kickScheduler?.({ workId: settledRecord.workId })?.catch?.(() => {})
+            }
+          }
+        }
         if (source?.kind === 'subagent-settled' || source?.kind === 'agent-message') {
           const childId = typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined
           if (source.kind === 'subagent-settled' && childId !== undefined) {
@@ -3494,7 +4042,7 @@ export function install(rt) {
               rt.takenWork?.(run.parent, run.id)
             }
           }
-        } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+        } else if (!dispatchedReceiptAdopted && (source?.kind === 'user' || source?.kind === REPLY_KIND)) {
           if (source.kind === REPLY_KIND && source.coordDirectContinuation === true
             && typeof source.coordWorkId === 'string' && source.coordWorkId !== '' && entry.info === undefined) {
             entry.info = source
@@ -4357,6 +4905,29 @@ export function install(rt) {
     rt.settleSubWork?.(typeof info.runId === 'string' ? info.runId : info.id, subEndText(info), info.id)
   })
   ctx.on('tools/result', (exec, result) => {
+    const parentId = exec?.agent?.id ?? exec?.agent?.session?.id
+    if (parentId !== undefined && isCreateSessionTool(exec?.name)) {
+      recordCreateSessionResult(parentId, live.get(parentId), {
+        callId: exec?.callId,
+        name: exec?.name,
+        args: safeParseJsonObject(exec?.arguments),
+        rawResultValue: result?.value,
+        content: result?.content,
+        isError: result?.isError === true,
+      })
+      return
+    }
+    if (parentId !== undefined && isCloseSessionTool(exec?.name)) {
+      recordCloseSessionResult(parentId, {
+        callId: exec?.callId,
+        name: exec?.name,
+        args: safeParseJsonObject(exec?.arguments),
+        rawResultValue: result?.value,
+        content: result?.content,
+        isError: result?.isError === true,
+      })
+      return
+    }
     if (!SUBAGENT_TOOLS.has(exec?.name) || result?.isError || typeof result?.value?.subagentId !== 'string') return
     const description = exec.arguments?.description
     rt.nameSubWork?.(result.value.subagentId, `subagent${typeof description === 'string' && description.trim() !== '' ? ` ${description.trim()}` : ''}`)
@@ -4424,11 +4995,15 @@ export function install(rt) {
   }
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id
+    if (id !== undefined && dispatchedSessionParent.has(id)) {
+      const parent = dispatchedSessionParent.get(id)
+      settleDispatchedSession(parent, id, { outcome: 'aborted', notify: true })
+    }
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionTurn(id)
   })
   rt.onSessionReleased?.(forgetSessionTurn)
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

@@ -1014,7 +1014,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'delegate_work',
-    description: 'Delegate a concrete task or specific question to another Bot on the team. By default, the final reply returns to the caller and closes the tracked work. Do not delegate back to a Bot already waiting on your work. In a group chat, set the "to" parameter to the exact name of one group member. Mentions in your group replies are for display only. In your own chat, use note_bot for silent updates, or cancel_work to stop open work. Never delegate thanks, acknowledgements, wrap-ups, or "收工/待命".',
+    description: 'Delegate a concrete task or specific question to another Bot on the team. In a Bot chat, deliver_to is required: "me" opens tracked work (#W…) whose final reply returns privately to you, while "user" hands off the task so the receiving Bot replies directly to the user in its own chat with nothing returning to you. Do not delegate back to a Bot already waiting on your work. In a group chat, set the "to" parameter to the exact name of one group member (deliver_to is omitted; results return to you in the group). Mentions in your group replies are for display only. In your own chat, use note_bot for silent updates, or cancel_work to stop open work. Never delegate thanks, acknowledgements, wrap-ups, or "收工/待命".',
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       goal: { type: 'string', required: true, description: 'Self-contained task to execute or specific question to answer; the other Bot cannot see this conversation' },
@@ -1022,12 +1022,12 @@ export function install(rt) {
       deliver_to: {
         type: 'string',
         enum: ['me', 'user'],
-        description: 'Applies to delegations from a Bot chat. "me" (default) returns the result privately to you and closes the work. "user" sends the response to the user in the receiving Bot\'s chat.',
+        description: 'Required when delegating from a Bot chat (ignored in group chats). "me" opens tracked work (#W…) and returns the final result privately to you; "user" hands off directly so the receiving Bot answers the user in its own chat and nothing comes back to you.',
       },
       when: {
         type: 'string',
         enum: ['now', 'queue'],
-        description: 'Applies to work delegated from a Bot chat that returns to you. "now" (default) delivers promptly when the receiving Bot is available. "queue" schedules the work at background priority.',
+        description: 'Applies to work delegated from a Bot chat with deliver_to "me". "now" (default) delivers promptly when the receiving Bot is available. "queue" schedules the work at background priority.',
       },
       request_id: {
         type: 'string',
@@ -1052,7 +1052,11 @@ export function install(rt) {
         refuse('Group background task sessions have been retired. Use delegate_work from the active group chat to assign work to a member.')
       }
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
-      const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
+      const rawDeliver = args.deliver_to !== undefined ? args.deliver_to : args.reply_to
+      if (room === undefined && rawDeliver !== 'me' && rawDeliver !== 'user') {
+        refuse('Specify deliver_to: "me" (tracked work whose final reply returns privately to you) or "user" (direct handoff where the receiving Bot replies to the user in its own chat and nothing comes back to you).')
+      }
+      const deliverTo = rawDeliver === 'user' ? 'user' : 'me'
       const when = args.when === 'queue' ? 'queue' : 'now'
       const trigger = rt.live.get(exec.agent?.id)?.info
       const resultRef = trigger?.resultRef ?? (trigger?.role === 'reply' ? trigger.workRef ?? rt.workRefOf?.(trigger.replyTo) ?? trigger.replyTo : undefined)

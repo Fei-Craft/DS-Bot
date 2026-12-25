@@ -20,6 +20,8 @@ export interface HostRuntime {
   activeRoomSubagentTurn: any
   /** @owner src/host/bot-tasks.js */
   activeRoomTasks: any
+  /** @owner src/host/dsh-adapter.js */
+  activeWorkIdOf: any
   /** @owner src/host/turns.js */
   activityView: any
   /** @owner src/host/agents.js */
@@ -44,6 +46,8 @@ export interface HostRuntime {
   adoptAgentSession: any
   /** @owner src/host/dsh-adapter.js */
   adoptDirectContinuation: any
+  /** @owner src/host/dsh-adapter.js */
+  adoptDispatchedSessionContinuation: any
   /** @owner src/host/turns.js */
   adoptLiveTurnMaps: any
   /** @owner src/host/resume.js */
@@ -408,6 +412,8 @@ export interface HostRuntime {
   computerView: any
   /** @owner index.js */
   config: any
+  /** @owner src/host/turns.js */
+  configureDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */
   confirmSessionFlushed: any
   /** @owner src/host/connectors/index.js */
@@ -510,6 +516,8 @@ export interface HostRuntime {
   discoverModels: any
   /** @owner src/host/turns.js */
   dismissBlocked: any
+  /** @owner src/host/turns.js */
+  dispatchedSessionsForWork: any
   /** @owner src/host/dsh-adapter.js */
   dispatchNote: any
   /** @owner src/host/parts.js */
@@ -762,6 +770,8 @@ export interface HostRuntime {
   hasActiveSessionClaim: any
   /** @owner src/host/dsh-adapter.js */
   hasActiveWorkClaim: any
+  /** @owner src/host/turns.js */
+  hasDispatchedSessions: any
   /** @owner src/host/coordination-db.js */
   hasExistingCoordDb: any
   /** @owner src/host/store.js */
@@ -1206,6 +1216,8 @@ export interface HostRuntime {
   onBotUpdate: any
   /** @owner src/host/capabilities.js */
   onCapabilityDelete: any
+  /** @owner src/host/dsh-adapter.js */
+  onDispatchedSessionEnded: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
@@ -1824,6 +1836,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/turns.js */
+  stopDispatchedSessions: any
   /** @owner src/host/im/index.js */
   stopIm: any
   /** @owner src/host/bot-tasks.js */
