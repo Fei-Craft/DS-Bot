@@ -9,6 +9,10 @@ import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
 import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
+import {
+  MAIN_RENDERER_READY_MS,
+  MAIN_RENDERER_STABLE_MS,
+} from './renderer-recovery.mjs'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
@@ -101,8 +105,6 @@ const CARD_SHOWN_MS = 2000
 const MENU_ACTION_TIMEOUT_MS = 400
 // A page that has not even taken the tray's question in this long is hung, however Electron sees it.
 const TRAY_RELOAD_ANSWER_MS = 5_000
-const MAIN_RENDERER_STABLE_MS = 60_000
-const MAIN_RENDERER_READY_MS = 20_000
 const UPDATE_CHECK_WAIT_MS = 15_000
 const UPDATE_DOWNLOAD_WAIT_MS = 15 * 60_000
 // Under this, the start page notes the drive's free space for the first 10 s (onboarding §3).
@@ -150,11 +152,23 @@ let watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE, createMacU
 
 let mainWindow
 let mainReady = false
-let mainReadySince
 let mainHadRenderer = false
 let mainRecoveryTimer
+let recoveryBackoffTimer
+let recoveryRetryTimer
+let rendererRecovery
 let showPendingRecoveryFailure
 let clearRecoveryState
+let prepareManualReload
+
+function clearRecoveryTimers() {
+  clearTimeout(mainRecoveryTimer)
+  mainRecoveryTimer = undefined
+  clearTimeout(recoveryBackoffTimer)
+  recoveryBackoffTimer = undefined
+  clearTimeout(recoveryRetryTimer)
+  recoveryRetryTimer = undefined
+}
 let pendingMainAction
 // Settles once the hidden team window exists.
 let mainCreated
@@ -438,7 +452,14 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
     version: app.getVersion(), program: [dirname(process.execPath), process.resourcesPath, app.getAppPath()], log: logs, mainWindow: () => mainWindow,
     savedBounds: savedMainBounds,
     onRetry: () => { retry().catch(fail) },
-    onReload: () => reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error)),
+    onReload: () => {
+      // Cancel pending recovery timers and stale deferred failures before reloading, and clear
+      // the 10-minute escalation window while keeping triedSinceStable armed until stable.
+      clearRecoveryTimers()
+      prepareManualReload?.({ inStart: true })
+      rendererRecovery?.resetWindow()
+      reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error, { cause: 'load' }))
+    },
     // Closing the start window before the hand-off quits: there is no team window yet to stay in
     // the tray with.
     onClose: () => { app.quit() },
@@ -874,7 +895,7 @@ async function retry() {
 // The handshake of the Host that goes: a window rebuilt before the next engine answers must not
 // load against a Host that is stopped, nor take its cookie for the new one's.
 function forgetHost() {
-  clearTimeout(mainRecoveryTimer)
+  clearRecoveryTimers()
   chatgptGates.get(host)?.cancel()
   clearRecoveryState?.()
   stopReloadWatch?.()
@@ -1313,7 +1334,6 @@ async function importElsewhere(signal) {
 const mainWindowState = {
   get window() { return mainWindow },
   get ready() { return mainReady },
-  get readySince() { return mainReadySince },
   get hadRenderer() { return mainHadRenderer },
   get hostReady() { return hostReady },
   get trayReloadAsk() { return trayReloadAsk },
@@ -1326,24 +1346,24 @@ const mainWindowState = {
   bind(win) {
     mainWindow = win
     mainReady = false
-    mainReadySince = undefined
     mainHadRenderer = false
-    clearTimeout(mainRecoveryTimer)
+    clearRecoveryTimers()
   },
   clear(win) {
     if (mainWindow !== win) return false
     mainWindow = undefined
     mainReady = false
-    mainReadySince = undefined
     mainHadRenderer = false
-    clearTimeout(mainRecoveryTimer)
+    clearRecoveryTimers()
+    rendererRecovery = undefined
     showPendingRecoveryFailure = undefined
     clearRecoveryState = undefined
+    prepareManualReload = undefined
     stopReloadWatch?.()
     return true
   },
   markReady(report) {
-    if (!mainReady) mainReadySince = performance.now()
+    if (!mainReady) rendererRecovery?.markReady()
     mainReady = true
     mainHadRenderer = true
     clearRecoveryState?.()
@@ -1351,19 +1371,23 @@ const mainWindowState = {
   },
   markNavigating() {
     mainReady = false
-    mainReadySince = undefined
   },
   markRendererGone() {
     mainReady = false
-    mainReadySince = undefined
-    clearTimeout(mainRecoveryTimer)
     stopReloadWatch?.()
   },
+  setRendererRecovery(recovery) { rendererRecovery = recovery },
   setRecoveryTimer(timer) { mainRecoveryTimer = timer },
-  clearRecoveryTimer() { clearTimeout(mainRecoveryTimer) },
-  setRecoveryHooks({ showPendingFailure, clearState, reload }) {
+  clearRecoveryTimer() { clearTimeout(mainRecoveryTimer); mainRecoveryTimer = undefined },
+  setRecoveryBackoffTimer(timer) { recoveryBackoffTimer = timer },
+  clearRecoveryBackoffTimer() { clearTimeout(recoveryBackoffTimer); recoveryBackoffTimer = undefined },
+  setRecoveryRetryTimer(timer) { recoveryRetryTimer = timer },
+  clearRecoveryRetryTimer() { clearTimeout(recoveryRetryTimer); recoveryRetryTimer = undefined },
+  clearRecoveryTimers,
+  setRecoveryHooks({ showPendingFailure, clearState, prepareManualReload: prepareReload, reload }) {
     showPendingRecoveryFailure = showPendingFailure
     clearRecoveryState = clearState
+    prepareManualReload = prepareReload
     reloadFromTray = reload
   },
   clearTrayReloadAsk() { trayReloadAsk = undefined },
@@ -2209,6 +2233,7 @@ function handleMenuClose(focusedWindow) {
 function handleMenuReload(focusedWindow) {
   dispatchMenuAction(IPC.reloadActive, pendingReloadActions, focusedWindow, (win) => {
     if (win === mainWindow) {
+      prepareManualReload?.()
       reloadTeamView(win, (error) => {
         console.warn(`DS Bot: manual team reload failed: ${error instanceof Error ? error.message : String(error)}`)
       })
