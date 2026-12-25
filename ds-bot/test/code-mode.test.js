@@ -1145,3 +1145,156 @@ test('toolSet already disposed before run_code starts does not admit any tools',
   assert.equal(res.results[0].result.isError, true)
   assert.match(content(res), /Unknown tool binding/)
 })
+
+test('same-object unregister/re-register and restrict/unrestrict between dispose and first lookup cannot resurrect tools, and pruners are released', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx)
+
+  const events = []
+  const agent = {
+    id: 'scoped-bg',
+    ctx,
+    session: {
+      id: 'scoped-bg',
+      header: { cwd: process.cwd() },
+      append(type, data) {
+        const event = { seq: events.length, type, data }
+        events.push(event)
+        return event
+      },
+    },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+  const executorScope = createScope(ctx, agent)
+  t.after(() => executorScope.dispose())
+  let scopedExecutor
+  await executorScope.ctx.plugin({
+    inject: codeMode.inject,
+    apply(child) {
+      scopedExecutor = codeMode.apply(child, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
+    },
+  })
+  const notices = []
+  scopedExecutor.manager.onBackgroundComplete = payload => { notices.push(payload) }
+
+  const makeTool = (name, result) => defineTool({
+    name,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => result,
+  })
+  const sameDef = makeTool('mcp__bg__flappy', 'flappy-should-not-run')
+  const restrDef = makeTool('mcp__bg__restr', 'restr-should-not-run')
+  const aliveDef = makeTool('mcp__bg__alive', 'alive-ok')
+  const gateStarted = Promise.withResolvers()
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  const gateDef = defineTool({
+    name: 'mcp__bg__gate',
+    description: 'gate',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => { gateStarted.resolve(); await gate; return 'gate-done' },
+  })
+
+  let unregFlappy = ctx.tools.register(sameDef)
+  const unregRestr = ctx.tools.register(restrDef)
+  const unregAlive = ctx.tools.register(aliveDef)
+  const unregGate = ctx.tools.register(gateDef)
+  t.after(() => { unregFlappy(); unregRestr(); unregAlive(); unregGate() })
+
+  // 1. Direct programToolSet check with zero intervening view() calls after dispose().
+  const directToolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+  const directSet = scopedExecutor.programToolSet({ agent, toolSet: directToolSet }, { mode: 'hybrid' })
+  assert.deepEqual([...directSet.view(agent).keys()].sort(), ['mcp__bg__alive', 'mcp__bg__flappy', 'mcp__bg__gate', 'mcp__bg__restr'])
+  directToolSet.dispose()
+  assert.equal(directToolSet.view(agent).size, 0)
+  unregFlappy()
+  unregFlappy = ctx.tools.register(sameDef)
+  let liftRestrict
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(c) { liftRestrict = c.tools.restrict({ deny: ['mcp__bg__restr'] }) },
+  })
+  liftRestrict()
+  const unregExtra = ctx.tools.register(makeTool('mcp__bg__extra', 'extra'))
+  t.after(() => unregExtra())
+  // First view() after dispose(): both flappy and restr must be gone; alive must remain.
+  const afterView = directSet.view(agent)
+  assert.equal(afterView.has('mcp__bg__flappy'), false, 'same-object re-register must not resurrect')
+  assert.equal(afterView.has('mcp__bg__restr'), false, 'restrict/unrestrict must not resurrect')
+  assert.equal(afterView.has('mcp__bg__alive'), true, 'unrelated tool change must keep alive tool')
+  directSet.dispose()
+  assert.equal(directSet.view(agent).size, 0)
+  assert.equal(scopedExecutor.liveToolPruners.size, 0)
+
+  // 2. Full background run_code check: tools/change fires between dispose and the script's calls.
+  const bgToolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+  const started = await scopedExecutor.execute({
+    calls: [call('run_code', {
+      code: [
+        '// @script: {"startInBackground": true}',
+        'const out = {}',
+        'await tools.mcp.bg.gate({})',
+        'for (const [k, fn] of [',
+        '  ["flappy", () => tools.mcp.bg.flappy({})],',
+        '  ["restr", () => tools.mcp.bg.restr({})],',
+        '  ["alive", () => tools.mcp.bg.alive({})],',
+        ']) {',
+        '  try { out[k] = { ok: await fn() } } catch (e) { out[k] = { err: String(e?.message ?? e) } }',
+        '}',
+        'text(JSON.stringify(out))',
+      ].join('\n'),
+    }, 'bg-zero-view-gap')],
+    agent,
+    toolSet: bgToolSet,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(started.results[0].result.isError, false, content(started))
+  await gateStarted.promise
+  assert.equal(scopedExecutor.liveToolPruners.size, 1)
+
+  bgToolSet.dispose()
+  unregFlappy()
+  unregFlappy = ctx.tools.register(sameDef)
+  let liftBgRestrict
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(c) { liftBgRestrict = c.tools.restrict({ deny: ['mcp__bg__restr'] }) },
+  })
+  liftBgRestrict()
+  releaseGate()
+
+  await waitFor(() => notices.length === 1, 'zero-view-gap background notice')
+  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
+  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
+  assert.equal(typeof parsed.flappy?.err, 'string', `flappy must not resurrect: ${JSON.stringify(parsed.flappy)}`)
+  assert.equal(typeof parsed.restr?.err, 'string', `restr must not resurrect: ${JSON.stringify(parsed.restr)}`)
+  assert.equal(parsed.alive?.ok, 'alive-ok')
+  assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when background script finishes')
+
+  // 3. Preflight-rejected run_code must also release its pruner immediately.
+  const preflightFail = await scopedExecutor.execute({
+    calls: [program('return await tools.nonexistent_tool({})')],
+    agent,
+    log: { turn: 1, step: 2 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(preflightFail.results[0].result.isError, true)
+  assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when preflight fails')
+})

@@ -144,13 +144,40 @@ function filterVisibleTools(executor, tools) {
   return typeof executor?.filterConnectorTools === 'function' ? executor.filterConnectorTools(filtered) : filtered
 }
 
-function createProgramToolSet(ctx, input, { mode, filterTools }) {
+function createProgramToolSet(ctx, input, { mode, filterTools, onRegisterPruner }) {
   const tools = ctx.tools
   let captured
+  let disposed = false
+  const lookupLive = scope => (
+    typeof tools?.get === 'function'
+      ? name => tools.get(name, scope)
+      : typeof tools?.executable === 'function'
+        ? name => tools.executable(name, scope)
+        : undefined
+  )
+  const pruneCaptured = () => {
+    if (disposed || captured === undefined || captured.size === 0) return
+    const lookup = lookupLive(input.agent)
+    if (lookup === undefined) {
+      captured = new Map()
+      return
+    }
+    const live = new Map()
+    for (const [name, tool] of captured) {
+      if (lookup(name) === tool) live.set(name, tool)
+    }
+    captured = live
+  }
+  const unregisterPruner = typeof onRegisterPruner === 'function' ? onRegisterPruner(pruneCaptured) : undefined
   return {
-    dispose() {},
+    dispose() {
+      if (disposed) return
+      disposed = true
+      captured = undefined
+      unregisterPruner?.()
+    },
     view(scope) {
-      if (scope !== input.agent) return new Map()
+      if (disposed || scope !== input.agent) return new Map()
       let admitted = input.toolSet?.view(scope)
       if (admitted === undefined) {
         // DSH 0.2.2 may leave `input.toolSet` out. DSH 0.3.0 replaces `definitions`,
@@ -170,23 +197,20 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
         // `dsh-agent-loop` disposes `input.toolSet` when the step ends, after which
         // `input.toolSet.view()` returns empty. Keep the latest live admission so a
         // script that continues in the background can still resolve step-admitted tools.
-        captured = new Map(admitted)
+        // Intersect with `captured` once initialized so entries pruned by an intervening
+        // `tools/change` cannot re-enter if re-registered with the same object reference.
+        const next = new Map()
+        for (const [name, tool] of admitted) {
+          if (captured === undefined || captured.get(name) === tool) next.set(name, tool)
+        }
+        captured = next
+        admitted = next
       } else if (captured.size > 0) {
         // Use `tools.get()` so conditional tools already admitted by this step (such as
         // `web_search` and `web_fetch`) survive dispose while unregistered, replaced, or
         // restricted tools are dropped permanently from `captured`.
-        const lookup = typeof tools?.get === 'function'
-          ? name => tools.get(name, scope)
-          : typeof tools?.executable === 'function'
-            ? name => tools.executable(name, scope)
-            : undefined
-        if (lookup === undefined) return new Map()
-        const live = new Map()
-        for (const [name, tool] of captured) {
-          if (lookup(name) === tool) live.set(name, tool)
-        }
-        captured = live
-        admitted = live
+        pruneCaptured()
+        admitted = captured
       }
       let entries = [...admitted].filter(([toolName]) => !['run_code', 'wait_for_script', 'tool_search', 'browser_exec'].includes(toolName))
       if (mode === 'layered' || mode === 'hybrid' || mode === 'script') {
@@ -277,6 +301,7 @@ export class CodeModeExecutor {
     this.activeCallApprovalHooks = new Map()
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
+    this.liveToolPruners = new Set()
     this._disposed = false
     // Resolves once this executor is disposed and its last script has ended.
     const settled = Promise.withResolvers()
@@ -407,6 +432,9 @@ export class CodeModeExecutor {
           }
         }
       })
+      this._disposeToolsChange = ctx.on('tools/change', () => {
+        for (const prune of this.liveToolPruners) prune()
+      })
     }
 
     const sectionOrder = typeof ctx.systemPrompt?.getSectionOrder === 'function'
@@ -536,9 +564,16 @@ export class CodeModeExecutor {
   }
 
   programToolSet(input, { hybrid = true, mode } = {}) {
+    const pruners = this.liveToolPruners
     return createProgramToolSet(this.ctx, input, {
       mode: mode ?? (hybrid ? 'hybrid' : 'code-only'),
       filterTools: tools => filterVisibleTools(this, tools),
+      onRegisterPruner: pruners
+        ? fn => {
+            pruners.add(fn)
+            return () => { pruners.delete(fn) }
+          }
+        : undefined,
     })
   }
 
@@ -647,30 +682,34 @@ export class CodeModeExecutor {
         const programToolSet = self.programToolSet({ agent: exec.agent, toolSet: exec.toolSet }, {
           mode: self.config.mode,
         })
-        const admittedMap = programToolSet.view(exec.agent)
-        const admittedDefs = [...admittedMap.values()]
-        const admittedSchemas = typeof self.ctx.tools?.schemas === 'function' && exec.agent !== undefined
-          ? self.ctx.tools.schemas(exec.agent, programToolSet)
-          : admittedDefs.map(def => ({ name: def.name, description: def.description, parameters: def.parameters }))
-        const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode })
-        const limit = Math.max(1, Math.min(25, Number.isInteger(args?.limit) ? args.limit : 10))
-        const query = typeof args?.query === 'string' ? args.query.trim() : ''
-        const namespace = typeof args?.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined
-        const { matches, total } = searchToolCatalog(catalog, query, { limit, namespace })
-        if (matches.length === 0) {
-          const namespaces = [...new Set(catalog.map(entry => entry.namespace))].sort()
-          return `No tools matched "${query}"${namespace ? ` in namespace "${namespace}"` : ''}. Available namespaces: ${namespaces.join(', ') || '(none)'}.`
+        try {
+          const admittedMap = programToolSet.view(exec.agent)
+          const admittedDefs = [...admittedMap.values()]
+          const admittedSchemas = typeof self.ctx.tools?.schemas === 'function' && exec.agent !== undefined
+            ? self.ctx.tools.schemas(exec.agent, programToolSet)
+            : admittedDefs.map(def => ({ name: def.name, description: def.description, parameters: def.parameters }))
+          const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode })
+          const limit = Math.max(1, Math.min(25, Number.isInteger(args?.limit) ? args.limit : 10))
+          const query = typeof args?.query === 'string' ? args.query.trim() : ''
+          const namespace = typeof args?.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined
+          const { matches, total } = searchToolCatalog(catalog, query, { limit, namespace })
+          if (matches.length === 0) {
+            const namespaces = [...new Set(catalog.map(entry => entry.namespace))].sort()
+            return `No tools matched "${query}"${namespace ? ` in namespace "${namespace}"` : ''}. Available namespaces: ${namespaces.join(', ') || '(none)'}.`
+          }
+          const matchedNames = matches.map(m => m.name)
+          const includeDocs = args?.unlock !== false
+          const lines = [
+            `Found ${matches.length} of ${total} matching tool(s)${includeDocs ? ' (ready to call in run_code)' : ''}:`,
+            ...matches.map(m => `- ${m.path} (${m.name}): ${m.description}`),
+          ]
+          if (includeDocs) {
+            lines.push('', describeToolCatalog(catalog, matchedNames))
+          }
+          return lines.join('\n')
+        } finally {
+          programToolSet.dispose()
         }
-        const matchedNames = matches.map(m => m.name)
-        const includeDocs = args?.unlock !== false
-        const lines = [
-          `Found ${matches.length} of ${total} matching tool(s)${includeDocs ? ' (ready to call in run_code)' : ''}:`,
-          ...matches.map(m => `- ${m.path} (${m.name}): ${m.description}`),
-        ]
-        if (includeDocs) {
-          lines.push('', describeToolCatalog(catalog, matchedNames))
-        }
-        return lines.join('\n')
       },
     })
   }
@@ -712,6 +751,9 @@ export class CodeModeExecutor {
         const programToolSet = self.programToolSet({ agent: exec.agent, toolSet: exec.toolSet }, {
           mode: self.config.mode,
         })
+        let toolSetOwnedByRun = false
+        let snapshot
+        try {
         const admittedMap = programToolSet.view(exec.agent)
         const admittedDefs = [...admittedMap.values()]
         const admittedSchemas = typeof self.ctx.tools?.schemas === 'function' && exec.agent !== undefined
@@ -881,7 +923,6 @@ export class CodeModeExecutor {
         const steerYield = parsed.control?.startInBackground === true
           ? { signal: undefined, dispose: () => {} }
           : self.#createSteerYieldController(exec, sessionId)
-        let snapshot
         try {
         snapshot = await self.manager.startRun({
           sessionId,
@@ -892,6 +933,7 @@ export class CodeModeExecutor {
           yieldSignal: steerYield.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
+            toolSetOwnedByRun = true
             let wallAbort = null
             let wallTimer = null
             let wallTimedOut = false
@@ -1086,11 +1128,15 @@ export class CodeModeExecutor {
               }
               if (logWork.size > 0) await Promise.allSettled(logWork)
               ledger.close()
+              programToolSet.dispose()
             }
           },
         })
         } finally {
           steerYield.dispose()
+        }
+        } finally {
+          if (!toolSetOwnedByRun) programToolSet.dispose()
         }
 
         return self.#formatSnapshotResult(snapshot)
@@ -1336,6 +1382,9 @@ export class CodeModeExecutor {
     this._disposeApproval = undefined
     this._disposeLocalApproval?.()
     this._disposeLocalApproval = undefined
+    this._disposeToolsChange?.()
+    this._disposeToolsChange = undefined
+    this.liveToolPruners.clear()
     for (const paused of this.activeLocalApprovalWaits.values()) {
       for (const hook of paused) {
         try { hook.resume() } catch {}
