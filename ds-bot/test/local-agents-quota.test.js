@@ -3,11 +3,14 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import {
+  ANTIGRAVITY_STAGED_MARKER,
   QuotaProbes,
   createWinSystemDirectoryProbe,
+  defaultAntigravityStagingRoot,
+  flushStagedHomesOnExit,
   parseClaudeRateLimitEvent,
   parseClaudeUsageResponse,
   parseCodexRateLimits,
@@ -780,24 +783,41 @@ test('Antigravity profile probe rejects a FIFO token without blocking or falling
 
 test('Antigravity staged HOME enforces owner-only permissions on POSIX and applies icacls ACL fail-closed on Windows', async t => {
   if (process.platform !== 'win32') {
-    const cli = fakeCli(t, 'agy-perms', `import { statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+    const cli = fakeCli(t, 'agy-perms', `import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 const home = process.env.HOME
+const root = dirname(home)
+const marker = join(home, ${JSON.stringify(ANTIGRAVITY_STAGED_MARKER)})
 const gemini = join(home, '.gemini')
 const cliDir = join(gemini, 'antigravity-cli')
 const token = join(cliDir, 'antigravity-oauth-token')
 writeFileSync(new URL('./perms.json', import.meta.url), JSON.stringify({
-  home: statSync(home).mode & 0o777,
-  gemini: statSync(gemini).mode & 0o777,
-  cliDir: statSync(cliDir).mode & 0o777,
-  token: statSync(token).mode & 0o777,
+  root,
+  home,
+  rootMode: statSync(root).mode & 0o777,
+  homeMode: statSync(home).mode & 0o777,
+  markerMode: statSync(marker).mode & 0o777,
+  marker: JSON.parse(readFileSync(marker, 'utf8')),
+  geminiMode: statSync(gemini).mode & 0o777,
+  cliDirMode: statSync(cliDir).mode & 0o777,
+  tokenMode: statSync(token).mode & 0o777,
 }))
 console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
     const profileDir = agyProfileDir(t)
     const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
     assert.equal(view.status, 'ok')
     const perms = JSON.parse(readFileSync(join(cli.dir, 'perms.json'), 'utf8'))
-    assert.deepEqual(perms, { home: 0o700, gemini: 0o700, cliDir: 0o700, token: 0o600 })
+    assert.equal(resolve(perms.root), defaultAntigravityStagingRoot(), 'default staging must live under the dedicated DS Bot staging root, not directly in os.tmpdir()')
+    assert.match(basename(perms.home), /^dsb-agy-quota-[1-9]\d{0,9}-(?:s[0-9a-f]{12}-)?[0-9a-f]{16}$/)
+    assert.deepEqual(
+      { root: perms.rootMode, home: perms.homeMode, marker: perms.markerMode, gemini: perms.geminiMode, cliDir: perms.cliDirMode, token: perms.tokenMode },
+      { root: 0o700, home: 0o700, marker: 0o600, gemini: 0o700, cliDir: 0o700, token: 0o600 },
+    )
+    assert.equal(perms.marker.owner, 'ds-bot')
+    assert.equal(perms.marker.purpose, 'antigravity-quota-staged-home')
+    assert.equal(perms.marker.version, 1)
+    assert.equal(perms.marker.pid, process.pid)
+    assert.match(perms.marker.nonce, /^[0-9a-f]{16}$/)
   }
 
   // Simulated win32 path: verifies whoami SID resolution + icacls owner-only ACL runs
@@ -1190,14 +1210,28 @@ test('Antigravity staged-home cleanup retry refuses to follow a symlink swap int
   assert.ok(lstatSync(swappedPath).isSymbolicLink(), 'cleanup retry must leave the unexpected symlink untouched')
 })
 
-test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving live peers, active probes, and symlinks', async t => {
+test('sweepOrphanStagedAntigravityHomes reaps verified crash orphans while preserving live peers, active probes, symlinks, and unverified same-prefix dirs', async t => {
   const startTagOf = identity => createHash('sha256').update(identity).digest('hex').slice(0, 12)
   const baseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-sweep-'))
   t.after(() => rmSync(baseDir, { recursive: true, force: true }))
-  const makeStaged = (name, ageMs = 0) => {
+  const makeStaged = (name, { ageMs = 0, marker = 'valid' } = {}) => {
     const dir = join(baseDir, name)
     mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
     writeFileSync(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN)
+    const parsed = /^dsb-agy-quota-([1-9]\d{0,9})-(?:s([0-9a-f]{12})-)?([0-9a-f]{16})$/.exec(name)
+    if (marker === 'valid' && parsed !== null) {
+      writeFileSync(join(dir, ANTIGRAVITY_STAGED_MARKER), JSON.stringify({
+        owner: 'ds-bot',
+        purpose: 'antigravity-quota-staged-home',
+        version: 1,
+        pid: Number(parsed[1]),
+        startTag: parsed[2] ?? null,
+        nonce: parsed[3],
+        createdAt: Date.now() - ageMs,
+      }))
+    } else if (marker !== null && marker !== 'valid') {
+      writeFileSync(join(dir, ANTIGRAVITY_STAGED_MARKER), typeof marker === 'string' ? marker : JSON.stringify(marker))
+    }
     if (ageMs > 0) {
       const past = new Date(Date.now() - ageMs)
       utimesSync(dir, past, past)
@@ -1205,22 +1239,75 @@ test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving liv
     return dir
   }
 
-  const deadPidDir = makeStaged('dsb-agy-quota-999999-dead01', 0)
-  const invalidPidFreshDir = makeStaged('dsb-agy-quota-0-invalid01', 0)
-  const liveFreshDir = makeStaged('dsb-agy-quota-424242-live01', 0)
-  const liveStaleLegacyDir = makeStaged('dsb-agy-quota-424242-old01', 10 * 60_000)
-  const liveStaleSameStartDir = makeStaged(`dsb-agy-quota-424242-s${startTagOf('peer-start-A')}-old02`, 10 * 60_000)
-  const liveStaleUnreadableStartDir = makeStaged(`dsb-agy-quota-424243-s${startTagOf('peer-start-B')}-old03`, 10 * 60_000)
-  const liveReusedPidDir = makeStaged(`dsb-agy-quota-424244-s${startTagOf('old-crashed-owner')}-reused1`, 0)
-  const zombiePidDir = makeStaged(`dsb-agy-quota-424245-s${startTagOf('exited-zombie')}-zombie1`, 0)
-  const legacyFreshDir = makeStaged('dsb-agy-quota-legnew', 0)
-  const legacyStaleDir = makeStaged('dsb-agy-quota-legold', 10 * 60_000)
-  const unrelatedDir = makeStaged('unrelated-dir', 10 * 60_000)
+  const deadPidDir = makeStaged('dsb-agy-quota-999999-0000000000000001')
+  const liveFreshDir = makeStaged('dsb-agy-quota-424242-0000000000000002')
+  const liveStaleNoTagDir = makeStaged('dsb-agy-quota-424242-0000000000000003', { ageMs: 10 * 60_000 })
+  const liveStaleSameStartDir = makeStaged(`dsb-agy-quota-424242-s${startTagOf('peer-start-A')}-0000000000000004`, { ageMs: 10 * 60_000 })
+  const liveStaleUnreadableStartDir = makeStaged(`dsb-agy-quota-424243-s${startTagOf('peer-start-B')}-0000000000000005`, { ageMs: 10 * 60_000 })
+  const liveReusedPidDir = makeStaged(`dsb-agy-quota-424244-s${startTagOf('old-crashed-owner')}-0000000000000006`)
+  const zombiePidDir = makeStaged(`dsb-agy-quota-424245-s${startTagOf('exited-zombie')}-0000000000000007`)
+
+  // P1 regressions: unrelated same-prefix dirs, non-strict names, invalid PID 0,
+  // missing markers, and forged/mismatched markers must NEVER be deleted regardless of age.
+  const samePrefixAnalysisDir = makeStaged('dsb-agy-quota-analysis', { ageMs: 10 * 60_000, marker: null })
+  writeFileSync(join(samePrefixAnalysisDir, 'important.txt'), 'keep-user-data')
+  const legacyPrefixAgedDir = makeStaged('dsb-agy-quota-legold', { ageMs: 10 * 60_000, marker: null })
+  const invalidPidAgedDir = makeStaged('dsb-agy-quota-0-0000000000000008', {
+    ageMs: 10 * 60_000,
+    marker: { owner: 'ds-bot', purpose: 'antigravity-quota-staged-home', version: 1, pid: 0, startTag: null, nonce: '0000000000000008', createdAt: 1 },
+  })
+  const strictNameNoMarkerDir = makeStaged('dsb-agy-quota-999999-0000000000000009', { ageMs: 10 * 60_000, marker: null })
+  const wrongOwnerMarkerDir = makeStaged('dsb-agy-quota-999999-000000000000000a', {
+    ageMs: 10 * 60_000,
+    marker: { owner: 'other-app', purpose: 'antigravity-quota-staged-home', version: 1, pid: 999999, startTag: null, nonce: '000000000000000a', createdAt: 1 },
+  })
+  const mismatchedNonceMarkerDir = makeStaged('dsb-agy-quota-999999-000000000000000b', {
+    ageMs: 10 * 60_000,
+    marker: { owner: 'ds-bot', purpose: 'antigravity-quota-staged-home', version: 1, pid: 999999, startTag: null, nonce: 'ffffffffffffffff', createdAt: 1 },
+  })
+  const mismatchedPidMarkerDir = makeStaged('dsb-agy-quota-999999-000000000000000c', {
+    ageMs: 10 * 60_000,
+    marker: { owner: 'ds-bot', purpose: 'antigravity-quota-staged-home', version: 1, pid: 888888, startTag: null, nonce: '000000000000000c', createdAt: 1 },
+  })
+  const oversizedMarkerDir = makeStaged('dsb-agy-quota-999999-000000000000000d', {
+    ageMs: 10 * 60_000,
+    marker: JSON.stringify({ owner: 'ds-bot', purpose: 'antigravity-quota-staged-home', version: 1, pid: 999999, startTag: null, nonce: '000000000000000d', createdAt: 1, pad: 'x'.repeat(2048) }),
+  })
+  const unrelatedDir = makeStaged('unrelated-dir', { ageMs: 10 * 60_000, marker: null })
+
   const victimDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-victim-'))
   t.after(() => rmSync(victimDir, { recursive: true, force: true }))
   writeFileSync(join(victimDir, 'keep.txt'), 'safe')
-  const symlinkCandidate = join(baseDir, 'dsb-agy-quota-999999-link01')
-  if (process.platform !== 'win32') symlinkSync(victimDir, symlinkCandidate)
+  writeFileSync(join(victimDir, ANTIGRAVITY_STAGED_MARKER), JSON.stringify({
+    owner: 'ds-bot',
+    purpose: 'antigravity-quota-staged-home',
+    version: 1,
+    pid: 999999,
+    startTag: null,
+    nonce: '000000000000000e',
+    createdAt: 1,
+  }))
+  const symlinkCandidate = join(baseDir, 'dsb-agy-quota-999999-000000000000000e')
+  let symlinkMarkerDir = null
+  let fifoMarkerDir = null
+  if (process.platform !== 'win32') {
+    symlinkSync(victimDir, symlinkCandidate)
+    symlinkMarkerDir = makeStaged('dsb-agy-quota-999999-000000000000000f', { ageMs: 10 * 60_000, marker: null })
+    const externalMarker = join(victimDir, 'real-marker.json')
+    writeFileSync(externalMarker, JSON.stringify({
+      owner: 'ds-bot',
+      purpose: 'antigravity-quota-staged-home',
+      version: 1,
+      pid: 999999,
+      startTag: null,
+      nonce: '000000000000000f',
+      createdAt: 1,
+    }))
+    symlinkSync(externalMarker, join(symlinkMarkerDir, ANTIGRAVITY_STAGED_MARKER))
+
+    fifoMarkerDir = makeStaged('dsb-agy-quota-999999-0000000000000010', { ageMs: 10 * 60_000, marker: null })
+    execFileSync('mkfifo', [join(fifoMarkerDir, ANTIGRAVITY_STAGED_MARKER)])
+  }
 
   const livePids = new Set([424242, 424243, 424244, 424245])
   const startByPid = new Map([
@@ -1229,26 +1316,96 @@ test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving liv
     [424244, 'new-unrelated-process'],
     [424245, null],
   ])
+  const sweepStart = Date.now()
   const removed = sweepOrphanStagedAntigravityHomes({
     baseDir,
     isPidAlive: pid => livePids.has(pid),
     getProcessStart: pid => startByPid.get(pid),
   })
-  assert.equal(removed, 4)
-  assert.equal(existsSync(deadPidDir), false, 'dead PID staged HOME must be reaped immediately')
-  assert.equal(existsSync(invalidPidFreshDir), true, 'fresh directory with invalid PID 0 must fall back to age-based reaping')
+  assert.ok(Date.now() - sweepStart < 5_000, 'FIFO marker must never block orphan sweep')
+  assert.equal(removed, 3)
+  assert.equal(existsSync(deadPidDir), false, 'dead PID staged HOME with valid marker must be reaped immediately')
   assert.equal(existsSync(liveFreshDir), true, 'fresh staged HOME owned by a live peer PID must be preserved')
-  assert.equal(existsSync(liveStaleLegacyDir), true, 'stale staged HOME owned by a live peer PID must NEVER be reaped on age alone')
+  assert.equal(existsSync(liveStaleNoTagDir), true, 'stale staged HOME owned by a live peer PID must NEVER be reaped on age alone')
   assert.equal(existsSync(liveStaleSameStartDir), true, 'stale staged HOME whose live owner matches recorded start identity must be preserved')
   assert.equal(existsSync(liveStaleUnreadableStartDir), true, 'live owner whose start identity cannot be read must be preserved fail-closed')
   assert.equal(existsSync(liveReusedPidDir), false, 'staged HOME whose owner PID was reused by a different process start identity must be reaped')
   assert.equal(existsSync(zombiePidDir), false, 'staged HOME whose owner PID is a confirmed exited zombie must be reaped')
-  assert.equal(existsSync(legacyFreshDir), true, 'fresh legacy non-PID staged HOME must be preserved')
-  assert.equal(existsSync(legacyStaleDir), false, 'stale legacy non-PID staged HOME must be reaped')
+
+  assert.equal(existsSync(samePrefixAnalysisDir), true, 'unrelated same-prefix directory must NEVER be deleted on startup sweep')
+  assert.equal(readFileSync(join(samePrefixAnalysisDir, 'important.txt'), 'utf8'), 'keep-user-data')
+  assert.equal(existsSync(legacyPrefixAgedDir), true, 'unverified legacy-format directory must NEVER be deleted on age alone')
+  assert.equal(existsSync(invalidPidAgedDir), true, 'invalid PID 0 directory must NEVER be deleted')
+  assert.equal(existsSync(strictNameNoMarkerDir), true, 'strict-format directory without ownership marker must NEVER be deleted')
+  assert.equal(existsSync(wrongOwnerMarkerDir), true, 'directory with mismatched marker owner must NEVER be deleted')
+  assert.equal(existsSync(mismatchedNonceMarkerDir), true, 'directory with mismatched marker nonce must NEVER be deleted')
+  assert.equal(existsSync(mismatchedPidMarkerDir), true, 'directory with mismatched marker PID must NEVER be deleted')
+  assert.equal(existsSync(oversizedMarkerDir), true, 'directory with oversized marker must NEVER be deleted')
   assert.equal(existsSync(unrelatedDir), true, 'unrelated temp directories must never be touched')
   if (process.platform !== 'win32') {
     assert.equal(existsSync(join(victimDir, 'keep.txt')), true, 'symlink targets must never be deleted')
     assert.ok(lstatSync(symlinkCandidate).isSymbolicLink(), 'symlink entries must be skipped')
+    assert.equal(existsSync(symlinkMarkerDir), true, 'directory with symlinked ownership marker must NEVER be deleted')
+    assert.equal(existsSync(fifoMarkerDir), true, 'directory with FIFO ownership marker must NEVER be deleted')
+  }
+
+  // Default sweep only inspects the dedicated DS Bot staging root and NEVER touches
+  // siblings sitting directly in os.tmpdir() (even same-prefix or marker-bearing ones).
+  const tmpSiblingAnalysis = join(tmpdir(), `dsb-agy-quota-analysis-${process.pid}-${Date.now()}`)
+  const tmpSiblingStrict = join(tmpdir(), 'dsb-agy-quota-999999-aabbccddeeff0011')
+  t.after(() => {
+    rmSync(tmpSiblingAnalysis, { recursive: true, force: true })
+    rmSync(tmpSiblingStrict, { recursive: true, force: true })
+  })
+  mkdirSync(tmpSiblingAnalysis, { recursive: true })
+  writeFileSync(join(tmpSiblingAnalysis, 'work.txt'), 'do-not-delete')
+  mkdirSync(tmpSiblingStrict, { recursive: true })
+  writeFileSync(join(tmpSiblingStrict, ANTIGRAVITY_STAGED_MARKER), JSON.stringify({
+    owner: 'ds-bot',
+    purpose: 'antigravity-quota-staged-home',
+    version: 1,
+    pid: 999999,
+    startTag: null,
+    nonce: 'aabbccddeeff0011',
+    createdAt: 1,
+  }))
+  const oldTime = new Date(Date.now() - 60 * 60_000)
+  utimesSync(tmpSiblingAnalysis, oldTime, oldTime)
+  utimesSync(tmpSiblingStrict, oldTime, oldTime)
+  sweepOrphanStagedAntigravityHomes({ isPidAlive: () => false })
+  assert.equal(readFileSync(join(tmpSiblingAnalysis, 'work.txt'), 'utf8'), 'do-not-delete', 'default startup sweep must never delete arbitrary os.tmpdir() siblings')
+  assert.equal(existsSync(tmpSiblingStrict), true, 'default startup sweep must stay scoped to the dedicated DS Bot staging root')
+
+  // Symlinked staging root itself must be refused by both sweep and probe (fail-closed).
+  if (process.platform !== 'win32') {
+    const symlinkRootHolder = mkdtempSync(join(tmpdir(), 'dsbot-agy-linkroot-'))
+    t.after(() => rmSync(symlinkRootHolder, { recursive: true, force: true }))
+    const realTargetRoot = join(symlinkRootHolder, 'real')
+    const linkRoot = join(symlinkRootHolder, 'link')
+    const orphanInsideReal = join(realTargetRoot, 'dsb-agy-quota-999999-1122334455667788')
+    mkdirSync(orphanInsideReal, { recursive: true })
+    writeFileSync(join(orphanInsideReal, ANTIGRAVITY_STAGED_MARKER), JSON.stringify({
+      owner: 'ds-bot',
+      purpose: 'antigravity-quota-staged-home',
+      version: 1,
+      pid: 999999,
+      startTag: null,
+      nonce: '1122334455667788',
+      createdAt: 1,
+    }))
+    symlinkSync(realTargetRoot, linkRoot)
+    assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: linkRoot, isPidAlive: () => false }), 0, 'sweep must refuse a symlinked staging root')
+    assert.equal(existsSync(orphanInsideReal), true, 'symlinked staging root target must remain untouched')
+
+    const profileDir = agyProfileDir(t)
+    const cli = capturingAgy(t)
+    const refused = await probeAntigravityQuota(cli.path, {
+      profileDir,
+      version: 'agy 1.5.22',
+      stagingBaseDir: linkRoot,
+    })
+    assert.deepEqual(refused, { status: 'error', error: 'probe-failed' }, 'probe must fail closed when stagingBaseDir is a symlink')
+    assert.equal(existsSync(cli.capture), false, 'probe must never spawn CLI on symlinked stagingBaseDir')
   }
 
   // Active in-flight staged HOME belonging to THIS process must survive a concurrent sweep,
@@ -1276,9 +1433,9 @@ const wait = setInterval(() => {
   if (typeof selfStart === 'string' && selfStart !== '') {
     assert.ok(activeHome.includes(`dsb-agy-quota-${process.pid}-s${startTagOf(selfStart)}-`), 'staged HOME directory name should embed current process start tag')
   }
-  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: activeBaseDir, maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must not be swept')
-  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: realpathSync(activeBaseDir), maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via realpath alias')
-  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: `${activeBaseDir}/.`, maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via unnormalized alias')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: activeBaseDir, isPidAlive: () => false }), 0, 'in-flight staged HOME must not be swept')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: realpathSync(activeBaseDir), isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via realpath alias')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: `${activeBaseDir}/.`, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via unnormalized alias')
   assert.equal(existsSync(activeHome), true, 'in-flight staged HOME remains intact until probe exits')
   writeFileSync(releaseFile, 'go')
   const view = await probe
@@ -1306,21 +1463,32 @@ test('sweepOrphanStagedAntigravityHomes preserves an aged staged HOME owned by a
     const dir = join(baseDir, name)
     mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
     writeFileSync(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN)
+    const parsed = /^dsb-agy-quota-([1-9]\d{0,9})-(?:s([0-9a-f]{12})-)?([0-9a-f]{16})$/.exec(name)
+    assert.ok(parsed !== null)
+    writeFileSync(join(dir, ANTIGRAVITY_STAGED_MARKER), JSON.stringify({
+      owner: 'ds-bot',
+      purpose: 'antigravity-quota-staged-home',
+      version: 1,
+      pid: Number(parsed[1]),
+      startTag: parsed[2] ?? null,
+      nonce: parsed[3],
+      createdAt: agePast.getTime(),
+    }))
     utimesSync(dir, agePast, agePast)
     return dir
   }
 
-  const legacyPeerDir = makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-sleep01`)
-  const taggedPeerDir = peerTag !== null ? makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-s${peerTag}-sleep02`) : null
+  const noTagPeerDir = makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-aa00000000000001`)
+  const taggedPeerDir = peerTag !== null ? makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-s${peerTag}-aa00000000000002`) : null
   const mismatchedPeerDir = peerTag !== null
-    ? makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-s${peerTag === '000000000000' ? '111111111111' : '000000000000'}-reused1`)
+    ? makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-s${peerTag === '000000000000' ? '111111111111' : '000000000000'}-aa00000000000003`)
     : null
 
   // Zero mocks: real OS PID liveness + real kernel process start identity.
-  const removedWhileAlive = sweepOrphanStagedAntigravityHomes({ baseDir, maxAgeMs: 60_000 })
+  const removedWhileAlive = sweepOrphanStagedAntigravityHomes({ baseDir })
   assert.equal(removedWhileAlive, mismatchedPeerDir !== null ? 1 : 0)
-  assert.equal(existsSync(legacyPeerDir), true, 'aged legacy dir for another live OS process must NOT be deleted')
-  assert.equal(readFileSync(join(legacyPeerDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
+  assert.equal(existsSync(noTagPeerDir), true, 'aged dir for another live OS process must NOT be deleted')
+  assert.equal(readFileSync(join(noTagPeerDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
   if (taggedPeerDir !== null) {
     assert.equal(existsSync(taggedPeerDir), true, 'aged start-tagged dir for another live OS process must NOT be deleted (sleep/suspend safe)')
     assert.equal(readFileSync(join(taggedPeerDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
@@ -1333,10 +1501,173 @@ test('sweepOrphanStagedAntigravityHomes preserves an aged staged HOME owned by a
   const exited = new Promise(resolve => peer.once('exit', resolve))
   peer.kill('SIGKILL')
   await exited
-  const removedAfterExit = sweepOrphanStagedAntigravityHomes({ baseDir, maxAgeMs: 60_000 })
+  const removedAfterExit = sweepOrphanStagedAntigravityHomes({ baseDir })
   assert.equal(removedAfterExit, taggedPeerDir !== null ? 2 : 1)
-  assert.equal(existsSync(legacyPeerDir), false)
+  assert.equal(existsSync(noTagPeerDir), false)
   if (taggedPeerDir !== null) assert.equal(existsSync(taggedPeerDir), false)
+})
+
+test('Antigravity staged HOME that exhausts cleanup retries remains tracked for exit cleanup and later sweeps (P2)', async t => {
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-exhaust-'))
+  t.after(() => {
+    flushStagedHomesOnExit()
+    rmSync(stagingBaseDir, { recursive: true, force: true })
+  })
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+
+  // Case 1: every cleanup attempt (initial + 5 retries) fails with EBUSY on both token and dir,
+  // then the lock clears and exit cleanup runs.
+  let locked = true
+  let recursiveAttempts = 0
+  const busyRm = (target, options) => {
+    if (locked) {
+      if (options?.recursive === true) recursiveAttempts += 1
+      const error = new Error('staged home locked')
+      error.code = 'EBUSY'
+      throw error
+    }
+    return rmSync(target, options)
+  }
+  const view = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir,
+    cleanupRm: busyRm,
+    cleanupRetryDelayMs: 10,
+  })
+  assert.equal(view.status, 'ok')
+  const stagedHome = readCapture(cli).home
+  const stagedToken = join(stagedHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+
+  // Wait until the initial call plus all 5 background retries have been exhausted.
+  await t.waitFor(() => {
+    assert.equal(recursiveAttempts, 6, 'initial attempt + 5 background retries must all run')
+  }, { timeout: 5_000, interval: 15 })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(recursiveAttempts, 6, 'no further background retries after retry budget is exhausted')
+  assert.equal(existsSync(stagedHome), true, 'staged HOME still exists while lock held')
+  assert.equal(existsSync(stagedToken), true, 'staged credential still exists while lock held')
+
+  // Lock clears; process-exit flush must still cover the retry-exhausted staged HOME.
+  locked = false
+  const flushed = flushStagedHomesOnExit()
+  assert.ok(flushed >= 1, 'exit flush must clean retry-exhausted staged HOME')
+  assert.equal(existsSync(stagedHome), false, 'staged HOME must be removed on exit after lock clears')
+  assert.equal(existsSync(stagedToken), false, 'staged token copy must be removed on exit after lock clears')
+  assert.equal(flushStagedHomesOnExit(), 0, 'entry must be removed from pending set once cleaned')
+
+  // Case 2: retry-exhausted entry (even if marker was partially unlinked before EBUSY)
+  // is also cleaned by a later sweep once the lock releases.
+  rmSync(cli.capture, { force: true })
+  let sweepLocked = true
+  let sweepRecursiveAttempts = 0
+  const partialFailRm = (target, options) => {
+    if (sweepLocked) {
+      if (options?.recursive === true) {
+        sweepRecursiveAttempts += 1
+        // Simulate partial deletion having unlinked the marker before failing on locked subdir.
+        rmSync(join(target, ANTIGRAVITY_STAGED_MARKER), { force: true })
+      }
+      const error = new Error('subdir still locked')
+      error.code = 'EBUSY'
+      throw error
+    }
+    return rmSync(target, options)
+  }
+  const view2 = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir,
+    cleanupRm: partialFailRm,
+    cleanupRetryDelayMs: 10,
+  })
+  assert.equal(view2.status, 'ok')
+  const stagedHome2 = readCapture(cli).home
+  await t.waitFor(() => {
+    assert.equal(sweepRecursiveAttempts, 6)
+  }, { timeout: 5_000, interval: 15 })
+  assert.equal(existsSync(stagedHome2), true)
+  assert.equal(existsSync(join(stagedHome2, ANTIGRAVITY_STAGED_MARKER)), false)
+  sweepLocked = false
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: stagingBaseDir }), 1, 'subsequent sweep must clean pending retry-exhausted directory')
+  assert.equal(existsSync(stagedHome2), false)
+  assert.equal(flushStagedHomesOnExit(), 0)
+
+  // Case 2b: if a retry-exhausted path is swapped to a symlink before exit,
+  // exit cleanup refuses to follow the symlink, leaves the victim intact, and drops tracking.
+  if (process.platform !== 'win32') {
+    rmSync(cli.capture, { force: true })
+    const exitVictim = mkdtempSync(join(tmpdir(), 'dsbot-agy-exit-victim-'))
+    t.after(() => rmSync(exitVictim, { recursive: true, force: true }))
+    writeFileSync(join(exitVictim, 'keep.txt'), 'never-touch')
+    let swapAttempts = 0
+    const alwaysBusySwap = (_target, options) => {
+      if (options?.recursive === true) swapAttempts += 1
+      const err = new Error('locked')
+      err.code = 'EBUSY'
+      throw err
+    }
+    const viewSwap = await probeAntigravityQuota(cli.path, {
+      profileDir,
+      version: 'agy 1.6.4',
+      stagingBaseDir,
+      cleanupRm: alwaysBusySwap,
+      cleanupRetryDelayMs: 10,
+    })
+    assert.equal(viewSwap.status, 'ok')
+    const swappedHome = readCapture(cli).home
+    await t.waitFor(() => {
+      assert.equal(swapAttempts, 6)
+    }, { timeout: 5_000, interval: 15 })
+    rmSync(swappedHome, { recursive: true, force: true })
+    symlinkSync(exitVictim, swappedHome)
+    assert.equal(flushStagedHomesOnExit(), 0, 'exit flush must refuse a swapped symlink')
+    assert.equal(readFileSync(join(exitVictim, 'keep.txt'), 'utf8'), 'never-touch')
+    assert.ok(lstatSync(swappedHome).isSymbolicLink())
+    rmSync(swappedHome, { force: true })
+  }
+
+  // Case 3: real normal child process exit triggers process.once('exit') cleanup
+  // for a retry-exhausted staged HOME without any manual flush call.
+  const childBase = mkdtempSync(join(tmpdir(), 'dsbot-agy-child-exit-'))
+  t.after(() => rmSync(childBase, { recursive: true, force: true }))
+  const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
+  const harnessResolveUrl = new URL('./harness-resolve.mjs', import.meta.url).href
+  const childScript = `
+    import assert from 'node:assert/strict'
+    import { existsSync, readdirSync } from 'node:fs'
+    import { probeAntigravityQuota } from ${JSON.stringify(quotaModuleUrl)}
+    let attempts = 0
+    const alwaysBusy = (_target, options) => {
+      if (options?.recursive === true) attempts += 1
+      const err = new Error('locked')
+      err.code = 'EBUSY'
+      throw err
+    }
+    const res = await probeAntigravityQuota(${JSON.stringify(cli.path)}, {
+      profileDir: ${JSON.stringify(profileDir)},
+      version: 'agy 1.6.4',
+      stagingBaseDir: ${JSON.stringify(childBase)},
+      cleanupRm: alwaysBusy,
+      cleanupRetryDelayMs: 10,
+    })
+    assert.equal(res.status, 'ok')
+    const deadline = Date.now() + 5_000
+    while (attempts < 6 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    assert.equal(attempts, 6)
+    const dirs = readdirSync(${JSON.stringify(childBase)})
+    assert.equal(dirs.length, 1)
+    assert.equal(existsSync(${JSON.stringify(childBase)} + '/' + dirs[0]), true)
+    // Normal exit: registered process.once('exit') handler must remove the remaining dir.
+  `
+  execFileSync(process.execPath, ['--import', harnessResolveUrl, '--input-type=module', '-e', childScript], {
+    stdio: 'pipe',
+    timeout: 15_000,
+  })
+  assert.deepEqual(readdirSync(childBase), [], 'real process exit must clean retry-exhausted staged HOME and credential copy')
 })
 
 test('probeStagedProcessStart on win32 uses only native kernel32 probe without PowerShell/SystemRoot fallback', () => {

@@ -11,12 +11,29 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { execFile, execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { lstat, readlink, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve, win32 } from 'node:path'
+import { dirname, join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
@@ -201,9 +218,15 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
 //    the verified file handle up to the 64 KiB cap.
 const ANTIGRAVITY_TOKEN_CANDIDATES = ['antigravity-oauth-token', 'acp_token.json']
 const ANTIGRAVITY_TOKEN_MAX_BYTES = 64 * 1024
+const ANTIGRAVITY_STAGED_ROOT_PREFIX = 'dsb-agy-quota-staged'
 const ANTIGRAVITY_STAGED_PREFIX = 'dsb-agy-quota-'
-const ANTIGRAVITY_STAGED_META_RE = /^dsb-agy-quota-(\d+)-(?:s([0-9a-f]{12})-)?/
-const ORPHAN_STAGED_HOME_MAX_AGE_MS = 5 * 60_000
+const ANTIGRAVITY_STAGED_DIR_RE = /^dsb-agy-quota-([1-9]\d{0,9})-(?:s([0-9a-f]{12})-)?([0-9a-f]{16})$/
+export const ANTIGRAVITY_STAGED_MARKER = '.ds-bot-agy-quota-staged.json'
+const ANTIGRAVITY_STAGED_MARKER_OWNER = 'ds-bot'
+const ANTIGRAVITY_STAGED_MARKER_PURPOSE = 'antigravity-quota-staged-home'
+const ANTIGRAVITY_STAGED_MARKER_VERSION = 1
+const ANTIGRAVITY_STAGED_MARKER_MAX_BYTES = 1024
+const STAGED_DIR_CREATE_ATTEMPTS = 8
 const ORPHAN_SWEEP_INTERVAL_MS = 60_000
 const WINDOWS_ACL_TIMEOUT_MS = 5_000
 const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]/
@@ -211,8 +234,12 @@ const WINDOWS_SYSTEM_DIR_MAX_CHARS = 32_768
 const WINDOWS_SYSTEM_TOOL_NAMES = new Set(['whoami.exe', 'icacls.exe'])
 const WINDOWS_SID_EXACT_RE = /^S-1-\d+(?:-\d+)+$/
 const WINDOWS_SID_PRINCIPAL_RE = /^\*S-1-\d+(?:-\d+)+$/
+const MARKER_OPEN_FLAGS = fsConstants.O_RDONLY
+  | (fsConstants.O_NOFOLLOW ?? 0)
+  | (process.platform === 'win32' ? 0 : (fsConstants.O_NONBLOCK ?? 0))
 
 const activeStagedHomes = new Map()
+const pendingCleanupStagedHomes = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
@@ -595,6 +622,180 @@ async function hardenStagedDirectory(tmpHome, {
   chmodSync(tmpHome, 0o700)
 }
 
+// Dedicated DS Bot-controlled staging root under OS temp so orphan sweeps
+// never scan or touch arbitrary siblings in os.tmpdir().
+export function defaultAntigravityStagingRoot({
+  baseDir = tmpdir(),
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+} = {}) {
+  const leaf = platform !== 'win32' && uid !== null
+    ? `${ANTIGRAVITY_STAGED_ROOT_PREFIX}-${uid}`
+    : ANTIGRAVITY_STAGED_ROOT_PREFIX
+  return join(resolve(baseDir), leaf)
+}
+
+function ensureStagingRoot(rootDir, {
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+  createIfMissing = false,
+  enforcePosixPrivateMode = false,
+} = {}) {
+  const resolved = resolve(rootDir)
+  let stat = lstatSync(resolved, { throwIfNoEntry: false })
+  if (stat === undefined) {
+    if (!createIfMissing) {
+      throw new Error('staging base directory does not exist')
+    }
+    try {
+      mkdirSync(resolved, { mode: 0o700 })
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+    stat = lstatSync(resolved, { throwIfNoEntry: false })
+  }
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error('staging root is not a real directory')
+  }
+  if (isWindowsReparsePointSync(resolved, platform)) {
+    throw new Error('staging root is a Windows reparse point')
+  }
+  if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) {
+    throw new Error('staging root is owned by another user')
+  }
+  if (platform !== 'win32' && enforcePosixPrivateMode && (stat.mode & 0o077) !== 0) {
+    chmodSync(resolved, 0o700)
+    const recheck = lstatSync(resolved, { throwIfNoEntry: false })
+    if (recheck === undefined || recheck.isSymbolicLink() || !recheck.isDirectory()) {
+      throw new Error('staging root changed during permission hardening')
+    }
+    if (uid !== null && typeof recheck.uid === 'number' && recheck.uid !== uid) {
+      throw new Error('staging root ownership changed during permission hardening')
+    }
+    if ((recheck.mode & 0o077) !== 0) {
+      throw new Error('staging root could not be restricted to owner-only permissions')
+    }
+  }
+  return resolved
+}
+
+function parseStagedDirName(name) {
+  if (typeof name !== 'string') return null
+  const match = ANTIGRAVITY_STAGED_DIR_RE.exec(name)
+  if (match === null) return null
+  const pid = Number(match[1])
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null
+  return {
+    pid,
+    startTag: match[2] ?? null,
+    nonce: match[3],
+  }
+}
+
+function createStagedHomeDir(rootDir, { pid = process.pid, startTag = null } = {}) {
+  for (let attempt = 0; attempt < STAGED_DIR_CREATE_ATTEMPTS; attempt += 1) {
+    const nonce = randomBytes(8).toString('hex')
+    const name = startTag !== null
+      ? `${ANTIGRAVITY_STAGED_PREFIX}${pid}-s${startTag}-${nonce}`
+      : `${ANTIGRAVITY_STAGED_PREFIX}${pid}-${nonce}`
+    const dirPath = join(rootDir, name)
+    try {
+      mkdirSync(dirPath, { mode: 0o700 })
+      return {
+        path: dirPath,
+        name,
+        meta: { pid, startTag, nonce },
+      }
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue
+      throw error
+    }
+  }
+  throw new Error('failed to allocate a unique staged Antigravity HOME directory')
+}
+
+function writeStagedOwnershipMarker(tmpHome, meta, { platform = process.platform, now = Date.now } = {}) {
+  const markerPath = join(tmpHome, ANTIGRAVITY_STAGED_MARKER)
+  const payload = JSON.stringify({
+    owner: ANTIGRAVITY_STAGED_MARKER_OWNER,
+    purpose: ANTIGRAVITY_STAGED_MARKER_PURPOSE,
+    version: ANTIGRAVITY_STAGED_MARKER_VERSION,
+    pid: meta.pid,
+    startTag: meta.startTag ?? null,
+    nonce: meta.nonce,
+    createdAt: now(),
+  })
+  try {
+    writeFileSync(markerPath, payload, { mode: 0o600, flag: 'wx' })
+    if (platform !== 'win32') chmodSync(markerPath, 0o600)
+  } catch (error) {
+    // If write failed after creating a partial file (e.g. ENOSPC), drop only the
+    // regular marker file so rmdirSync can still remove the empty directory.
+    try {
+      const st = lstatSync(markerPath, { throwIfNoEntry: false })
+      if (st !== undefined && !st.isSymbolicLink() && st.isFile() && !isWindowsReparsePointSync(markerPath, platform)) {
+        unlinkSync(markerPath)
+      }
+    } catch {}
+    throw error
+  }
+}
+
+function verifyStagedOwnershipMarker(dirPath, expected, {
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+} = {}) {
+  if (expected === null || expected === undefined) return false
+  const markerPath = join(dirPath, ANTIGRAVITY_STAGED_MARKER)
+  const stat = lstatSync(markerPath, { throwIfNoEntry: false })
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) return false
+  if (isWindowsReparsePointSync(markerPath, platform)) return false
+  if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) return false
+  if (stat.size <= 0 || stat.size > ANTIGRAVITY_STAGED_MARKER_MAX_BYTES) return false
+  let fd
+  try {
+    fd = openSync(markerPath, MARKER_OPEN_FLAGS)
+  } catch {
+    return false
+  }
+  let raw
+  try {
+    const fstat = fstatSync(fd)
+    if (!fstat.isFile()) return false
+    if (uid !== null && typeof fstat.uid === 'number' && fstat.uid !== uid) return false
+    if (fstat.dev !== stat.dev || fstat.ino !== stat.ino) return false
+    if (fstat.size <= 0 || fstat.size > ANTIGRAVITY_STAGED_MARKER_MAX_BYTES) return false
+    const buf = Buffer.allocUnsafe(ANTIGRAVITY_STAGED_MARKER_MAX_BYTES + 1)
+    let offset = 0
+    while (offset < buf.length) {
+      const n = readSync(fd, buf, offset, buf.length - offset, null)
+      if (n === 0) break
+      offset += n
+    }
+    if (offset === 0 || offset > ANTIGRAVITY_STAGED_MARKER_MAX_BYTES) return false
+    raw = buf.toString('utf8', 0, offset)
+  } catch {
+    return false
+  } finally {
+    try { closeSync(fd) } catch {}
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return false
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  if (parsed.owner !== ANTIGRAVITY_STAGED_MARKER_OWNER) return false
+  if (parsed.purpose !== ANTIGRAVITY_STAGED_MARKER_PURPOSE) return false
+  if (parsed.version !== ANTIGRAVITY_STAGED_MARKER_VERSION) return false
+  if (parsed.pid !== expected.pid) return false
+  if (parsed.nonce !== expected.nonce) return false
+  if (parsed.startTag !== (expected.startTag ?? null)) return false
+  if (!Number.isSafeInteger(parsed.createdAt) || parsed.createdAt <= 0) return false
+  return true
+}
+
 function isSafeOwnedStagedDir(target, { platform = process.platform, uid = currentEffectiveUid() } = {}) {
   const stat = lstatSync(target, { throwIfNoEntry: false })
   if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null
@@ -603,19 +804,25 @@ function isSafeOwnedStagedDir(target, { platform = process.platform, uid = curre
   return stat
 }
 
-function registerActiveStagedHome(tmpHome, initialStat) {
+function registerActiveStagedHome(tmpHome, initialStat, { meta, platform, uid } = {}) {
   const resolved = resolve(tmpHome)
   let realPath = null
   try {
     realPath = realpathSync(resolved)
   } catch {}
-  activeStagedHomes.set(resolved, {
+  const entry = {
     key: resolved,
     path: tmpHome,
     realPath,
     inodeKey: inodeKeyOf(initialStat),
-  })
-  return resolved
+    meta,
+    platform,
+    uid,
+    hasMarker: false,
+    retryTimer: null,
+  }
+  activeStagedHomes.set(resolved, entry)
+  return entry
 }
 
 function isActiveStagedHome(candidate, stat) {
@@ -633,6 +840,23 @@ function isActiveStagedHome(candidate, stat) {
     if (realPath !== null && (entry.realPath === realPath || entry.key === realPath)) return true
   }
   return false
+}
+
+function cancelPendingRetry(entry) {
+  if (entry?.retryTimer !== null && entry?.retryTimer !== undefined) {
+    clearTimeout(entry.retryTimer)
+    entry.retryTimer = null
+  }
+}
+
+function isSafeOwnedEntryStillPresent(entry) {
+  const stat = isSafeOwnedStagedDir(entry.path, {
+    platform: entry.platform ?? process.platform,
+    uid: entry.uid ?? currentEffectiveUid(),
+  })
+  if (stat === null) return false
+  if (entry.inodeKey !== null && inodeKeyOf(stat) !== entry.inodeKey) return false
+  return true
 }
 
 function unlinkStagedTokenIfSafe(tmpHome, rm, { platform = process.platform, uid = currentEffectiveUid() } = {}) {
@@ -653,96 +877,196 @@ function unlinkStagedTokenIfSafe(tmpHome, rm, { platform = process.platform, uid
 // throwaway HOME itself. A sync failure (Windows AV/indexer holding the tree,
 // EBUSY/EPERM) must never mask the probe's own result or error: the outer catch
 // swallows it and a bounded, unref'd retry loop finishes the cleanup in the
-// background without keeping the host alive.
+// background without keeping the host alive. If retries are exhausted while the
+// verified directory still exists on disk, it remains tracked in
+// `pendingCleanupStagedHomes` so later sweeps and normal process exit still
+// clean it once file locks release.
 const STAGED_CLEANUP_RETRIES = 5
 const STAGED_CLEANUP_RETRY_DELAY_MS = 200
 
-function cleanupStagedHome(tmpHome, {
+function tryCleanupStagedHomeOnce(tmpHome, {
   rm = rmSync,
-  retry = true,
+  retry = false,
   platform = process.platform,
   uid = currentEffectiveUid(),
-  onDone,
+  expectedInodeKey = null,
+  expectedName = null,
+  requireMarker = false,
+  emptyOnly = false,
 } = {}) {
-  const attempt = () => {
-    const stat = lstatSync(tmpHome, { throwIfNoEntry: false })
-    if (stat === undefined) return false
-    if (stat.isSymbolicLink() || !stat.isDirectory() || isWindowsReparsePointSync(tmpHome, platform)) return false
-    if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) return false
-    // The credential copy goes first so that even a partially-failing removal
-    // still drops the secret bytes before anything else.
-    try {
-      unlinkStagedTokenIfSafe(tmpHome, rm, { platform, uid })
-    } catch {}
-    rm(tmpHome, { recursive: true, force: true, maxRetries: retry ? STAGED_CLEANUP_RETRIES : 0, retryDelay: 50 })
-    return true
-  }
+  const stat = lstatSync(tmpHome, { throwIfNoEntry: false })
+  if (stat === undefined) return 'missing'
+  if (stat.isSymbolicLink() || !stat.isDirectory() || isWindowsReparsePointSync(tmpHome, platform)) return 'unsafe'
+  if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) return 'unsafe'
+  if (expectedInodeKey !== null && inodeKeyOf(stat) !== expectedInodeKey) return 'unsafe'
+  if (requireMarker && !verifyStagedOwnershipMarker(tmpHome, expectedName, { platform, uid })) return 'unsafe'
   try {
-    const cleaned = attempt()
-    onDone?.()
-    return cleaned
-  } catch {
-    if (!retry) {
-      onDone?.()
-      return false
-    }
-    let retriesLeft = STAGED_CLEANUP_RETRIES
-    const retryAttempt = () => {
+    if (emptyOnly) {
+      rmdirSync(tmpHome)
+    } else {
+      // The credential copy goes first so that even a partially-failing removal
+      // still drops the secret bytes before anything else.
       try {
-        attempt()
-        onDone?.()
-      } catch {
-        retriesLeft -= 1
-        if (retriesLeft <= 0) {
-          onDone?.()
-          return
-        }
-        const timer = setTimeout(retryAttempt, STAGED_CLEANUP_RETRY_DELAY_MS)
-        timer.unref?.()
-      }
+        unlinkStagedTokenIfSafe(tmpHome, rm, { platform, uid })
+      } catch {}
+      rm(tmpHome, { recursive: true, force: true, maxRetries: retry ? STAGED_CLEANUP_RETRIES : 0, retryDelay: 50 })
     }
-    const timer = setTimeout(retryAttempt, STAGED_CLEANUP_RETRY_DELAY_MS)
-    timer.unref?.()
-    return false
+  } catch {
+    return 'failed'
   }
+  return lstatSync(tmpHome, { throwIfNoEntry: false }) === undefined ? 'cleaned' : 'failed'
+}
+
+function scheduleStagedHomeCleanup(entry, {
+  rm = rmSync,
+  retry = true,
+  retryDelayMs = STAGED_CLEANUP_RETRY_DELAY_MS,
+} = {}) {
+  const attemptOnce = () => tryCleanupStagedHomeOnce(entry.path, {
+    rm,
+    retry,
+    platform: entry.platform ?? process.platform,
+    uid: entry.uid ?? currentEffectiveUid(),
+    expectedInodeKey: entry.inodeKey,
+    emptyOnly: entry.hasMarker !== true,
+  })
+  const initialOutcome = attemptOnce()
+  if (initialOutcome === 'cleaned' || initialOutcome === 'missing' || initialOutcome === 'unsafe') {
+    cancelPendingRetry(entry)
+    if (pendingCleanupStagedHomes.get(entry.key) === entry) pendingCleanupStagedHomes.delete(entry.key)
+    return initialOutcome
+  }
+  if (!retry) {
+    if (!isSafeOwnedEntryStillPresent(entry) && pendingCleanupStagedHomes.get(entry.key) === entry) {
+      pendingCleanupStagedHomes.delete(entry.key)
+    }
+    return 'exhausted'
+  }
+  let retriesLeft = STAGED_CLEANUP_RETRIES
+  const retryAttempt = () => {
+    entry.retryTimer = null
+    if (pendingCleanupStagedHomes.get(entry.key) !== entry) return
+    const outcome = attemptOnce()
+    if (outcome === 'cleaned' || outcome === 'missing' || outcome === 'unsafe') {
+      pendingCleanupStagedHomes.delete(entry.key)
+      return
+    }
+    retriesLeft -= 1
+    if (retriesLeft <= 0) {
+      // Keep verified still-present directories in pendingCleanupStagedHomes so
+      // later sweeps and normal process exit still retry cleanup after locks clear.
+      if (!isSafeOwnedEntryStillPresent(entry)) {
+        pendingCleanupStagedHomes.delete(entry.key)
+      }
+      return
+    }
+    const timer = setTimeout(retryAttempt, retryDelayMs)
+    timer.unref?.()
+    entry.retryTimer = timer
+  }
+  const timer = setTimeout(retryAttempt, retryDelayMs)
+  timer.unref?.()
+  entry.retryTimer = timer
+  return 'retrying'
+}
+
+// Best-effort synchronous cleanup run on process exit (and exposed for tests).
+// Covers both still-active probes and finished probes whose background cleanup
+// retries are still pending or were exhausted while locked.
+export function flushStagedHomesOnExit({ rm = rmSync } = {}) {
+  let removed = 0
+  const entries = new Map()
+  for (const [key, entry] of activeStagedHomes) entries.set(key, entry)
+  for (const [key, entry] of pendingCleanupStagedHomes) entries.set(key, entry)
+  for (const [key, entry] of entries) {
+    cancelPendingRetry(entry)
+    const outcome = tryCleanupStagedHomeOnce(entry.path, {
+      rm,
+      retry: false,
+      platform: entry.platform ?? process.platform,
+      uid: entry.uid ?? currentEffectiveUid(),
+      expectedInodeKey: entry.inodeKey,
+      emptyOnly: entry.hasMarker !== true,
+    })
+    if (outcome === 'cleaned') removed += 1
+    if (outcome === 'cleaned' || outcome === 'missing' || outcome === 'unsafe') {
+      if (activeStagedHomes.get(key) === entry) activeStagedHomes.delete(key)
+      if (pendingCleanupStagedHomes.get(key) === entry) pendingCleanupStagedHomes.delete(key)
+    }
+  }
+  return removed
 }
 
 function ensureExitCleanupRegistered() {
   if (exitCleanupRegistered) return
   exitCleanupRegistered = true
   process.once('exit', () => {
-    for (const entry of Array.from(activeStagedHomes.values())) {
-      cleanupStagedHome(entry.path, { retry: false, onDone: () => activeStagedHomes.delete(entry.key) })
-    }
+    flushStagedHomesOnExit()
   })
 }
 
+function parentMatchesBase(entryPath, resolvedBase, realBase) {
+  const parent = resolve(dirname(entryPath))
+  if (parent === resolvedBase) return true
+  if (realBase === null) return false
+  try {
+    return realpathSync(parent) === realBase
+  } catch {
+    return false
+  }
+}
+
 // Removes staged Antigravity HOME directories abandoned by an abnormal exit
-// (`SIGKILL`, crash, power loss). Safe on shared temp directories: skips active
-// in-process probes, symlinks/junctions, directories owned by another POSIX UID,
-// and ANY live peer PID regardless of age (e.g. a peer waking from laptop sleep).
-// Dead PID-tagged directories are reaped immediately; when a directory carries the
-// owner's kernel start-time tag (`-s<hex12>-`), a live PID is reaped only if kernel
-// process identity proves the original owner exited (zombie or PID reuse by a
-// different process). Unreadable start probes stay conservative and never delete.
+// (`SIGKILL`, crash, power loss) inside the dedicated DS Bot staging root.
+// Never scans arbitrary os.tmpdir() siblings and never deletes on name prefix
+// or age alone: every candidate must live in a verified non-symlink staging root,
+// match the strict PID + 16-hex nonce naming format, carry a verified ownership
+// marker matching the directory name, belong to this UID, and be proven orphaned
+// by process liveness / kernel process start identity (never reaping live peers).
 export function sweepOrphanStagedAntigravityHomes({
-  baseDir = tmpdir(),
-  maxAgeMs = ORPHAN_STAGED_HOME_MAX_AGE_MS,
-  now = Date.now,
+  baseDir,
   isPidAlive = isProcessAlive,
   getProcessStart,
   rm = rmSync,
   platform = process.platform,
   uid = currentEffectiveUid(),
 } = {}) {
-  const resolvedBase = resolve(baseDir)
+  const resolvedBase = resolve(baseDir ?? defaultAntigravityStagingRoot({ platform, uid }))
+  if (isSafeOwnedStagedDir(resolvedBase, { platform, uid }) === null) return 0
+  let realBase = null
+  try {
+    realBase = realpathSync(resolvedBase)
+  } catch {}
+
+  let removed = 0
+  const handledPendingKeys = new Set()
+  const handledPendingInodes = new Set()
+  for (const [key, entry] of Array.from(pendingCleanupStagedHomes.entries())) {
+    if (!parentMatchesBase(entry.path, resolvedBase, realBase)) continue
+    handledPendingKeys.add(entry.key)
+    if (entry.realPath !== null) handledPendingKeys.add(entry.realPath)
+    if (entry.inodeKey !== null) handledPendingInodes.add(entry.inodeKey)
+    const outcome = tryCleanupStagedHomeOnce(entry.path, {
+      rm,
+      retry: false,
+      platform,
+      uid,
+      expectedInodeKey: entry.inodeKey,
+      emptyOnly: entry.hasMarker !== true,
+    })
+    if (outcome === 'cleaned') removed += 1
+    if (outcome === 'cleaned' || outcome === 'missing' || outcome === 'unsafe') {
+      cancelPendingRetry(entry)
+      if (pendingCleanupStagedHomes.get(key) === entry) pendingCleanupStagedHomes.delete(key)
+    }
+  }
+
   let entries
   try {
     entries = readdirSync(resolvedBase)
   } catch {
-    return 0
+    return removed
   }
-  const currentTime = now()
   const resolveStart = getProcessStart ?? (pid => probeStagedProcessStart(pid, { platform }))
   const startCache = new Map()
   const cachedStartOf = (pid) => {
@@ -751,10 +1075,12 @@ export function sweepOrphanStagedAntigravityHomes({
     startCache.set(pid, value)
     return value
   }
-  let removed = 0
   for (const name of entries) {
-    if (!name.startsWith(ANTIGRAVITY_STAGED_PREFIX)) continue
+    const parsed = parseStagedDirName(name)
+    if (parsed === null) continue
     const candidate = join(resolvedBase, name)
+    const resolvedCandidate = resolve(candidate)
+    if (handledPendingKeys.has(resolvedCandidate)) continue
     let stat
     try {
       stat = lstatSync(candidate)
@@ -764,42 +1090,42 @@ export function sweepOrphanStagedAntigravityHomes({
     if (stat.isSymbolicLink() || !stat.isDirectory()) continue
     if (isWindowsReparsePointSync(candidate, platform)) continue
     if (isActiveStagedHome(candidate, stat)) continue
+    const candidateInode = inodeKeyOf(stat)
+    if (candidateInode !== null && handledPendingInodes.has(candidateInode)) continue
     if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) continue
-    const metaMatch = ANTIGRAVITY_STAGED_META_RE.exec(name)
-    const ageMs = currentTime - stat.mtimeMs
+    if (!verifyStagedOwnershipMarker(candidate, parsed, { platform, uid })) continue
+
     let orphan = false
-    if (metaMatch !== null) {
-      const ownerPid = Number(metaMatch[1])
-      const recordedStartTag = metaMatch[2]
-      if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
-        if (ownerPid === process.pid || !isPidAlive(ownerPid)) {
-          // Active probes belonging to THIS process were already skipped above.
-          orphan = true
-        } else if (recordedStartTag !== undefined) {
-          // Owner PID is alive: never reap on age alone. Only reap when kernel
-          // process identity proves the original owner exited (zombie or PID reuse).
-          const liveStart = cachedStartOf(ownerPid)
-          if (liveStart === null) {
-            orphan = true
-          } else if (typeof liveStart === 'string' && liveStart !== '') {
-            const liveTag = processStartTag(liveStart)
-            if (liveTag !== null && liveTag !== recordedStartTag) orphan = true
-          }
-        }
-        // Live owner PID without a recorded start tag stays protected regardless of age.
-      } else if (ageMs >= maxAgeMs) {
-        orphan = true
-      }
-    } else if (ageMs >= maxAgeMs) {
+    if (parsed.pid === process.pid || !isPidAlive(parsed.pid)) {
+      // Active probes belonging to THIS process were already skipped above.
       orphan = true
+    } else if (parsed.startTag !== null) {
+      // Owner PID is alive: never reap on age alone. Only reap when kernel
+      // process identity proves the original owner exited (zombie or PID reuse).
+      const liveStart = cachedStartOf(parsed.pid)
+      if (liveStart === null) {
+        orphan = true
+      } else if (typeof liveStart === 'string' && liveStart !== '') {
+        const liveTag = processStartTag(liveStart)
+        if (liveTag !== null && liveTag !== parsed.startTag) orphan = true
+      }
     }
     if (!orphan) continue
-    if (cleanupStagedHome(candidate, { rm, retry: false, platform, uid })) removed += 1
+    const outcome = tryCleanupStagedHomeOnce(candidate, {
+      rm,
+      retry: false,
+      platform,
+      uid,
+      expectedInodeKey: candidateInode,
+      expectedName: parsed,
+      requireMarker: true,
+    })
+    if (outcome === 'cleaned') removed += 1
   }
   return removed
 }
 
-function maybeSweepOrphanStagedHomes(baseDir) {
+function maybeSweepOrphanStagedHomes(baseDir, { platform = process.platform } = {}) {
   const key = resolve(baseDir)
   const currentTime = Date.now()
   const last = lastOrphanSweepAt.get(key) ?? 0
@@ -807,7 +1133,7 @@ function maybeSweepOrphanStagedHomes(baseDir) {
   if (lastOrphanSweepAt.size >= 64) lastOrphanSweepAt.clear()
   lastOrphanSweepAt.set(key, currentTime)
   try {
-    sweepOrphanStagedAntigravityHomes({ baseDir: key })
+    sweepOrphanStagedAntigravityHomes({ baseDir: key, platform })
   } catch {}
 }
 
@@ -829,7 +1155,8 @@ export async function probeAntigravityQuota(path, {
   version,
   profileDir,
   cleanupRm,
-  stagingBaseDir = tmpdir(),
+  cleanupRetryDelayMs,
+  stagingBaseDir,
   platform = process.platform,
   hardenCommand,
   hardenPrincipal,
@@ -852,23 +1179,29 @@ export async function probeAntigravityQuota(path, {
     }
   }
   let tmpHome
-  let activeKey
+  let activeEntry
   try {
     if (token !== undefined) {
-      const resolvedStagingBase = resolve(stagingBaseDir)
-      maybeSweepOrphanStagedHomes(resolvedStagingBase)
       // From here on the staged tree exists conceptually: staging, hardening,
       // probing and cleanup share this one try/finally, and any staging or ACL
       // failure fails closed without ever writing token bytes into an unhardened
       // directory or masking cleanup in the finally below.
       try {
+        const isDefaultRoot = stagingBaseDir === undefined
+        const resolvedStagingBase = ensureStagingRoot(
+          isDefaultRoot ? defaultAntigravityStagingRoot({ platform }) : stagingBaseDir,
+          { platform, createIfMissing: isDefaultRoot, enforcePosixPrivateMode: isDefaultRoot },
+        )
+        maybeSweepOrphanStagedHomes(resolvedStagingBase, { platform })
         const startTag = selfStagedStartTag(platform, getProcessStart)
-        const stagedPrefix = startTag !== null
-          ? `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-s${startTag}-`
-          : `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-`
-        tmpHome = mkdtempSync(join(resolvedStagingBase, stagedPrefix))
+        const created = createStagedHomeDir(resolvedStagingBase, { pid: process.pid, startTag })
+        tmpHome = created.path
         const initialStat = lstatSync(tmpHome)
-        activeKey = registerActiveStagedHome(tmpHome, initialStat)
+        activeEntry = registerActiveStagedHome(tmpHome, initialStat, {
+          meta: created.meta,
+          platform,
+          uid: currentEffectiveUid(),
+        })
         ensureExitCleanupRegistered()
         await hardenStagedDirectory(tmpHome, {
           platform,
@@ -883,6 +1216,8 @@ export async function probeAntigravityQuota(path, {
         if (postHardenStat === null || postHardenStat.dev !== initialStat.dev || postHardenStat.ino !== initialStat.ino) {
           return { status: 'error', error: 'probe-failed' }
         }
+        writeStagedOwnershipMarker(tmpHome, created.meta, { platform })
+        activeEntry.hasMarker = true
         const geminiDir = join(tmpHome, '.gemini')
         const stagedDir = join(geminiDir, 'antigravity-cli')
         const stagedTokenPath = join(stagedDir, 'antigravity-oauth-token')
@@ -951,13 +1286,14 @@ export async function probeAntigravityQuota(path, {
     // The staged token copy is a credential: it leaves the filesystem no matter how
     // the probe ended — success, error, timeout, abort or a half-built staging —
     // and a cleanup that itself throws must never overwrite the probe's outcome.
-    if (tmpHome !== undefined) {
-      cleanupStagedHome(tmpHome, {
+    if (activeEntry !== undefined) {
+      if (activeStagedHomes.get(activeEntry.key) === activeEntry) {
+        activeStagedHomes.delete(activeEntry.key)
+      }
+      pendingCleanupStagedHomes.set(activeEntry.key, activeEntry)
+      scheduleStagedHomeCleanup(activeEntry, {
         rm: cleanupRm,
-        platform,
-        onDone: () => {
-          if (activeKey !== undefined) activeStagedHomes.delete(activeKey)
-        },
+        retryDelayMs: cleanupRetryDelayMs,
       })
     }
   }

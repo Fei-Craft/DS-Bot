@@ -319,3 +319,58 @@ test('a named Antigravity account is quota-eligible and its probe receives the p
   const cached = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true })
   assert.equal(cached.quotas[profileRouteName]?.status, 'ok', 'the cached batch must carry the named account too')
 })
+
+test('Antigravity >= 1.5.30 unified Keychain global account coexists with isolated named-profile quota probes (#4428)', async (t) => {
+  const { rt } = await localHost(t)
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-agy-unified-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  rt.home = home
+
+  const route = 'local-antigravity'
+  const seen = []
+  ENGINES[route].quota = {
+    ...ENGINES[route].quota,
+    async probe(path, options) {
+      seen.push({ path, options })
+      return { status: 'ok', groups: [] }
+    },
+  }
+  const seenSignInChecks = []
+  install(rt, {
+    platform: 'darwin',
+    probeVersion: async () => ({ ok: true, version: 'agy 1.6.4' }),
+    probeSignIn: async (path, check, options) => {
+      seenSignInChecks.push(check)
+      if (check?.antigravityProfileDir !== undefined) return realProbeSignIn(path, check, options)
+      if (check?.macKeychain?.account === 'antigravity-unified') return true
+      return null
+    },
+  })
+  const profileRouteName = 'local-antigravity@work'
+  await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: route, id: 'work', name: 'Work' })
+  const profileDir = join(home, 'cli-profiles', 'antigravity-work')
+  mkdirSync(join(profileDir, 'antigravity-acp'), { recursive: true })
+  writeFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+    token: { access_token: 'at-work', refresh_token: 'rt-work', token_type: 'Bearer' },
+    auth_method: 'oauth-personal',
+    id_token_email: 'work@example.invalid',
+  }))
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+
+  const batch = await rt.localAgentsEndpoint('local-agent-quotas', {})
+  assert.equal(batch.quotas[route]?.status, 'ok', 'global unified Keychain account must probe quota cleanly')
+  assert.equal(batch.quotas[profileRouteName]?.status, 'ok', 'named file-backed profile must probe quota cleanly alongside unified global account')
+  assert.ok(seenSignInChecks.some(check => check?.macKeychain?.account === 'antigravity-unified'), 'agy >= 1.5.30 global sign-in check must probe antigravity-unified first')
+
+  const globalCall = seen.find(call => call.options.profileDir === undefined)
+  const profileCall = seen.find(call => call.options.profileDir === profileDir)
+  assert.ok(globalCall, 'global Antigravity account must be probed without profileDir')
+  assert.equal(globalCall.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'global unified account must never force file token storage')
+  assert.equal(globalCall.options.version, 'agy 1.6.4')
+  assert.ok(profileCall, 'named Antigravity profile must be probed with its isolated profileDir')
+  assert.equal(profileCall.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'named Antigravity profile must force file token storage')
+  assert.equal(profileCall.options.version, 'agy 1.6.4')
+})
