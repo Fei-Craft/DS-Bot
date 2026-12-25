@@ -572,12 +572,13 @@ export function install(rt) {
     if (info.type !== 'file') throw invalid(`${path} is not a file`)
     const processPath = typeof fs.processPath === 'function' ? fs.processPath(target) : target.displayPath
     if (typeof rt.inData === 'function' && await rt.inData(processPath)) {
-      if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
-      const received = await receivedAttachmentAtPath(rt, exec, processPath, callerBotId)
-      if (received !== undefined) {
-        // The resolved process path may have followed a link at the input leaf.
-        if (typeof fs.lstat !== 'function' || (await fs.lstat(path, location, exec.signal))?.type === 'file') {
-          return attachmentBytes(attachments, received, exec.signal)
+      if (attachments !== undefined) {
+        const received = await receivedAttachmentAtPath(rt, exec, processPath, callerBotId)
+        if (received !== undefined) {
+          // The resolved process path may have followed a link at the input leaf.
+          if (typeof fs.lstat !== 'function' || (await fs.lstat(path, location, exec.signal))?.type === 'file') {
+            return attachmentBytes(attachments, received, exec.signal)
+          }
         }
       }
       throw invalid(`${path} is inside DeepSeek Harness or team data, which Bots cannot read`)

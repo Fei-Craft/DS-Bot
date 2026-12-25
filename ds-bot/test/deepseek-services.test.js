@@ -1154,4 +1154,22 @@ test('read_document reads received attachments by path and attachment_id for roo
       /inside DeepSeek Harness or team data/,
     )
   }
+
+  // When attachments service is absent, non-attachment data paths still raise invalid data-fence refusal, not unavailable.
+  const statePath = join(dshHome, 'state.json')
+  writeFileSync(statePath, '{}')
+  const { rt: rtNoAtt } = setup({
+    keys: { DEEPSEEK_API_KEY: 'sk-1' },
+    prefs: { deepseekServices: { ocr: true } },
+    sessions: { bot1: 'bot1' },
+    bots: { bot1: { id: 'bot1', name: 'Chief' } },
+    fs: fakeFs,
+    attachments: undefined,
+  })
+  rtNoAtt.dshHome = dshHome
+  rtNoAtt.inData = async path => path.startsWith(dshHome)
+  await assert.rejects(
+    () => readTool(rtNoAtt).execute({ path: statePath }, exec(rootSession)),
+    error => error.code === 'bot/invalid' && /inside DeepSeek Harness or team data/.test(error.message),
+  )
 })
