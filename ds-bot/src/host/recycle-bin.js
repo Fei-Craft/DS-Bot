@@ -32,6 +32,9 @@ const CMD_VERBS = new Set(['del', 'erase', 'rd'])
 const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
 const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
 const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item|unlink|rmdir)\b/
+// PowerShell .NET static calls spell the separator `::` inside a type literal, e.g.
+// [System.IO.File]::Delete(...) or [IO.Directory]::Delete(...).
+const PS_NET_DELETE = /\b(?:File|Directory)\s*\]?\s*(?:::|\.)\s*Delete\b/i
 // Same prefixes parsePatch matches. The space after the colon is part of the
 // prefix, so a hunk line that merely mentions the words does not qualify.
 const PATCH_ADD = '*** Add File: '
@@ -1950,6 +1953,10 @@ function classifySegment(segment, tool, depth) {
   const peeled = peel(tokens, tool)
   if (tool === 'cmd' && /^(?:del|erase|rd|rmdir)\//i.test(peeled.token?.text ?? '')) return refuse('attached cmd delete switches are ambiguous')
   if (peeled.problem) return refuse(peeled.problem)
+  if ((tool === 'pwsh' || tool === 'powershell')
+    && tokens.some(token => PS_NET_DELETE.test(token.text))) {
+    return refuse('a .NET file or directory deletion was not run')
+  }
   if (peeled.wrap === 'split') {
     const split = scanCommand(peeled.splitToken.text, tool)
     if (peeled.splitToken.substitution || /[\\$]/.test(peeled.splitToken.text)
@@ -2026,8 +2033,12 @@ function classifySegment(segment, tool, depth) {
     const source = interpreterScriptSource(name, rest)
     if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('interpreter code from a pipe or file could not be checked, so it was not run')
     const code = source.stdin ? stdin?.heredoc?.text ?? (stdin?.herestring ? stdin.text : '') : ''
-    const blob = [name, ...rest.map(token => token.text), code].join('\n')
+    const scriptArgs = rest.map(token => token.text).join('\n')
+    const blob = [name, scriptArgs, code].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
+    if (stdin && /\b(?:exec|eval)\s*\(/.test(scriptArgs)) {
+      return refuse('an interpreter command that may execute input from standard input could not be checked, so it was not run')
+    }
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (NESTED_SHELLS.has(name)) {
@@ -2573,6 +2584,8 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
     throw raceError(from, 'safe directory pinning is unavailable')
   }
   const pinned = []
+  const chainStats = []
+  const chainKernelPaths = []
   try {
     let rootHandle
     try {
@@ -2589,8 +2602,11 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
       || !(canonicalRoot === rootPath || await sameRealEntry(rootPath, canonicalRoot, { platform }))) {
       throw raceError(from)
     }
+    chainStats.push(rootInfo)
+    chainKernelPaths.push(canonicalRoot)
     let parentHandle = rootHandle
-    for (const segment of dirSegments) {
+    for (let index = 0; index < dirSegments.length; index += 1) {
+      const segment = dirSegments[index]
       let handle
       try {
         handle = await open(`/proc/self/fd/${parentHandle.fd}/${segment}`, PIN_DIR_FLAGS)
@@ -2607,6 +2623,8 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
         throw raceError(from)
       }
       await assertEntryAllowed(openedPath, realTrash, rt, from)
+      chainStats.push(info)
+      chainKernelPaths.push(openedPath)
       parentHandle = handle
     }
     const parentKernelPath = await readlink(`/proc/self/fd/${parentHandle.fd}`).catch(() => undefined)
@@ -2620,7 +2638,31 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
     await assertLeafModeMatches(leafInfo, target, from)
     const isDir = leafInfo?.isDirectory?.() === true && leafInfo?.isSymbolicLink?.() !== true
     const { dir, dest } = await createTrashDir({ ...context, from, leafName })
-    await moveIntoTrash(pinnedSource, dest, dir, { isDir })
+    const mode = await moveIntoTrash(pinnedSource, dest, dir, { isDir })
+    // Re-check every pinned ancestor after the move: an unlinked/renamed parent
+    // or a swapped on-disk path means the payload must stay in trash, never
+    // written back through the swapped directory or silently reported moved.
+    let drifted = false
+    for (let i = 0; i < pinned.length; i += 1) {
+      const itemPath = i === 0 ? rootPath : join(rootPath, ...dirSegments.slice(0, i))
+      const nowInfo = await lstat(itemPath).catch(() => undefined)
+      if (!nowInfo?.isDirectory?.() || nowInfo.isSymbolicLink?.() === true) { drifted = true; break }
+      const handleStat = await pinned[i].stat().catch(() => undefined)
+      if (!handleStat || (chainStats[i].ino !== 0 && !sameInode(handleStat, chainStats[i]))) { drifted = true; break }
+      const fdPath = await readlink(`/proc/self/fd/${pinned[i].fd}`).catch(() => undefined)
+      if (fdPath === undefined || fdPath.endsWith(' (deleted)') || fdPath !== chainKernelPaths[i]) { drifted = true; break }
+      const disk = await realpath(itemPath).catch(() => undefined)
+      if (disk === undefined || !await sameRealEntry(itemPath, disk, { platform })) { drifted = true; break }
+      if (i === 0 ? disk !== canonicalRoot && !(await sameRealEntry(disk, canonicalRoot, { platform }))
+        : disk === canonicalRoot || !within(disk, canonicalRoot)) { drifted = true; break }
+    }
+    if (!drifted && mode === 'rename' && leafInfo.ino !== 0) {
+      const destStat = await lstat(dest).catch(() => undefined)
+      if (!destStat || !sameInode(destStat, leafInfo)) drifted = true
+    }
+    if (drifted) {
+      throw raceError(from, `a parent directory or target changed during the move; preserved payload at ${dest}`)
+    }
     return dest
   } finally {
     await closeHandles(pinned)
@@ -2711,7 +2753,7 @@ async function place(target, context) {
     throw raceError(from, 'the target is outside the working folder')
   }
   const rel = relative(rootPath, entryPath)
-  const segments = rel.split(/[\\/]+/).filter(Boolean)
+  const segments = rel.split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean)
   if (segments.length === 0 || isAbsolute(rel) || segments.some(s => s === '.' || s === '..')) {
     throw raceError(from)
   }
@@ -2741,7 +2783,11 @@ async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
       if (info?.isSymbolicLink()) {
         if (followedLinks.has(parent)) throw new Error(`cannot resolve the parent of ${token}`)
         followedLinks.add(parent)
-        parent = resolve(dirname(parent), await readlink(parent))
+        const linkTarget = await readlink(parent)
+        // A dangling target with `..` fails in the kernel at the first missing
+        // component; collapsing it lexically could move a different file.
+        if (linkTarget.split(/[\\/]+/).includes('..')) throw new Error(`cannot resolve the parent of ${token}`)
+        parent = resolve(dirname(parent), linkTarget)
         continue
       }
       missingParents.unshift(basename(parent))
@@ -2829,7 +2875,15 @@ async function commitTargets(targets, context) {
         moved.push({ ...target, missing: true })
         continue
       }
-      if (context.tool === 'apply_patch') await rollbackMoved(moved)
+      if (context.tool === 'apply_patch') {
+        try {
+          await rollbackMoved(moved, context)
+        } catch (rollbackError) {
+          const detail = error instanceof Error ? error.message : String(error)
+          const kept = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          throw new Error(`${detail}; ${kept}`, { cause: error })
+        }
+      }
       throw error
     }
   }
@@ -2842,25 +2896,106 @@ function reportMoved(moved) {
   return ['Moved to the recycle bin:', ...lines].join('\n')
 }
 
-async function restoreFile(from, to) {
-  await mkdir(dirname(from), { recursive: true })
+// Restore one trash payload only into its original, verified parent directory
+// chain. Never mkdir through or rename into a parent that was replaced by a
+// symlink/junction; when verification fails the trash payload stays untouched.
+async function restoreFile(item, context) {
+  const { rt, platform = process.platform } = context
+  const posixPin = platform !== 'win32'
+  const realTrash = context.trashRoot !== undefined
+    ? await realpath(context.trashRoot).catch(() => resolve(context.trashRoot))
+    : undefined
+  const from = resolve(item.entry)
+  const to = resolve(item.to)
+  if (realTrash === undefined || !within(to, realTrash)) return false
+  const rootPath = resolve(item.root)
+  const parentPath = dirname(from)
+  const relParent = relative(rootPath, parentPath)
+  if (isAbsolute(relParent) || relParent === '..' || relParent.startsWith(`..${sep}`)) return false
+  const dirSegments = relParent === '' ? [] : relParent.split(sep).filter(Boolean)
+  if (dirSegments.some(segment => segment === '.' || segment === '..')) return false
+  const pinned = []
   try {
-    await rename(to, from)
-  } catch (error) {
-    if (error?.code !== 'EXDEV') throw error
-    await cp(to, from, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
-    await rm(to, { recursive: true })
+    const rootReal = await realpath(rootPath).catch(() => undefined)
+    if (rootReal === undefined) return false
+    let at = rootPath
+    for (let index = -1; index < dirSegments.length; index += 1) {
+      if (index >= 0) at = join(at, dirSegments[index])
+      let info
+      if (posixPin) {
+        let handle
+        try {
+          handle = await open(at, PIN_DIR_FLAGS)
+        } catch {
+          return false
+        }
+        pinned.push(handle)
+        info = await handle.stat().catch(() => undefined)
+        if (platform === 'linux') {
+          const fdPath = await readlink(`/proc/self/fd/${handle.fd}`).catch(() => undefined)
+          if (fdPath === undefined || fdPath.endsWith(' (deleted)')) return false
+        }
+      } else {
+        info = await lstat(at).catch(() => undefined)
+      }
+      if (!info?.isDirectory?.() || info.isSymbolicLink?.() === true
+        || await isWindowsReparsePoint(at, info, platform)) return false
+      const disk = await realpath(at).catch(() => undefined)
+      if (disk === undefined || !await sameRealEntry(at, disk, { platform })) return false
+      if (index === -1) {
+        if (disk !== rootReal && !(await sameRealEntry(disk, rootReal, { platform }))) return false
+      } else if (disk === rootReal || !within(disk, rootReal)) {
+        return false
+      }
+      if (index >= 0) {
+        try { await assertEntryAllowed(disk, realTrash, rt, from) } catch { return false }
+      }
+    }
+    // Refuse to overwrite anything already sitting at the restore path.
+    const existing = await lstat(from).catch(error => error?.code === 'ENOENT' ? undefined : null)
+    if (existing !== undefined) return false
+    const leafName = basename(from)
+    const parentHandle = posixPin ? pinned.at(-1) : undefined
+    const targetPath = platform === 'linux' && parentHandle !== undefined
+      ? `/proc/self/fd/${parentHandle.fd}/${leafName}`
+      : from
+    try {
+      await rename(to, targetPath)
+    } catch (error) {
+      if (error?.code !== 'EXDEV') return false
+      try {
+        await cp(to, targetPath, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+      } catch {
+        return false
+      }
+      try {
+        await rm(to, { recursive: true })
+      } catch {
+        return false
+      }
+      return true
+    }
+    const trashDir = dirname(dirname(to))
+    if (resolve(dirname(trashDir)) === resolve(realTrash)) {
+      await rm(trashDir, { recursive: true, force: true }).catch(() => {})
+    }
+    return true
+  } finally {
+    await closeHandles(pinned)
   }
 }
 
 // Reverse order: a child moved before its parent has to land back inside the
 // restored parent. Each place() call uses its own trash/<stamp>-<id> directory.
-async function rollbackMoved(moved) {
+async function rollbackMoved(moved, context) {
   const placed = moved.filter(item => typeof item.to === 'string')
+  const preserved = []
   for (let i = placed.length - 1; i >= 0; i -= 1) {
     const item = placed[i]
-    await restoreFile(item.entry, item.to)
-    await rm(dirname(dirname(item.to)), { recursive: true, force: true }).catch(() => {})
+    if (!(await restoreFile(item, context))) preserved.push(item.to)
+  }
+  if (preserved.length > 0) {
+    throw new Error(`some files could not be restored safely; preserved recycle bin payloads at ${preserved.join(', ')}`)
   }
 }
 

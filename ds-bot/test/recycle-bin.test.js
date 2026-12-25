@@ -2363,3 +2363,165 @@ test('post-move parent drift preserves the moved payload in trash instead of wri
     syncBuiltinESMExports()
   }
 })
+
+test('POSIX backslash filenames move as one path segment without touching directory lookalikes', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX filenames may contain literal backslashes')
+  const env = harness()
+  t.after(env.stop)
+  mkdirSync(join(env.workspace, 'sub'))
+  const literal = join(env.workspace, 'sub\\notes.txt')
+  const decoy = join(env.workspace, 'sub', 'notes.txt')
+  writeFileSync(literal, 'backslash')
+  writeFileSync(decoy, 'decoy')
+  const moved = await env.run(execOf('bash', env.workspace, { command: "rm -- 'sub\\notes.txt'" }), async () => assert.fail('delegated'))
+  assert.equal(moved.isError, false)
+  assert.equal(existsSync(literal), false)
+  assert.equal(readFileSync(decoy, 'utf8'), 'decoy')
+  const payloads = trashPayloads(env.home)
+  assert.equal(payloads.length, 1)
+  assert.equal(readFileSync(payloads[0].path, 'utf8'), 'backslash')
+})
+
+test('linux place detects parent drift after the move when readlink reports a deleted parent', async t => {
+  const env = harness({ platform: 'linux' })
+  t.after(env.stop)
+  const sub = join(env.workspace, 'sub')
+  mkdirSync(sub)
+  writeFileSync(join(sub, 'notes.txt'), 'hello')
+  const victimDir = join(env.home, 'victim')
+  mkdirSync(victimDir)
+  const victimLink = join(env.home, 'victim-link')
+  symlinkSync(victimDir, victimLink, 'junction')
+  const realWorkspace = realpathSync(env.workspace)
+  const realSub = join(realWorkspace, 'sub')
+  const openedPaths = []
+  const fdMap = new Map()
+  let nextFd = 300
+  let renameCount = 0
+  let swapped = false
+  const openMock = t.mock.method(fs, 'open', async (path) => {
+    const text = String(path)
+    openedPaths.push(text)
+    const fd = nextFd++
+    const resolved = text === realWorkspace ? realWorkspace : text.endsWith('/sub') ? realSub : text
+    fdMap.set(fd, resolved)
+    return {
+      fd,
+      stat: async () => ({ isDirectory: () => true, isSymbolicLink: () => false, dev: 1, ino: fd }),
+      close: async () => { fdMap.delete(fd) },
+    }
+  })
+  const realReadlink = fs.readlink
+  const readlinkMock = t.mock.method(fs, 'readlink', async (path, ...rest) => {
+    const m = /^\/proc\/self\/fd\/(\d+)$/.exec(String(path))
+    if (m) {
+      const fd = Number(m[1])
+      if (swapped && fdMap.get(fd) === realSub) return `${realSub} (deleted)`
+      return fdMap.get(fd)
+    }
+    return realReadlink(path, ...rest)
+  })
+  const realLstat = fs.lstat
+  const lstatMock = t.mock.method(fs, 'lstat', async (path, ...rest) => {
+    if (swapped && String(path) === realSub) return realLstat(victimLink, ...rest)
+    const m = /^\/proc\/self\/fd\/(\d+)\/(.+)$/.exec(String(path))
+    if (m) return realLstat(join(fdMap.get(Number(m[1])), m[2]), ...rest)
+    return realLstat(path, ...rest)
+  })
+  const realRename = fs.rename
+  const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+    renameCount += 1
+    const m = /^\/proc\/self\/fd\/(\d+)\/(.+)$/.exec(String(src))
+    const out = await realRename(m ? join(fdMap.get(Number(m[1])), m[2]) : src, dest)
+    swapped = true
+    return out
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await env.run(execOf('bash', env.workspace, { command: 'rm sub/notes.txt' }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.match(result.error.message, /preserved payload at/)
+    const payloads = trashPayloads(env.home)
+    assert.equal(payloads.length, 1)
+    assert.ok(result.error.message.includes(payloads[0].path))
+    assert.equal(readFileSync(payloads[0].path, 'utf8'), 'hello')
+    assert.equal(existsSync(join(victimDir, 'notes.txt')), false)
+    assert.equal(renameCount, 1, 'must never rename back after post-move drift')
+    assert.equal(openedPaths.length, 2)
+  } finally {
+    renameMock.mock.restore()
+    lstatMock.mock.restore()
+    readlinkMock.mock.restore()
+    openMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('apply_patch rollback never writes through a parent directory swapped to a symlink', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const sub = join(env.workspace, 'sub')
+  const victimDir = join(env.home, 'victim')
+  mkdirSync(sub)
+  mkdirSync(victimDir)
+  writeFileSync(join(sub, 'a.txt'), 'alpha')
+  writeFileSync(join(sub, 'b.txt'), 'beta')
+  const realSub = join(realpathSync(env.workspace), 'sub')
+  const realRename = fs.rename
+  let renameCount = 0
+  const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+    renameCount += 1
+    const result = await realRename(src, dest)
+    if (renameCount === 1) {
+      rmSync(realSub, { recursive: true, force: true })
+      symlinkSync(victimDir, realSub, 'junction')
+    }
+    return result
+  })
+  syncBuiltinESMExports()
+  try {
+    const input = '*** Begin Patch\n*** Delete File: sub/a.txt\n*** Delete File: sub/b.txt\n*** End Patch'
+    const result = await env.run(execOf('apply_patch', env.workspace, { input }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.equal(renameCount, 1, 'must never rename back through an unverified parent')
+    assert.equal(existsSync(join(victimDir, 'a.txt')), false, 'must not restore into swapped symlink target')
+    const payloads = trashPayloads(env.home)
+    assert.equal(payloads.length, 1)
+    assert.equal(readFileSync(payloads[0].path, 'utf8'), 'alpha')
+    assert.ok(result.error.message.includes(payloads[0].path), result.error.message)
+  } finally {
+    renameMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('PowerShell .NET File and Directory Delete calls are refused before reaching the shell', async t => {
+  for (const command of ["[System.IO.File]::Delete('notes.txt')", "[IO.File]::Delete('notes.txt')", "[System.IO.Directory]::Delete('sub')"]) {
+    assert.equal(classifyCommand(command, { tool: 'pwsh' }).action, 'refuse', command)
+  }
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'keep')
+  let called = false
+  const result = await env.run(execOf('pwsh', env.workspace, { command: "[System.IO.File]::Delete('notes.txt')" }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(result.isError, true)
+  assert.equal(readFileSync(file, 'utf8'), 'keep')
+})
+
+test('interpreter -c payloads that exec/eval stdin and dangling symlink .. parents fail closed', async t => {
+  assert.equal(classifyCommand(`python3 -c 'exec(input())' <<< 'import os; os.remove("notes.txt")'`).action, 'refuse')
+  assert.equal(classifyCommand(`printf 'import os; os.remove("notes.txt")' | python3 -c 'exec(sys.stdin.read())'`).action, 'refuse')
+  assert.equal(classifyCommand(`python3 -c 'print(input())' <<< 'unlink'`).action, 'passthrough')
+  if (process.platform === 'win32') return
+  const env = harness()
+  t.after(env.stop)
+  mkdirSync(join(env.workspace, 'keep'))
+  const kept = join(env.workspace, 'keep', 'notes.txt')
+  writeFileSync(kept, 'keep')
+  symlinkSync('missing/../keep', join(env.workspace, 'link'))
+  const result = await env.run(execOf('bash', env.workspace, { command: 'rm link/notes.txt' }), async () => assert.fail('delegated'))
+  assert.equal(result.isError, true)
+  assert.equal(readFileSync(kept, 'utf8'), 'keep')
+})
