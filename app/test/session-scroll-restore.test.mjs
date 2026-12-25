@@ -2024,6 +2024,61 @@ test('evicted long DM whose missing anchor exhausts MAX_RESTORE_PAGES falls back
   )
 })
 
+test('a missing cross-part anchor lands at the oldest loaded edge when earlier parts still have pages', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const current = historyOf(8, 'text')
+  await page.evaluate(() => {
+    const items = from => Array.from({ length: 12 }, (_, idx) => ({
+      kind: 'user',
+      sessionId: 'part-0',
+      seq: from + idx,
+      turn: from + idx,
+      time: 1699990000000 + (from + idx) * 1000,
+      text: `Earlier message ${from + idx}: ` + 'Long context paragraph spanning several lines. '.repeat(8),
+    }))
+    // Every page has another one behind it, so the restore always runs out of budget first.
+    window.__earlierPageFrom = (_sessionId, cursor) => {
+      const from = (cursor?.beforeSeq ?? 9000) - 12
+      return { items: items(from), btw: [], cursor: { part: 0, beforeSeq: from }, startedAt: 1699990000000 }
+    }
+    window.__earlierLoader = window.__earlierPageFrom
+    window.openChat('A', false, { parts: ['part-0'], earlier: true })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('.bt-earlier [data-bt-message-id="event:8994"]', { timeout: 10000 })
+  await position(page)
+  const cached = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-id="event:8994"]')
+    node.scrollTop += el.getBoundingClientRect().top - node.getBoundingClientRect().top + 12
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    return window.cached('A')
+  })
+  assert.equal(cached?.anchor?.key, 'event:8994', JSON.stringify(cached))
+  assert.ok(cached.scrollTop > 200, JSON.stringify(cached))
+
+  await openChat(page, 'B')
+  await page.waitForTimeout(80)
+  await page.evaluate(() => {
+    window.earlierCalls = []
+    // The saved message is gone from the history that comes back.
+    // Landing at the top asks for one more page; hold it so the landing position itself is checked.
+    window.__earlierLoader = (id, cursor) => (window.earlierCalls.length > 21
+      ? new Promise(() => {})
+      : window.__earlierPageFrom(id, { beforeSeq: cursor?.beforeSeq ?? 5000 }))
+    window.openChat('A', true, { parts: ['part-0'], earlier: true })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForFunction(() => window.earlierCalls.length >= 21, null, { timeout: 20000 })
+  await page.waitForTimeout(250)
+  const after = await position(page)
+  assert.ok(!after.following && after.top <= 4, `expected the oldest loaded edge: ${JSON.stringify({ cached, after })}`)
+})
+
 test('keyed remount preserves messageJump priority over cached scroll restore', async t => {
   const page = await fixture(t)
   if (!page) return

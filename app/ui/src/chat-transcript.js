@@ -1077,6 +1077,7 @@ export const Transcript = memo(function Transcript({
     userBrokeFollowRef.current = true
     lastScrollTopRef.current = node?.scrollTop ?? 0
     lastScrollEndRef.current = node ? scrollEnd(node) : 0
+    cancelRestoreSettle()
     pendingRestoreRef.current = {
       sessionId: sid,
       scrollTop: cached.scrollTop,
@@ -1331,17 +1332,17 @@ export const Transcript = memo(function Transcript({
             // paint before clearing `pendingRestoreRef` in case real bubble heights expand.
             const virtualized = Boolean(node.hasAttribute?.('data-bt-virtual'))
             if (!virtualized && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
+              // Count frames, not calls: several layout callbacks can land here within one frame.
+              if (restoreSettleRafRef.current) return true
               target.positionAttempts = (target.positionAttempts ?? 0) + 1
               if (target.positionAttempts < MAX_ANCHOR_POSITION_ATTEMPTS) {
-                if (!restoreSettleRafRef.current) {
-                  restoreSettleRafRef.current = requestAnimationFrame(() => {
-                    restoreSettleRafRef.current = 0
-                    if (pendingRestoreRef.current !== target) return
-                    target.paintVerified = true
-                    const liveNode = scrollerRef.current
-                    if (liveNode) restorePositionRef.current?.(liveNode)
-                  })
-                }
+                restoreSettleRafRef.current = requestAnimationFrame(() => {
+                  restoreSettleRafRef.current = 0
+                  if (pendingRestoreRef.current !== target) return
+                  target.paintVerified = true
+                  const liveNode = scrollerRef.current
+                  if (liveNode) restorePositionRef.current?.(liveNode)
+                })
                 return true
               }
             }
@@ -1783,6 +1784,7 @@ export const Transcript = memo(function Transcript({
       stopJumpCentering.current?.()
       jumpProgress.current = { target: messageJump, tried: new Set(), followedTail: follow.current, retryPreviousPage: busy || failed }
     }
+    cancelRestoreSettle()
     pendingRestoreRef.current = null
     follow.current = false
     smoothScrollRef.current = null
@@ -1991,7 +1993,8 @@ export const Transcript = memo(function Transcript({
     const catchUp = crossPart && dmChat.hasMore
     const used = catchUp ? (target.catchUpAttempts ?? 0) : (target.attempts ?? 0)
     if (!canAutoLoadEarlier || used >= (catchUp ? MAX_CROSS_PART_CATCHUP_PAGES : MAX_RESTORE_PAGES)) {
-      const hasOlderHistory = isRoom ? Boolean(roomChat.view.cursor) : Boolean(dmChat.hasMore)
+      const earlierCtrl = crossPart && earlierCtrlRef.current?.sessionId === dmDisplaySessionId ? earlierCtrlRef.current : null
+      const hasOlderHistory = isRoom ? Boolean(roomChat.view.cursor) : Boolean(dmChat.hasMore || earlierCtrl?.hasMore)
       target.exhausted = true
       target.partialTail = hasOlderHistory
       if (hasOlderHistory && earlierCursorKey !== null) {
