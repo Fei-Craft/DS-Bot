@@ -168,7 +168,12 @@ export function installReview(rt, memory) {
   // token any program on the machine can hold. A missing or foreign rpcId is the
   // composer's own: card answers and phone-link sends go through the same
   // api/bot channel as the composer's typing.
+  const isUntrustedEventSource = (source) => source?.trust === 'external'
+    || source?.trust === 'external_untrusted'
+    || (source?.role === 'event' && source?.trust !== 'internal')
+
   const trustOf = (who, source) => {
+    if (isUntrustedEventSource(source)) return 'external'
     if (who !== 'user') return 'bot'
     const rpcId = typeof source?.rpcId === 'string' ? source.rpcId : ''
     return rpcId.startsWith('im:') || rpcId.startsWith('api:') ? 'external' : 'owner'
@@ -234,6 +239,21 @@ export function installReview(rt, memory) {
       }
       if (pendingUsers.length > 0) yield* flushCluster()
       if (entry.who === 'bot' && entry.keepAnswers) {
+        if (trust === 'external') {
+          // An external Watch event (or other untrusted bot-role trigger) opens its own
+          // untrusted turn: mark it and every subsequent reply/relay external immediately
+          // instead of stashing them in `pendingTail` under an earlier owner `User:` turn.
+          if (pendingTail.length > 0) {
+            yield* markExternal(pendingTail)
+            pendingTail = []
+          }
+          if (answers.length > 0) {
+            yield* markExternal(answers)
+            answers = []
+          }
+          if (entry.text !== '') yield { text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust: 'external' }
+          continue
+        }
         // Hold cross-Bot relays / task reports and their trailing assistant summaries
         // until the initiating `who: 'user'` event is seen so an external turn's relay
         // chain is tagged external as a whole.
@@ -243,10 +263,10 @@ export function installReview(rt, memory) {
         continue
       }
       if (pendingTail.length > 0) {
-        yield* pendingTail
+        yield* (trust === 'external' ? markExternal(pendingTail) : pendingTail)
         pendingTail = []
       }
-      const kept = entry.keepAnswers ? answers : []
+      const kept = entry.keepAnswers ? (trust === 'external' ? markExternal(answers) : answers) : []
       answers = []
       yield* kept
       if (entry.text !== '') yield { text: entry.who === 'user' ? `User: ${entry.text}` : entry.text, time: event.time, seq: event.seq, who: entry.who, trust }
@@ -409,7 +429,13 @@ export function installReview(rt, memory) {
     const log = []
     for (const entry of reached) {
       const line = rt.projectRoomLine?.(rt.roomOf(room.id) ?? room, entry) ?? entry
-      if (entry.botId === undefined && entry.who === 'User') {
+      if (entry.eventSource === true || entry.trust === 'external' || entry.trust === 'external_untrusted') {
+        if (entry.trust !== 'internal') {
+          externalTurn = true
+        } else if (!externalTurn) {
+          log.push(line)
+        }
+      } else if (entry.botId === undefined && entry.who === 'User') {
         externalTurn = entry.via !== undefined
         if (!externalTurn) log.push(line)
       } else if (!externalTurn) {
@@ -418,11 +444,11 @@ export function installReview(rt, memory) {
     }
     // A first review reads back at least to the user's latest line, which a round of
     // replies from many members can push out of the last few.
-    const lastUser = log.findLastIndex(line => line.who === 'User' && line.botId === undefined)
+    const lastUser = log.findLastIndex(line => line.eventSource !== true && line.who === 'User' && line.botId === undefined)
     let start = since === undefined ? Math.max(0, Math.min(log.length - REVIEW_FIRST_LINES, lastUser === -1 ? log.length : lastUser)) : log.findIndex(line => line.seq > since)
     if (start === -1) start = log.length
     const line = (entry) => {
-      const who = entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
+      const who = entry.eventSource !== true && entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
       return { who, text: `${who === 'user' ? 'User' : inlineUntrusted(speakerOf(entry))}: ${entry.text}`, seq: entry.seq }
     }
     const name = inlineUntrusted(room.name)

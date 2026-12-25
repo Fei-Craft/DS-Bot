@@ -85318,7 +85318,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       const prompts = reminderPrompts(contentText(data.content));
       return eventText(prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
     }
-    if (source.kind === "user-question-reply" || source.kind === "goal") return null;
+    if (source.kind === "user-question-reply" || source.kind === "goal" || source.kind === "code-mode") return null;
     return eventText(contentText(data.content).slice(0, 80) || t("Update"));
   }
 }
@@ -119429,9 +119429,18 @@ function LiveVoicePod({
   const [realtimeProviders, setRealtimeProviders] = (0, import_react127.useState)({ openai: false, gemini: false });
   const waveRef = (0, import_react127.useRef)(null);
   const sessionRef = (0, import_react127.useRef)(null);
+  const mountedRef = (0, import_react127.useRef)(true);
+  const setupSeqRef = (0, import_react127.useRef)(0);
   const attachRef = (0, import_react127.useRef)(attachWorkspace);
   attachRef.current = attachWorkspace;
   const userMutedRef = (0, import_react127.useRef)(false);
+  (0, import_react127.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setupSeqRef.current += 1;
+    };
+  }, []);
   const uiSnap = useReadUi((state) => state);
   const browserPages = useReadPages((state) => state);
   const frameSnap = useReadFrame((state) => state);
@@ -119566,6 +119575,7 @@ function LiveVoicePod({
     void session.start();
     return () => {
       live2 = false;
+      setupSeqRef.current += 1;
       session.stop();
       if (sessionRef.current === session) sessionRef.current = null;
       writeLevel(0);
@@ -119643,12 +119653,19 @@ function LiveVoicePod({
       openSetup.navigate();
       return;
     }
+    const seq = ++setupSeqRef.current;
     setPhase("preparing");
-    void Promise.resolve(openSetup.prepare()).then((started) => {
+    void Promise.resolve().then(() => openSetup.prepare()).then((started) => {
+      if (!mountedRef.current || setupSeqRef.current !== seq) return;
       if (started === false) {
         setPhase("setup");
         setNote(t("Couldn't prepare voice input"));
       }
+    }).catch((error) => {
+      if (!mountedRef.current || setupSeqRef.current !== seq) return;
+      setPhase("setup");
+      const message = typeof error?.message === "string" && error.message.trim() !== "" ? hostText(error.message) : t("Couldn't prepare voice input");
+      setNote(message);
     });
   };
   const blocked = phase === "unsupported" || phase === "setup" || phase === "preparing" || phase === "connecting";

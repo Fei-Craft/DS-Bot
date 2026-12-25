@@ -69,7 +69,9 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
   const deferredKeyCounts = new Map()
   const invalidationListeners = new Map()
   const MAX_KEY_GEN_ENTRIES = 2048
+  const MAX_INVALIDATION_ENTRIES = 2048
   let tombstoneCount = 0
+  let invalidationFloorGen = 0
   let nextGen = 0
   let totalBytes = 0
 
@@ -111,6 +113,42 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     }
   }
 
+  const pruneInvalidations = (protectedKey) => {
+    // Bound both `invalidationWatermarks` and tombstone records in `keyGenerations`.
+    // Entries are kept in ascending `gen` insertion order, so evicting oldest entries
+    // and raising `invalidationFloorGen` preserves monotonic staleness protection in
+    // O(1) amortized time without unbounded 24/7 growth.
+    if (invalidationWatermarks.size > MAX_INVALIDATION_ENTRIES) {
+      for (const [candidate, gen] of invalidationWatermarks) {
+        if (invalidationWatermarks.size <= MAX_INVALIDATION_ENTRIES) break
+        if (candidate === protectedKey || invalidationListeners.has(candidate)) continue
+        invalidationWatermarks.delete(candidate)
+        if (gen > invalidationFloorGen) invalidationFloorGen = gen
+        const record = keyGenerations.get(candidate)
+        if (record && record.fp === null && !entries.has(candidate) && !deferredKeyCounts.has(candidate)) {
+          if (record.gen > invalidationFloorGen) invalidationFloorGen = record.gen
+          keyGenerations.delete(candidate)
+          tombstoneCount -= 1
+        }
+      }
+    }
+    if (tombstoneCount > MAX_INVALIDATION_ENTRIES) {
+      for (const [candidate, record] of keyGenerations) {
+        if (tombstoneCount <= MAX_INVALIDATION_ENTRIES) break
+        if (candidate === protectedKey || record.fp !== null) continue
+        if (entries.has(candidate) || deferredKeyCounts.has(candidate) || invalidationListeners.has(candidate)) continue
+        keyGenerations.delete(candidate)
+        tombstoneCount -= 1
+        if (record.gen > invalidationFloorGen) invalidationFloorGen = record.gen
+        const wm = invalidationWatermarks.get(candidate)
+        if (wm !== undefined) {
+          if (wm > invalidationFloorGen) invalidationFloorGen = wm
+          invalidationWatermarks.delete(candidate)
+        }
+      }
+    }
+  }
+
   const bumpKeyGen = (key, url, rev) => {
     const fp = urlFingerprint(url)
     const prev = keyGenerations.get(key)
@@ -120,7 +158,11 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       return prev.gen
     }
     const gen = ++nextGen
-    const lastInvalidatedGen = prev?.lastInvalidatedGen ?? 0
+    const lastInvalidatedGen = Math.max(
+      prev?.lastInvalidatedGen ?? 0,
+      invalidationWatermarks.get(key) ?? 0,
+      prev ? 0 : invalidationFloorGen,
+    )
     if (prev) {
       if (prev.fp === null) tombstoneCount -= 1
       keyGenerations.delete(key)
@@ -214,8 +256,20 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     get size() { return entries.size },
     has(key) { return entries.has(key) },
     peek(key) { return entries.get(key)?.url ?? null },
-    getGen(key) { return Math.max(keyGenerations.get(key)?.gen ?? 0, invalidationWatermarks.get(key) ?? 0) },
-    getInvalidatedGen(key) { return invalidationWatermarks.get(key) ?? 0 },
+    getGen(key) {
+      const record = keyGenerations.get(key)
+      const wm = invalidationWatermarks.get(key)
+      if (record !== undefined) return Math.max(record.gen, wm ?? 0)
+      if (wm !== undefined) return wm
+      return invalidationFloorGen
+    },
+    getInvalidatedGen(key) {
+      const wm = invalidationWatermarks.get(key)
+      if (wm !== undefined) return wm
+      const record = keyGenerations.get(key)
+      if (record !== undefined) return record.lastInvalidatedGen
+      return invalidationFloorGen
+    },
     peekGen(key, url = null) {
       const entry = entries.get(key)
       if (url !== null) {
@@ -339,7 +393,9 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
         tombstoneCount += 1
       }
       keyGenerations.set(key, { gen, fp: null, rev: null, lastInvalidatedGen: gen })
+      invalidationWatermarks.delete(key)
       invalidationWatermarks.set(key, gen)
+      pruneInvalidations(key)
       pruneKeyGenerations(key)
       const listeners = invalidationListeners.get(key)
       if (listeners && listeners.size > 0) {
@@ -353,6 +409,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       keyGenerations.clear()
       invalidationWatermarks.clear()
       tombstoneCount = 0
+      invalidationFloorGen = 0
       totalBytes = 0
       for (const entry of stale) retire(entry)
     },

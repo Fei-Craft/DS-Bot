@@ -2381,3 +2381,69 @@ test('WorkspaceImage onError drops its own cache ref immediately so deferred doe
     imageSizeCache.clear()
   }
 })
+
+test('createImageCache bounds invalidationWatermarks and tombstones while preserving monotonic floor correctness', () => {
+  const cache = createImageCache({ maxBytes: 4096 })
+
+  // 1) Pre-existing live key must keep its exact gen and lastInvalidatedGen=0 even after thousands of other invalidations.
+  cache.set('live-key', { url: 'blob:live-1', bytes: 16, isBlob: false, rev: 'r1' })
+  const liveGen = cache.getGen('live-key')
+  assert.equal(cache.getInvalidatedGen('live-key'), 0)
+
+  // 2) Mounted key subscribed via subscribeInvalidation retains its exact tombstone until unmount.
+  const unsubMounted = cache.subscribeInvalidation('mounted-tombstone', () => {})
+  const mountedGen = cache.invalidate('mounted-tombstone')
+
+  // 3) Early tombstoned key that will be evicted once >2048 newer invalidations arrive.
+  const earlyGen = cache.invalidate('evicted-0')
+
+  // 4) Reloaded-then-deleted watermarked key whose watermark will also be evicted.
+  const reloadedInvGen = cache.invalidate('reloaded-wm')
+  cache.set('reloaded-wm', { url: 'blob:reloaded', bytes: 16, isBlob: false, rev: 'r2' })
+  cache.delete('reloaded-wm')
+
+  // Flood 2600 distinct invalidations to trigger bounded eviction.
+  const totalFlood = 2600
+  for (let i = 0; i < totalFlood; i += 1) {
+    cache.invalidate(`flood-${i}`)
+  }
+
+  // Tombstone map entries must stay bounded (<= 2048 unmounted + 1 mounted subscriber).
+  let activeTombstones = 0
+  for (let i = 0; i < totalFlood; i += 1) {
+    if (cache.isInvalidated(`flood-${i}`)) activeTombstones += 1
+  }
+  assert.ok(activeTombstones <= 2048, `expected <= 2048 retained flood tombstones, got ${activeTombstones}`)
+  assert.equal(cache.isInvalidated('evicted-0'), false, 'oldest unmounted tombstone was evicted from keyGenerations')
+  assert.equal(cache.isInvalidated(`flood-${totalFlood - 1}`), true, 'newest tombstone stays tracked')
+
+  // Monotonic floor guarantees evicted tombstones and watermarks never regress to 0.
+  assert.ok(cache.getGen('evicted-0') >= earlyGen, 'evicted tombstone getGen stays >= its invalidation gen (blocks late reqGen=0)')
+  assert.ok(cache.getInvalidatedGen('evicted-0') >= earlyGen, 'evicted tombstone getInvalidatedGen stays >= its invalidation gen')
+  assert.ok(cache.getGen('reloaded-wm') >= reloadedInvGen, 'evicted watermarked key getGen stays >= its invalidation gen')
+  assert.ok(cache.getInvalidatedGen('reloaded-wm') >= reloadedInvGen, 'evicted watermarked key getInvalidatedGen stays >= its invalidation gen')
+
+  // Live key loaded before the flood is completely unaffected by the raised floor.
+  assert.equal(cache.getGen('live-key'), liveGen, 'pre-existing live key keeps exact gen')
+  assert.equal(cache.getInvalidatedGen('live-key'), 0, 'pre-existing live key still allows 403/404 invalidation (0 <= liveGen)')
+
+  // Mounted subscribed key retains its exact tombstone until unsubscribed.
+  assert.equal(cache.isInvalidated('mounted-tombstone'), true)
+  assert.equal(cache.getInvalidatedGen('mounted-tombstone'), mountedGen)
+  unsubMounted()
+  cache.invalidate('post-unsub-trigger')
+  assert.equal(cache.isInvalidated('mounted-tombstone'), false, 'after unmount, old tombstone is evicted cleanly')
+  assert.ok(cache.getInvalidatedGen('mounted-tombstone') >= mountedGen)
+
+  // Brand-new unseen key captures reqGen = floor; a subsequent 403/404 sees getInvalidatedGen <= reqGen and fails closed.
+  const freshReqGen = cache.getGen('brand-new-key')
+  assert.ok(freshReqGen >= earlyGen)
+  assert.ok(cache.getInvalidatedGen('brand-new-key') <= freshReqGen, 'brand-new key cold 403/404 check passes and invalidates')
+  const freshInvGen = cache.invalidate('brand-new-key')
+  assert.ok(freshInvGen > freshReqGen)
+
+  // clear() resets the monotonic floor alongside the maps.
+  cache.clear()
+  assert.equal(cache.getGen('evicted-0'), 0)
+  assert.equal(cache.getInvalidatedGen('evicted-0'), 0)
+})

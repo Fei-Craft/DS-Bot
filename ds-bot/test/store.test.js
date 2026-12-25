@@ -1090,3 +1090,125 @@ test('a required save rejects with ELOCKLOST when reclaiming a lock adopts a cha
   assert.equal(disk.revision, 2)
   assert.equal(disk.views.s1?.id, 'v1')
 })
+
+test('shutdown drains await async subsystems, then close coordination.sqlite, then release state.lock in both LIFO and FIFO orders', async (t) => {
+  const { install: installCoordDb } = await import('../src/host/coordination-db.js')
+
+  for (const order of ['lifo', 'fifo']) {
+    const home = fs.mkdtempSync(join(tmpdir(), `ds-bot-store-drain-${order}-`))
+    const statePath = join(home, 'state.json')
+    const lockPath = join(home, 'state.lock')
+    const disposers = []
+    const ctx = {
+      logger: { warn: () => {} },
+      provide: () => {},
+      effect(execute) {
+        const dispose = execute()
+        if (typeof dispose === 'function') disposers.push(dispose)
+      },
+    }
+    const rt = {
+      ctx,
+      home,
+      statePath,
+      autoRoomName: () => 'Room',
+      retitleRoom: async () => {},
+      warn: () => {},
+    }
+    install(rt)
+    installCoordDb(rt)
+    t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+    await rt.load()
+    const db = rt.coordDb
+    assert.ok(db && !db.isClosed(), `${order}: coordination.sqlite opened before shutdown`)
+    assert.equal(fs.existsSync(lockPath), true, `${order}: state.lock held before shutdown`)
+
+    const gate = Promise.withResolvers()
+    const timeline = []
+    let skippedCalled = false
+    const offSkipped = rt.registerShutdownDrain(() => { skippedCalled = true })
+    offSkipped()
+
+    rt.registerShutdownDrain(async () => {
+      timeline.push('drain:start')
+      await gate.promise
+      timeline.push(`drain:end:dbOpen=${!db.isClosed()}:lockHeld=${fs.existsSync(lockPath)}`)
+    })
+    rt.registerShutdownDrain(() => {
+      timeline.push(`storage:check:lockHeld=${fs.existsSync(lockPath)}`)
+    }, { phase: 'storage' })
+
+    const ordered = order === 'lifo' ? disposers.splice(0).reverse() : disposers.splice(0)
+    const shuttingDown = Promise.all(ordered.map(fn => fn()))
+
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(db.isClosed(), false, `${order}: coordination.sqlite must stay open while async drain is running`)
+    assert.equal(fs.existsSync(lockPath), true, `${order}: state.lock must stay held while async drain is running`)
+
+    gate.resolve()
+    await shuttingDown
+
+    assert.equal(skippedCalled, false, `${order}: unregistered drain is not invoked`)
+    assert.equal(db.isClosed(), true, `${order}: coordination.sqlite closes before shutdown finishes`)
+    assert.equal(fs.existsSync(lockPath), false, `${order}: state.lock releases after storage close`)
+    assert.deepEqual(timeline, [
+      'drain:start',
+      'drain:end:dbOpen=true:lockHeld=true',
+      'storage:check:lockHeld=true',
+    ])
+  }
+})
+
+test('shutdown drains enforce bounded safety timeout and tolerate rejecting drains without leaking rejections', async (t) => {
+  const { install: installCoordDb } = await import('../src/host/coordination-db.js')
+  const leaks = []
+  const onRejection = (error) => { leaks.push(error) }
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+
+  const home = fs.mkdtempSync(join(tmpdir(), 'ds-bot-store-drain-timeout-'))
+  const statePath = join(home, 'state.json')
+  const lockPath = join(home, 'state.lock')
+  const warnings = []
+  const disposers = []
+  const ctx = {
+    logger: { warn: (...args) => warnings.push(args) },
+    provide: () => {},
+    effect(execute) {
+      const dispose = execute()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
+  }
+  const rt = {
+    ctx,
+    config: { shutdownDrainTimeoutMs: 60 },
+    home,
+    statePath,
+    autoRoomName: () => 'Room',
+    retitleRoom: async () => {},
+    warn: (...args) => warnings.push(args),
+  }
+  install(rt)
+  installCoordDb(rt)
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  await rt.load()
+  const db = rt.coordDb
+  assert.equal(fs.existsSync(lockPath), true)
+
+  rt.registerShutdownDrain(() => new Promise(() => {}))
+  rt.registerShutdownDrain(() => Promise.reject(new Error('drain boom')))
+  rt.registerShutdownDrain(() => { throw new Error('sync drain boom') })
+
+  const startedAt = Date.now()
+  await Promise.all(disposers.splice(0).reverse().map(fn => fn()))
+  const elapsedMs = Date.now() - startedAt
+
+  assert.ok(elapsedMs < 2_000, `hung drain must time out quickly, took ${elapsedMs}ms`)
+  assert.equal(db.isClosed(), true, 'coordination.sqlite still closes after drain timeout')
+  assert.equal(fs.existsSync(lockPath), false, 'state.lock still releases after drain timeout')
+  assert.ok(warnings.some(args => String(args[0]).includes('timed out')), 'drain timeout logs a warning')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.deepEqual(leaks, [], 'no unhandledRejection from failing drains')
+})

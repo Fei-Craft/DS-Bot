@@ -1169,9 +1169,13 @@ export function install(rt) {
         answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
         continue
       }
-      const rpcId = typeof event.data?.source?.rpcId === 'string' ? event.data.source.rpcId : ''
-      const externalUser = entry.who === 'user' && (rpcId.startsWith('im:') || rpcId.startsWith('api:'))
-      const externalRelay = entry.who === 'bot' && event.data?.source?.imOrigin !== undefined
+      const source = event.data?.source
+      const rpcId = typeof source?.rpcId === 'string' ? source.rpcId : ''
+      const externalTrust = source?.trust === 'external'
+        || source?.trust === 'external_untrusted'
+        || (source?.role === 'event' && source?.trust !== 'internal')
+      const externalUser = entry.who === 'user' && (rpcId.startsWith('im:') || rpcId.startsWith('api:') || externalTrust)
+      const externalRelay = entry.who === 'bot' && (source?.imOrigin !== undefined || externalTrust)
       const external = externalUser || externalRelay
       const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
       const line = entry.text !== ''
@@ -1196,11 +1200,19 @@ export function install(rt) {
       }
       if (entry.who === 'bot' && entry.keepAnswers) {
         if (externalRelay) {
-          pendingTail = markExternal(pendingTail)
-          pendingTail.push(...markExternal(answers))
-        } else {
-          pendingTail.push(...answers)
+          if (pendingTail.length > 0) {
+            yield* markExternal(pendingTail)
+            pendingTail = []
+          }
+          if (answers.length > 0) {
+            yield* markExternal(answers)
+            answers = []
+          }
+          if (line !== undefined) yield line
+          if (atOrBeforeSince) break
+          continue
         }
+        pendingTail.push(...answers)
         answers = []
         if (line !== undefined) pendingTail.push(line)
         if (pendingTail.length >= maxLookback) {
@@ -1211,7 +1223,7 @@ export function install(rt) {
         continue
       }
       if (pendingTail.length > 0) {
-        yield* pendingTail
+        yield* (external ? markExternal(pendingTail) : pendingTail)
         pendingTail = []
         if (atOrBeforeSince) break
       }

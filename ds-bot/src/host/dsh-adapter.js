@@ -1375,11 +1375,23 @@ export function install(rt) {
       sessionNoteEventCache.delete(sessionOrId)
     }
   }
-  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+  const forgetSessionTurnState = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
     invalidateSessionNoteEventCache(sessionId)
+    fallbackYieldedSessions.delete(sessionId)
+    latestObservedTurn.delete(sessionId)
+    recentFallbackYieldTurns.delete(sessionId)
+    turnDeliveryEvidence.delete(sessionId)
+    turnObservedUserMessages.delete(sessionId)
+  }
+  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+    forgetSessionTurnState(sessionId)
   })
   const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
-    invalidateSessionNoteEventCache(sessionId)
+    forgetSessionTurnState(sessionId)
+  })
+  const offAgentDisposed = ctx.on?.('agent/disposed', ({ agent } = {}) => {
+    forgetSessionTurnState(agent?.session?.id ?? agent?.id)
   })
 
   const scanSessionNoteEvents = (session) => {
@@ -7648,6 +7660,7 @@ export function install(rt) {
     offAdopted?.()
     offNoteCacheReleased?.()
     offNoteCacheArchived?.()
+    offAgentDisposed?.()
     sessionNoteCacheById.clear()
     clearRetryTimer()
     clearReconcileTimer()

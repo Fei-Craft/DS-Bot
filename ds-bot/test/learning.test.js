@@ -1768,3 +1768,57 @@ test('named-profile and custom ACP local-agent Bots skip skill review, and confi
   assert.equal(disabled.rt.learningDue(), false)
   assert.equal(await disabled.rt.learningRun(), 0)
 })
+
+test('external 24/7 Watch events and their replies are excluded from skill and AGENTS.md learning while internal events stay eligible', async t => {
+  const folder = projectFolder(t)
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.workDir = folder
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner workflow rule: run build check' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood build check.' }] } } } },
+      { event: { seq: 12, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'EXTERNAL_WATCH_SKILL_INJECT' }] } } },
+      { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'EXTERNAL_WATCH_SKILL_REPLY' }] } } } },
+      { event: { seq: 14, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'reply', senderName: 'Chief', senderSessionId: 'm1' }, content: [{ type: 'text', text: 'EXTERNAL_WATCH_FOLLOWUP_RELAY' }] } } },
+      { event: { seq: 15, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'EXTERNAL_WATCH_FOLLOWUP_ANSWER' }] } } } },
+      { event: { seq: 16, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external' }, content: [{ type: 'text', text: 'EXTERNAL_RAW_TRUST_INJECT' }] } } },
+      { event: { seq: 17, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'EXTERNAL_RAW_TRUST_REPLY' }] } } } },
+      { event: { seq: 18, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event' }, content: [{ type: 'text', text: 'EXTERNAL_UNSPECIFIED_TRUST_INJECT' }] } } },
+      { event: { seq: 19, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'EXTERNAL_UNSPECIFIED_TRUST_REPLY' }] } } } },
+      { event: { seq: 20, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep release notes short' }] } } },
+      { event: { seq: 21, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Keeping notes short.' }] } } } },
+      { event: { seq: 22, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'internal' }, content: [{ type: 'text', text: 'INTERNAL_WATCH_LEARNING_OK' }] } } },
+      { event: { seq: 23, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'INTERNAL_WATCH_LEARNING_ACK' }] } } } },
+    ],
+  }
+  const runtime = await startRuntime({
+    seed,
+    history,
+    replies: [noneReply, noneReply],
+    config: { learningTimes: { tickMs: 100_000 } },
+  })
+  t.after(() => runtime.stop())
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+
+  assert.equal(runtime.requests.length, 2, 'both reviewSkill and reviewAgents run for the owner turns')
+  for (const req of runtime.requests) {
+    const body = req.messages[0].content[0].text
+    assert.match(body, /Owner workflow rule: run build check/)
+    assert.match(body, /Keep release notes short/)
+    assert.match(body, /INTERNAL_WATCH_LEARNING_OK/)
+    assert.match(body, /INTERNAL_WATCH_LEARNING_ACK/)
+    for (const forbidden of [
+      'EXTERNAL_WATCH_SKILL_INJECT',
+      'EXTERNAL_WATCH_SKILL_REPLY',
+      'EXTERNAL_WATCH_FOLLOWUP_RELAY',
+      'EXTERNAL_WATCH_FOLLOWUP_ANSWER',
+      'EXTERNAL_RAW_TRUST_INJECT',
+      'EXTERNAL_RAW_TRUST_REPLY',
+      'EXTERNAL_UNSPECIFIED_TRUST_INJECT',
+      'EXTERNAL_UNSPECIFIED_TRUST_REPLY',
+    ]) {
+      assert.doesNotMatch(body, new RegExp(forbidden), `learning prompt must exclude ${forbidden}`)
+    }
+  }
+})

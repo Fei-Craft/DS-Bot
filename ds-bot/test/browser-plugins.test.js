@@ -3907,3 +3907,81 @@ test('browser guard proxy releases allowHalfOpen sockets after steady-state upst
   assert.equal(await waitForZeroSockets(guard), 0, 'proxy must release Upgrade 403 socket FD even without client FIN')
   upgSilentClient.destroy()
 })
+
+test('createBrowserGuardProxy returns 502 instead of unhandledRejection on malformed % proxy credentials and async handler errors', async (t) => {
+  const { request: httpRequest } = await import('node:http')
+  const { connect: netConnect } = await import('node:net')
+  const { createBrowserGuardProxy } = await import('../src/host/browser/proxy.js')
+
+  const rejections = []
+  const onRejection = (error) => { rejections.push(error) }
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+
+  const sendHttpViaProxy = (port, targetUrl) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, method: 'GET', path: targetUrl }, (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { body += chunk })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendConnectViaProxy = (port, authority) => new Promise((resolve, reject) => {
+    const sock = netConnect({ host: '127.0.0.1', port })
+    let response = ''
+    sock.on('error', reject)
+    sock.on('data', (chunk) => {
+      response += chunk.toString('latin1')
+      if (response.includes('\r\n\r\n')) {
+        sock.destroy()
+        resolve(response)
+      }
+    })
+    sock.on('close', () => resolve(response))
+    sock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`)
+  })
+
+  // 1) Malformed percent-encoding in upstream proxy credentials must return 502, never throw URIError.
+  const badCredsGuard = await createBrowserGuardProxy({
+    env: {
+      HTTP_PROXY: 'http://user%ZZ:100%@127.0.0.1:9999',
+      HTTPS_PROXY: 'http://user:100%@127.0.0.1:9999',
+    },
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  })
+  t.after(() => badCredsGuard.close())
+  const badCredsPort = Number(new URL(badCredsGuard.proxy.server).port)
+
+  const httpBadCreds = await sendHttpViaProxy(badCredsPort, 'http://example.com/')
+  assert.equal(httpBadCreds.status, 502)
+  assert.match(httpBadCreds.body, /Invalid upstream proxy credentials/)
+
+  const connectBadCreds = await sendConnectViaProxy(badCredsPort, 'example.com:443')
+  assert.match(connectBadCreds, /^HTTP\/1\.1 502 Bad Gateway\r\n/)
+
+  // 2) Unexpected async rejection inside route resolution must return 502 cleanly in both HTTP and CONNECT.
+  const throwingGuard = await createBrowserGuardProxy({
+    env: {},
+    detectSystemProxy: async () => ({
+      kind: 'static',
+      get http() { throw new Error('boom system proxy getter') },
+      get https() { throw new Error('boom system proxy getter') },
+      get bypass() { return [] },
+    }),
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  })
+  t.after(() => throwingGuard.close())
+  const throwingPort = Number(new URL(throwingGuard.proxy.server).port)
+
+  const httpBoom = await sendHttpViaProxy(throwingPort, 'http://example.com/')
+  assert.equal(httpBoom.status, 502)
+
+  const connectBoom = await sendConnectViaProxy(throwingPort, 'example.com:443')
+  assert.match(connectBoom, /^HTTP\/1\.1 502 Bad Gateway\r\n/)
+
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.deepEqual(rejections, [], 'proxy must not leak any unhandledRejection')
+})

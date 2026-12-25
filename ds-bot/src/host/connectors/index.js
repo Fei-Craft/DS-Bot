@@ -1696,24 +1696,45 @@ export function install(rt) {
     return endpoints[endpoint](body ?? {})
   }
 
-  const offSecretsChanged = rt.onSecretsChanged?.(() => { if (!stopped) void sync() })
+  const offSecretsChanged = rt.onSecretsChanged?.(() => {
+    if (!stopped) {
+      void sync().catch((error) => {
+        if (!stopped) rt.warn?.('ds-bot: connectors sync failed: %s', reason(error))
+      })
+    }
+  })
+
+  let disposePromise
+  const stopConnectors = () => {
+    if (disposePromise !== undefined) return disposePromise
+    stopped = true
+    offSecretsChanged?.()
+    const released = [...pendings.values()].map(pending => {
+      if (pending.timer !== undefined) clearTimeout(pending.timer)
+      return closeListener(pending.listener)
+    })
+    pendings.clear()
+    const closing = [...mounts.values()].map(mount => Promise.resolve().then(() => mount.fiber?.dispose()).catch(() => {}))
+    mounts.clear()
+    const gw = gateways.gw
+    gateways.gw = null
+    disposePromise = Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose()])
+    return disposePromise
+  }
+  const offShutdownDrain = rt.registerShutdownDrain?.(() => stopConnectors())
 
   ctx.effect(() => {
     stopped = false
-    void rt.load().then(() => rt.loadSecrets()).then(() => sync())
-    return () => {
-      stopped = true
-      offSecretsChanged?.()
-      const released = [...pendings.values()].map(pending => {
-        if (pending.timer !== undefined) clearTimeout(pending.timer)
-        return closeListener(pending.listener)
+    void rt.load()
+      .then(() => rt.loadSecrets())
+      .then(() => sync())
+      .catch((error) => {
+        if (!stopped) rt.warn?.('ds-bot: connectors startup failed: %s', reason(error))
       })
-      pendings.clear()
-      const closing = [...mounts.values()].map(mount => Promise.resolve().then(() => mount.fiber?.dispose()).catch(() => {}))
-      mounts.clear()
-      const gw = gateways.gw
-      gateways.gw = null
-      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose()])
+    return () => {
+      const pending = stopConnectors()
+      pending.then(() => offShutdownDrain?.(), () => offShutdownDrain?.())
+      return pending
     }
   }, 'ds-bot: connectors')
 

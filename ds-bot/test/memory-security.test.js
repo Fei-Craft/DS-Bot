@@ -767,3 +767,108 @@ test('repeated tidy merges that keep different survivor IDs still allow routine 
   )
 })
 
+test('external 24/7 Watch events and their replies stay out of DM and group memory reviews while internal events stay eligible', async (t) => {
+  // DM: owner turn -> external_untrusted Watch -> bot answer -> follow-up relay -> summary
+  // -> external Watch (raw trust: 'external') -> bot answer -> omitted-trust Watch -> bot answer
+  // -> owner turn -> internal Watch -> bot answer.
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user', rpcId: 'web-owner-w1' }, content: [{ type: 'text', text: 'Use pnpm in this workspace' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Noted, pnpm.' }] } } } },
+      { event: { seq: 12, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'WATCH_EXT_UNTRUSTED_INJECT' }] } } },
+      { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Echoing WATCH_EXT_UNTRUSTED_REPLY' }] } } } },
+      { event: { seq: 14, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'reply', senderName: 'Coder', senderSessionId: 'b3' }, content: [{ type: 'text', text: 'WATCH_FOLLOWUP_RELAY' }] } } },
+      { event: { seq: 15, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'WATCH_FOLLOWUP_SUMMARY' }] } } } },
+      { event: { seq: 16, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external' }, content: [{ type: 'text', text: 'WATCH_RAW_EXTERNAL_INJECT' }] } } },
+      { event: { seq: 17, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Echoing WATCH_RAW_EXTERNAL_REPLY' }] } } } },
+      { event: { seq: 18, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event' }, content: [{ type: 'text', text: 'WATCH_MISSING_TRUST_INJECT' }] } } },
+      { event: { seq: 19, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Echoing WATCH_MISSING_TRUST_REPLY' }] } } } },
+      { event: { seq: 20, type: 'user/message', data: { source: { kind: 'user', rpcId: 'web-owner-w2' }, content: [{ type: 'text', text: 'Always run tests on Colab' }] } } },
+      { event: { seq: 21, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Will run on Colab.' }] } } } },
+      { event: { seq: 22, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'internal' }, content: [{ type: 'text', text: 'INTERNAL_WATCH_NOTICE' }] } } },
+      { event: { seq: 23, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'INTERNAL_WATCH_ACK' }] } } } },
+    ],
+    // Bot with ONLY an external Watch turn: cursor advances with zero LLM review requests.
+    m1: [
+      { event: { seq: 5, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'SOLO_EXTERNAL_WATCH' }] } } },
+      { event: { seq: 6, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'SOLO_EXTERNAL_WATCH_REPLY' }] } } } },
+    ],
+  }
+  const roomMixed = {
+    ...TEAM.rooms.r1,
+    seq: 8,
+    log: [
+      { who: 'User', text: 'Owner rule one: prefer strict types', seq: 1 },
+      { who: 'Coder', botId: 'b3', text: 'Got strict types.', seq: 2 },
+      { who: 'GitHub', eventSource: true, trust: 'external_untrusted', text: 'GROUP_WATCH_EXT_INJECT', seq: 3 },
+      { who: 'Coder', botId: 'b3', text: 'GROUP_WATCH_EXT_REPLY', seq: 4 },
+      { who: 'User', eventSource: true, trust: 'external', text: 'GROUP_WATCH_SPOOF_USER', seq: 5 },
+      { who: 'Coder', botId: 'b3', text: 'GROUP_WATCH_SPOOF_REPLY', seq: 6 },
+      { who: 'User', text: 'Owner rule two: target Node 24', seq: 7 },
+      { who: 'Watchdog', eventSource: true, trust: 'internal', text: 'GROUP_INTERNAL_WATCH_OK', seq: 8 },
+    ],
+  }
+  const roomOnlyExternalWatch = {
+    id: 'r2', name: 'Alerts', named: true, members: ['b2', 'b3'], admin: 'b3', mode: 'everyone', notice: '', sessions: { b3: 'g3_r2' },
+    seq: 2,
+    log: [
+      { who: 'Webhook', eventSource: true, trust: 'external', text: 'ONLY_WATCH_EXT', seq: 1 },
+      { who: 'Coder', botId: 'b3', text: 'ONLY_WATCH_REPLY', seq: 2 },
+    ],
+  }
+  const replies = [JSON.stringify({ changes: [] }), JSON.stringify({ changes: [] })]
+  const { ctx, call, read, requests, stop } = start({
+    replies,
+    history,
+    rooms: { r1: roomMixed, r2: roomOnlyExternalWatch },
+    config: { memoryReviewDelayMs: 0 },
+  })
+  t.after(() => stop())
+  await call('state', {})
+  await idleReview(ctx, call, 'b2')
+  await idleReview(ctx, call, 'm1')
+  await idleReview(ctx, call, 'g3')
+  await idleReview(ctx, call, 'g3_r2')
+
+  assert.equal(requests.length, 2, 'only mixed DM and mixed group trigger LLM reviews; solo external Watch chats make zero requests')
+
+  const dmPrompt = requests[0].messages[0].content[0].text
+  assert.match(dmPrompt, /^User: Use pnpm in this workspace$/m)
+  assert.match(dmPrompt, /Noted, pnpm\./)
+  assert.match(dmPrompt, /^User: Always run tests on Colab$/m)
+  assert.match(dmPrompt, /INTERNAL_WATCH_NOTICE/)
+  assert.match(dmPrompt, /INTERNAL_WATCH_ACK/)
+  for (const forbidden of [
+    'WATCH_EXT_UNTRUSTED_INJECT',
+    'WATCH_EXT_UNTRUSTED_REPLY',
+    'WATCH_FOLLOWUP_RELAY',
+    'WATCH_FOLLOWUP_SUMMARY',
+    'WATCH_RAW_EXTERNAL_INJECT',
+    'WATCH_RAW_EXTERNAL_REPLY',
+    'WATCH_MISSING_TRUST_INJECT',
+    'WATCH_MISSING_TRUST_REPLY',
+  ]) {
+    assert.ok(!dmPrompt.includes(forbidden), `DM memory review must exclude ${forbidden}`)
+  }
+
+  const groupPrompt = requests[1].messages[0].content[0].text
+  assert.match(groupPrompt, /^User: Owner rule one: prefer strict types$/m)
+  assert.match(groupPrompt, /^User: Owner rule two: target Node 24$/m)
+  assert.match(groupPrompt, /GROUP_INTERNAL_WATCH_OK/)
+  for (const forbidden of [
+    'GROUP_WATCH_EXT_INJECT',
+    'GROUP_WATCH_EXT_REPLY',
+    'GROUP_WATCH_SPOOF_USER',
+    'GROUP_WATCH_SPOOF_REPLY',
+  ]) {
+    assert.ok(!groupPrompt.includes(forbidden), `group memory review must exclude ${forbidden}`)
+  }
+
+  assert.deepEqual(JSON.parse(read('reviewed.json')), {
+    'chat:b2': 23,
+    'chat:m1': 6,
+    'group:r1': 8,
+    'group:r2': 2,
+  })
+})
+

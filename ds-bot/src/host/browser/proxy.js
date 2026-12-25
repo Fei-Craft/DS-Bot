@@ -198,8 +198,14 @@ function parseUpstreamProxyUrl(raw) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { kind: 'error', reason: 'Invalid upstream proxy port' }
   }
-  const username = parsed.username ? decodeURIComponent(parsed.username) : ''
-  const password = parsed.password ? decodeURIComponent(parsed.password) : ''
+  let username = ''
+  let password = ''
+  try {
+    username = parsed.username ? decodeURIComponent(parsed.username) : ''
+    password = parsed.password ? decodeURIComponent(parsed.password) : ''
+  } catch {
+    return { kind: 'error', reason: 'Invalid upstream proxy credentials' }
+  }
   const kind = parsed.protocol.slice(0, -1)
   return {
     kind,
@@ -1313,6 +1319,11 @@ export async function createBrowserGuardProxy({
   }
 
   const server = createServer(async (req, res) => {
+    let tunnel = null
+    let directSocket = null
+    let fallbackProxySocket = null
+    let requestAgent = null
+    try {
     const isRequestGone = () => closed
       || res.destroyed
       || req.socket?.destroyed === true
@@ -1358,7 +1369,6 @@ export async function createBrowserGuardProxy({
 
     const upstreamProxy = upstreamRoute.kind !== 'direct' ? upstreamRoute : null
     let pinnedUpstream = null
-    let tunnel = null
     let useAbsoluteUpstreamFallback = false
     if (upstreamProxy) {
       pinnedUpstream = await resolvePinnedBrowserTarget(upstreamProxy.host, dnsLookup)
@@ -1415,8 +1425,6 @@ export async function createBrowserGuardProxy({
     // Always use an isolated non-pooled Agent per request so every request opens a
     // dedicated socket to the verified IP without reusing globalAgent pools or
     // inheriting Node 24's `NODE_USE_ENV_PROXY` globalAgent proxy configuration.
-    let directSocket = null
-    let fallbackProxySocket = null
     if (!upstreamProxy) {
       if (isRequestGone()) return
       try {
@@ -1492,7 +1500,7 @@ export async function createBrowserGuardProxy({
       res.end()
       return
     }
-    const requestAgent = new Agent({ keepAlive: false })
+    requestAgent = new Agent({ keepAlive: false })
     if (tunnel) {
       requestAgent.createConnection = () => {
         if (tunnel.head?.length) tunnel.socket.unshift(tunnel.head)
@@ -1599,6 +1607,24 @@ export async function createBrowserGuardProxy({
       cleanup()
     })
     req.pipe(upstream)
+    } catch {
+      tunnel?.socket?.destroy()
+      directSocket?.destroy()
+      fallbackProxySocket?.destroy()
+      requestAgent?.destroy()
+      if (!closed && !res.destroyed) {
+        try {
+          if (!res.headersSent) {
+            res.writeHead(502, { connection: 'close' })
+            res.end()
+          } else if (!res.writableEnded) {
+            res.destroy()
+          }
+        } catch {
+          if (!res.destroyed) res.destroy()
+        }
+      }
+    }
   })
 
   server.on('connection', trackSocket)
@@ -1610,6 +1636,9 @@ export async function createBrowserGuardProxy({
   )
 
   server.on('connect', async (req, clientSocket, head) => {
+    let cleanupEarly = null
+    let tunnelEstablished = false
+    try {
     trackSocket(clientSocket)
     if (closed || clientSocket.destroyed || clientSocket.readableEnded) {
       clientSocket.destroy()
@@ -1650,6 +1679,7 @@ export async function createBrowserGuardProxy({
       clientSocket.off('close', cleanupEarlyConnect)
       earlyChunks.length = 0
     }
+    cleanupEarly = cleanupEarlyConnect
     function failConnect(payload) {
       cleanupEarlyConnect()
       endConnectWithError(clientSocket, payload)
@@ -1731,6 +1761,7 @@ export async function createBrowserGuardProxy({
         upstreamSocket.off('close', onUpstreamClose)
         if (!upstreamSocket.destroyed) upstreamSocket.destroy()
       })
+      tunnelEstablished = true
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (upstreamHead?.length) clientSocket.write(upstreamHead)
       upstreamSocket.pipe(clientSocket)
@@ -1839,6 +1870,20 @@ export async function createBrowserGuardProxy({
       }
     } finally {
       cleanupEarlyConnect()
+    }
+    } catch {
+      cleanupEarly?.()
+      if (!clientSocket.destroyed) {
+        if (!closed && !tunnelEstablished && clientSocket.writable && !clientSocket.writableEnded) {
+          try {
+            endConnectWithError(clientSocket, 'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+          } catch {
+            if (!clientSocket.destroyed) clientSocket.destroy()
+          }
+        } else {
+          clientSocket.destroy()
+        }
+      }
     }
   })
 

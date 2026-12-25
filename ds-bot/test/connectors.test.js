@@ -234,3 +234,48 @@ test('a GitHub address without https refuses to send the token', async (t) => {
   assert.equal(asked, false)
   assert.equal(mounts.length, 0)
 })
+
+test('connectors startup load failure warns without unhandledRejection and registers teardown drain', async (t) => {
+  const { install: installConnectors } = await import('../src/host/connectors/index.js')
+  const leaks = []
+  const onRejection = (error) => { leaks.push(error) }
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+
+  const home = teamHome()
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const warnings = []
+  const drains = []
+  const ctx = fakeContext()
+  const rt = {
+    ctx,
+    config: {},
+    home,
+    state: { bots: {}, rooms: {}, connectors: {}, connectorRequests: {} },
+    load: async () => { throw new Error('disk load failed') },
+    loadSecrets: async () => {},
+    secretValue: () => undefined,
+    redactSecrets: value => value,
+    readOnly: () => undefined,
+    warn: (...args) => warnings.push(args.join(' ')),
+    teamTools: [],
+    registerShutdownDrain: (fn) => {
+      drains.push(fn)
+      return () => {
+        const idx = drains.indexOf(fn)
+        if (idx !== -1) drains.splice(idx, 1)
+      }
+    },
+  }
+  installConnectors(rt)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.deepEqual(leaks, [], 'startup load failure must not leak unhandledRejection')
+  assert.ok(warnings.some(line => line.includes('connectors startup failed') && line.includes('disk load failed')), JSON.stringify(warnings))
+  assert.equal(drains.length, 1, 'connectors registers its shutdown drain with store')
+
+  await ctx.dispose()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(drains.length, 0, 'connectors unregisters its shutdown drain after teardown settles')
+})

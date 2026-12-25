@@ -1802,7 +1802,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       const prompts = reminderPrompts(contentText(data.content))
       return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
-    if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
+    if (source.kind === 'user-question-reply' || source.kind === 'goal' || source.kind === 'code-mode') return null
     return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }

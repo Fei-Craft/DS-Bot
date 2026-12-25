@@ -117,10 +117,19 @@ export function LiveVoicePod({
   const [realtimeProviders, setRealtimeProviders] = useState({ openai: false, gemini: false })
   const waveRef = useRef(null)
   const sessionRef = useRef(null)
+  const mountedRef = useRef(true)
+  const setupSeqRef = useRef(0)
   const attachRef = useRef(attachWorkspace)
   attachRef.current = attachWorkspace
   // Persist explicit user mute across engine switches and automatic session restarts.
   const userMutedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      setupSeqRef.current += 1
+    }
+  }, [])
 
   // Read live workspace context snapshot (right panel file / browser page / selection).
   const uiSnap = useReadUi(state => state)
@@ -254,6 +263,7 @@ export function LiveVoicePod({
     void session.start()
     return () => {
       live = false
+      setupSeqRef.current += 1
       session.stop()
       if (sessionRef.current === session) sessionRef.current = null
       writeLevel(0)
@@ -330,10 +340,22 @@ export function LiveVoicePod({
   const startSetup = () => {
     if (!openSetup) return
     if (openSetup.navigate) { close(); openSetup.navigate(); return }
+    const seq = ++setupSeqRef.current
     setPhase('preparing')
-    void Promise.resolve(openSetup.prepare()).then((started) => {
-      if (started === false) { setPhase('setup'); setNote(t("Couldn't prepare voice input")) }
-    })
+    void Promise.resolve()
+      .then(() => openSetup.prepare())
+      .then((started) => {
+        if (!mountedRef.current || setupSeqRef.current !== seq) return
+        if (started === false) { setPhase('setup'); setNote(t("Couldn't prepare voice input")) }
+      })
+      .catch((error) => {
+        if (!mountedRef.current || setupSeqRef.current !== seq) return
+        setPhase('setup')
+        const message = typeof error?.message === 'string' && error.message.trim() !== ''
+          ? hostText(error.message)
+          : t("Couldn't prepare voice input")
+        setNote(message)
+      })
   }
 
   const blocked = phase === 'unsupported' || phase === 'setup' || phase === 'preparing' || phase === 'connecting'

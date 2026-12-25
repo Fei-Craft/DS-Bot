@@ -1694,16 +1694,78 @@ export function install(rt) {
     }
   }
 
+  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000
+  const shutdownDrainTimeoutMs = Number.isFinite(rt.config?.shutdownDrainTimeoutMs) && rt.config.shutdownDrainTimeoutMs > 0
+    ? rt.config.shutdownDrainTimeoutMs
+    : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
+  /** @type {Set<() => unknown>} */
+  const shutdownDrains = new Set()
+  /** @type {Set<() => unknown>} */
+  const postDrainClosers = new Set()
+  let shutdownPromise
+
+  // Registers a shutdown drain hook awaited by `store.js` (up to a bounded safety
+  // timeout) before closing storage/coordination DB handles and releasing `state.lock`.
+  // Pass `{ phase: 'storage' }` for handles such as `coordination.sqlite` that must
+  // close after business drains finish and before `state.lock` is released.
+  const registerShutdownDrain = (fn, options) => {
+    if (typeof fn !== 'function') return () => {}
+    const target = options?.phase === 'storage' ? postDrainClosers : shutdownDrains
+    target.add(fn)
+    const unregister = () => { target.delete(fn) }
+    unregister.shutdownPromise = () => shutdownPromise
+    return unregister
+  }
+
+  const settleShutdownPhase = (promises, timeoutMs, label) => {
+    if (promises.length === 0) return Promise.resolve()
+    let timer
+    const all = Promise.allSettled(promises)
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        rt.warn?.('ds-bot: %s timed out after %dms during shutdown', label, timeoutMs)
+        resolve('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return Promise.race([all, timeout]).finally(() => clearTimeout(timer))
+  }
+
   ctx.effect(() => () => {
     stopped = true
     loadHooks.clear()
     refreshHooks.clear()
     clearTimeout(waitingForSchedules)
-    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), rt.stopIm?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
-      lockReleased = true
-      lockOwned = false
-      lock.release()
-    })
+    const drains = [...shutdownDrains]
+    shutdownDrains.clear()
+    const closers = [...postDrainClosers]
+    postDrainClosers.clear()
+    const invoke = (fn) => {
+      try {
+        return Promise.resolve(fn())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const businessDrains = [
+      writing,
+      retiring,
+      sweeping,
+      invoke(() => rt.stopRetiringTasks?.()),
+      invoke(() => rt.stopIm?.()),
+      ...noteOps.values(),
+      ...activePreloads,
+      ...noteReads.values(),
+      ...drains.map(invoke),
+    ]
+    shutdownPromise = settleShutdownPhase(businessDrains, shutdownDrainTimeoutMs, 'shutdown drains')
+      .then(() => settleShutdownPhase(closers.map(invoke), shutdownDrainTimeoutMs, 'storage close'))
+      .finally(() => {
+        lockReleased = true
+        lockOwned = false
+        lock.release()
+      })
+    return shutdownPromise
   }, 'ds-bot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -2049,7 +2111,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onLoad, onRefresh, onSaved, onAdopted, closeCard,
+    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onLoad, onRefresh, onSaved, onAdopted, closeCard, registerShutdownDrain,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

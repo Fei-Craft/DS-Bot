@@ -1621,3 +1621,27 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
+
+test('TriggerCell hides internal code-mode soft reminders instead of leaking raw English text', () => {
+  const out = expand(TriggerCell({
+    node: {
+      key: 'cm-reminder',
+      kind: 'turn-trigger',
+      location: { turn: { turn: 2 } },
+      data: {
+        seq: 12,
+        content: text$('[code-mode] Note: "bot_search" is bound inside run_code as tools.bot.search(args). Next time, call it inside run_code to batch related steps in one turn.'),
+        source: { kind: 'code-mode', internal: true },
+      },
+    },
+    sessionId: 'writer',
+    actions: {},
+    useRoster: select => select(team()),
+    useSessions: select => select({ byId: {} }),
+    useTurnClock: select => select({}),
+    useUi: select => select({ visits: {}, reactions: {} }),
+  }))
+  effects = []
+  assert.ok(emptied(out), 'code-mode internal reminders must render CellEmpty')
+  assert.equal(text(out), '', 'raw [code-mode] reminder text must not leak into chat stream')
+})

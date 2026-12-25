@@ -1500,6 +1500,8 @@ export interface HostRuntime {
   registerChannelRoutes: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/store.js */
+  registerShutdownDrain: any
   /** @owner src/host/dsh-adapter.js */
   releaseAdoptedDispatchedContinuation: any
   /** @owner src/host/privacy.js */

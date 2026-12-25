@@ -6335,7 +6335,10 @@ export function install(rt) {
     refreshCoordDb()
   }
   const offAdopted = rt.onAdopted?.(() => { refreshCoordDb() })
-  rt.ctx?.effect?.(() => () => {
+  let closeDone = false
+  const closeStorage = () => {
+    if (closeDone) return
+    closeDone = true
     disposed = true
     offAdopted?.()
     closeHandle()
@@ -6344,6 +6347,26 @@ export function install(rt) {
     lastWarnedReason = null
     overridden = false
     overrideValue = undefined
+  }
+  const hasCoordinatedShutdown = typeof rt.registerShutdownDrain === 'function'
+  const offStorageDrain = hasCoordinatedShutdown
+    ? rt.registerShutdownDrain(closeStorage, { phase: 'storage' })
+    : undefined
+  rt.ctx?.effect?.(() => () => {
+    if (!hasCoordinatedShutdown) {
+      closeStorage()
+      return
+    }
+    // Defer one microtask so LIFO and FIFO Cordis disposal orders both let `store.js`
+    // start its coordinated drain first: `store.js` runs `closeStorage` in its storage
+    // phase AFTER business drains finish and BEFORE releasing `state.lock`. If `store.js`
+    // is not disposing (e.g. a standalone child scope), close immediately instead of leaking.
+    return Promise.resolve().then(() => {
+      const pending = offStorageDrain?.shutdownPromise?.()
+      if (pending !== undefined) return pending.then(() => { closeStorage() }, () => { closeStorage() })
+      offStorageDrain?.()
+      closeStorage()
+    })
   }, 'ds-bot: coordination db')
 
   Object.assign(rt, { refreshCoordDb, hasExistingCoordDb, existingCoordDb, coordDbError })
