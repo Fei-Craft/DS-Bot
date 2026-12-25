@@ -70,6 +70,54 @@ function shareField(nextVal, prevVal) {
   return deepEqual(nextVal, prevVal) ? prevVal : nextVal
 }
 
+// Reuses identical per-key values from `prev` (returning `prev` directly when every
+// key and value matches deeply) so whole-map sources keep untouched entry identities.
+export function shareMap(next, prev) {
+  if (next === null || typeof next !== 'object' || Array.isArray(next)) return next
+  if (prev === null || typeof prev !== 'object' || Array.isArray(prev)) return next
+  const nextKeys = Object.keys(next)
+  const prevKeys = Object.keys(prev)
+  let allSame = nextKeys.length === prevKeys.length
+  const out = {}
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i]
+    if (Object.hasOwn(prev, key)) {
+      const kept = deepEqual(next[key], prev[key]) ? prev[key] : next[key]
+      out[key] = kept
+      if (allSame && !Object.is(kept, prev[key])) allSame = false
+    } else {
+      out[key] = next[key]
+      allSame = false
+    }
+  }
+  return allSame ? prev : out
+}
+
+// Reuses untouched sub-maps and untouched entries inside named map keys (e.g. `work.bots`,
+// `work.waiting`, `computerLive.bots`), returning `prev` directly when nothing changed.
+export function shareScopedMap(next, prev, mapKeys) {
+  if (next === null || typeof next !== 'object' || Array.isArray(next)) return next
+  if (prev === null || typeof prev !== 'object' || Array.isArray(prev)) return next
+  const nextKeys = Object.keys(next)
+  const prevKeys = Object.keys(prev)
+  let allSame = nextKeys.length === prevKeys.length
+  const out = {}
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i]
+    if (Object.hasOwn(prev, key)) {
+      const kept = mapKeys.has(key)
+        ? shareMap(next[key], prev[key])
+        : (deepEqual(next[key], prev[key]) ? prev[key] : next[key])
+      out[key] = kept
+      if (allSame && !Object.is(kept, prev[key])) allSame = false
+    } else {
+      out[key] = next[key]
+      allSame = false
+    }
+  }
+  return allSame ? prev : out
+}
+
 function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return []
   if (!Array.isArray(prevList) || !prevById) return nextList
