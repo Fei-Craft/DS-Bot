@@ -110,6 +110,22 @@ jobs:
                 tag="$prev_alpha_tag"
                 version="${prev_alpha_tag#v}"
                 echo "Orphaned tag $prev_alpha_tag for $short_sha has no GitHub Release; resuming publish for $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+                prev_alpha_tag="$(node --input-type=module -e '
+                  import { readFileSync } from "node:fs";
+                  import { findLatestAlphaTag } from "./scripts/alpha-version.mjs";
+                  const skip = process.argv[1];
+                  const tags = readFileSync(process.argv[2], "utf8").split(/\r?\n/u).map(s => s.trim()).filter(t => t && t !== skip);
+                  process.stdout.write(findLatestAlphaTag(tags) || "");
+                ' "$tag" "$RUNNER_TEMP/tags.txt")"
+                prev_alpha_source=""
+                if [ -n "$prev_alpha_tag" ] && git rev-parse --verify "refs/tags/${prev_alpha_tag}^{commit}" >/dev/null 2>&1; then
+                  tagged_sha="$(git rev-parse "refs/tags/${prev_alpha_tag}^{commit}")"
+                  if git merge-base --is-ancestor "$tagged_sha" "$dev_sha"; then
+                    prev_alpha_source="$tagged_sha"
+                  elif git rev-parse --verify "${tagged_sha}^" >/dev/null 2>&1 && git merge-base --is-ancestor "${tagged_sha}^" "$dev_sha"; then
+                    prev_alpha_source="$(git rev-parse "${tagged_sha}^")"
+                  fi
+                fi
               fi
             fi
           fi
@@ -168,7 +184,7 @@ jobs:
             node --input-type=module -e '
               import { execFileSync } from "node:child_process";
               import { existsSync, readFileSync, writeFileSync } from "node:fs";
-              import { formatAlphaReleaseNotes } from "./scripts/alpha-version.mjs";
+              import { buildAlphaInAppReleaseNotesEntry, formatAlphaReleaseNotes } from "./scripts/alpha-version.mjs";
 
               const devSha = process.env.DEV_SHA;
               const shortSha = process.env.SHORT_SHA;
@@ -179,10 +195,17 @@ jobs:
               const buildAndroid = process.env.BUILD_ANDROID === "true";
 
               const logRange = prevAlphaSource ? `${prevAlphaSource}..${devSha}` : `${mainTag}..${devSha}`;
+              const changesBaseTag = prevAlphaSource ? prevAlphaTag : mainTag;
               let recentCommits = [];
+              let totalCommitCount = null;
               try {
                 const raw = execFileSync("git", ["log", "--no-merges", "--max-count=40", "--pretty=format:- `%h` %s", logRange], { encoding: "utf8" }).trim();
                 if (raw) recentCommits = raw.split(/\r?\n/u);
+              } catch {}
+              try {
+                const rawCount = execFileSync("git", ["rev-list", "--no-merges", "--count", logRange], { encoding: "utf8" }).trim();
+                const parsedCount = Number.parseInt(rawCount, 10);
+                if (Number.isInteger(parsedCount) && parsedCount >= 0) totalCommitCount = parsedCount;
               } catch {}
 
               let releaseNotes = [];
@@ -203,11 +226,28 @@ jobs:
                 shortSha,
                 mainTag,
                 prevAlphaTag,
+                changesBaseTag,
                 buildAndroid,
                 recentCommits,
+                totalCommitCount,
                 releaseNotes,
               });
               writeFileSync(`${process.env.RUNNER_TEMP}/notes/alpha-notes.md`, body);
+
+              const inAppEntry = buildAlphaInAppReleaseNotesEntry({
+                version,
+                mainTag,
+                prevAlphaTag,
+                changesBaseTag,
+                buildAndroid,
+                recentCommits,
+                totalCommitCount,
+                releaseNotes,
+              });
+              writeFileSync(
+                `${process.env.RUNNER_TEMP}/notes/alpha-notes-entry.json`,
+                `${JSON.stringify(inAppEntry, null, 2)}\n`,
+              );
             '
           fi
 
@@ -227,7 +267,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: alpha-notes
-          path: ${{ runner.temp }}/notes/alpha-notes.md
+          path: ${{ runner.temp }}/notes
           retention-days: 3
           if-no-files-found: error
 
@@ -252,13 +292,20 @@ jobs:
           cache-dependency-path: |
             ds-bot/package-lock.json
             link/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
       - run: npm ci --no-fund --no-audit
+      - name: Rebuild plugin client bundle for Alpha release notes
+        run: node scripts/build-client.mjs
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -282,7 +329,7 @@ jobs:
 
   app-windows:
     name: Desktop app installer (Windows · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
@@ -299,10 +346,25 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -353,7 +415,7 @@ jobs:
 
   app-macos-arm64:
     name: Desktop app zip (macOS arm64 · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
@@ -370,10 +432,25 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -423,7 +500,7 @@ jobs:
 
   app-macos-x64:
     name: Desktop app zip (macOS x64 · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 45
@@ -440,10 +517,25 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -493,7 +585,7 @@ jobs:
 
   app-linux:
     name: Desktop app packages (Linux x64 · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -510,10 +602,25 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -585,10 +692,15 @@ jobs:
           cache-dependency-path: |
             mobile/package-lock.json
             link/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -739,10 +851,12 @@ jobs:
             fi
             echo "Tag $ALPHA_TAG already exists on remote for $DEV_SHA; reusing idempotently."
           else
-            node scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+            node scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+            tar -xOzf - package/client.js < "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" > ds-bot/client.js
+            test -s ds-bot/client.js
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json
+            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json ds-bot/src/shared/release-notes.json ds-bot/src/shared/release-notes-generated.js ds-bot/client.js
             git commit -m "release: $ALPHA_TAG" -m "Alpha-Source-Sha: $DEV_SHA"
             git tag "$ALPHA_TAG" HEAD
             git push origin "refs/tags/$ALPHA_TAG"
