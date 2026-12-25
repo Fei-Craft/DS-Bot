@@ -455,7 +455,12 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
     version: app.getVersion(), program: [dirname(process.execPath), process.resourcesPath, app.getAppPath()], log: logs, mainWindow: () => mainWindow,
     savedBounds: savedMainBounds,
     onRetry: () => { retry().catch(fail) },
-    onReload: () => reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error, { cause: 'load' })),
+    onReload: () => {
+      // Clear the 10-minute escalation window after user-initiated recovery while keeping
+      // triedSinceStable armed until the page stays ready for MAIN_RENDERER_STABLE_MS.
+      rendererRecovery?.resetWindow()
+      reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error, { cause: 'load' }))
+    },
     // Closing the start window before the hand-off quits: there is no team window yet to stay in
     // the tray with.
     onClose: () => { app.quit() },
@@ -2623,12 +2628,15 @@ function createWindow() {
     // A renderer the tray already stopped reloads once it is gone.
     if (mainWindow !== win || stoppedHung || !canRecover()) return
     console.log('DS Bot: reloading the team view from the tray')
-    recoveryFailure = undefined
-    recoveryCause = undefined
-    recovery.reset()
     clearTimeout(mainRecoveryTimer)
+    const resetRecovery = () => {
+      recoveryFailure = undefined
+      recoveryCause = undefined
+      recovery.reset()
+    }
     const reload = () => {
       if (mainWindow !== win || !canRecover()) return
+      resetRecovery()
       mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready', { cause: 'timeout' }), MAIN_RENDERER_READY_MS)
       mainRecoveryTimer.unref?.()
       reloadTeamView(win, () => recoveryFailed('the team view failed to reload', { cause: 'load' }))
@@ -2637,6 +2645,7 @@ function createWindow() {
     // (through the recovery card when that is up).
     const stopHung = () => {
       if (contents.isCrashed()) return false
+      resetRecovery()
       stoppedHung = true
       if (!mainHadRenderer) trayHungReload = true
       try {
@@ -2708,6 +2717,7 @@ function createWindow() {
     if (decision.immediate) {
       queueMicrotask(startReload)
     } else {
+      if (!startWindow.revealed) startWindow.holdTeamReload()
       console.log(`DS Bot: scheduling main renderer reload in ${String(decision.delayMs)} ms (attempt=${String(decision.attempt)} crashesInWindow=${String(decision.crashesInWindow)})`)
       mainRecoveryTimer = setTimeout(startReload, decision.delayMs)
       mainRecoveryTimer.unref?.()

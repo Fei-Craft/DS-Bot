@@ -63,6 +63,10 @@ export function createRendererRecovery({
       prune(now())
       return crashTimes.length
     },
+    resetWindow() {
+      crashTimes = []
+      autoReloadTimes = []
+    },
     reset() {
       triedSinceStable = false
       crashTimes = []

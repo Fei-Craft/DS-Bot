@@ -131,6 +131,35 @@ test('asked tray kills reload immediately without spending the recovery budget, 
   })
 })
 
+test('resetWindow clears the 10-minute escalation history without dropping the stability guard', () => {
+  let clock = 0
+  const recovery = createRendererRecovery({ now: () => clock })
+  for (let i = 0; i < RENDERER_RELOAD_BACKOFF_MS.length; i += 1) {
+    recovery.markReady()
+    clock += MAIN_RENDERER_STABLE_MS + 1_000
+    recovery.onMainNavigation()
+    assert.equal(recovery.decideCrash({ reason: 'crashed' }).action, 'reload')
+  }
+  recovery.resetWindow()
+  assert.equal(recovery.crashesInWindow(), 0)
+  // An immediate crash before staying ready for stableMs still stops.
+  recovery.markReady()
+  clock += 5_000
+  assert.equal(recovery.decideCrash({ reason: 'crashed' }).action, 'stop')
+  // Once the page stays ready past stableMs, recovery starts fresh at the initial backoff
+  // (the earlier stopped exit remains counted in the 10-minute window).
+  recovery.markReady()
+  clock += MAIN_RENDERER_STABLE_MS + 1_000
+  recovery.onMainNavigation()
+  assert.deepEqual(recovery.decideCrash({ reason: 'crashed' }), {
+    action: 'reload',
+    delayMs: RENDERER_RELOAD_BACKOFF_MS[0],
+    immediate: false,
+    attempt: 1,
+    crashesInWindow: 2,
+  })
+})
+
 test('recoveringInStart stops immediately on another exit regardless of stability', () => {
   let clock = 0
   const recovery = createRendererRecovery({ now: () => clock })

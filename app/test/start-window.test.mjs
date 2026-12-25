@@ -600,6 +600,25 @@ test('teamViewFailed waits while a card is open and shows once the card clears w
   assert.deepEqual(c.state().failure, { reason: 'other', cause: 'crashed', log: ['a log line'] })
 })
 
+test('holdTeamReload cancels a pre-reveal hand-off, unlays mainWindow, and returns to boot', (t) => {
+  const s = startWindow(t)
+  s.start.open('later')
+  s.start.done('data')
+  s.start.done('engine')
+  s.start.ready(AVATAR)
+  assert.equal(s.state().view, 'handoff')
+  assert.equal(s.start.holdTeamReload(), true)
+  assert.equal(s.state().view, 'boot')
+  assert.equal(s.main.visible, false)
+  assert.equal(s.main.opacity, 1)
+  assert.ok(s.main.calls.includes('skipTaskbar false'))
+  assert.equal(s.win().webContents.reloads, 1)
+  s.tick(fallbackMs({ start: 'later', celebrate: false }) + 100)
+  assert.equal(s.start.revealed, false)
+  s.start.ready(AVATAR)
+  assert.equal(s.state().view, 'handoff')
+})
+
 for (const [kind, wait] of [['first', 2500], ['later', 800]]) {
   test(`without handoffShow the team window shows by itself after ${String(wait)} ms on a ${kind} start`, async (t) => {
     const s = startWindow(t)

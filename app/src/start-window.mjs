@@ -627,6 +627,18 @@ export class StartWindow {
     this.#later('teamView', TEAM_VIEW_MS, () => { this.#teamViewLate() })
   }
 
+  /** Cancels a pre-reveal hand-off so a backed-off renderer reload keeps the start window up. */
+  holdTeamReload() {
+    if (!this.#open() || this.#revealed || this.#state.view !== 'handoff') return false
+    this.#cancelHandoff()
+    this.#clear('fallback')
+    this.#clear('teamView')
+    this.#showStart('team renderer reloading', { now: true })
+    this.#update({ view: 'boot', failure: undefined })
+    this.#window.webContents.reload()
+    return true
+  }
+
   /** The team window's load or recovery failed: show viewFailed now with the real cause instead of the 20 s timeout copy. */
   teamViewFailed(error, { cause } = {}) {
     const midHandoff = this.#state?.view === 'handoff' && !this.#revealed

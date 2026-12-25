@@ -162,6 +162,25 @@ test('stopping a hung view leaves the automatic recovery for a real crash', asyn
   loaded()
 })
 
+test('cancelling a tray reload preserves the renderer crash history', async () => {
+  const beforeAsk = asks().length
+  const reloads = contents.reloads
+  reloadItem().click()
+  await waitFor(() => asks().length === beforeAsk + 1, 'ask the page before reloading')
+  answer(asks().at(-1).id, 'cancel')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(contents.reloads, reloads)
+  const cards = cardsShown()
+  contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -2147483645 })
+  await waitFor(() => cardsShown() > cards, 'rapid exit after cancelled tray reload still stops into recovery card', 1500)
+  assert.equal(contents.reloads, reloads, 'cancelled tray reload did not restore an extra automatic reload')
+  // Restore the page cleanly via the recovery card before the next test.
+  const viaCard = cardReloads()
+  reloadItem().click()
+  await waitFor(() => cardReloads() === viaCard + 1 && contents.reloads === reloads + 1, 'recover via card', 1500)
+  loaded()
+})
+
 const cardsShown = () => (log().match(/the team view failed to load: The team window could not recover \(another renderer exit\)/gu) ?? []).length
 const settle = async (done, ms) => {
   for (const until = Date.now() + ms; !done() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 20))
