@@ -502,6 +502,10 @@ export function createSessionStore({
     })
   }
 
+  // A part switch moves the Bot to a new Session but leaves the old part's status entry
+  // in place. The tray checks every part when it decides whether a Bot is working, so a
+  // stale `running` there would keep the Bot showing "working" after its turn has ended.
+  const lastPartByBot = new Map()
   const followWork = () => {
     const snap = work.getSnapshot()
     const bots = snap.bots ?? {}
@@ -510,6 +514,9 @@ export function createSessionStore({
     const r = roster.getSnapshot()
     for (const bot of r.bots) {
       const part = currentPart(bot)
+      const previous = lastPartByBot.get(bot.id)
+      if (previous !== undefined && previous !== part) setStatus(previous, { running: false })
+      lastPartByBot.set(bot.id, part)
       const doing = bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined
       setStatus(part, { running: doing !== undefined })
       onNoteLive?.(part, 'tool', doing?.tool ? { label: workPhrase(doing), state: toolState(doing.tool) } : null)

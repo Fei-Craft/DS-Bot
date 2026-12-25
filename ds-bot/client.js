@@ -38478,6 +38478,7 @@ ${text}`, seq });
       return { ...row, replyCount: base + delta };
     });
   };
+  const lastPartByBot = /* @__PURE__ */ new Map();
   const followWork = () => {
     const snap = work.getSnapshot();
     const bots = snap.bots ?? {};
@@ -38486,6 +38487,9 @@ ${text}`, seq });
     const r = roster.getSnapshot();
     for (const bot of r.bots) {
       const part = currentPart(bot);
+      const previous = lastPartByBot.get(bot.id);
+      if (previous !== void 0 && previous !== part) setStatus(previous, { running: false });
+      lastPartByBot.set(bot.id, part);
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
       setStatus(part, { running: doing !== void 0 });
       onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
