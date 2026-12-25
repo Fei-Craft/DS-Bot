@@ -973,7 +973,7 @@ export function install(rt) {
             ? item.deadlineAt
             : (itemSince + dispatchedSessionTimeoutMs)
           const endedOutcome = detectEndedLocalChildOutcome(item.childSessionId, itemSince)
-          if (endedOutcome !== undefined) {
+          if (endedOutcome === 'error' || endedOutcome === 'aborted') {
             removeDispatchedRecord(parentSid, childKey, { persist: false })
             suppressDispatchedChild(parentSid, item.childSessionId, { cancelLive: false })
             ended.push({

@@ -783,8 +783,11 @@ test('#4620-R3: reconcileDeliveryStatus preserves dispatchedSessions, parallel s
   assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
 
   // rev-err crashes while rev-ok is still active -> #W2 stays waiting, but error is durably stored in inbox.
+  // Periodic sweepStarvedWaitingWorks (`unblockedUnread`) must NOT prematurely wake #W2 while rev-ok is still active!
   emit('rev-err', 'turn/start', { turn: 1 })
   emit('rev-err', 'turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'rev-err blew up' } } })
+  const sweepMid = rt.coordDb.sweepStarvedWaitingWorks({ busySessionIds: new Set() })
+  assert.equal(sweepMid.swept, 0, 'unblockedUnread must respect active meta.dispatchedSessions and not prematurely wake #W2')
   assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting', '#W2 must stay waiting while rev-ok runs')
   assert.equal(followupsOf('b').length, 2, 'must not wake early while rev-ok runs')
 
@@ -1362,4 +1365,47 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   emit('b', 'assistant/message', assistantText('Settled W5 after deferred receipt.'))
   emit('b', 'turn/end', { turn: 10, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w5Id).status === 'done')
+
+  // R13-P1-2: hydrateDispatchedSessions on a locally completed child whose receipt is ALREADY queued in parentAgent.inbox
+  // must preserve the queued receipt (via armDispatchedGraceSettle) instead of purging/blacklisting it.
+  await tool('delegate_work', { to: 'Writer', goal: 'Hydrate completed child with queued receipt', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 6)
+  const w6Msg = followupsOf('b')[5]
+  const w6Id = w6Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 11 })
+  emit('b', 'user/message', { content: w6Msg.content, source: w6Msg.source })
+  emit('b', 'assistant/message', assistantText('Waiting on hy-done-1.'))
+  rt.coordDb.updateWorkMeta(w6Id, meta => ({
+    ...meta,
+    dispatchedSessions: [{
+      childKey: 'hy-done-1',
+      childSessionId: 'hy-done-1',
+      parentSessionId: 'b',
+      since: 1_000,
+      deadlineAt: Date.now() + 60_000,
+    }],
+  }))
+  rt.coordDb.parkWaiting(w6Id)
+  emit('b', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  const hyChild = agentOf('hy-done-1')
+  hyChild.status = 'idle'
+  hyChild.session.snapshotEvents = () => [{ type: 'turn/end', time: 2_000, data: { reason: { kind: 'completed' } } }]
+  agentOf('b').inbox.nextTurn.push({
+    id: 'queued-hy-done',
+    content: [{ type: 'text', text: 'hy-done-1 real receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'hy-done-1' },
+  })
+  rt.hydrateDispatchedSessions()
+  assert.equal(agentOf('b').inbox.nextTurn.length, 1, 'hydrateDispatchedSessions must NOT purge already-queued receipt for completed child')
+  assert.equal(rt.hasDispatchedSessions('b', w6Id), true, 'completed child with queued receipt stays tracked until consumed')
+  agentOf('b').inbox.nextTurn.length = 0
+  emit('b', 'turn/start', { turn: 12 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'hy-done-1 real receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'hy-done-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w6Id).status, 'running')
+  emit('b', 'assistant/message', assistantText('Settled W6 cleanly with hydrated receipt.'))
+  emit('b', 'turn/end', { turn: 12, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w6Id).status === 'done')
 })

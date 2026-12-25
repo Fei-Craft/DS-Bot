@@ -3213,7 +3213,7 @@ export function openCoordinationDb({
           && fromJson(work.meta_json).dispatchedSessions.length > 0
         const blockingReqWaits = blockingRequiredWaitsFor(work)
         const revisionChanged = work.claimed_revision !== null && work.claimed_revision !== undefined && work.revision !== work.claimed_revision
-        const unreadAfter = blockingReqWaits > 0
+        const unreadAfter = (blockingReqWaits > 0 || hasDispatched)
           ? (work.kind === 'foreground'
               ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, ackBound)
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
@@ -3314,7 +3314,7 @@ export function openCoordinationDb({
         const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
           && fromJson(work.meta_json).dispatchedSessions.length > 0
         const blockingReqWaits = blockingRequiredWaitsFor(work)
-        const unreadAfter = blockingReqWaits > 0
+        const unreadAfter = (blockingReqWaits > 0 || hasDispatched)
           ? (work.kind === 'foreground'
               ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, ackBound)
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
@@ -3385,14 +3385,15 @@ export function openCoordinationDb({
 
       const ts = now()
       const openReqWaits = stmt.countOpenRequiredWaits.get(workId).n
+      const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+        && fromJson(work.meta_json).dispatchedSessions.length > 0
       const blockingReqWaits = blockingRequiredWaitsFor(work)
       const checkRevision = expectedRevision ?? (hasRequeuedClaim ? requeuedClaim.claimedRevision : undefined) ?? work.claimed_revision
       const checkSeq = expectedInboxSeq ?? (hasRequeuedClaim ? requeuedClaim.claimedInboxSeq : undefined) ?? work.claimed_inbox_seq ?? 0
       const revisionChanged = checkRevision !== null && checkRevision !== undefined && work.revision !== checkRevision
-      // When live required waits remain open, non-foreground works hold partial `result`/`answer`
-      // messages until all live required waits resolve (ignoring held/paused call children on
-      // non-group works); foreground works wake on any unread non-note message (#2695, #2707).
-      const unreadWaking = blockingReqWaits > 0
+      // When live required waits or active dispatched sessions remain open, non-foreground works
+      // hold partial `result`/`answer` messages until all live waits resolve (#2695, #2707, #4620).
+      const unreadWaking = (blockingReqWaits > 0 || hasDispatched)
         ? (work.kind === 'foreground'
             ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, checkSeq)
             : stmt.hasUnreadInterruptingAfter.get(workId, checkSeq))
@@ -3474,8 +3475,6 @@ export function openCoordinationDb({
         }
       }
 
-      const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
-        && fromJson(work.meta_json).dispatchedSessions.length > 0
       let targetStatus = nextStatus
       if (targetStatus === undefined) {
         targetStatus = (openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle'
@@ -4814,6 +4813,14 @@ export function openCoordinationDb({
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND w.active_delivery_key IS NULL
+          AND (
+            w.meta_json IS NULL
+            OR CASE
+              WHEN json_type(w.meta_json, '$.dispatchedSessions') = 'array'
+              THEN json_array_length(w.meta_json, '$.dispatchedSessions')
+              ELSE 0
+            END = 0
+          )
           AND EXISTS (
             SELECT 1 FROM inbox i
             WHERE i.work_id = w.work_id
