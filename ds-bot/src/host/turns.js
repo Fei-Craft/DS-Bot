@@ -641,6 +641,8 @@ export function install(rt) {
   }
 
   const resolveActiveWorkId = (parentSessionId, parentEntry) => {
+    // A user-opened foreground turn never owns a parked or steered `#W` claim on this session.
+    if (parentEntry?.userInput === true) return undefined
     const entryWorkId = parentEntry?.info !== undefined
       ? (parentEntry.info.coordWorkId ?? rt.workOf?.(parentEntry.info))
       : undefined
@@ -737,27 +739,34 @@ export function install(rt) {
     }
   }
 
+  const hasLocalChildPendingWork = (childSessionId, liveChild = ctx.get?.('agents')?.get?.(childSessionId)) => (
+    (rt.runningJobs?.(childSessionId)?.length ?? 0) > 0
+    || rt.waitsForApproval?.(childSessionId) === true
+    || hasSubagents(childSessionId)
+    || (liveChild?.inbox?.nextStep?.length ?? 0) > 0
+    || (liveChild?.inbox?.nextTurn?.length ?? 0) > 0
+  )
+
+  const classifyChildTurnEndOutcome = (data) => {
+    const reasonKind = data?.reason?.kind
+    if (reasonKind === 'yielded') return 'yielded'
+    if (reasonKind === 'error' || data?.error !== undefined) return 'error'
+    if (reasonKind === 'aborted' || reasonKind === 'cancelled' || reasonKind === 'user' || reasonKind === 'hook') return 'aborted'
+    return 'completed'
+  }
+
   const detectEndedLocalChildOutcome = (childSessionId, since) => {
     if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
     const liveChild = ctx.get?.('agents')?.get?.(childSessionId)
     if (liveChild === undefined || liveChild.status === 'running') return undefined
     // Mirror `handleDispatchedChildEvent`: a yielded child or one still holding async work
     // (background jobs, approvals, subagents, or queued inbox prompts) is NOT ended.
-    if ((rt.runningJobs?.(childSessionId)?.length ?? 0) > 0
-      || rt.waitsForApproval?.(childSessionId) === true
-      || hasSubagents(childSessionId)
-      || (liveChild.inbox?.nextStep?.length ?? 0) > 0
-      || (liveChild.inbox?.nextTurn?.length ?? 0) > 0) {
-      return undefined
-    }
+    if (hasLocalChildPendingWork(childSessionId, liveChild)) return undefined
     const events = typeof liveChild.session?.snapshotEvents === 'function' ? liveChild.session.snapshotEvents() : undefined
     const lastEnd = Array.isArray(events) ? events.findLast(ev => ev?.type === 'turn/end') : undefined
     if (lastEnd === undefined || (lastEnd.time ?? 0) < since) return undefined
-    const reasonKind = lastEnd.data?.reason?.kind
-    if (reasonKind === 'yielded') return undefined
-    if (reasonKind === 'error' || lastEnd.data?.error !== undefined) return 'error'
-    if (reasonKind === 'aborted' || reasonKind === 'cancelled' || reasonKind === 'user' || reasonKind === 'hook') return 'aborted'
-    return 'completed'
+    const outcome = classifyChildTurnEndOutcome(lastEnd.data)
+    return outcome === 'yielded' ? undefined : outcome
   }
 
   const noteDispatchedSessionStart = (parentSessionId, { childSessionId, callId, workId, parentTurn, label, since = Date.now(), deadlineAt, persist = true } = {}) => {
@@ -899,6 +908,7 @@ export function install(rt) {
             : (itemSince + dispatchedSessionTimeoutMs)
           const endedOutcome = detectEndedLocalChildOutcome(item.childSessionId, itemSince)
           if (endedOutcome !== undefined) {
+            removeDispatchedRecord(parentSid, childKey, { persist: false })
             ended.push({
               parentSessionId: parentSid,
               workId: work.workId,
@@ -910,6 +920,7 @@ export function install(rt) {
             continue
           }
           if (deadlineAt <= nowMs) {
+            removeDispatchedRecord(parentSid, childKey, { persist: false })
             ended.push({
               parentSessionId: parentSid,
               workId: work.workId,
@@ -932,6 +943,8 @@ export function install(rt) {
           if (restored !== undefined) {
             surviving.push(item)
             hydrated += 1
+          } else {
+            removeDispatchedRecord(parentSid, childKey, { persist: false })
           }
         }
         if (!db.readonly && surviving.length !== list.length && typeof db.updateWorkMeta === 'function') {
@@ -975,20 +988,14 @@ export function install(rt) {
       return true
     }
     if (event.type === 'turn/end') {
-      const reasonKind = event.data?.reason?.kind
-      if (reasonKind === 'yielded') {
+      const outcome = classifyChildTurnEndOutcome(event.data)
+      if (outcome === 'yielded' || hasLocalChildPendingWork(childSessionId)) {
         renewDispatchedActivity(parentSessionId, record, event.time)
         return true
       }
-      if ((rt.runningJobs?.(childSessionId)?.length ?? 0) > 0
-        || rt.waitsForApproval?.(childSessionId) === true
-        || hasSubagents(childSessionId)) {
-        renewDispatchedActivity(parentSessionId, record, event.time)
-        return true
-      }
-      if (reasonKind === 'error' || reasonKind === 'aborted') {
+      if (outcome === 'error' || outcome === 'aborted') {
         settleDispatchedSession(parentSessionId, childSessionId, {
-          outcome: reasonKind === 'error' ? 'error' : 'aborted',
+          outcome,
           notify: true,
           reason: event.data?.reason,
         })
@@ -1093,7 +1100,7 @@ export function install(rt) {
     const kind = source.kind
     if (typeof kind !== 'string' || DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(kind)) return undefined
     const senderSid = extractReceiptSenderId(source)
-    if (senderSid !== undefined && map.has(senderSid)) {
+    if (senderSid !== undefined) {
       return map.get(senderSid)
     }
     if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
@@ -1103,10 +1110,8 @@ export function install(rt) {
         return record
       }
     }
-    if (senderSid === undefined) {
-      for (const record of map.values()) {
-        if (record.childSessionId === undefined) return record
-      }
+    for (const record of map.values()) {
+      if (record.childSessionId === undefined) return record
     }
     return undefined
   }

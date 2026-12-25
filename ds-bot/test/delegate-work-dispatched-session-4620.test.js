@@ -1089,3 +1089,92 @@ test('#4620-R6: yielded/fast-completing children stay tracked, adopted receipts 
   assert.equal(rt.hasDispatchedSessions('b-part2', w1Id), true, 'new part session must own moved dispatched session')
   assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions?.[0]?.parentSessionId, 'b-part2')
 })
+
+test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching senderSid blocks body match, repeated hydration clears stale records, and child turn/end classifies cancelled/inbox consistently', async (t) => {
+  const { rt, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // R6-P1-1: #W1 is claimed on session 'b' (activeClaims populated), but a foreground user turn opens first and calls create_session.
+  await tool('delegate_work', { to: 'Writer', goal: 'Parked claim isolation', deliver_to: 'me' }, 'a')
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  assert.equal(rt.activeWorkIdOf('b'), w1Id)
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'User asks for helper' }], source: { kind: 'user', rpcId: 'u-parked' } })
+  emit('b', 'tool/call', { callId: 'c-u1', name: 'create_session', arguments: '{"title":"user-helper"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-u1', content: [{ type: 'text', text: '{"session_id":"user-helper-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Started user-helper-1 for user.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'user-turn create_session must not bind to parked #W1 claim')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions, undefined)
+
+  // Now #W1 runs and dispatches c-real.
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-real', name: 'create_session', arguments: '{"title":"real-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-real', content: [{ type: 'text', text: '{"session_id":"child-real"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on child-real.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // R6-P2-1: explicit-receipt-kind message from an unrelated known senderSid mentioning "child-real" must NOT clear child-real.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Unrelated sibling talking about child-real' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'other-session-99' },
+  })
+  emit('b', 'assistant/message', assistantText('Ignored unrelated sender.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true, 'non-matching explicit senderSid must never clear child-real via body text')
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // R6-P2-3a: local child turn/end while holding queued inbox follow-up must keep wait open (not settle early).
+  const realChild = agentOf('child-real')
+  realChild.inbox.nextTurn.push({ id: 'queued-1', content: [{ type: 'text', text: 'next step' }] })
+  rt.configureDispatchedSessions({ timeoutMs: 60_000, settleGraceMs: 0 })
+  emit('child-real', 'turn/start', { turn: 1 })
+  emit('child-real', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true, 'child with queued inbox messages must stay tracked')
+  realChild.inbox.nextTurn.length = 0
+
+  // R6-P2-3b: local child turn/end with reason.kind === 'cancelled' must wake immediately as aborted (not completed).
+  emit('child-real', 'turn/start', { turn: 2 })
+  emit('child-real', 'turn/end', { turn: 2, reason: { kind: 'cancelled' } })
+  await settled(() => followupsOf('b').length >= 2)
+  assert.match(textOf(followupsOf('b')[1].content), /child-real.*aborted/i)
+  const w1Wake = followupsOf('b')[1]
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: w1Wake.content, source: w1Wake.source })
+  emit('b', 'assistant/message', assistantText('Done after cancelled child.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // R6-P2-2: repeated hydrateDispatchedSessions removes stale in-memory record when child ends between calls so wake is NOT suppressed.
+  await tool('delegate_work', { to: 'Writer', goal: 'Repeated hydration', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 3)
+  const w2Msg = followupsOf('b')[2]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-rh', name: 'create_session', arguments: '{"title":"rh-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-rh', content: [{ type: 'text', text: '{"session_id":"rh-child"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on rh-child.'))
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+
+  // First hydration keeps rh-child live in memory.
+  rt.hydrateDispatchedSessions()
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), true)
+  // Child ends locally before second hydration runs.
+  const rhChild = agentOf('rh-child')
+  rhChild.status = 'idle'
+  rhChild.session.snapshotEvents = () => [{ type: 'turn/end', time: Date.now() + 5_000, data: { reason: { kind: 'error', error: { message: 'late fail' } } } }]
+
+  // Second hydration must clear stale in-memory record and wake #W2 immediately (not suppress wake via siblingsActive).
+  rt.hydrateDispatchedSessions()
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), false, 'second hydration must evict ended child from memory')
+  await settled(() => followupsOf('b').length >= 4)
+  assert.match(textOf(followupsOf('b')[3].content), /rh-child.*error/i)
+})
