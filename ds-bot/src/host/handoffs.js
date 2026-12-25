@@ -2407,9 +2407,11 @@ export function install(rt) {
               && child.activeDeliveryKey === null
               && (child.lastConsumedSeq ?? 0) > 0
               && db.listWaits({ workId: child.workId, status: 'open', limit: 1 }).length === 0
+              && !(Array.isArray(child.meta?.dispatchedSessions) && child.meta.dispatchedSessions.length > 0)
               && (child.sessionId === null || (
                 (rt.runningJobs?.(child.sessionId)?.length ?? 0) === 0
                 && rt.hasSubagents?.(child.sessionId) !== true
+                && rt.hasDispatchedSessions?.(child.sessionId, child.workId) !== true
                 && rt.waitsForApproval?.(child.sessionId) !== true
               ))
             const stalledStatus = !child || TERMINAL_STATUSES.has(child.status)

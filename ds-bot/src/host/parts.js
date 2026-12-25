@@ -2414,6 +2414,10 @@ export function install(rt) {
       reasons.push('running-subagents')
       hasLiveActivity = true
     }
+    if (rt.hasDispatchedSessions?.(id) === true) {
+      reasons.push('dispatched-sessions')
+      hasLiveActivity = true
+    }
     if (rt.waitsForApproval?.(id) === true) {
       reasons.push('pending-approval')
       hasLiveActivity = true

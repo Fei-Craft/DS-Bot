@@ -9,8 +9,27 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
 import { terminalWorkResultText } from './work-result.js'
+
+export { isSqliteBusyError }
+
+const BUSY_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null
+const DEFAULT_BUSY_TIMEOUT_MS = 5000
+const DEFAULT_BUSY_RETRIES = 3
+const DEFAULT_BUSY_RETRY_BASE_MS = 15
+const MAX_BUSY_RETRY_WAIT_MS = 100
+const SYNC_RETRY_EXTRA_BUDGET_MS = 250
+const BUSY_WARN_MIN_INTERVAL_MS = 5000
+
+function sleepSyncMs(ms) {
+  const delay = Math.max(0, Math.trunc(ms))
+  if (delay <= 0) return
+  if (BUSY_SLEEP_BUFFER !== null) {
+    Atomics.wait(BUSY_SLEEP_BUFFER, 0, 0, delay)
+  }
+}
 
 const activeRecoveryLocks = new Set()
 let cachedOwnProcessStart
@@ -576,19 +595,35 @@ export function openCoordinationDb({
   path: explicitPath,
   home,
   readonly = false,
-  busyTimeoutMs = 5000,
+  busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS,
+  busyRetries = DEFAULT_BUSY_RETRIES,
+  busyRetryBaseMs = DEFAULT_BUSY_RETRY_BASE_MS,
+  busyRetryBudgetMs,
   journalMode,
   now = Date.now,
   idGenerator = randomUUID,
   onWarn,
   onWorkSettled,
+  onBusyRetry,
   writeFence,
   lstat = lstatSync,
+  openDatabase = (p, opts) => (opts ? new DatabaseSync(p, opts) : new DatabaseSync(p)),
 } = {}) {
   const dbPath = explicitPath ?? (home ? join(home, 'coordination.sqlite') : undefined)
   if (!dbPath) {
     throw new CoordinationError('coordination/invalid_argument', 'openCoordinationDb requires path or home')
   }
+  const effectiveBusyTimeoutMs = Math.max(0, Math.trunc(Number.isFinite(busyTimeoutMs) ? busyTimeoutMs : DEFAULT_BUSY_TIMEOUT_MS))
+  const maxBusyRetries = Math.max(0, Math.trunc(Number.isFinite(busyRetries) ? busyRetries : DEFAULT_BUSY_RETRIES))
+  const retryBaseMs = Math.max(1, Math.trunc(Number.isFinite(busyRetryBaseMs) ? busyRetryBaseMs : DEFAULT_BUSY_RETRY_BASE_MS))
+  // Cap synchronous retry budget so a prolonged external lock cannot multiply the 5s
+  // busy_timeout into a multi-second event-loop freeze; longer lock holds hand off to the
+  // asynchronous scheduler backoff instead.
+  const syncBusyBudgetMs = Number.isFinite(busyRetryBudgetMs) && busyRetryBudgetMs >= 0
+    ? Math.trunc(busyRetryBudgetMs)
+    : (effectiveBusyTimeoutMs <= 250
+        ? Math.max(effectiveBusyTimeoutMs * 4, 250)
+        : effectiveBusyTimeoutMs + SYNC_RETRY_EXTRA_BUDGET_MS)
   const targetJournalMode = journalMode === 'DELETE'
     ? 'DELETE'
     : journalMode === 'WAL'
@@ -602,6 +637,105 @@ export function openCoordinationDb({
   if (!readonly) assertWriteFence()
   if (!readonly && !inMemory) {
     mkdirSync(dirname(dbPath), { recursive: true })
+  }
+
+  let lastBusyWarnAt = 0
+  let lastBusyWarnKey = ''
+  const warnBusyLock = (label, attempts, error) => {
+    if (typeof onWarn !== 'function') return
+    const ts = Date.now()
+    const key = `${label}:${error?.errcode ?? error?.code ?? ''}:${error?.message ?? error}`
+    if (key === lastBusyWarnKey && ts - lastBusyWarnAt < BUSY_WARN_MIN_INTERVAL_MS) return
+    lastBusyWarnKey = key
+    lastBusyWarnAt = ts
+    onWarn(
+      'ds-bot: coordination database lock contention on %s after %d attempt(s) (%s)',
+      label,
+      attempts,
+      error?.message ?? error,
+    )
+  }
+
+  // Budget-aware bounded retry for transient SQLITE_BUSY / SQLITE_LOCKED (errcode 5/6)
+  // around side-effect-free lock acquisitions (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`, journal PRAGMA).
+  // Non-lock errors (corrupt, disk full, constraint, lease loss) are never retried.
+  const execWithBusyRetry = (
+    conn,
+    execFn,
+    { label = 'sqlite operation', beforeRetry, checkOpen, checkWriteFence = true, isClosed = () => false } = {},
+  ) => {
+    const startedAt = performance.now()
+    let attempt = 0
+    let timeoutOverridden = false
+    try {
+      for (;;) {
+        try {
+          return execFn()
+        } catch (error) {
+          if (!isSqliteBusyError(error) || maxBusyRetries === 0) throw error
+          attempt += 1
+          const remainingBeforeSleep = syncBusyBudgetMs - (performance.now() - startedAt)
+          if (attempt > maxBusyRetries || remainingBeforeSleep <= 0) {
+            warnBusyLock(label, attempt, error)
+            throw error
+          }
+          const rawWaitMs = Math.min(retryBaseMs * (2 ** (attempt - 1)), MAX_BUSY_RETRY_WAIT_MS)
+          if (effectiveBusyTimeoutMs > 0 && rawWaitMs >= remainingBeforeSleep) {
+            warnBusyLock(label, attempt, error)
+            throw error
+          }
+          const waitMs = Math.min(rawWaitMs, remainingBeforeSleep)
+          onBusyRetry?.({ label, attempt, waitMs, error })
+          sleepSyncMs(waitMs)
+          checkOpen?.()
+          if (!readonly && checkWriteFence) assertWriteFence()
+          if (typeof beforeRetry === 'function' && beforeRetry() === false) {
+            warnBusyLock(label, attempt, error)
+            throw error
+          }
+          const remainingAfterSleep = Math.max(1, Math.floor(syncBusyBudgetMs - (performance.now() - startedAt)))
+          if (effectiveBusyTimeoutMs > 0 && remainingAfterSleep < effectiveBusyTimeoutMs) {
+            try {
+              conn.exec(`PRAGMA busy_timeout = ${remainingAfterSleep}`)
+              timeoutOverridden = true
+            } catch { /* fall back to existing busy_timeout */ }
+          }
+        }
+      }
+    } finally {
+      if (timeoutOverridden && !isClosed()) {
+        try { conn.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeoutMs}`) } catch { /* ignore restore error on closed handle */ }
+      }
+    }
+  }
+
+  // Rollback releases locks and discards uncommitted writes, so it must retry transient
+  // SQLITE_BUSY without gating on `assertWriteFence()` (e.g. when a transaction aborted
+  // due to ELOCKLOST). Returns `true` only when SQLite confirms no transaction remains active.
+  const rollbackTransaction = (conn, { label = 'ROLLBACK', isClosed = () => false, onUnresolved } = {}) => {
+    if (isClosed()) return false
+    if (conn.isTransaction === false) return true
+    try {
+      execWithBusyRetry(conn, () => {
+        if (conn.isTransaction === false) return
+        conn.exec('ROLLBACK')
+      }, {
+        label,
+        checkOpen: () => {
+          if (isClosed()) throw new CoordinationError('coordination/closed', 'Coordination database is closed')
+        },
+        checkWriteFence: false,
+        isClosed,
+      })
+    } catch (rollbackError) {
+      if (!isClosed() && conn.isTransaction === false) return true
+      if (!isClosed()) onUnresolved?.(rollbackError)
+      return false
+    }
+    if (isClosed()) return false
+    if (conn.isTransaction === false) return true
+    onUnresolved?.(new Error(`SQLite transaction remained active after ${label}`))
+    return false
   }
 
   const recoverLockPath = !readonly && !inMemory ? `${dbPath}.recover.lock` : undefined
@@ -852,8 +986,8 @@ export function openCoordinationDb({
     let conn
     try {
       conn = readonly
-        ? new DatabaseSync(dbPath, { readOnly: true })
-        : new DatabaseSync(dbPath)
+        ? openDatabase(dbPath, { readOnly: true })
+        : openDatabase(dbPath)
     } catch (error) {
       if (allowCorruptReset && !readonly && !inMemory && isCorruptSqliteError(error)) {
         backupAndClearCorruptFiles(error)
@@ -864,20 +998,33 @@ export function openCoordinationDb({
 
     const schemaTransaction = (write) => {
       assertWriteFence()
-      conn.exec('BEGIN IMMEDIATE')
+      execWithBusyRetry(conn, () => conn.exec('BEGIN IMMEDIATE'), { label: 'schema BEGIN IMMEDIATE' })
       try {
         write()
         assertWriteFence()
-        conn.exec('COMMIT')
+        execWithBusyRetry(conn, () => conn.exec('COMMIT'), {
+          label: 'schema COMMIT',
+          beforeRetry: () => conn.isTransaction !== false,
+        })
       } catch (error) {
-        try { conn.exec('ROLLBACK') } catch {}
+        rollbackTransaction(conn, {
+          label: 'schema ROLLBACK',
+          isClosed: () => false,
+          onUnresolved: (rollbackError) => {
+            onWarn?.(
+              'ds-bot: coordination database schema ROLLBACK failed (%s); closing handle',
+              rollbackError?.message ?? rollbackError,
+            )
+            try { conn.close() } catch { /* ignore close error on wedged schema handle */ }
+          },
+        })
         throw error
       }
     }
 
     try {
       if (!readonly) assertWriteFence()
-      conn.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`)
+      conn.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeoutMs}`)
       conn.exec('PRAGMA foreign_keys = ON')
       if (readonly) {
         conn.exec('PRAGMA query_only = ON')
@@ -909,7 +1056,7 @@ export function openCoordinationDb({
         }
         if (!inMemory) {
           if (targetJournalMode === 'WAL') {
-            conn.exec('PRAGMA journal_mode = WAL')
+            execWithBusyRetry(conn, () => conn.exec('PRAGMA journal_mode = WAL'), { label: 'PRAGMA journal_mode = WAL' })
           }
           conn.exec('PRAGMA synchronous = FULL')
         }
@@ -965,7 +1112,7 @@ export function openCoordinationDb({
           // schema init/migration succeeds so a corrupt WAL-mode DB keeps its `-wal`
           // sidecar intact for pre-close backup before any reset.
           assertWriteFence()
-          conn.exec('PRAGMA journal_mode = DELETE')
+          execWithBusyRetry(conn, () => conn.exec('PRAGMA journal_mode = DELETE'), { label: 'PRAGMA journal_mode = DELETE' })
         }
       }
       return conn
@@ -1410,17 +1557,42 @@ export function openCoordinationDb({
     }
   }
 
+  const invalidateWedgedHandle = (rollbackError) => {
+    if (closed) return
+    closed = true
+    preparedCache.clear()
+    workSettledListeners.clear()
+    onWarn?.(
+      'ds-bot: coordination database ROLLBACK failed (%s); closed handle to prevent wedged transaction state',
+      rollbackError?.message ?? rollbackError,
+    )
+    try { db.close() } catch { /* ignore close error on wedged handle */ }
+  }
+
   function transaction(fn) {
     ensureWritable()
     if (txDepth === 0) {
-      db.exec('BEGIN IMMEDIATE')
+      execWithBusyRetry(db, () => db.exec('BEGIN IMMEDIATE'), {
+        label: 'BEGIN IMMEDIATE',
+        checkOpen: ensureOpen,
+        isClosed: () => closed,
+      })
       txDepth = 1
       txSettledEvents = []
       try {
         const result = fn()
         assertWriteFence()
         ensureOpen()
-        db.exec('COMMIT')
+        // In SQLite (especially Windows DELETE journal mode under concurrent readers),
+        // COMMIT can hit transient SQLITE_BUSY while upgrading RESERVED -> EXCLUSIVE;
+        // the transaction stays open (`db.isTransaction === true`), so retrying COMMIT
+        // alone commits cleanly without re-executing `fn()`.
+        execWithBusyRetry(db, () => db.exec('COMMIT'), {
+          label: 'COMMIT',
+          checkOpen: ensureOpen,
+          isClosed: () => closed,
+          beforeRetry: () => db.isTransaction !== false,
+        })
         txDepth = 0
         const committed = txSettledEvents
         txSettledEvents = []
@@ -1428,10 +1600,13 @@ export function openCoordinationDb({
         return result
       } catch (error) {
         txSettledEvents = []
-        try {
-          if (!closed) db.exec('ROLLBACK')
-        } catch {} finally {
-          txDepth = 0
+        if (!closed) {
+          const rolledBack = rollbackTransaction(db, {
+            label: 'ROLLBACK',
+            isClosed: () => closed,
+            onUnresolved: invalidateWedgedHandle,
+          })
+          if (rolledBack) txDepth = 0
         }
         throw error
       }
@@ -1476,10 +1651,18 @@ export function openCoordinationDb({
   // active live turns/approvals are gated at session dispatch by `dsh-adapter.js` (#2808);
   // other non-group works exclude held/dead call children so a paused or needs_verification
   // wait never starves sibling results.
+  const hasActiveDispatchedSessions = workRow => {
+    if (!workRow || workRow.kind === 'foreground') return false
+    const list = fromJson(workRow.meta_json)?.dispatchedSessions
+    return Array.isArray(list) && list.length > 0
+  }
+
   const blockingRequiredWaitsFor = workRow => {
     if (isGroupRelayWork(workRow)) return stmt.countOpenRequiredWaits.get(workRow.work_id).n
     if (workRow?.kind === 'foreground') return 0
-    return stmt.countBlockingRequiredWaits.get(workRow.work_id).n
+    const meta = fromJson(workRow?.meta_json)
+    const dispatchedCount = Array.isArray(meta?.dispatchedSessions) ? meta.dispatchedSessions.length : 0
+    return stmt.countBlockingRequiredWaits.get(workRow.work_id).n + dispatchedCount
   }
 
   // Wakes a schedulable work (`waiting`, `idle`, or already `queued` whose `ready` row may
@@ -2342,8 +2525,9 @@ export function openCoordinationDb({
 
       const workRow = stmt.getWork.get(waitRow.work_id)
       const afterBlocking = workRow ? blockingRequiredWaitsFor(workRow) : 0
+      const hasDispatched = hasActiveDispatchedSessions(workRow)
       let workWoken = false
-      const allRequiredCleared = beforeRequired > 0 && afterRequired === 0
+      const allRequiredCleared = beforeRequired > 0 && afterRequired === 0 && !hasDispatched
       const allBlockingCleared = beforeBlocking > 0 && afterBlocking === 0
       const canWakeNullClaimRunning = workRow?.status === 'running'
         && workRow.claim_token === null
@@ -2891,7 +3075,7 @@ export function openCoordinationDb({
       const remainingWaking = db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND read_at IS NULL AND kind != 'note'")
         .get(workId).n
       if (remainingWaking === 0 && work.status === 'queued') {
-        const nextStatus = stmt.countOpenRequiredWaits.get(workId).n > 0 ? 'waiting' : 'idle'
+        const nextStatus = (stmt.countOpenRequiredWaits.get(workId).n > 0 || hasActiveDispatchedSessions(work)) ? 'waiting' : 'idle'
         db.prepare('UPDATE works SET status = ?, last_consumed_seq = MAX(last_consumed_seq, ?), updated_at = ? WHERE work_id = ?')
           .run(nextStatus, contiguous, ts, workId)
         stmt.deleteReady.run(workId)
@@ -3209,15 +3393,17 @@ export function openCoordinationDb({
           WHERE work_id = ?
         `).run(ackBound, ts, workId)
         const openReqWaits = stmt.countOpenRequiredWaits.get(workId).n
+        const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+          && fromJson(work.meta_json).dispatchedSessions.length > 0
         const blockingReqWaits = blockingRequiredWaitsFor(work)
         const revisionChanged = work.claimed_revision !== null && work.claimed_revision !== undefined && work.revision !== work.claimed_revision
-        const unreadAfter = blockingReqWaits > 0
+        const unreadAfter = (blockingReqWaits > 0 || hasDispatched)
           ? (work.kind === 'foreground'
               ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, ackBound)
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
           : stmt.hasUnreadWakingAfter.get(workId, ackBound)
 
-        if (deliveryStatus.yielded === true || work.kind === 'foreground' || openReqWaits > 0) {
+        if (deliveryStatus.yielded === true || work.kind === 'foreground' || openReqWaits > 0 || hasDispatched) {
           if (revisionChanged || unreadAfter) {
             db.prepare(`
               UPDATE works
@@ -3232,7 +3418,7 @@ export function openCoordinationDb({
             enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : 'interactive', 'reconcile_unread', ts)
             return { action: 'requeue', work: mapWork(stmt.getWork.get(workId)) }
           }
-          const nextStatus = openReqWaits > 0 ? 'waiting' : 'idle'
+          const nextStatus = (openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle'
           db.prepare(`
             UPDATE works
             SET status = ?,
@@ -3309,13 +3495,15 @@ export function openCoordinationDb({
         }
         // Release claim and return foreground (or non-autoSettled work) to a schedulable state so it never sticks in `running`.
         const openReqWaits = stmt.countOpenRequiredWaits.get(workId).n
+        const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+          && fromJson(work.meta_json).dispatchedSessions.length > 0
         const blockingReqWaits = blockingRequiredWaitsFor(work)
-        const unreadAfter = blockingReqWaits > 0
+        const unreadAfter = (blockingReqWaits > 0 || hasDispatched)
           ? (work.kind === 'foreground'
               ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, ackBound)
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
           : stmt.hasUnreadWakingAfter.get(workId, ackBound)
-        const nextStatus = unreadAfter ? 'queued' : (openReqWaits > 0 ? 'waiting' : 'idle')
+        const nextStatus = unreadAfter ? 'queued' : ((openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle')
         db.prepare(`
           UPDATE works
           SET status = ?,
@@ -3381,14 +3569,15 @@ export function openCoordinationDb({
 
       const ts = now()
       const openReqWaits = stmt.countOpenRequiredWaits.get(workId).n
+      const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+        && fromJson(work.meta_json).dispatchedSessions.length > 0
       const blockingReqWaits = blockingRequiredWaitsFor(work)
       const checkRevision = expectedRevision ?? (hasRequeuedClaim ? requeuedClaim.claimedRevision : undefined) ?? work.claimed_revision
       const checkSeq = expectedInboxSeq ?? (hasRequeuedClaim ? requeuedClaim.claimedInboxSeq : undefined) ?? work.claimed_inbox_seq ?? 0
       const revisionChanged = checkRevision !== null && checkRevision !== undefined && work.revision !== checkRevision
-      // When live required waits remain open, non-foreground works hold partial `result`/`answer`
-      // messages until all live required waits resolve (ignoring held/paused call children on
-      // non-group works); foreground works wake on any unread non-note message (#2695, #2707).
-      const unreadWaking = blockingReqWaits > 0
+      // When live required waits or active dispatched sessions remain open, non-foreground works
+      // hold partial `result`/`answer` messages until all live waits resolve (#2695, #2707, #4620).
+      const unreadWaking = (blockingReqWaits > 0 || hasDispatched)
         ? (work.kind === 'foreground'
             ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, checkSeq)
             : stmt.hasUnreadInterruptingAfter.get(workId, checkSeq))
@@ -3472,8 +3661,8 @@ export function openCoordinationDb({
 
       let targetStatus = nextStatus
       if (targetStatus === undefined) {
-        targetStatus = openReqWaits > 0 ? 'waiting' : 'idle'
-      } else if (targetStatus === 'idle' && openReqWaits > 0) {
+        targetStatus = (openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle'
+      } else if (targetStatus === 'idle' && (openReqWaits > 0 || hasDispatched)) {
         targetStatus = 'waiting'
       }
 
@@ -3748,12 +3937,13 @@ export function openCoordinationDb({
         WHERE work_id = ?
       `).run(outcome, toSql(summary), toSql(effectiveResultRef), toJson(error), ts, ts, workId)
       const terminalMeta = fromJson(work.meta_json)
-      if (terminalMeta && (terminalMeta.pendingDirectContinuations !== undefined || terminalMeta.activeDirectContinuation !== undefined || terminalMeta.activeDelivery !== undefined || terminalMeta.requeuedClaim !== undefined)) {
+      if (terminalMeta && (terminalMeta.pendingDirectContinuations !== undefined || terminalMeta.activeDirectContinuation !== undefined || terminalMeta.activeDelivery !== undefined || terminalMeta.requeuedClaim !== undefined || terminalMeta.dispatchedSessions !== undefined)) {
         const cleanedMeta = { ...terminalMeta }
         delete cleanedMeta.pendingDirectContinuations
         delete cleanedMeta.activeDirectContinuation
         delete cleanedMeta.activeDelivery
         delete cleanedMeta.requeuedClaim
+        delete cleanedMeta.dispatchedSessions
         db.prepare('UPDATE works SET meta_json = ? WHERE work_id = ?').run(toJson(cleanedMeta), workId)
       }
       stmt.deleteReady.run(workId)
@@ -4314,7 +4504,8 @@ export function openCoordinationDb({
       for (const target of targets) {
         stmt.cancelStaleRequiredCallWaits.run(ts, ts, target.work_id)
         const openReqWaits = stmt.countOpenRequiredWaits.get(target.work_id).n
-        const shouldQueue = openReqWaits === 0
+        const hasDispatched = hasActiveDispatchedSessions(target)
+        const shouldQueue = (openReqWaits === 0 && !hasDispatched)
           || ((target.kind === 'foreground' || blockingRequiredWaitsFor(target) === 0)
             && stmt.hasUnreadWakingAfter.get(target.work_id, 0) !== undefined)
         if (shouldQueue) {
@@ -4447,6 +4638,9 @@ export function openCoordinationDb({
       if (TERMINAL_WORK_STATUSES.has(work.status)) {
         return { requeued: false, reason: 'work_terminal', work: mapWork(work) }
       }
+      if ((work.status === 'waiting' || work.status === 'idle') && work.kind !== 'foreground' && blockingRequiredWaitsFor(work) > 0) {
+        return { requeued: false, reason: 'still_blocked', work: mapWork(work) }
+      }
       const ts = now()
       clearPendingSessionBindMeta(work, ts)
       const currentForRequeue = stmt.getWork.get(workId)
@@ -4545,6 +4739,10 @@ export function openCoordinationDb({
     }
     const openRequired = stmt.countOpenRequiredWaits.get(work.work_id).n
     if (openRequired > 0) {
+      return { action: 'untouched', reason: 'still_waiting', work: mapWork(work) }
+    }
+    const workMeta = fromJson(work.meta_json)
+    if (Array.isArray(workMeta?.dispatchedSessions) && workMeta.dispatchedSessions.length > 0) {
       return { action: 'untouched', reason: 'still_waiting', work: mapWork(work) }
     }
     const unreadWaking = stmt.hasUnreadWakingAfter.get(work.work_id, 0)
@@ -4695,6 +4893,11 @@ export function openCoordinationDb({
                 THEN json_array_length(w.meta_json, '$.pendingDirectContinuations')
                 ELSE 0
               END = 0
+              AND CASE
+                WHEN json_type(w.meta_json, '$.dispatchedSessions') = 'array'
+                THEN json_array_length(w.meta_json, '$.dispatchedSessions')
+                ELSE 0
+              END = 0
             )
           )
           AND EXISTS (SELECT 1 FROM calls c WHERE c.child_work_id = w.work_id AND c.status = 'open')
@@ -4768,6 +4971,14 @@ export function openCoordinationDb({
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
+          AND (
+            w.meta_json IS NULL
+            OR CASE
+              WHEN json_type(w.meta_json, '$.dispatchedSessions') = 'array'
+              THEN json_array_length(w.meta_json, '$.dispatchedSessions')
+              ELSE 0
+            END = 0
+          )
       `).all()
       for (const work of starved) {
         if (busySessions !== undefined && work.session_id && busySessions.has(work.session_id)) continue
@@ -4790,6 +5001,14 @@ export function openCoordinationDb({
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND w.active_delivery_key IS NULL
+          AND (
+            w.meta_json IS NULL
+            OR CASE
+              WHEN json_type(w.meta_json, '$.dispatchedSessions') = 'array'
+              THEN json_array_length(w.meta_json, '$.dispatchedSessions')
+              ELSE 0
+            END = 0
+          )
           AND EXISTS (
             SELECT 1 FROM inbox i
             WHERE i.work_id = w.work_id

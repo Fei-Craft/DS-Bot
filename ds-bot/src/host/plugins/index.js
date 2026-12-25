@@ -2055,19 +2055,27 @@ export function install(rt) {
     let currentInputs = checkedInputs
     const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
     if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
-      const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized: true, packageName, nativeId })
-      currentInputs = rechecked.inputs
+      const backingBundle = backingBundleOfSpec(targetId, spec)
+      if (isHostTrustedBundle(backingBundle)) {
+        const rechecked = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+        currentInputs = rechecked.inputs
+      } else {
+        const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized: true, packageName, nativeId })
+        currentInputs = rechecked.inputs
+      }
     }
     return currentInputs
   }
 
   function syncKillBlockBeforeEnable(targetId, spec, currentInputs, { packageName = null, nativeId = null } = {}) {
     const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
+    const shippedWithApp = currentInputs?.shippedWithApp === true
+      || backingBundleOfSpec(targetId, spec)?.availability === 'installation'
     if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
-      return { status: 'unverifiable', error: unverifiableMessage(new Error('Plugin files could not be verified against a newly loaded hash revocation rule.')) }
+      return { status: 'unverifiable', error: unverifiableMessage(new Error('Plugin files could not be verified against a newly loaded hash revocation rule.'), { shippedWithApp }) }
     }
     if (!currentInputs || currentInputs.hashError) {
-      return { status: 'unverifiable', error: unverifiableMessage(currentInputs?.hashError ?? new Error('Plugin files could not be verified.')) }
+      return { status: 'unverifiable', error: unverifiableMessage(currentInputs?.hashError ?? new Error('Plugin files could not be verified.'), { shippedWithApp }) }
     }
     const kill = killHitForInputs(targetId, currentInputs)
     if (kill) {
@@ -4156,6 +4164,7 @@ function oversizedConsentMessage(hashError) {
                 nativeId: spec.descriptor?.id ?? findNativeForPackage(bundle.name)?.id ?? null,
                 version: bundle.version ?? null,
                 contentHash: computedContentHash,
+                shippedWithApp: bundle.availability === 'installation',
               }
               lateReenableBlock = syncKillBlockBeforeEnable(key, spec, bInputs, {
                 packageName: bundle.name,
@@ -6612,7 +6621,7 @@ function oversizedConsentMessage(hashError) {
               nativeId: installPreInputs.nativeId ?? null,
             })
             const lateInstallBlock = finalInstallInputs?.packageName && finalInstallInputs.packageName !== actualPkg
-              ? { status: 'unverifiable', error: unverifiableMessage(new Error(`Verified inputs package "${finalInstallInputs.packageName}" did not match installed package "${actualPkg}".`)) }
+              ? { status: 'unverifiable', error: unverifiableMessage(new Error(`Verified inputs package "${finalInstallInputs.packageName}" did not match installed package "${actualPkg}".`), { shippedWithApp: finalInstallInputs?.shippedWithApp === true || bundleNow?.availability === 'installation' }) }
               : syncKillBlockBeforeEnable(gateTargetId, gateSpec, finalInstallInputs, {
                 packageName: actualPkg,
                 nativeId: finalInstallInputs?.nativeId ?? installPreInputs.nativeId ?? null,
@@ -8577,10 +8586,11 @@ function oversizedConsentMessage(hashError) {
           })
         }
 
+        const shippedBacking = backingBundle?.availability === 'installation'
         if (hasAnyHashRule()) {
           const targets = hashTargetedPackages()
           if (targets.length === 0) {
-            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
+            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`), { shippedWithApp: shippedBacking })
             runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
             throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
           }
@@ -8590,7 +8600,7 @@ function oversizedConsentMessage(hashError) {
         if (hasAnyHashRule()) {
           const targets = hashTargetedPackages()
           if (targets.length === 0) {
-            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
+            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`), { shippedWithApp: shippedBacking })
             runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
             throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
           }
@@ -8600,7 +8610,7 @@ function oversizedConsentMessage(hashError) {
         if (hasAnyHashRule()) {
           const targets = hashTargetedPackages()
           if (targets.length === 0) {
-            const errMsg = unverifiableMessage(new Error('Plugin files could not be verified against a hash revocation rule.'))
+            const errMsg = unverifiableMessage(new Error('Plugin files could not be verified against a hash revocation rule.'), { shippedWithApp: shippedBacking })
             runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
             throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
           }
@@ -8609,7 +8619,7 @@ function oversizedConsentMessage(hashError) {
             if (!entryHash || entryHash.hashError || !entryHash.contentHash) {
               const errMsg = unverifiableMessage(
                 entryHash?.hashError ?? new Error('Plugin files could not be verified against a newly loaded hash revocation rule.'),
-                { shippedWithApp: backingBundle?.availability === 'installation' || isAsarPath(entryHash?.dir) },
+                { shippedWithApp: shippedBacking || isAsarPath(entryHash?.dir) },
               )
               runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
               throw Object.assign(new Error(errMsg), { code: 'bot/refused' })

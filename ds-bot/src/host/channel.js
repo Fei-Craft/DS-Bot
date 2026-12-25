@@ -531,8 +531,8 @@ export function install(rt) {
             if (work && (work.status === 'waiting' || work.status === 'idle')) {
               const unreadWaking = db.listInbox(w.workId, { unreadOnly: true, includeNotes: false, limit: 1 })
               if (unreadWaking.length > 0) {
-                db.requeueInterruptedWork(w.workId, { reason: 'pending_inbox_after_user_question' })
-                realWokenWorkIds.push(w.workId)
+                const requeued = db.requeueInterruptedWork(w.workId, { reason: 'pending_inbox_after_user_question' })
+                if (requeued?.requeued === true) realWokenWorkIds.push(w.workId)
               }
             }
           }
