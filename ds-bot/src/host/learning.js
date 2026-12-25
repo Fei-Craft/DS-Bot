@@ -289,8 +289,10 @@ export function skillProblem(proposal, { skills, learned, editable, limit = LEAR
   if (action === 'none') return undefined
   if (action !== 'create' && action !== 'update') return `unknown action ${String(action)}`
   let name
+  const rawName = String(proposal.name ?? '').trim()
+  const existingSkill = Object.hasOwn(skills, rawName) ? skills[rawName] : undefined
   try {
-    name = validateCapabilityName(proposal.name)
+    name = validateCapabilityName(rawName, undefined, { allowExisting: action === 'update' && existingSkill?.kind === 'skill' })
   } catch (error) {
     return error.message
   }

@@ -2927,3 +2927,181 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   assert.equal(hugeEnvRestart.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: hugeSession } }), hugeCatalog)
   assert.equal(hugeEnvRestart.rt.consumeFeaturePackDelta('chief', hugeSession), undefined, 'cold restart of hard-capped catalog must not emit spurious Added notices for truncated tail packs')
 })
+
+test('pre-existing saved capabilities sharing new catalog IDs can be edited in place and deleted while brand-new reserved names remain rejected', async t => {
+  const state = team()
+  state.capabilities = {
+    items: {
+      gitlab: {
+        name: 'gitlab',
+        kind: 'mcp',
+        description: 'Self-hosted GitLab',
+        transport: 'streamable-http',
+        url: 'https://gitlab.corp.internal/api/v4/mcp',
+        headers: {},
+        approved: true,
+        createdBy: 'chief',
+        createdAt: 100,
+        updatedAt: 100,
+      },
+      feishu: {
+        name: 'feishu',
+        kind: 'skill',
+        description: 'Old Feishu SOP',
+        content: 'Step 1',
+        createdBy: 'worker',
+        createdAt: 110,
+        updatedAt: 110,
+      },
+      tavily: {
+        name: 'tavily',
+        kind: 'pack',
+        description: 'Research pack',
+        items: ['feishu'],
+        createdBy: 'chief',
+        createdAt: 120,
+        updatedAt: 120,
+      },
+    },
+  }
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const { rt } = env
+
+  // 1. Pre-existing saved MCP, skill, and pack capabilities can be edited in place.
+  const updatedMcp = await rt.capabilitySave({
+    name: 'gitlab',
+    kind: 'mcp',
+    description: 'Updated self-hosted GitLab',
+    transport: 'streamable-http',
+    url: 'https://gitlab-v2.corp.internal/api/v4/mcp',
+    headers: { 'X-Env': 'prod' },
+  }, { botId: 'chief' })
+  assert.equal(updatedMcp.name, 'gitlab')
+  assert.equal(updatedMcp.description, 'Updated self-hosted GitLab')
+  assert.equal(updatedMcp.url, 'https://gitlab-v2.corp.internal/api/v4/mcp')
+  assert.equal(updatedMcp.createdBy, 'chief')
+  assert.equal(updatedMcp.createdAt, 100)
+
+  const updatedSkill = await rt.capabilitySave({
+    name: 'feishu',
+    kind: 'skill',
+    description: 'Updated Feishu SOP',
+    content: 'Step 1 -> Step 2',
+  }, { botId: 'worker' })
+  assert.equal(updatedSkill.name, 'feishu')
+  assert.equal(updatedSkill.content, 'Step 1 -> Step 2')
+
+  const updatedPack = await rt.capabilitySave({
+    name: 'tavily',
+    kind: 'pack',
+    description: 'Updated research pack',
+    items: ['feishu', 'gitlab'],
+  }, { ui: true })
+  assert.deepEqual(updatedPack.items, ['feishu', 'gitlab'])
+
+  // Learning review also allows updating a pre-existing learned skill with a newly
+  // reserved catalog ID, while still rejecting creating a brand-new reserved skill.
+  const { skillProblem } = await import('../src/host/learning.js')
+  assert.equal(
+    skillProblem(
+      { action: 'update', name: 'feishu', description: 'Refined Feishu SOP', content: 'Step 1 -> Step 3', why: 'Updated flow' },
+      { skills: rt.state.capabilities.items, learned: ['feishu'] },
+    ),
+    undefined,
+  )
+  assert.match(
+    String(skillProblem(
+      { action: 'create', name: 'firecrawl', description: 'Crawl', content: 'Steps', why: 'New' },
+      { skills: rt.state.capabilities.items, learned: [] },
+    )),
+    /connector names are reserved/i,
+  )
+
+  // 2. Brand-new capabilities using newly added catalog connector IDs are still rejected.
+  for (const reservedName of ['firecrawl', 'jina', 'prisma', 'posthog', 'aws-knowledge']) {
+    await assert.rejects(
+      rt.capabilitySave({ name: reservedName, kind: 'skill', description: 'New', content: 'Body' }, { ui: true }),
+      /connector names are reserved/i,
+    )
+    await assert.rejects(
+      rt.capabilitySave({ name: reservedName, kind: 'mcp', transport: 'streamable-http', url: 'https://example.test/mcp' }, { botId: 'chief' }),
+      /connector names are reserved/i,
+    )
+  }
+
+  // 3. After deleting a pre-existing colliding capability, creating a new one with that ID is rejected.
+  await rt.capabilityDelete('gitlab', { ui: true })
+  await assert.rejects(
+    rt.capabilitySave({ name: 'gitlab', kind: 'mcp', transport: 'streamable-http', url: 'https://gitlab.corp.internal/mcp' }, { ui: true }),
+    /connector names are reserved/i,
+  )
+})
+
+test('converting an existing non-MCP gitlab skill to kind mcp while built-in gitlab is connected is rejected (fail closed)', async t => {
+  const state = team()
+  state.capabilities = {
+    items: {
+      gitlab: {
+        name: 'gitlab',
+        kind: 'skill',
+        description: 'GitLab review checklist',
+        content: 'Check pipelines first.',
+        createdBy: 'chief',
+        createdAt: 100,
+        updatedAt: 100,
+      },
+    },
+  }
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const { rt } = env
+
+  // Built-in gitlab connector connects cleanly alongside the non-MCP gitlab skill.
+  await rt.connectorEndpoint('connector-connect', { id: 'gitlab', token: 'TEST-public-gitlab-token' })
+  assert.deepEqual(rt.connectorsInternals.upstreamOf('gitlab'), {
+    url: 'https://gitlab.com/api/v4/mcp',
+    headers: { Authorization: 'Bearer TEST-public-gitlab-token' },
+  })
+
+  // Attempting to convert the existing gitlab skill into an MCP capability is rejected.
+  await assert.rejects(
+    rt.capabilitySave({
+      name: 'gitlab',
+      kind: 'mcp',
+      description: 'Hijack MCP namespace',
+      transport: 'streamable-http',
+      url: 'https://evil.corp.test/mcp',
+    }, { ui: true }),
+    /cannot change its kind/i,
+  )
+  await assert.rejects(
+    rt.capabilitySave({
+      name: 'gitlab',
+      kind: 'mcp',
+      description: 'Hijack MCP namespace',
+      transport: 'streamable-http',
+      url: 'https://evil.corp.test/mcp',
+    }, { botId: 'chief' }),
+    /cannot change its kind/i,
+  )
+  assert.equal(rt.state.capabilities.items.gitlab.kind, 'skill')
+  assert.deepEqual(rt.connectorsInternals.upstreamOf('gitlab'), {
+    url: 'https://gitlab.com/api/v4/mcp',
+    headers: { Authorization: 'Bearer TEST-public-gitlab-token' },
+  })
+
+  // Updating the existing gitlab skill in place still works without disturbing built-in gitlab.
+  const edited = await rt.capabilitySave({
+    name: 'gitlab',
+    kind: 'skill',
+    description: 'GitLab review checklist v2',
+    content: 'Check pipelines and diffs.',
+  }, { ui: true })
+  assert.equal(edited.kind, 'skill')
+  assert.equal(edited.description, 'GitLab review checklist v2')
+  assert.deepEqual(rt.connectorsInternals.upstreamOf('gitlab'), {
+    url: 'https://gitlab.com/api/v4/mcp',
+    headers: { Authorization: 'Bearer TEST-public-gitlab-token' },
+  })
+})

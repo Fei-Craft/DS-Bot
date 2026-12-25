@@ -15,6 +15,7 @@ import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
 import { install as installX, X_TOOL_NAMES } from './x/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
+import { own } from '../store.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
@@ -86,6 +87,48 @@ export function install(rt) {
     const spec = RETIRED_OAUTH_CATALOG[id]
     return { name: spec.name, url: spec.url, headers: {}, oauth: true }
   }
+  const hasCustomConnector = (id, saved = own(state.connectors, id)) =>
+    saved?.custom !== undefined || legacyCustomFor(id, saved) !== undefined
+  const savedMcpCapability = (id) => {
+    const item = own(state.capabilities?.items, String(id ?? ''))
+    return item?.kind === 'mcp' ? item : undefined
+  }
+  // A pre-existing saved MCP capability owns the `mcp__<id>__*` namespace; a
+  // newly added built-in catalog entry with the same ID must stay blocked until
+  // that capability is removed or renamed.
+  const isCatalogCapabilityCollision = (id) => {
+    const key = String(id ?? '')
+    if (key === '' || key === 'mail' || key === 'x') return false
+    if (entryOf(key) === undefined) return false
+    if (hasCustomConnector(key)) return false
+    return savedMcpCapability(key) !== undefined
+  }
+  const capabilityCollisionError = (id) => {
+    const key = String(id ?? '')
+    const label = entryOf(key)?.name ?? key
+    return Object.assign(
+      new Error(`Cannot use the built-in ${label} connector while a saved MCP capability named "${key}" exists. Delete or rename the "${key}" capability first.`),
+      { code: 'bot/conflict' },
+    )
+  }
+  const takenConnectorIds = () => {
+    const taken = new Set(Object.keys(state.connectors ?? {}))
+    for (const [name, item] of Object.entries(state.capabilities?.items ?? {})) {
+      if (item?.kind === 'mcp') taken.add(name)
+    }
+    return taken
+  }
+  let lastCollidingCapIds = null
+  const collidingCapabilityIdsFingerprint = () => {
+    const items = state.capabilities?.items
+    if (!items || typeof items !== 'object') return ''
+    const ids = []
+    for (const entry of CATALOG) {
+      if (entry.id === 'mail' || entry.id === 'x') continue
+      if (!hasCustomConnector(entry.id) && own(items, entry.id)?.kind === 'mcp') ids.push(entry.id)
+    }
+    return ids.join(',')
+  }
   const entries = () => {
     const customIds = new Set()
     const customs = []
@@ -97,10 +140,14 @@ export function install(rt) {
         customs.push(customEntry(id, custom))
       }
     }
-    // Existing user-defined custom connectors always win over newly introduced
-    // catalog entries with the same ID so credentials for a private server can
-    // never be redirected to a public catalog endpoint after an upgrade.
-    const list = CATALOG.filter(entry => (entry.id !== 'github' || options !== null) && !customIds.has(entry.id))
+    // Existing user-defined custom connectors and saved MCP capabilities always
+    // win over newly introduced catalog entries with the same ID so private
+    // endpoints and `mcp__<id>__*` namespaces are never shadowed after upgrade.
+    const list = CATALOG.filter(entry =>
+      (entry.id !== 'github' || options !== null)
+      && !customIds.has(entry.id)
+      && !isCatalogCapabilityCollision(entry.id),
+    )
     list.push(...customs)
     return list
   }
@@ -110,6 +157,7 @@ export function install(rt) {
       CONNECTOR_IDS.add(id)
       return customEntry(id, saved.custom)
     }
+    if (isCatalogCapabilityCollision(id)) return undefined
     const catalog = entryOf(id)
     // rt.config.github keeps its url/api overrides from the old single connector.
     if (catalog !== undefined && id === 'github' && options?.url !== undefined) {
@@ -124,7 +172,9 @@ export function install(rt) {
     return undefined
   }
   const known = (id) => {
-    const entry = entryFor(String(id ?? ''))
+    const key = String(id ?? '')
+    if (isCatalogCapabilityCollision(key)) throw capabilityCollisionError(key)
+    const entry = entryFor(key)
     if (entry === undefined || entry.id === 'github' && options === null) throw new Error('No such connector')
     return entry
   }
@@ -221,8 +271,10 @@ export function install(rt) {
   const resolveRefs = (value) => String(value).replace(SECRET_REF, (_m, name) => rt.secretValue(name) ?? '')
 
   async function configFor(id) {
+    if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
     const entry = entryFor(id)
-    if (entry?.custom !== undefined && entry.custom.command !== undefined) {
+    if (entry === undefined) throw new Error('No such connector')
+    if (entry.custom !== undefined && entry.custom.command !== undefined) {
       const env = {}
       for (const [key, raw] of Object.entries(entry.custom.env ?? {})) env[key] = resolveRefs(raw)
       const args = (entry.custom.args ?? []).map(resolveRefs)
@@ -334,15 +386,19 @@ export function install(rt) {
   }
 
   async function mountOne(id) {
+    if (isCatalogCapabilityCollision(id)) {
+      await unmount(id, { invalidate: true })
+      return
+    }
     const fp = await fingerprint(id)
     if (mounts.get(id)?.fp === fp) return
     await unmount(id)
     statuses.set(id, { state: 'connecting', owner: 'mount' })
     try {
       const plugin = await loadMcpPlugin()
-      if (stopped) return
+      if (stopped || isCatalogCapabilityCollision(id)) return
       const config = { ...(await configFor(id)), failOnStartupError: true }
-      if (stopped) return
+      if (stopped || isCatalogCapabilityCollision(id)) return
       const fiber = ctx.plugin(plugin, config)
       const mount = { fp, fiber, connecting: true }
       mounts.set(id, mount)
@@ -492,10 +548,11 @@ export function install(rt) {
   }
 
   async function reconcile(force = false) {
+    lastCollidingCapIds = collidingCapabilityIdsFingerprint()
     await migrateRetiredCatalog()
     await resolveConnectorSecrets()
     for (const id of mounts.keys()) {
-      const missing = !hasCredential(id)
+      const missing = !hasCredential(id) || isCatalogCapabilityCollision(id)
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
@@ -920,7 +977,9 @@ export function install(rt) {
     try {
       if (result.error !== null && result.error !== undefined) throw new Error(result.errorDescription ?? result.error)
       if (result.state !== pending.expectedState) throw new Error('The sign-in answer did not match this attempt (state mismatch). Try again.')
+      if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
       const entry = entryFor(id)
+      if (entry === undefined) throw new Error('No such connector')
       const tokens = await oauth.exchange(pending.discovery, pending.clientInformation, { code: result.code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: result.iss ?? undefined })
       // Re-confirm this attempt was not cancelled or superseded while `exchange()`
       // was in flight so a late callback can never overwrite credentials or wipe a
@@ -1024,6 +1083,7 @@ export function install(rt) {
 
   // One refresh per connector at a time; read-only windows never write.
   function refreshConnector(id) {
+    if (isCatalogCapabilityCollision(id)) return Promise.resolve(false)
     if (refreshes.has(id)) return refreshes.get(id)
     const job = (async () => {
       const readOnly = rt.readOnly()
@@ -1175,6 +1235,7 @@ export function install(rt) {
       ? (xApi?.activeToolNames?.().join(', ') || X_TOOL_NAMES.join(', '))
       : `mcp__${id}__*`)
   const settleRequests = async (id) => {
+    if (isCatalogCapabilityCollision(id)) return
     const notes = []
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
       for (const request of list) {
@@ -1278,6 +1339,7 @@ export function install(rt) {
   function retryRefusal(id, agentId) {
     const bot = rt.botOf(rt.selfOf(agentId))
     if (bot === undefined) return 'Only Bots on the team can use retry_connector.'
+    if (isCatalogCapabilityCollision(id)) return capabilityCollisionError(id).message
     const entry = entryFor(id)
     if (entry === undefined || id === 'github' && options === null) return `No connector named ${id}.`
     if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
@@ -1356,6 +1418,10 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = String(args.id ?? '').trim()
+      if (isCatalogCapabilityCollision(id)) {
+        const label = entryOf(id)?.name ?? id
+        return `Cannot connect the built-in ${label} connector while a saved MCP capability named "${id}" exists. Ask the user to delete or rename the "${id}" capability first, or use the existing mcp__${id}__* capability tools.`
+      }
       const entry = id === 'mail' ? entryOf('mail') : entryFor(id)
       if (entry === undefined) return `No connector named ${id}.`
       const agentId = exec.agent?.id
@@ -1744,7 +1810,7 @@ export function install(rt) {
         for (const val of Object.values(body.env ?? {})) rejectSecretRefText(String(val))
       }
       await migrateRetiredCatalog()
-      const taken = new Set(Object.keys(state.connectors ?? {}))
+      const taken = takenConnectorIds()
       const id = customId(name, taken)
       const custom = url !== undefined
         ? { name, url, headers: body.headers && typeof body.headers === 'object' ? body.headers : {}, ...(oauth ? { oauth: true } : {}) }
@@ -1770,7 +1836,7 @@ export function install(rt) {
       // https nor loopback is skipped and reported instead of being connected to.
       const skipped = []
       for (const { name, spec } of picked) {
-        const taken = new Set(Object.keys(state.connectors ?? {}))
+        const taken = takenConnectorIds()
         const id = customId(name, taken)
         const custom = { name }
         const address = importUrl(spec)
@@ -1852,14 +1918,35 @@ export function install(rt) {
     return endpoints[endpoint](body ?? {})
   }
 
+  const syncOnCapabilityCollisionChange = () => {
+    if (stopped) return
+    const next = collidingCapabilityIdsFingerprint()
+    if (lastCollidingCapIds === null) {
+      lastCollidingCapIds = next
+      if (next === '') return
+    } else if (next === lastCollidingCapIds) {
+      return
+    } else {
+      lastCollidingCapIds = next
+    }
+    rt.reapplyToolMasks?.()
+    void sync()
+  }
   const offSecretsChanged = rt.onSecretsChanged?.(() => { if (!stopped) void sync() })
+  const offSaved = rt.onSaved?.(syncOnCapabilityCollisionChange)
+  const offRefresh = rt.onRefresh?.(syncOnCapabilityCollisionChange)
 
   ctx.effect(() => {
     stopped = false
-    void rt.load().then(() => rt.loadSecrets()).then(() => sync())
+    void rt.load().then(() => {
+      lastCollidingCapIds = collidingCapabilityIdsFingerprint()
+      return rt.loadSecrets()
+    }).then(() => sync())
     return () => {
       stopped = true
       offSecretsChanged?.()
+      offSaved?.()
+      offRefresh?.()
       const released = [...pendings.values()].map(pending => {
         if (pending.timer !== undefined) clearTimeout(pending.timer)
         return closeListener(pending.listener)
@@ -1880,6 +1967,7 @@ export function install(rt) {
     connectorOffFor: (botId) => {
       const prefixes = []
       for (const entry of entries()) {
+        if (isCatalogCapabilityCollision(entry.id)) continue
         if (!offFor(entry.id).includes(botId)) continue
         if (entry.id === 'mail') prefixes.push('mail_')
         else if (entry.id === 'x') prefixes.push(...X_TOOL_NAMES)
@@ -1888,6 +1976,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
+    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync },
   })
 }

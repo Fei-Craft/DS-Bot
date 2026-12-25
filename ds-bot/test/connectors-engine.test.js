@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -4059,4 +4059,214 @@ test('concurrent connector-set { botId, enabled } toggles merge atomically witho
   await rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'm1', enabled: true })
   const afterEnable = rt.connectorsView().connectors.find(c => c.id === 'context7')
   assert.deepEqual(afterEnable.offFor, ['b2'], 're-enabling m1 preserves b2 disabled')
+})
+
+test('pre-existing saved MCP capability owning a new catalog ID blocks built-in mount, connect, set, request, and offFor masking until deleted', async (t) => {
+  const home = teamHome()
+  const seedCtx = fakeContext()
+  const seedRt = createRuntime(seedCtx, { home, github: false })
+  await seedRt.load()
+  // Even if stale built-in credentials or offFor rows exist on disk alongside a
+  // pre-existing saved MCP capability, the saved capability exclusively owns `mcp__<id>__*`.
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_GITLAB_TOKEN', value: 'TEST-stale-builtin-gitlab-token', scope: [] })
+  await seedCtx.dispose()
+
+  const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  seededState.capabilities = {
+    items: {
+      gitlab: {
+        name: 'gitlab',
+        kind: 'mcp',
+        description: 'Self-hosted corp GitLab MCP',
+        transport: 'streamable-http',
+        url: 'https://gitlab.corp.internal/api/v4/mcp',
+        headers: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 10,
+        updatedAt: 10,
+      },
+      jina: {
+        name: 'jina',
+        kind: 'mcp',
+        description: 'Custom Jina MCP',
+        transport: 'stdio',
+        command: 'node',
+        args: [],
+        env: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 11,
+        updatedAt: 11,
+      },
+      'corp-mcp': {
+        name: 'corp-mcp',
+        kind: 'mcp',
+        description: 'Existing non-catalog MCP capability',
+        transport: 'streamable-http',
+        url: 'https://corp-mcp.internal/mcp',
+        headers: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 12,
+        updatedAt: 12,
+      },
+    },
+  }
+  seededState.bots.m1.capabilities = ['gitlab', 'jina']
+  seededState.connectors = {
+    gitlab: { connectedAt: 100, offFor: ['m1'] },
+    jina: { connectedAt: 100, offFor: ['m1'] },
+    notion: { connectedAt: 100, offFor: ['m1'] },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
+
+  const ctx = fakeContext()
+  const plugin = { name: 'mcp', apply() {} }
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: plugin }), unwrapExports: e => e.default } : undefined
+  const mounted = []
+  ctx.plugin = (_given, config) => {
+    const m = { config, disposed: false }
+    mounted.push(m)
+    return { await: async () => {}, dispose: () => { m.disposed = true } }
+  }
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  let reapplyCalls = 0
+  const origReapply = rt.reapplyToolMasks
+  rt.reapplyToolMasks = () => {
+    reapplyCalls += 1
+    origReapply?.()
+  }
+  await rt.load()
+  await rt.loadSecrets()
+  await rt.connectorsInternals.sync(true)
+
+  // 1. Built-in gitlab and jina must NOT mount, appear in connectorsView/list_connectors,
+  //    expose upstream credentials, or emit mcp__<id>__ via connectorOffFor.
+  assert.equal(mounted.some(m => m.config?.serverName === 'gitlab'), false, 'built-in gitlab must never mount while saved gitlab MCP capability exists')
+  assert.equal(mounted.some(m => m.config?.serverName === 'jina'), false, 'built-in jina must never mount while saved jina MCP capability exists')
+  await assert.rejects(rt.connectorsInternals.configFor('gitlab'), err => err?.code === 'bot/conflict' && /saved MCP capability named "gitlab"/i.test(err.message))
+  await assert.rejects(rt.connectorsInternals.configFor('jina'), err => err?.code === 'bot/conflict' && /saved MCP capability named "jina"/i.test(err.message))
+  assert.equal(rt.connectorsInternals.upstreamOf('gitlab'), undefined)
+  assert.equal(rt.connectorsInternals.upstreamOf('jina'), undefined)
+  const initialViewIds = new Set(rt.connectorsView().connectors.map(c => c.id))
+  assert.equal(initialViewIds.has('gitlab'), false, 'colliding built-in gitlab is hidden from connectorsView')
+  assert.equal(initialViewIds.has('jina'), false, 'colliding built-in jina is hidden from connectorsView')
+  assert.deepEqual(rt.connectorOffFor('m1'), ['mcp__notion__'], 'connectorOffFor must never emit mcp__gitlab__ or mcp__jina__ and mask saved MCP capabilities')
+
+  // 2. All connect / configure / retry / disconnect / request entrypoints reject with bot/conflict.
+  await assert.rejects(
+    rt.connectorEndpoint('connector-connect', { id: 'gitlab', token: 'TEST-public-gitlab-token' }),
+    err => err?.code === 'bot/conflict' && /saved MCP capability named "gitlab"/i.test(err.message),
+  )
+  await assert.rejects(
+    rt.connectorEndpoint('connector-connect', { id: 'jina' }),
+    err => err?.code === 'bot/conflict' && /saved MCP capability named "jina"/i.test(err.message),
+  )
+  await assert.rejects(
+    rt.connectorEndpoint('connector-set', { id: 'gitlab', offFor: ['m1'] }),
+    err => err?.code === 'bot/conflict',
+  )
+  await assert.rejects(
+    rt.connectorEndpoint('connector-retry', { id: 'gitlab' }),
+    err => err?.code === 'bot/conflict',
+  )
+  await assert.rejects(
+    rt.connectorEndpoint('connector-disconnect', { id: 'gitlab' }),
+    err => err?.code === 'bot/conflict',
+  )
+
+  const listConnectors = rt.teamTools.find(d => d.name === 'list_connectors')
+  const listed = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.doesNotMatch(listed, /\(gitlab\)|\(jina\)/, 'list_connectors hides built-in connectors shadowed by saved MCP capabilities')
+
+  const requestConnector = rt.teamTools.find(d => d.name === 'request_connector')
+  const reqReply = String(await requestConnector.execute({ id: 'gitlab', purpose: 'open MR' }, { agent: { id: 'm1' } }))
+  assert.match(reqReply, /saved MCP capability named "gitlab"/i)
+  assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'colliding built-in must not create a request card')
+
+  const retryConnector = rt.teamTools.find(d => d.name === 'retry_connector')
+  const retryReply = String(await retryConnector.execute({ id: 'gitlab' }, { agent: { id: 'm1' } }))
+  assert.match(retryReply, /saved MCP capability named "gitlab"/i)
+
+  // Adding a new custom connector whose name slug matches an existing saved MCP capability
+  // avoids colliding with that capability's `mcp__<name>__*` namespace.
+  const addedView = await rt.connectorEndpoint('connector-add', { name: 'Corp MCP', url: 'https://other-corp.internal/mcp' })
+  const addedCorp = addedView.connectors.find(c => c.custom === true && c.name === 'Corp MCP')
+  assert.ok(addedCorp, 'custom connector added')
+  assert.notEqual(addedCorp.id, 'corp-mcp', 'new custom connector ID must not collide with saved corp-mcp MCP capability')
+
+  // 3. Deleting the saved MCP capabilities immediately unblocks the built-in connectors,
+  //    reapplies tool masks, and lets built-in gitlab & jina connect and mount normally.
+  const reapplyBeforeDelete = reapplyCalls
+  await rt.capabilityDelete('gitlab', { ui: true })
+  await rt.capabilityDelete('jina', { ui: true })
+  assert.ok(reapplyCalls > reapplyBeforeDelete, 'deleting colliding MCP capability triggers reapplyToolMasks')
+
+  const afterDeleteIds = new Set(rt.connectorsView().connectors.map(c => c.id))
+  assert.equal(afterDeleteIds.has('gitlab'), true, 'built-in gitlab immediately becomes available after capability delete')
+  assert.equal(afterDeleteIds.has('jina'), true, 'built-in jina immediately becomes available after capability delete')
+
+  await rt.connectorEndpoint('connector-connect', { id: 'gitlab', token: 'TEST-public-gitlab-token' })
+  assert.equal(mounted.some(m => m.config?.serverName === 'gitlab' && !m.disposed), true, 'built-in gitlab mounts after capability delete')
+  assert.deepEqual(rt.connectorsInternals.upstreamOf('gitlab'), {
+    url: 'https://gitlab.com/api/v4/mcp',
+    headers: { Authorization: 'Bearer TEST-public-gitlab-token' },
+  })
+  await rt.connectorEndpoint('connector-set', { id: 'gitlab', offFor: ['m1'] })
+  assert.ok(rt.connectorOffFor('m1').includes('mcp__gitlab__'), 'connectorOffFor resumes emitting mcp__gitlab__ once built-in owns gitlab')
+
+  await rt.connectorEndpoint('connector-connect', { id: 'jina' })
+  assert.equal(mounted.some(m => m.config?.serverName === 'jina' && !m.disposed), true, 'built-in jina mounts after capability delete')
+})
+
+test('saved non-MCP skill named like a new catalog ID does not block the built-in connector, while saved MCP capability stays protected in read-only mode', async (t) => {
+  const home = teamHome()
+  const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  seededState.capabilities = {
+    items: {
+      gitlab: {
+        name: 'gitlab',
+        kind: 'skill',
+        description: 'GitLab workflow guide',
+        content: 'Follow corp MR checklist.',
+        createdBy: 'm1',
+        createdAt: 10,
+        updatedAt: 10,
+      },
+      feishu: {
+        name: 'feishu',
+        kind: 'mcp',
+        description: 'Private Feishu MCP',
+        transport: 'streamable-http',
+        url: 'https://feishu.corp.internal/mcp',
+        headers: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 11,
+        updatedAt: 11,
+      },
+    },
+  }
+  seededState.connectors = {
+    feishu: { connectedAt: 100, offFor: ['m1'] },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
+  const diskBefore = readFileSync(join(home, 'state.json'), 'utf8')
+  // Another live process holds state.lock before this host even starts or loads state.json.
+  writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other' }))
+
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  assert.notEqual(rt.readOnly(), undefined, 'runtime boots genuinely read-only when another process holds state.lock')
+
+  const ids = new Set(rt.connectorsView().connectors.map(c => c.id))
+  assert.equal(ids.has('gitlab'), true, 'a saved skill named gitlab does not own mcp__gitlab__* and must not hide built-in gitlab')
+  assert.equal(ids.has('feishu'), false, 'a saved MCP capability named feishu hides built-in feishu even in read-only mode')
+  assert.deepEqual(rt.connectorOffFor('m1'), [], 'connectorOffFor does not mask saved feishu MCP capability in read-only mode')
+  await assert.rejects(rt.connectorsInternals.configFor('feishu'), err => err?.code === 'bot/conflict')
+  assert.equal(readFileSync(join(home, 'state.json'), 'utf8'), diskBefore, 'collision guard never mutates state.json in read-only mode')
 })
