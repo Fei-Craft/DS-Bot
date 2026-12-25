@@ -5353,6 +5353,10 @@ export function install(rt) {
     const currentGen = roomStopGen.get(room.id) ?? 0
     return isBotPendingPost(post) && Number.isInteger(post.stopGen) && post.stopGen < currentGen
   }
+  const isPreStopPost = (room, post) => {
+    const currentGen = roomStopGen.get(room.id) ?? 0
+    return currentGen > 0 && Number.isInteger(post?.stopGen) && post.stopGen < currentGen
+  }
   const noteDequeuedPosts = (roundKey, roomId, posts) => {
     if (roundKey === undefined || roundKey === null || !Array.isArray(posts) || posts.length === 0) return
     let byRoom = inflightDequeuedPosts.get(roundKey)
@@ -5667,7 +5671,7 @@ export function install(rt) {
     if (handle === null) return
     const work = handle.getWork(parentWorkId)
     if (work === undefined || (!isCallerWork(work) && !isCallWork(work))) return
-    if (work.status !== 'waiting' && !(work.status === 'queued' && roomClarification(parentWorkId, 'answer') !== undefined)) return
+    if (work.status !== 'waiting' && !(work.status === 'queued' && (roomClarification(parentWorkId, 'answer') !== undefined || work.originKind === 'group'))) return
     // A cancelled relay may still have a report wait. Keep its end-of-turn record
     // until the last obligation closes so that report settlement can recheck it.
     if (openChildWaitsOf(parentWorkId).length > 0 || handle.listWaits({ workId: parentWorkId, status: 'open' }).length > 0) return
@@ -9051,9 +9055,13 @@ export function install(rt) {
         return
       }
       if (round === undefined) {
-        if (!abortedBeforeWait && running.abort?.signal.aborted === true) {
-          // Stop happened while these posts were out of the inbox. Keep the user and
-          // draft posts for the next message, and retire the cancelled Bot relays.
+        if (
+          (!abortedBeforeWait && running.abort?.signal.aborted === true)
+          || posts.every(post => isPreStopPost(room, post))
+        ) {
+          // Stop happened after these posts were queued (either while they waited for the
+          // opening or before group_relay entered joinRound). Keep user and draft posts for
+          // the next message, and retire any cancelled Bot relays.
           sweepDequeuedPosts(running)
           const kept = posts.filter(post => {
             if (!isBotPendingPost(post)) return true
@@ -9204,10 +9212,24 @@ export function install(rt) {
     }
   }
 
+  const offReportWorkSettled = rt.onWorkSettled?.(({ work, outcome } = {}) => {
+    if (disposed || !work || typeof work !== 'object') return
+    if (outcome !== 'stopped' && outcome !== 'failed') return
+    const isReport = work.meta?.kind === REPORT_WORK_KIND
+      || work.meta?.migratedFrom === 'state.roomReports'
+      || (typeof work.workId === 'string' && work.workId.startsWith('room-report:'))
+    if (!isReport) return
+    if (typeof work.parentWorkId === 'string' && work.parentWorkId !== '') {
+      releaseOrphanedCallerWork(work.parentWorkId)
+    }
+  })
   const DISPOSE_ROUND_WAIT_MS = 2_000
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    if (typeof offReportWorkSettled === 'function') {
+      try { offReportWorkSettled() } catch { /* ignore */ }
+    }
     creatingGroupSessions.clear()
     presented.clear()
     explicitCallsByExchange.clear()
@@ -9486,13 +9508,16 @@ export function install(rt) {
     const userPost = post => post.botId === undefined && post.kickoff !== true && post.eventSource !== true && !event(post)
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
 
+    const clearOpeningPendingChildRelays = () => {
+      for (const item of posts) {
+        const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
+        if (droppedParent !== undefined && item?.exchangeId !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+      }
+    }
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room), signal)
       if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-        for (const item of posts) {
-          const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
-          if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
-        }
+        clearOpeningPendingChildRelays()
         return
       }
       const text = [post.text, ...(readings ?? []), ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
@@ -9594,10 +9619,7 @@ export function install(rt) {
         : []
       const readings = missingImageAttachments.length > 0 ? await rt.imagesForGroup(missingImageAttachments, rt.sessionOfRoom(room), signal) : []
       if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-        for (const item of posts) {
-          const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
-          if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
-        }
+        clearOpeningPendingChildRelays()
         return
       }
       if (signal.aborted) {
@@ -9619,12 +9641,16 @@ export function install(rt) {
         room.log[currentLogIndex] = cut
       }
     }
-    await rt.save()
-    if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-      for (const item of posts) {
-        const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
-        if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+    try {
+      await rt.save()
+    } catch (error) {
+      if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        clearOpeningPendingChildRelays()
       }
+      throw error
+    }
+    if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+      clearOpeningPendingChildRelays()
       return
     }
 
@@ -9694,9 +9720,9 @@ export function install(rt) {
       if (actionable.includes(post)) continue
       const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (poster === undefined) continue
-      if (openingCall(room, post).kind !== 'call') continue
+      if (openingCall(room, post).kind !== 'call' && !(post.externalPost === true && isCallRoute(post.route))) continue
       const droppedRelayParent = post.parentWorkId ?? post.parentBatchKey
-      if (droppedRelayParent !== undefined) clearPendingChildRelay(droppedRelayParent, post.exchangeId)
+      if (droppedRelayParent !== undefined && post.exchangeId !== undefined) clearPendingChildRelay(droppedRelayParent, post.exchangeId)
     }
     const multiPost = actionable.length > 1
     for (const post of actionable) {
@@ -9750,7 +9776,9 @@ export function install(rt) {
       // child work, and the parent must not keep waiting on a relay that resolved to
       // nothing. Clearing happens AFTER `callIn` — its transaction registers real children
       // first — so the orphan re-check never beats the child creation.
-      const relayParentId = kind === 'call' && poster !== undefined ? (post.parentWorkId ?? post.parentBatchKey) : undefined
+      const relayParentId = poster !== undefined && (kind === 'call' || (post.externalPost === true && isCallRoute(post.route)))
+        ? (post.parentWorkId ?? post.parentBatchKey)
+        : undefined
       if (speakers.length > 0) {
         const postNote = post.kickoff ? 'the group was just created'
           : post.eventSource === true ? 'a Watch event arrived in the group'
@@ -9819,6 +9847,7 @@ export function install(rt) {
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
           // here, and without registration a repeat private delegation re-ran the task.
           callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite })
+          if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
           if (rt.isAdminOf(room, poster.id)) {
             for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -9848,6 +9877,7 @@ export function install(rt) {
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
             ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
           })
+          if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
           if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
             for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -10071,9 +10101,29 @@ export function install(rt) {
         laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
         schedulePendingRoomLedgerRetry(room.id)
       } else {
-        const left = laterPosts.get(room.id) ?? []
-        laterPosts.delete(room.id)
-        startRound(room, [...left, ...queued], exec.agent, exec.callId, anchor)
+        const filteredQueued = queued.filter((post) => {
+          if (!isPostStoppedByRoomGen(room, post)) return true
+          if (post?.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+          return false
+        })
+        if (queued.length > 0 && filteredQueued.length === 0) {
+          // Every dequeued post was already cancelled by stopGen or ledger cancel.
+        } else if (filteredQueued.length > 0 && filteredQueued.every(post => isPreStopPost(room, post))) {
+          // Pre-stop user/draft posts reached group_relay after stop-room-work; park them
+          // until a post-stop message arrives, matching joinRound.
+          const kept = filteredQueued.filter((post) => {
+            if (!isBotPendingPost(post)) return true
+            rememberStoppedRelay(post.exchangeId)
+            rememberStoppedRelay(post.reportId)
+            if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+            return false
+          })
+          if (kept.length > 0) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...kept])
+        } else {
+          const left = laterPosts.get(room.id) ?? []
+          laterPosts.delete(room.id)
+          startRound(room, [...left, ...filteredQueued], exec.agent, exec.callId, anchor)
+        }
       }
       if (typeof rt.yieldToolTurn === 'function') rt.yieldToolTurn(exec, 'group_relay')
       else exec.concludeTurn?.()
@@ -11585,6 +11635,7 @@ export function install(rt) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)
+          if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
         } else {
           kept.push(post)
         }
@@ -11605,6 +11656,7 @@ export function install(rt) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)
+          if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
         }
       }
     }
@@ -11626,6 +11678,7 @@ export function install(rt) {
           if (!cancelable) continue
           rememberStoppedRelay(src.exchangeId)
           rememberStoppedRelay(src.reportId)
+          if (src.exchangeId !== undefined) clearPendingChildRelay(src.parentWorkId ?? src.parentBatchKey, src.exchangeId)
           if (roomAgent.inbox.remove(message.id) !== false) roomInboxChanged = true
         }
       }
@@ -12175,11 +12228,14 @@ export function install(rt) {
     clearPendingRoomLedgerRetry(room.id)
     bumpRoomStopGen(room.id)
     const stopEntryGen = roomStopGen.get(room.id) ?? 0
-    // An isolated image can leave a dequeued relay in laterPosts. Its opening may
-    // discard that relay before the cold stop reaches cancelRoomQueues.
-    for (const post of laterPosts.get(room.id) ?? []) {
-      if (isBotPendingPost(post) && post.exchangeId !== undefined) {
-        clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+    // Clear queued Bot relays across laterPosts, roomInbox, and inflight dequeued lanes
+    // synchronously after bumping stopGen so no concurrent report settlement or opening exit
+    // sees a stale pending child relay before cancelRoomQueues runs.
+    for (const list of [laterPosts.get(room.id), rt.roomInbox.get(room.id)]) {
+      for (const post of list ?? []) {
+        if (isBotPendingPost(post) && post.exchangeId !== undefined) {
+          clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+        }
       }
     }
     for (const byRoom of inflightDequeuedPosts.values()) {
@@ -12190,6 +12246,7 @@ export function install(rt) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)
+          if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
         }
       }
     }
