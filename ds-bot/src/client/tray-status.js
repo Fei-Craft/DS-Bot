@@ -5,10 +5,10 @@ import { characterStandaloneSvg, fnv1a, lookOf, shapeId, shapeRevision } from '.
 import { t } from './i18n.js'
 import { waitsOf } from './inbox-summary.js'
 import { lruGet, lruSet } from '../shared/lru.js'
+import { collectArchivedTaskSessionIds, isTerminalTaskStatus } from '../shared/task-status.js'
 import { currentPart } from './text.js'
 
 const STATE_PRIORITY = { waiting: 3, working: 2, unread: 1, idle: 0 }
-const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
 const ICON_CACHE_MAX = 64
 const ICON_PNG_MAX = 16384
 const iconCache = new Map()
@@ -20,17 +20,12 @@ function isMainBot(roster, id) {
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id)
 }
 
-function addAllTaskSessionIds(bot, add) {
+function addAllTaskSessionIds(bot, ids, add) {
   if (!Array.isArray(bot?.tasks)) return
   for (const task of bot.tasks) {
     if (!task || typeof task !== 'object') continue
     add(task.sessionId)
-    if (Array.isArray(task.parts)) {
-      for (const part of task.parts) add(part)
-    }
-    if (Array.isArray(task.segments)) {
-      for (const seg of task.segments) add(typeof seg === 'string' ? seg : seg?.sessionId)
-    }
+    collectArchivedTaskSessionIds(task, ids)
   }
 }
 
@@ -43,15 +38,15 @@ export function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part)
   }
-  addAllTaskSessionIds(bot, add)
+  addAllTaskSessionIds(bot, ids, add)
   return [...ids]
 }
 
 /**
- * Collect Session ids that carry live foreground/task status for a Bot.
- * Archived foreground parts (`bot.parts` other than `currentPart(bot)`), archived task
- * parts (`task.parts` / `task.segments`), and terminal tasks are excluded so stale
- * status flags on earlier or settled segments cannot pin the tray on working/waiting/unread.
+ * Collect Session ids that carry live execution status (`running` / `pendingInteraction`)
+ * for a Bot. Archived foreground parts (`bot.parts` other than `currentPart(bot)`),
+ * archived task parts (`task.parts` / `task.segments`), and terminal tasks are excluded
+ * so stale flags on earlier or settled segments cannot pin the tray on working/waiting.
  */
 export function botLiveSessionIds(bot) {
   if (!bot || typeof bot !== 'object') return []
@@ -61,7 +56,29 @@ export function botLiveSessionIds(bot) {
   if (Array.isArray(bot.tasks)) {
     for (const task of bot.tasks) {
       if (!task || typeof task !== 'object') continue
-      if (TERMINAL_TASK_STATUSES.has(task.status)) continue
+      if (isTerminalTaskStatus(task.status)) continue
+      add(task.sessionId)
+    }
+  }
+  return [...ids]
+}
+
+/**
+ * Collect Session ids that carry unread completion state (`completionUnread` / `completions`)
+ * for a Bot: `currentPart(bot)` plus every task's current leaf `task.sessionId` regardless of
+ * terminal status, so finished background/scheduled tasks still surface `unread` in the tray.
+ * Archived foreground parts (`bot.parts`) and archived task segments (`task.parts` /
+ * `task.segments`) stay excluded because opening a Bot clears only `currentPart(bot)`,
+ * matching `watchBotCompletions`, sidebar, inbox, and dock badge semantics.
+ */
+export function botUnreadSessionIds(bot) {
+  if (!bot || typeof bot !== 'object') return []
+  const ids = new Set()
+  const add = (value) => { if (typeof value === 'string' && value !== '') ids.add(value) }
+  add(currentPart(bot))
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== 'object') continue
       add(task.sessionId)
     }
   }
@@ -164,6 +181,7 @@ export function selectTrayBots({
     if (bot.hidden === true && !main) continue
     const ownedIds = botSessionIds(bot)
     const liveIds = botLiveSessionIds(bot)
+    const unreadIds = botUnreadSessionIds(bot)
     const waits = waitsOf(roster, { botId: bot.id })
     let pending = waits.any || approvalWaiting.has(bot.id)
     let working = activeWork.has(bot.id)
@@ -192,6 +210,10 @@ export function selectTrayBots({
       const status = statuses?.get?.(sid)
       if (status?.pendingInteraction !== undefined) pending = true
       if (status?.running === true) working = true
+    }
+
+    for (const sid of unreadIds) {
+      const status = statuses?.get?.(sid)
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true
     }
 

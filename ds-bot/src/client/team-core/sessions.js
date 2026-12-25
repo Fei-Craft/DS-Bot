@@ -1,6 +1,7 @@
 // Client-side session store for standalone hosts (desktop app and future own-UI hosts)
 // that maintain session rows, status flags, pending sends, turn outlines, closing replies,
 // user questions, queues, and connection state without DSH's frontend services.
+import { collectArchivedTaskSessionIds, isTerminalTaskStatus } from '../../shared/task-status.js'
 import { toolState } from '../mark.js'
 import { currentPart } from '../text.js'
 import { createSource } from './roster.js'
@@ -8,26 +9,11 @@ import { createSource } from './roster.js'
 export const EMPTY_PENDING = Object.freeze([])
 const EMPTY_TURN_FACTS = Object.freeze({ turns: undefined, openTurn: undefined })
 const MAX_CONFIRMED_USERS = 512
-const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
 
 const addSessionId = (sid, out) => {
   if (typeof sid !== 'string' || sid === '') return out
   const target = out ?? new Set()
   target.add(sid)
-  return target
-}
-
-// Historical task parts (`task.parts` / `task.segments` pushed by `pushThreadPart`) are
-// archived segments, never live task sessions.
-const collectArchivedTaskSessionIds = (task, out) => {
-  if (!task || typeof task !== 'object') return out
-  let target = out
-  if (Array.isArray(task.parts)) {
-    for (const part of task.parts) target = addSessionId(part, target)
-  }
-  if (Array.isArray(task.segments)) {
-    for (const seg of task.segments) target = addSessionId(typeof seg === 'string' ? seg : seg?.sessionId, target)
-  }
   return target
 }
 
@@ -553,7 +539,7 @@ export function createSessionStore({
       if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
         for (const task of bot.tasks) {
           if (!task || typeof task !== 'object') continue
-          if (TERMINAL_TASK_STATUSES.has(task.status)) {
+          if (isTerminalTaskStatus(task.status)) {
             retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids)
             retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids)
           } else {

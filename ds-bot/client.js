@@ -34487,6 +34487,33 @@ function createTeamPull({
   return { pull, reset, avatarRefs };
 }
 
+// src/shared/task-status.js
+var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "done",
+  "completed",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "stopped"
+]);
+var isTerminalTaskStatus = (status) => TERMINAL_TASK_STATUSES.has(status);
+function collectArchivedTaskSessionIds(task, out = null) {
+  if (!task || typeof task !== "object") return out;
+  let target = out;
+  const add = (sid) => {
+    if (typeof sid !== "string" || sid === "") return;
+    if (target === null) target = /* @__PURE__ */ new Set();
+    target.add(sid);
+  };
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part);
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+  }
+  return target;
+}
+
 // src/client/avatar/clips.js
 var TURN = 5;
 function bezier(x1, y1, x2, y2) {
@@ -38102,22 +38129,10 @@ init_text();
 var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
-var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set(["done", "completed", "cancelled", "failed", "interrupted", "stopped"]);
 var addSessionId = (sid, out) => {
   if (typeof sid !== "string" || sid === "") return out;
   const target = out ?? /* @__PURE__ */ new Set();
   target.add(sid);
-  return target;
-};
-var collectArchivedTaskSessionIds = (task, out) => {
-  if (!task || typeof task !== "object") return out;
-  let target = out;
-  if (Array.isArray(task.parts)) {
-    for (const part of task.parts) target = addSessionId(part, target);
-  }
-  if (Array.isArray(task.segments)) {
-    for (const seg of task.segments) target = addSessionId(typeof seg === "string" ? seg : seg?.sessionId, target);
-  }
   return target;
 };
 function createBus() {
@@ -38621,7 +38636,7 @@ ${text}`, seq });
       if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
         for (const task of bot.tasks) {
           if (!task || typeof task !== "object") continue;
-          if (TERMINAL_TASK_STATUSES.has(task.status)) {
+          if (isTerminalTaskStatus(task.status)) {
             retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids);
             retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
           } else {
@@ -111311,7 +111326,6 @@ function notificationRows({ statuses, roster }) {
 init_i18n();
 init_text();
 var STATE_PRIORITY = { waiting: 3, working: 2, unread: 1, idle: 0 };
-var TERMINAL_TASK_STATUSES2 = /* @__PURE__ */ new Set(["done", "completed", "cancelled", "failed", "interrupted", "stopped"]);
 var ICON_CACHE_MAX = 64;
 var ICON_PNG_MAX = 16384;
 var iconCache = /* @__PURE__ */ new Map();
@@ -111321,17 +111335,12 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
-function addAllTaskSessionIds(bot, add) {
+function addAllTaskSessionIds(bot, ids, add) {
   if (!Array.isArray(bot?.tasks)) return;
   for (const task of bot.tasks) {
     if (!task || typeof task !== "object") continue;
     add(task.sessionId);
-    if (Array.isArray(task.parts)) {
-      for (const part of task.parts) add(part);
-    }
-    if (Array.isArray(task.segments)) {
-      for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
-    }
+    collectArchivedTaskSessionIds(task, ids);
   }
 }
 function botSessionIds(bot) {
@@ -111344,7 +111353,7 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
-  addAllTaskSessionIds(bot, add);
+  addAllTaskSessionIds(bot, ids, add);
   return [...ids];
 }
 function botLiveSessionIds(bot) {
@@ -111357,7 +111366,22 @@ function botLiveSessionIds(bot) {
   if (Array.isArray(bot.tasks)) {
     for (const task of bot.tasks) {
       if (!task || typeof task !== "object") continue;
-      if (TERMINAL_TASK_STATUSES2.has(task.status)) continue;
+      if (isTerminalTaskStatus(task.status)) continue;
+      add(task.sessionId);
+    }
+  }
+  return [...ids];
+}
+function botUnreadSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== "object") continue;
       add(task.sessionId);
     }
   }
@@ -111446,6 +111470,7 @@ function selectTrayBots({
     if (bot.hidden === true && !main) continue;
     const ownedIds = botSessionIds(bot);
     const liveIds = botLiveSessionIds(bot);
+    const unreadIds = botUnreadSessionIds(bot);
     const waits = waitsOf(roster, { botId: bot.id });
     let pending = waits.any || approvalWaiting.has(bot.id);
     let working = activeWork.has(bot.id);
@@ -111468,6 +111493,9 @@ function selectTrayBots({
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
+    }
+    for (const sid of unreadIds) {
+      const status = statuses?.get?.(sid);
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
     }
     const state = pending ? "waiting" : working ? "working" : unread ? "unread" : "idle";

@@ -1670,3 +1670,130 @@ test('batchSources coalesces shared listeners, supports nesting, and skips liste
     unsubSecond()
   }
 })
+
+test('followWork and pruneSessions clear running/tool on terminal task leaves without wiping completionUnread', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const liveTools = new Map()
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  const trayState = botId => selectTrayBots({
+    roster: store.roster.getSnapshot(),
+    statuses: sessionStore.status.getSnapshot(),
+  }).find(row => row.id === botId)?.state
+
+  try {
+    // 1. Bot b1 runs a foreground turn on b1-p1 (tracked in liveRunning + liveTools),
+    //    then hands off into background task t1 while switching foreground to b1-p2.
+    //    Bot b2 runs a standalone background task t2 with archived parts/segments.
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'HandedOff', sessionId: 'b1-p1', parts: ['b1'] },
+        {
+          id: 'b2',
+          name: 'Background',
+          sessionId: 'b2-fg',
+          parts: ['b2'],
+          tasks: [{ id: 't2', sessionId: 'b2-t2-p2', status: 'running', parts: ['b2-t2-p1'], segments: [{ sessionId: 'b2-t2-p0' }] }],
+        },
+      ],
+      rooms: [],
+    }))
+    store.work.set({
+      bots: { b1: { since: 1000, tool: 'bash' } },
+      rooms: {},
+      activeRooms: [],
+      approvals: [],
+      turns: {},
+      agents: {},
+    })
+    sessionStore.setStatus('b2-t2-p2', { running: true })
+    sessionStore.setStatus('b2-t2-p1', { running: true, completionUnread: true })
+    sessionStore.setStatus('b2-t2-p0', { running: true, completionUnread: true })
+
+    // Hand off b1-p1 to background task t1.
+    batchSources(() => {
+      store.roster.set(indexRoster({
+        bots: [
+          {
+            id: 'b1',
+            name: 'HandedOff',
+            sessionId: 'b1-p2',
+            parts: ['b1', 'b1-p1'],
+            tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'running' }],
+          },
+          {
+            id: 'b2',
+            name: 'Background',
+            sessionId: 'b2-fg',
+            parts: ['b2'],
+            tasks: [{ id: 't2', sessionId: 'b2-t2-p2', status: 'running', parts: ['b2-t2-p1'], segments: [{ sessionId: 'b2-t2-p0' }] }],
+          },
+        ],
+        rooms: [],
+      }))
+      store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    })
+    assert.equal(trayState('b1'), 'working')
+    assert.equal(trayState('b2'), 'working')
+
+    // 2. Both background tasks finish while unviewed: completionUnread lands on their leaf sessions,
+    //    then the next roster snapshot marks t1 'done' and t2 'completed'.
+    sessionStore.setStatus('b1-p1', { completionUnread: true })
+    sessionStore.setStatus('b2-t2-p2', { completionUnread: true })
+
+    const settledRoster = indexRoster({
+      bots: [
+        {
+          id: 'b1',
+          name: 'HandedOff',
+          sessionId: 'b1-p2',
+          parts: ['b1', 'b1-p1'],
+          tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'done' }],
+        },
+        {
+          id: 'b2',
+          name: 'Background',
+          sessionId: 'b2-fg',
+          parts: ['b2'],
+          tasks: [{ id: 't2', sessionId: 'b2-t2-p2', status: 'completed', parts: ['b2-t2-p1'], segments: [{ sessionId: 'b2-t2-p0' }] }],
+        },
+      ],
+      rooms: [],
+    })
+    store.roster.set(settledRoster)
+    sessionStore.pruneSessions(settledRoster)
+
+    // followWork clears running & live tool flags without touching completionUnread;
+    // pruneSessions keeps terminal task leaf entries intact while listed in bot.tasks.
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.completionUnread, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p2')?.completionUnread, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p1')?.running, false)
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'unread')
+    assert.equal(trayState('b2'), 'unread')
+
+    // 3. Opening each finished task leaf clears completionUnread and returns the tray to idle,
+    //    even though archived task part b2-t2-p1 still carried a stale completionUnread flag.
+    sessionStore.show('b1-p1')
+    sessionStore.show('b2-t2-p2')
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.completionUnread, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p2')?.completionUnread, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p1')?.completionUnread, true)
+    assert.equal(trayState('b1'), 'idle')
+    assert.equal(trayState('b2'), 'idle')
+  } finally {
+    stopRoster()
+    stopWork()
+  }
+})
