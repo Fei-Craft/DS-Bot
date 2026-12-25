@@ -746,6 +746,9 @@ export class CodeModeExecutor {
         },
       },
       async execute(args, exec) {
+        if (self._disposed || self.manager?.disposed === true) {
+          throw new Error('Code Mode was disposed before the script started.')
+        }
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
         const cwd = exec.agent?.session?.header?.cwd ?? process.cwd()
 

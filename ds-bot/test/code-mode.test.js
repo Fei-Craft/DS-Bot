@@ -1492,4 +1492,65 @@ test('dispose during dryRunScript keeps tools/change active on hot switch, block
       pSet.dispose()
     }
   }
+
+  // 4. Hot-switch dispose() while run_code is queued behind an earlier batch call refuses to start on a detached executor.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    let dryRunCalls = 0
+    let runCalls = 0
+    const fakePool = {
+      async runDryRun() { dryRunCalls += 1; return { ok: true } },
+      run() { runCalls += 1; throw new Error('must not start script on disposed executor') },
+      dispose() {},
+    }
+    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
+    const sharedManager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+    t.after(() => sharedManager.disposeAll())
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
+      workerPool: fakePool,
+      manager: sharedManager,
+    })
+    const firstStarted = Promise.withResolvers()
+    let releaseFirst
+    const firstGate = new Promise(resolve => { releaseFirst = resolve })
+    ctx.tools.register(makeTool('first_tool', async () => {
+      firstStarted.resolve()
+      await firstGate
+      return 'first-ok'
+    }))
+    ctx.tools.register(makeTool('mcp__queued__target', async () => 'nope'))
+    const agent = { id: 'queued-hot', ctx, session: { id: 'queued-hot', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    t.after(() => toolSet.dispose())
+
+    const batchPromise = executor.execute({
+      calls: [
+        call('first_tool', {}, 'first-1'),
+        call('run_code', { code: 'return await tools.mcp.queued.target({})' }, 'queued-rc-1'),
+      ],
+      agent,
+      toolSet,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await firstStarted.promise
+    // Hot switch disposes executor while sharedManager stays live and run_code has not entered execute().
+    executor.dispose()
+    assert.equal(sharedManager.disposed, false)
+    await executor.settled
+    releaseFirst()
+
+    const res = await batchPromise
+    assert.equal(res.results[0].result.isError, false)
+    assert.equal(res.results[1].result.isError, true)
+    assert.match(content({ results: [res.results[1]] }), /disposed/)
+    assert.equal(dryRunCalls, 0)
+    assert.equal(runCalls, 0)
+    assert.equal(sharedManager.hasRunning('queued-hot'), false)
+    assert.equal(executor.livePendingRuns.size, 0)
+    assert.equal(executor.liveToolPruners.size, 0)
+  }
 })
