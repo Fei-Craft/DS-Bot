@@ -117,7 +117,7 @@ import { agentSessionToReuse, singleFlight } from './agent-new.js'
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
-import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember } from './host-service.js'
+import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember, resolveServiceInjectKeys } from './host-service.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout']
 
@@ -891,11 +891,11 @@ export function apply(ctx) {
         if (controller === undefined || span === undefined) return
         controller.toggleSource(CHATS_SOURCE, { trigger: '@', query: '', quoted: false, position: 'inline', span })
       },
-      speech: () => ctx.get('remote.speech') ?? undefined,
+      speech: () => readServiceMember(ctx, 'remote', 'speech') ?? undefined,
       voiceSetup: (providerId) => {
         const navigation = ctx.get('pluginNavigation')
         if (navigation !== undefined) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) }
-        const speech = ctx.get('remote.speech')
+        const speech = readServiceMember(ctx, 'remote', 'speech')
         return speech === undefined || typeof providerId !== 'string' || providerId.trim() === '' ? null : { prepare: () => requestPreparation(speech, providerId) }
       },
       closingReply: (sessionId, turn) => {
@@ -1217,13 +1217,30 @@ export function apply(ctx) {
         offDirectMounted = null
         off?.()
       }
-      const mountedFiber = scope.inject(['sidebarRight.mounted'], (mountedScope) => {
-        mountedScope.effect(() => {
+      let activeMounted = null
+      let offInjectedMounted = null
+      const injectedMounted = new Map()
+      const rebindInjectedMounted = () => {
+        const next = injectedMounted.get('sidebarRight:mounted') ?? injectedMounted.get('sidebarRight.mounted') ?? null
+        if (next === activeMounted) return
+        offInjectedMounted?.()
+        offInjectedMounted = null
+        activeMounted = next
+        if (activeMounted && typeof activeMounted.subscribe === 'function') {
           releaseDirectMounted()
-          const off = mountedScope['sidebarRight.mounted']?.subscribe?.(() => switchWindow.moved())
-          return () => { off?.() }
-        }, 'ds-bot: sidebarRight.mounted')
-      })
+          offInjectedMounted = activeMounted.subscribe(() => switchWindow.moved()) ?? null
+        }
+      }
+      const mountedFibers = resolveServiceInjectKeys(scope, 'sidebarRight', 'mounted').map(key => scope.inject([key], (mountedScope) => {
+        mountedScope.effect(() => {
+          injectedMounted.set(key, mountedScope[key] ?? null)
+          rebindInjectedMounted()
+          return () => {
+            injectedMounted.delete(key)
+            rebindInjectedMounted()
+          }
+        }, `ds-bot: ${key}`)
+      }))
       if (!hasContextProperty(scope, 'sidebarRight.mounted')) {
         offDirectMounted = scope.sidebarRight?.mounted?.subscribe?.(() => switchWindow.moved()) ?? null
       }
@@ -1233,7 +1250,17 @@ export function apply(ctx) {
         if (next && !drawer && drawerOpened(rightColumnOpen(document)) === 'collapse-column') collapseColumn()
         drawer = next
       })
-      return () => { clearTimeout(switchTimer); observer.disconnect(); releaseDirectMounted(); mountedFiber.dispose(); offUi() }
+      return () => {
+        clearTimeout(switchTimer)
+        observer.disconnect()
+        releaseDirectMounted()
+        offInjectedMounted?.()
+        offInjectedMounted = null
+        activeMounted = null
+        injectedMounted.clear()
+        for (const fiber of mountedFibers) fiber?.dispose?.()
+        offUi()
+      }
     }, 'ds-bot: one right panel')
   })
 

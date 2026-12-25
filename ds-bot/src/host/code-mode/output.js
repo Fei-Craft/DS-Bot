@@ -117,6 +117,9 @@ function collectStrings(value, out, seen) {
   }
 }
 
+// One line whatever the error of a call or its label holds: projection.js finds it by that.
+const closingLineOf = parts => `[${parts.join(' · ').replace(/\s*\n\s*/g, ' ')}]`
+
 export class ScriptOutputLedger {
   constructor({
     logDir,
@@ -495,7 +498,7 @@ export class ScriptOutputLedger {
         parts.push(`${this.textAfterCap} text() after budget in log`)
       }
       parts.push(logPart)
-      return `[${parts.join(' · ')}]`
+      return closingLineOf(parts)
     }
 
     const heading = status === 'cancelled' ? 'Script cancelled' : 'Script failed'
@@ -512,7 +515,7 @@ export class ScriptOutputLedger {
       parts.push(`${inFlightCalls} ${inFlightCalls === 1 ? 'call' : 'calls'} in flight`)
     }
     parts.push(logPart)
-    return `[${parts.join(' · ')}]`
+    return closingLineOf(parts)
   }
 
   formatProgressLine({
