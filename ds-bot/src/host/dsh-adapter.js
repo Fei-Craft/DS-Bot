@@ -3677,9 +3677,7 @@ export function install(rt) {
     const shouldWake = !siblingsActive && !isPausedHold && !hasBlockingWait
     const idLabel = childSessionId ?? childKey ?? 'dispatched session'
     const tag = label ? `${idLabel} (${label})` : idLabel
-    const cleanReceipt = typeof receiptText === 'string' && receiptText.trim() !== ''
-      ? headOf(receiptText.trim(), 1_200)
-      : ''
+    const cleanReceipt = typeof receiptText === 'string' ? receiptText.trim() : ''
     const outcomeText = outcome === 'receipt'
       ? (cleanReceipt !== ''
           ? `Dispatched session ${tag} returned a receipt while you were busy:\n${cleanReceipt}`
@@ -6875,7 +6873,17 @@ export function install(rt) {
         const hasRunningJobs = (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
         const hasPendingApproval = rt.waitsForApproval?.(sessionId) === true
         const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
-        const hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(sessionId, active.workId) === true
+        let hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
+          || (Array.isArray(work.meta?.dispatchedSessions) && work.meta.dispatchedSessions.length > 0)
+        // If durable SQLite meta lists dispatchedSessions that are not yet hydrated in memory
+        // (e.g. after a restart/hot-reload or part rollover), rehydrate on demand so live
+        // timers/expiration/child tracking are active before deciding yield vs settlement.
+        if (hasActiveDispatchedSessions
+          && (rt.dispatchedSessionsForWork?.(sessionId, active.workId)?.length ?? 0) === 0
+          && (rt.dispatchedSessionsForWork?.(work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined, active.workId)?.length ?? 0) === 0) {
+          rt.hydrateDispatchedSessions?.()
+          hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
+        }
         if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents || hasActiveDispatchedSessions) {
           if (activeAuth) {
             ackExactDeliveryIfNeeded(coordDb, active, event.turn)

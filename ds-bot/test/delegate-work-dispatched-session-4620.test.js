@@ -2663,3 +2663,86 @@ test('#4620-R26: background PTC run_code retains #W ownership after parent turn 
   assert.ok(dyingChild.calls.some(([k]) => k === 'cancel'), 'late PTC child from terminal #W2 must be cancelled/suppressed')
   assert.ok(rt.state.stoppedDispatchedSessions?.['ptc-dying-child-1'] > Date.now(), 'late PTC child must be tombstoned')
 })
+
+test('#4620-R27: dual hook deduplicates early-ended child, durable meta blocks premature done without hydration, and long receipts are not truncated', async (t) => {
+  const { rt, agents, agentOf, emit, emitToolsResult, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
+
+  // 1) R27-P1 (Reviewer A): Local child errors BEFORE Hook 1 (`tools/result`) fires.
+  //    Hook 1 detects early error and notifies `onDispatchedSessionEnded`; Hook 2 (`session/event tool/result`)
+  //    fires afterwards at T2 > T1 and MUST be deduplicated so the already-ended child is NOT re-registered.
+  await tool('delegate_work', { to: 'Writer', goal: 'Dual hook dedup on early-ended child', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  const t0 = Date.now() - 500
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-early-err', name: 'create_session', arguments: '{"title":"early-err"}' }, { time: t0 })
+  const earlyChild = agentOf('early-err-child-1')
+  earlyChild.status = 'idle'
+  earlyChild.session.snapshotEvents = () => [{ type: 'turn/end', time: t0 + 10, data: { turn: 1, reason: { kind: 'error', message: 'boom' } } }]
+
+  // Hook 1: tools/result sees early error -> notifies inbox and returns without registering.
+  emitToolsResult('b', { callId: 'c-early-err', name: 'create_session', arguments: '{"title":"early-err"}' }, {
+    value: { session_id: 'early-err-child-1' },
+    content: [{ type: 'text', text: '{"session_id":"early-err-child-1"}' }],
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'Hook 1 must not register early-ended child')
+
+  // Hook 2: session/event tool/result arrives later at Date.now() > t0 + 10 -> must NOT re-register.
+  emit('b', 'tool/result', {
+    message: { toolCallId: 'c-early-err', content: [{ type: 'text', text: '{"session_id":"early-err-child-1"}' }] },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'Hook 2 must NOT re-register already-ended child')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions, undefined, 'SQLite meta must remain empty after Hook 2')
+  emit('b', 'assistant/message', assistantText('Finishing turn 1 after early child failure.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // Because early error is unread in inbox and dispatchedSessions is empty, work queues immediately instead of hanging 15m.
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'queued' || followupsOf('b').length >= 2)
+  await tool('cancel_work', { target: rt.coordDb.getWork(w1Id).workRef, reason: 'cleanup' }, 'a')
+
+  // 2) R27-P1 (Reviewer B): Even if in-memory dispatched map is empty (e.g. missed hydration / hot-reload),
+  //    durable `work.meta.dispatchedSessions` blocks premature `done` at turn/end and rehydrates on demand.
+  await tool('delegate_work', { to: 'Writer', goal: 'Durable meta fallback on turn/end', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id))
+  const w2Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id)
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  // Write durable `meta.dispatchedSessions` directly without populating the in-memory Map.
+  rt.coordDb.updateWorkMeta(w2Id, meta => ({
+    ...meta,
+    dispatchedSessions: [{
+      childKey: 'unhydrated-child-1',
+      childSessionId: 'unhydrated-child-1',
+      parentSessionId: 'b',
+      since: Date.now(),
+      deadlineAt: Date.now() + 60_000,
+    }],
+  }))
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w2Id), [], 'in-memory map is intentionally empty before turn/end')
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), true, 'hasDispatchedSessions(b, workId) must check durable SQLite meta')
+  emit('b', 'assistant/message', assistantText('Waiting on unhydrated-child-1.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting', 'durable meta must prevent premature done even when in-memory map was empty')
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w2Id), ['unhydrated-child-1'], 'turn/end guard must rehydrate in-memory tracking on demand')
+
+  // 3) R27-P2 (Reviewer B): Long receipt (> 2500 chars) arriving while parent is busy must NOT be truncated to 1200 chars in SQLite payload.
+  const longMarker = 'END_OF_FULL_2600_CHAR_REVIEW_REPORT_MARKER'
+  const longReceipt = `${'A'.repeat(2_500)}\n${longMarker}`
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Busy user chat' }], source: { kind: 'user' } })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: longReceipt }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'unhydrated-child-1' },
+  })
+  const inboxEntry = rt.coordDb.listInbox(w2Id).find(m => m.kind === 'result')
+  assert.ok(inboxEntry, 'busy receipt must be persisted to SQLite inbox')
+  assert.ok((inboxEntry.bodyPreview ?? '').length <= 405, 'bodyPreview remains bounded')
+  assert.ok((inboxEntry.payload?.renderedText ?? '').includes(longMarker), 'full receipt tail must NOT be truncated at 1200 chars in payload.renderedText')
+  emit('b', 'assistant/message', assistantText('Replied to user.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await tool('cancel_work', { target: rt.coordDb.getWork(w2Id).workRef, reason: 'cleanup' }, 'a')
+})

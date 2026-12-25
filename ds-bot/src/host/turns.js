@@ -1429,6 +1429,10 @@ export function install(rt) {
       } else {
         rememberForegroundOpaqueDispatch(parentSessionId)
       }
+      recordSettledCreateSessionCall(parentSessionId, callId, {
+        ignored: true,
+        ...(childSessionId !== undefined ? { childSessionId } : {}),
+      })
       return
     }
     const label = extractDispatchedSessionLabel(effectiveArgs)
@@ -1442,6 +1446,14 @@ export function install(rt) {
     })
     if (started !== undefined) {
       recordSettledCreateSessionCall(parentSessionId, callId, { ignored: false, childSessionId: started.childSessionId })
+    } else {
+      // Deduplicate the second tool-result hook (`session/event tool/result` / `tool/ptc-dispatch`)
+      // when `noteDispatchedSessionStart` declined or already settled an early-ended child,
+      // preventing re-registration with a fresh `since = Date.now()`.
+      recordSettledCreateSessionCall(parentSessionId, callId, {
+        ignored: true,
+        ...(childSessionId !== undefined ? { childSessionId } : {}),
+      })
     }
   }
 
@@ -1524,11 +1536,42 @@ export function install(rt) {
   }
 
   const hasDispatchedSessions = (sessionId, workId) => {
-    const map = dispatchedSessionsByParent.get(sessionId)
-    if (map === undefined || map.size === 0) return false
-    if (typeof workId !== 'string' || workId === '') return true
-    for (const record of map.values()) {
-      if (record.workId === workId) return true
+    const hasSessionId = typeof sessionId === 'string' && sessionId !== ''
+    if (hasSessionId) {
+      const map = dispatchedSessionsByParent.get(sessionId)
+      if (map !== undefined && map.size > 0) {
+        if (typeof workId !== 'string' || workId === '') return true
+        for (const record of map.values()) {
+          if (record.workId === workId) return true
+        }
+      }
+    } else if (typeof workId === 'string' && workId !== '') {
+      for (const otherMap of dispatchedSessionsByParent.values()) {
+        for (const record of otherMap.values()) {
+          if (record.workId === workId) return true
+        }
+      }
+    }
+    if (typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:')) {
+      const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      const work = db && !db.isClosed?.() ? db.getWork?.(workId) : undefined
+      const persisted = work?.meta?.dispatchedSessions
+      if (Array.isArray(persisted) && persisted.length > 0) {
+        if (!hasSessionId) return true
+        const resolvedSid = work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
+        for (const item of persisted) {
+          const childKey = item?.childKey ?? item?.childSessionId
+          const liveParent = childKey !== undefined ? dispatchedSessionParent.get(childKey) : undefined
+          if (liveParent !== undefined) {
+            if (liveParent === sessionId) return true
+            continue
+          }
+          const itemParent = (typeof item?.parentSessionId === 'string' && item.parentSessionId !== '' ? item.parentSessionId : undefined)
+            ?? resolvedSid
+            ?? work.sessionId
+          if (itemParent === sessionId || resolvedSid === sessionId) return true
+        }
+      }
     }
     return false
   }
