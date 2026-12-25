@@ -482,6 +482,7 @@ var init_zh = __esm({
       URL: "URL",
       "Skill instructions": "技能说明",
       "New skill": "新技能",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "此 Bot 当前无权修改该技能。可拒绝更新，或在权限恢复后重试。",
       "Awaiting approval": "等待批准",
       Added: "新增",
       Modified: "已修改",
@@ -4936,6 +4937,7 @@ var init_ja = __esm({
       "URL": "URL",
       "Skill instructions": "スキルの指示",
       "New skill": "新しいスキル",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。",
       "Awaiting approval": "承認待ち",
       "Added": "追加",
       "Modified": "変更",
@@ -9654,6 +9656,7 @@ var init_ko = __esm({
       URL: "URL",
       "Skill instructions": "스킬 지침",
       "New skill": "새 스킬",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "이 Bot은 이 스킬을 수정할 수 없습니다. 업데이트를 거절하거나 권한이 복원되면 다시 시도하세요.",
       "Awaiting approval": "승인 대기 중",
       Added: "추가됨",
       Modified: "수정됨",
@@ -14415,6 +14418,7 @@ var init_es = __esm({
       URL: "URL",
       "Skill instructions": "Instrucciones de la habilidad",
       "New skill": "Nueva habilidad",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Este Bot no puede editar esta habilidad. Rechaza la actualización o vuelve a intentarlo cuando se restablezca el acceso.",
       "Awaiting approval": "Esperando aprobación",
       Added: "Añadido",
       Modified: "Modificado",
@@ -19174,6 +19178,7 @@ var init_fr = __esm({
       "URL": "URL",
       "Skill instructions": "Instructions de la compétence",
       "New skill": "Nouvelle compétence",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.",
       "Awaiting approval": "En attente d’approbation",
       "Added": "Ajouté",
       "Modified": "Modifié",
@@ -23892,6 +23897,7 @@ var init_de = __esm({
       URL: "URL",
       "Skill instructions": "Skill-Anweisungen",
       "New skill": "Neuer Skill",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.",
       "Awaiting approval": "Wartet auf Freigabe",
       Added: "Hinzugefügt",
       Modified: "Geändert",
@@ -63781,12 +63787,28 @@ var OFFICIAL_THEME_TOKEN_NAMES = [
   "--dsw-alias-scrollbar-bg-l2",
   "--dsw-alias-scrollbar-hover-l2",
   "--dsw-shadow-lv3",
+  "--dvui-page-inset",
   "--dsw-focus-ring-width",
   "--dsw-focus-ring-color",
   "--dsw-font-markdown-code-font-family",
   "--ds-transition-duration",
   "--ds-ease-in-out",
   "--ds-font-family-code"
+];
+var VIEW_THEME_VARS = [
+  ["--view-ink", "--bt-ink", "--dv-ink"],
+  ["--view-ink-2", "--bt-ink-2", "--dv-ink-2"],
+  ["--view-ink-3", "--bt-ink-3", "--dv-ink-3"],
+  ["--view-line", "--bt-line", "--dv-line"],
+  ["--view-line-2", "--bt-line-2", "--dv-line-2"],
+  ["--view-card", "--bt-card", "--dv-card"],
+  ["--view-main", "--bt-main", "--dv-main"],
+  ["--view-hover", "--bt-hover", "--dv-hover"],
+  ["--view-accent", "--bt-accent", "--dv-accent"],
+  ["--view-accent-ink", "--bt-accent-ink", "--dv-accent-ink"],
+  ["--view-green", "--bt-green", "--dv-green"],
+  ["--view-star", "--bt-star", "--dv-star"],
+  ["--view-danger", "--bt-danger", "--dv-danger"]
 ];
 var BT_FALLBACKS = [
   ["--dsw-alias-bg-base", "--bt-main"],
@@ -63969,6 +63991,14 @@ function serializeHostThemeDeclarations(doc, scopeElement) {
       declarations2.push(`${dswToken}:${value}`);
       seen.add(dswToken);
     }
+  }
+  for (const [name, legacy, source] of VIEW_THEME_VARS) {
+    const value = [source, legacy].flatMap((token) => [
+      readCssProperty(scopedTarget, scopedStyle, token),
+      readCssProperty(doc.body, bodyStyle, token),
+      readCssProperty(doc.documentElement, rootStyle, token)
+    ]).find(safeCssValue);
+    if (value !== void 0) declarations2.push(`${name}:${value}`, `${legacy}:${value}`);
   }
   return declarations2.join(";");
 }
@@ -65155,7 +65185,7 @@ var CANVAS_HTML_READY_EVENT = "dvui-canvas-html-ready";
 var CANVAS_HTML_PING_EVENT = "dvui-canvas-html-ping";
 var CANVAS_ERROR_MESSAGE_LIMIT = 1e3;
 var CANVAS_ERROR_LIMIT = 20;
-var CANVAS_INLINE_MIN_HEIGHT = 80;
+var CANVAS_INLINE_MIN_HEIGHT = 24;
 var CANVAS_INLINE_MAX_HEIGHT = 1600;
 function clampCanvasInlineHeight(value) {
   return Math.round(Math.min(CANVAS_INLINE_MAX_HEIGHT, Math.max(CANVAS_INLINE_MIN_HEIGHT, value)));
@@ -65167,7 +65197,7 @@ function createCaptureCode(nonce, options) {
   const rawNonceExpr = options?.rawNonceExpr === true;
   const nonceExpr = rawNonceExpr ? nonce : JSON.stringify(nonce);
   const hostNonceExpr = rawNonceExpr ? hostNonce : JSON.stringify(hostNonce);
-  const sizingCss = "html{font-family:" + SANDBOX_SANS_FONT_STACK + ';font-size:14px;line-height:1.5;color:var(--dsw-alias-label-primary);-webkit-text-size-adjust:100%}html :where(*,*::before,*::after){box-sizing:border-box}html[data-card-sizing="viewport"],html[data-card-sizing="viewport"]>body{height:100%;margin:0}html[data-card-sizing="content"]{height:auto;overflow-y:hidden}html[data-card-sizing="content"]>body{height:auto;min-height:0;margin:0;overflow-y:hidden}html:where([data-card-sizing="content"])>:where(body){padding:12px}';
+  const sizingCss = "html{font-family:" + SANDBOX_SANS_FONT_STACK + ';font-size:14px;line-height:1.5;color:var(--dsw-alias-label-primary);-webkit-text-size-adjust:100%}html :where(*,*::before,*::after){box-sizing:border-box}html[data-card-sizing="viewport"],html[data-card-sizing="viewport"]>body{height:100%;margin:0}html[data-card-sizing="content"]{height:auto;overflow-y:hidden}html[data-card-sizing="content"]>body{height:auto;min-height:0;margin:0;overflow-y:hidden}html:where([data-card-sizing="content"])>:where(body){padding:var(--dvui-page-inset,12px)}';
   return [
     "(function(nonce,sizing,initTheme,sizingCss,designCss,hostNonce){",
     "function makeMemStorage(){",
@@ -66828,7 +66858,7 @@ function InlineHtmlCard(props) {
       src: frame3.url,
       sandbox: "allow-scripts",
       referrerPolicy: "no-referrer",
-      title: t2("canvasFrame"),
+      title: props.title || t2("canvasFrame"),
       "data-deep-view-inline-html-frame": "",
       "data-card-sizing": "content"
     }
@@ -66859,21 +66889,6 @@ function InlineHtmlCard(props) {
 
 // src/deep-view/react/frame.jsx
 var import_react38 = __toESM(require("react"), 1);
-var THEME_VARS = [
-  ["--view-ink", "--bt-ink", "--dv-ink"],
-  ["--view-ink-2", "--bt-ink-2", "--dv-ink-2"],
-  ["--view-ink-3", "--bt-ink-3", "--dv-ink-3"],
-  ["--view-line", "--bt-line", "--dv-line"],
-  ["--view-line-2", "--bt-line-2", "--dv-line-2"],
-  ["--view-card", "--bt-card", "--dv-card"],
-  ["--view-main", "--bt-main", "--dv-main"],
-  ["--view-hover", "--bt-hover", "--dv-hover"],
-  ["--view-accent", "--bt-accent", "--dv-accent"],
-  ["--view-accent-ink", "--bt-accent-ink", "--dv-accent-ink"],
-  ["--view-green", "--bt-green", "--dv-green"],
-  ["--view-star", "--bt-star", "--dv-star"],
-  ["--view-danger", "--bt-danger", "--dv-danger"]
-];
 var FRAME_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
 var HEIGHT = "dv-view-height";
 var THEME = "dv-view-theme";
@@ -66897,7 +66912,7 @@ function themeVars2() {
   if (typeof getComputedStyle !== "function" || typeof document === "undefined" || !document.body) return {};
   const style = getComputedStyle(document.body);
   const vars = {};
-  for (const [view, legacy, source] of THEME_VARS) {
+  for (const [view, legacy, source] of VIEW_THEME_VARS) {
     const value = style.getPropertyValue(source).trim() || style.getPropertyValue(legacy).trim();
     if (value === "") continue;
     vars[view] = value;
@@ -66971,6 +66986,7 @@ function HtmlFrame({ node, t: t2 }) {
         html: String(node.html ?? ""),
         streaming: false,
         initialHeight: clampFrameHeight(node.height),
+        title: String(node.summary ?? ""),
         t: tr3
       }
     );
@@ -69855,7 +69871,8 @@ var engineViewT = createViewT(engineT);
 var viewT = (key, params) => {
   if (key === "Send") return t("Send to Bot");
   const translated2 = t(key, params);
-  return translated2 === english(key, params) ? engineViewT(key, params) : translated2;
+  if (translated2 !== english(key, params)) return translated2;
+  return uiEn[key] === void 0 ? engineViewT(key, params) : engineT(key, params);
 };
 
 // src/client/deep-view-title.js
@@ -70506,6 +70523,9 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card:not(.bt-view-settled):has(>.dv-view-body>.dvui-stack){gap:14px}
 .bt-view-card .dv-view-body>.dvui-stack{gap:18px}
+.bt-view-card .dvui-canvas-inline-shell{width:100%;border:0;border-radius:0;background:none}
+.bt-view-card .dvui-canvas-inline{--dvui-page-inset:0px;min-height:0}
+.bt-view-card .dvui-canvas-frame{background:none}
 .bt-view-card .dvui-stack>.bt-md,.bt-view-card .dvui-callout .bt-md{font-size:15px;line-height:23px}
 .bt-view-card .dvui-callout-icon{padding-top:4px}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}
@@ -115883,6 +115903,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
       showBody: open
     }, change);
   }
+  const blocked = proposal.approvalBlocked === true;
   const oldDetail = update && typeof proposal.previous?.description === "string" && proposal.previous.description !== proposal.description ? proposal.previous.description : void 0;
   return (0, import_react124.createElement)(DeepView, {
     wide: true,
@@ -115895,13 +115916,14 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react124.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react124.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react124.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react124.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      blocked ? (0, import_react124.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
-    badge: (0, import_react124.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react124.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
+    badge: (0, import_react124.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react124.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
     footer: (0, import_react124.createElement)(DeepViewActions, {
       actions: [
         { key: "decline", label: t("Decline"), variant: "secondary", className: "bt-learning-decline", disabled: busy, onClick: () => void runAnswer(false) },
-        { key: "approve", label: t("Approve"), icon: (0, import_react124.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy, onClick: () => void runAnswer(true) }
+        { key: "approve", label: t("Approve"), icon: (0, import_react124.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy || blocked, onClick: () => void runAnswer(true) }
       ]
     })
   }, change);

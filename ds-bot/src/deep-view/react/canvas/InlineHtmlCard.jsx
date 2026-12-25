@@ -313,7 +313,7 @@ export function InlineHtmlCard(props) {
               src={frame.url}
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
-              title={t('canvasFrame')}
+              title={props.title || t('canvasFrame')}
               data-deep-view-inline-html-frame=""
               data-card-sizing="content"
             />

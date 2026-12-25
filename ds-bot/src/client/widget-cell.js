@@ -370,6 +370,9 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card:not(.bt-view-settled):has(>.dv-view-body>.dvui-stack){gap:14px}
 .bt-view-card .dv-view-body>.dvui-stack{gap:18px}
+.bt-view-card .dvui-canvas-inline-shell{width:100%;border:0;border-radius:0;background:none}
+.bt-view-card .dvui-canvas-inline{--dvui-page-inset:0px;min-height:0}
+.bt-view-card .dvui-canvas-frame{background:none}
 .bt-view-card .dvui-stack>.bt-md,.bt-view-card .dvui-callout .bt-md{font-size:15px;line-height:23px}
 .bt-view-card .dvui-callout-icon{padding-top:4px}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}

@@ -20,5 +20,6 @@ const engineViewT = createViewT(engineT)
 export const viewT = (key, params) => {
   if (key === 'Send') return t('Send to Bot')
   const translated = t(key, params)
-  return translated === english(key, params) ? engineViewT(key, params) : translated
+  if (translated !== english(key, params)) return translated
+  return uiEn[key] === undefined ? engineViewT(key, params) : engineT(key, params)
 }
