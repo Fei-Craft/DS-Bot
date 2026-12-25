@@ -3,6 +3,7 @@
 // 2. Same-turn assistant reply + workspace/changes unify into one visual group with one trailing timestamp.
 // 3. Consecutive identical turn failures collapse into one FailureCell with a ×N count badge.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -462,4 +463,15 @@ test('SessionTranscript uses event-group endTime for subsequent time-separator g
   } finally {
     inst.unmount()
   }
+})
+
+test('app.css isolates ::details-content inside @supports and preserves borderless Classic tool rows and single diag divider', () => {
+  const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const detailsLines = css.split('\n').filter(line => line.includes('::details-content'))
+  assert.ok(detailsLines.length >= 3, 'expected @supports rules for ::details-content transitions and motion disables')
+  for (const line of detailsLines) {
+    assert.match(line, /^@supports selector\(::details-content\)\{/, `::details-content must not be mixed into legacy selector lists: ${line}`)
+  }
+  assert.match(css, /\.dsb-classic-chat \.dsb-tool\[data-open\]:not\(\[data-error\]\),\.dsb-classic-chat \.dsb-tool\[data-error\]\{box-shadow:none\}/)
+  assert.match(css, /\.dsb-diag-body\{display:flex;flex-direction:column;min-width:0\}/)
 })
