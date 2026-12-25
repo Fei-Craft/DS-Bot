@@ -61,3 +61,11 @@ export {
   createBrowserController,
   startComputerBridge,
 } from './actions.js'
+// Keep the quota sync module lazy: app/ui/src may only use the allowed team-core
+// barrel, and a static re-export here would pull its timer code into the eager bundle.
+export function absorbSidebarQuotaChanged(payload) {
+  void import('../quota-sync.js').then(module => module.absorbSidebarQuotaChanged(payload)).catch(() => {})
+}
+export function reconcileSidebarQuotas(...args) {
+  return import('../quota-sync.js').then(module => module.reconcileSidebarQuotas(...args))
+}

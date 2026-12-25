@@ -38,6 +38,7 @@ const MAX_STREAM_BYTES = 256 * 1024
 
 // Antigravity >= 1.5.22 ships the dedicated `agy usage --json` subcommand (no print-mode turn risk).
 const AGY_USAGE_SUBCOMMAND_MIN = '1.5.22'
+export const ANTIGRAVITY_SAFE_USAGE_MIN_VERSION = AGY_USAGE_SUBCOMMAND_MIN
 const WEEKLY_MINS = 7 * 24 * 60
 const MONTHLY_MINS = 30 * 24 * 60
 
@@ -166,13 +167,18 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
   })
 }
 
-export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version } = {}) {
+export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version, requireSafeSubcommand = false } = {}) {
   if (latchedUnsupportedAgy.has(path)) {
     return { status: 'unsupported', unsupportedReason: 'version' }
   }
   const agyEnv = probeEnv({ ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' })
   const semver = extractSemver(version)
   const useSubcommand = semver !== '' && satisfies(semver, `>=${AGY_USAGE_SUBCOMMAND_MIN}`)
+  // Unattended warmers (the sidebar queue) must never run `-p /usage`: on a CLI
+  // too old for the dedicated subcommand that syntax bills a real model turn.
+  if (requireSafeSubcommand && !useSubcommand) {
+    return { status: 'unsupported', unsupportedReason: 'version' }
+  }
   const launch = launchOf(path, useSubcommand ? ['usage', '--json'] : ['-p', '/usage', '--output-format', 'json'])
   const result = await runProbeCommand(launch.file, launch.args, {
     signal, timeoutMs, env: agyEnv, spawnOptions: launch.options,
@@ -833,6 +839,60 @@ export class QuotaProbes {
     this.lastGood = new Map()   // route -> { fetchedAt, groups, planType, source }
     this.failureStreak = new Map()
     this.inFlight = new Map()
+    // Monotonic per-route ordering token: every cache write stamps the current
+    // generation, every invalidation bumps it. A slow probe that finishes after
+    // a live ingestion or an invalidation must never overwrite newer evidence.
+    this.generations = new Map()
+    this.listeners = new Set()
+    // Serializes `readBatch` callers: at most one controlled batch probe runs
+    // host-wide, so a sidebar warm queue can never spike the CPU.
+    this.batchTail = Promise.resolve()
+    // After `dispose()` nothing may spawn a probe again: a batch that is waiting
+    // out its spacing, or that was queued behind another one, has to stop here.
+    this.disposed = false
+    this.spacingWaiters = new Set()
+  }
+
+  // The gap between two probes of one batch. `dispose()` clears the timer and
+  // resolves early, so a stopping host never waits out a spacing it will not use.
+  spacing(ms) {
+    if (this.disposed) return Promise.resolve()
+    return new Promise((resolve) => {
+      const waiter = { resolve, timer: undefined }
+      waiter.timer = setTimeout(() => {
+        this.spacingWaiters.delete(waiter)
+        resolve()
+      }, ms)
+      waiter.timer.unref?.()
+      this.spacingWaiters.add(waiter)
+    })
+  }
+
+  generationOf(route) {
+    return this.generations.get(route) ?? 0
+  }
+
+  // Listeners receive `(route, view|null, generation)` after every committed
+  // cache write or drop. They run isolated: a throwing subscriber never
+  // corrupts the cache itself.
+  onChange(listener) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  emitChange(route, view, generation) {
+    for (const listener of this.listeners) {
+      try { listener(route, view, generation) } catch { /* isolated */ }
+    }
+  }
+
+  commit(route, entry, view) {
+    const generation = this.generationOf(route) + 1
+    this.generations.set(route, generation)
+    if (entry === null) this.cache.delete(route)
+    else this.cache.set(route, entry)
+    this.emitChange(route, view, generation)
+    return generation
   }
 
   // Returns the latest cached snapshot without starting a probe.
@@ -858,11 +918,12 @@ export class QuotaProbes {
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
     const view = quotaView({ status: 'ok', groups, planType: resolvedPlan, source: 'live' }, checkedAt)
-    this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
+    this.commit(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view }, view)
     return view
   }
 
   read(route, { refresh = false, probe }) {
+    if (this.disposed) return this.peek(route)
     const pending = this.inFlight.get(route)
     if (pending !== undefined) return pending.promise
     const cached = this.cache.get(route)
@@ -871,6 +932,7 @@ export class QuotaProbes {
       return cached.view
     }
 
+    const startGeneration = this.generationOf(route)
     const controller = new AbortController()
     const { signal } = controller
     const promise = Promise.resolve()
@@ -883,6 +945,12 @@ export class QuotaProbes {
             ? quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
         }
+        // Generation guard: a live ingestion, another probe completion or an
+        // invalidation that landed while this probe was running owns the cache —
+        // this late answer is dropped instead of overwriting newer evidence.
+        if (this.generationOf(route) !== startGeneration) {
+          return this.cache.get(route)?.view ?? quotaView({ status: 'error', error: 'probe-failed' })
+        }
         const checkedAt = this.now()
         if (result.status === 'ok') {
           this.failureStreak.delete(route)
@@ -894,7 +962,7 @@ export class QuotaProbes {
           }
           this.lastGood.set(route, good)
           const view = quotaView(result, checkedAt)
-          this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
+          this.commit(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view }, view)
           return view
         }
         if (result.status === 'unsupported') {
@@ -907,12 +975,12 @@ export class QuotaProbes {
           const good = this.lastGood.get(route)
           if (good?.source === 'live' && result.unsupportedReason === 'api-key') {
             const view = quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt)
-            this.cache.set(route, { checkedAt, retryAt: checkedAt + ttl, view })
+            this.commit(route, { checkedAt, retryAt: checkedAt + ttl, view }, view)
             return view
           }
           this.lastGood.delete(route)
           const view = quotaView(result, null)
-          this.cache.set(route, { checkedAt, retryAt: checkedAt + ttl, view })
+          this.commit(route, { checkedAt, retryAt: checkedAt + ttl, view }, view)
           return view
         }
         // Transient error: apply exponential backoff and keep the last good reading visible.
@@ -928,7 +996,7 @@ export class QuotaProbes {
               { stale: true, staleError: result.error ?? 'probe-failed' },
             )
           : quotaView(result, null)
-        this.cache.set(route, { checkedAt, retryAt: checkedAt + backoffMs, view })
+        this.commit(route, { checkedAt, retryAt: checkedAt + backoffMs, view }, view)
         return view
       })
       .finally(() => {
@@ -938,8 +1006,40 @@ export class QuotaProbes {
     return promise
   }
 
+  // Controlled batch probing (the sidebar warm queue): host-wide at most one
+  // batch runs at a time, one route after another, never `refresh: true` —
+  // routes with a live cache entry inside their TTL re-serve it untouched.
+  // `spacingMs` spreads subprocess spawns so a batch can never spike the CPU.
+  readBatch(routes, { probeFor, spacingMs = 1_000 } = {}) {
+    const unique = [...new Set((routes ?? []).filter(route => typeof route === 'string' && route !== ''))]
+    const run = async () => {
+      const quotas = {}
+      for (const [index, route] of unique.entries()) {
+        if (this.disposed) break
+        if (index > 0 && spacingMs > 0) {
+          await this.spacing(spacingMs)
+          if (this.disposed) break
+        }
+        const probe = probeFor?.(route)
+        if (typeof probe !== 'function') {
+          quotas[route] = this.peek(route)
+          continue
+        }
+        quotas[route] = await this.read(route, { refresh: false, probe })
+      }
+      return quotas
+    }
+    const batch = this.batchTail.then(run, run)
+    this.batchTail = batch.catch(() => {})
+    return batch
+  }
+
   invalidate(route, { dropLastGood = true } = {}) {
-    this.cache.delete(route)
+    // Bump the generation even when nothing is cached, so a probe that started
+    // before this invalidation cannot commit its late answer afterwards.
+    const generation = this.generationOf(route) + 1
+    this.generations.set(route, generation)
+    const had = this.cache.delete(route)
     this.failureStreak.delete(route)
     if (dropLastGood) this.lastGood.delete(route)
     const pending = this.inFlight.get(route)
@@ -947,9 +1047,16 @@ export class QuotaProbes {
       this.inFlight.delete(route)
       pending.controller.abort()
     }
+    if (had) this.emitChange(route, null, generation)
   }
 
   async dispose() {
+    this.disposed = true
+    for (const waiter of [...this.spacingWaiters]) {
+      clearTimeout(waiter.timer)
+      this.spacingWaiters.delete(waiter)
+      waiter.resolve()
+    }
     this.cache.clear()
     this.lastGood.clear()
     this.failureStreak.clear()
@@ -957,5 +1064,8 @@ export class QuotaProbes {
     this.inFlight.clear()
     for (const { controller } of pending) controller.abort()
     await Promise.all(pending.map(({ promise }) => promise))
+    // A batch still walking its routes wakes from its spacing, sees `disposed` and
+    // returns; waiting here keeps the "no subprocess after dispose" promise.
+    await this.batchTail
   }
 }

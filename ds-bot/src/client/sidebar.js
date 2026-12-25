@@ -7,14 +7,14 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
@@ -26,6 +26,13 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
+import { isSidebarQuotaRoute } from './quota-model.js'
+
+const quotaRouteOfBot = (bot) => {
+  const ref = bot.model ?? bot.appliedModel
+  const route = ref == null ? bot.engine : String(ref).split('/')[0]
+  return isSidebarQuotaRoute(route) ? route : null
+}
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -85,6 +92,45 @@ function dropHalf(event) {
   return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
 }
 
+// The quota slot, hover shell and store stay out of the first-load graph. A tile
+// still reserves its 16px box before that chunk arrives, so the column does not jump.
+let sidebarQuotaMod = null
+let sidebarQuotaPromise = null
+function loadSidebarQuota() {
+  if (sidebarQuotaMod) return Promise.resolve(sidebarQuotaMod)
+  // A failed chunk load must not latch: the next hover retries the import.
+  return (sidebarQuotaPromise ??= import('./sidebar-quota.js').then(
+    mod => (sidebarQuotaMod = mod),
+    error => { sidebarQuotaPromise = null; throw error },
+  ))
+}
+
+const QUOTA_VIEW_EMPTY = { canOpen: false, aria: null }
+const QUOTA_API_EMPTY = {
+  canOpen: false,
+  state: { slot: null },
+  popover: null,
+  onMouseEnter() {},
+  onMouseLeave() {},
+  onFocus() {},
+  onBlur() {},
+}
+
+function SidebarQuotaBridge({ route, anchorRef, titleRef, variant, wide, apiRef, onView }) {
+  const [mod, setMod] = useState(sidebarQuotaMod)
+  useEffect(() => {
+    if (mod) return undefined
+    let live = true
+    loadSidebarQuota().then(loaded => { if (live) setMod(loaded) }).catch(() => {})
+    return () => { live = false }
+  }, [mod])
+  // Unmounting drops the row's quota handlers: a Bot that switched to a
+  // non-quota engine must not keep answering pointer and focus events.
+  useEffect(() => () => { apiRef.current = QUOTA_API_EMPTY }, [apiRef])
+  if (!mod) return variant === 'tile' ? h('span', { className: 'bt-la-q-meter bt-sq bt-sq-tile bt-sq-empty', 'aria-hidden': true }) : null
+  return h(mod.SidebarQuotaLive, { route, anchorRef, titleRef, variant, wide, apiRef, onView })
+}
+
 const sameBotRow = (a, b) => a.bot === b.bot
   && a.wide === b.wide
   && a.marked === b.marked
@@ -113,6 +159,16 @@ const sameBotRow = (a, b) => a.bot === b.bot
 
 const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id
+  const quotaRoute = quotaRouteOfBot(bot)
+  const quotaAnchorRef = useRef(null)
+  const quotaTitleRef = useRef('')
+  const quotaApi = useRef(QUOTA_API_EMPTY)
+  const [quotaView, setQuotaView] = useState(QUOTA_VIEW_EMPTY)
+  // The bridge unmounts when a Bot leaves a quota engine and never reports back,
+  // so its last answer is stale from then on: only a row that still has a quota
+  // route may spend it on the aria label and on giving up the native title.
+  const quotaOpen = quotaRoute !== null && quotaView.canOpen
+  const quotaAria = quotaOpen ? (quotaView.aria ?? t('Quota unavailable')) : null
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
   const preview = livePreview || roster.botTails?.[id]?.preview
@@ -180,28 +236,36 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     awayLine ? withTime(awayLine, awayTime) : '',
     waitsFor ? withTime(waitsFor, waitsTime) : '',
   ].filter(Boolean)
+  const quotaTitleText = [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n')
+  quotaTitleRef.current = quotaTitleText
   if (bot.hidden && !active && !main) return null
   const onContextMenu = (event) => {
     event.preventDefault()
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
   const pinned = bot.pinned === true && !tile
-  const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : '', quotaAria].filter(Boolean).join(', ')
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-bot-id': id, title: [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n'), onClick: () => actions.openSession(id), onContextMenu,
+      'data-bot-id': id, title: quotaOpen ? undefined : quotaTitleText, onClick: () => actions.openSession(id), onContextMenu,
+      ref: quotaAnchorRef,
+      onMouseEnter: quotaRoute ? () => quotaApi.current.onMouseEnter() : undefined,
+      onMouseLeave: quotaRoute ? () => quotaApi.current.onMouseLeave() : undefined,
+      onFocus: quotaRoute ? event => quotaApi.current.onFocus(event) : undefined,
+      onBlur: quotaRoute ? event => quotaApi.current.onBlur(event) : undefined,
     },
     h(BotAvatar, { bot, size: 60, state, main: true }),
     alert && !active && state !== 'alert' ? h('span', { className: 'bt-dot bt-dot-wait', 'aria-hidden': true }) : null,
     h('span', { className: 'bt-tile-name' }, bot.name),
-    bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
+    bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null,
+    quotaRoute ? h(SidebarQuotaBridge, { route: quotaRoute, anchorRef: quotaAnchorRef, titleRef: quotaTitleRef, variant: 'tile', wide: true, apiRef: quotaApi, onView: setQuotaView }) : null))
   }
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines].join('\n'),
+    'data-bot-id': id, title: wide || quotaOpen ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
     'data-dragging': dragging ? 'true' : undefined,
     'data-drop-pos': dropPos || undefined,
@@ -210,7 +274,21 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
     onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
     onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
-    onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
+    // The truncated-name title is a wide-layout measure only: the rail has no
+    // .bt-row-title, so nameIfCut would just erase the native fallback title.
+    // When the popover can open, any title nameIfCut wrote earlier must go,
+    // or the native tooltip overlaps the popover.
+    onMouseEnter: quotaRoute ? (event) => {
+      quotaApi.current.onMouseEnter()
+      if (!wide) return
+      if (!quotaApi.current.canOpen) nameIfCut(event)
+      else event.currentTarget.removeAttribute('title')
+    } : (wide ? nameIfCut : undefined),
+    onMouseLeave: quotaRoute ? () => quotaApi.current.onMouseLeave() : undefined,
+    onFocus: quotaRoute ? event => quotaApi.current.onFocus(event) : undefined,
+    onBlur: quotaRoute ? event => quotaApi.current.onBlur(event) : undefined,
+    onClick: () => actions.openSession(id), onContextMenu,
+    ref: quotaAnchorRef,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
   wide ? h('span', { className: 'bt-row-body' },
@@ -221,6 +299,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
           : deferredWaitLine ? previewLine('bt-row-preview bt-row-preview-wait', deferredWaitLine, askTime)
             : waitsFor ? previewLine('bt-row-preview', waitsFor, waitsTime)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
+  quotaRoute ? h(SidebarQuotaBridge, { route: quotaRoute, anchorRef: quotaAnchorRef, titleRef: quotaTitleRef, variant: 'row', wide, apiRef: quotaApi, onView: setQuotaView }) : null,
   wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
     : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
@@ -841,6 +920,26 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
+  const quotaRoutesKey = useMemo(
+    () => JSON.stringify([...new Set((roster.bots ?? []).map(quotaRouteOfBot).filter(route => route !== null))].sort()),
+    [roster.bots],
+  )
+  // The rail renders quota popovers and aria summaries too, so quota sync must
+  // stay on in every visible layout — not just the wide list. Only a fully
+  // hidden column stops the reconcile and warm timers.
+  const quotaSyncOn = mode !== 'hidden'
+  // Warming a route spawns its CLI and asks the provider for account usage, so it
+  // stays off until the user turns automatic quota checks on. The passive
+  // cachedOnly reconcile and the live session events run either way.
+  const quotaAutoWarm = roster?.prefs?.localAgentAutoQuota === true
+  useEffect(() => {
+    const list = JSON.parse(quotaRoutesKey)
+    if (!quotaSyncOn || list.length === 0) return undefined
+    let live = true
+    let stop
+    import('./quota-sync.js').then(mod => { if (live) stop = mod.startSidebarQuotaSync(list, { autoWarm: quotaAutoWarm }) }).catch(() => {})
+    return () => { live = false; stop?.() }
+  }, [quotaSyncOn, quotaRoutesKey, quotaAutoWarm])
   const updated = useSessions(list => teamActivityStampsJson(roster, list))
   const order = useMemo(() => {
     const stamps = JSON.parse(updated)
@@ -1548,7 +1647,7 @@ export function TeamSidebar(props) {
       if (event.isPrimary === false || (typeof event.button === 'number' && event.button !== 0)) return
       const target = event.target
       const el = target?.nodeType === 1 ? target : target?.parentElement
-      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop')) return
+      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop,.bt-la-q-pop')) return
       actions.setLeftDrawer?.(false)
     }
     window.addEventListener('pointerdown', onDown)
@@ -1697,96 +1796,17 @@ export function TeamSidebar(props) {
     shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
-// The update button at the sidebar's top right: a cloud while a newer DS Bot —
-// or a newer verified DSH — is available, then the install's progress and
-// result. Its card has one row each for the bot and DSH, with their versions,
-// the release notes link, and each row's own button.
 function UpdateButton({ useUpdate, actions }) {
   const update = useUpdate(value => value)
-  const [open, setOpen] = useState(false)
-  const [shown, leaving] = useLinger(open, 120)
-  const [box, setBox] = useState(null)
-  const [error, setError] = useState('')
-  const [dshError, setDshError] = useState('')
-  const button = useRef(null)
-  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
+  const active = update?.available || showsDshRow(update?.dsh, update?.app) || (update?.phase ?? 'idle') !== 'idle' || (update?.dsh?.phase ?? 'idle') !== 'idle'
+  const [mod, setMod] = useState(null)
   useEffect(() => {
-    if (!open) return undefined
-    const onDown = (event) => {
-      if (event.target instanceof Element && (event.target.closest('.bt-update-pop') || button.current?.contains(event.target))) return
-      setOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('mousedown', onDown) }
-  }, [open])
-  const phase = update?.phase ?? 'idle'
-  const dsh = update?.dsh
-  const dshPhase = dsh?.phase ?? 'idle'
-  const dshRow = showsDshRow(dsh, update?.app)
-  // Hooks first: an update that turns visible after the sidebar mounted would
-  // otherwise add hooks on a later render and crash the slot.
-  const tick = useViewport(open)
-  useLayoutEffect(() => {
-    if (!open) return
-    const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 })
-  }, [open, tick])
-  if (!update?.available && !dshRow && phase === 'idle' && dshPhase === 'idle') return null
-  const cloudPhase = phase === 'installing' || dshPhase === 'installing' ? 'installing' : phase !== 'idle' ? phase : dshPhase
-  const toggle = () => setOpen(value => !value)
-  const start = () => {
-    setError('')
-    void actions.installUpdate().catch(failure => setError(hostText(failure?.message ?? String(failure))))
-  }
-  const startDsh = () => {
-    setDshError('')
-    void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
-  }
-  const label = phase === 'installing' ? t('Updating DS Bot…')
-    : dshPhase === 'installing' ? t('Updating DSH…')
-      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: update.installed ?? update.latest })
-        : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
-        : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-          : update?.available ? t('DS Bot {version} is available', { version: update.latest })
-            : t('DSH {version} is available', { version: dsh?.verified })
-  const message = error || (phase === 'failed' ? update.error : '')
-  const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
-  const dshText = dshPhase === 'installed'
-    ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-    : dsh?.available === false && dsh?.blockedBy
-      ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
-      : t('You have {version}.', { version: dsh?.current })
-  return h(Fragment, null,
-    h('button', {
-      ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
-      'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
-    }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
-      update?.available || phase !== 'idle' ? h(Fragment, null,
-        h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('DS Bot {version}', { version: update.latest })),
-        h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? t('Restart DSH to start using DS Bot {version}.', { version: update.installed ?? update.latest })
-          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
-            : t('You have {version}.', { version: update.current })),
-        message ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: message })) : null,
-        h('div', { className: 'bt-update-actions' },
-          update.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
-          phase === 'installed' || phase === 'updated' ? null : h('button', {
-            type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
-          }, phase === 'installing' ? t('Updating…') : phase === 'failed' ? t('Try again') : t('Update')))) : null,
-      dshRow ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DSH {version}', { version: dsh.verified })),
-        h('div', { className: 'bt-update-text' }, dshText),
-        dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: dshMessage })) : null,
-        h('div', { className: 'bt-update-actions' },
-          dsh.kind === 'app' ? (dsh.available
-            ? h('button', { type: 'button', className: 'bt-update-go', onClick: () => void actions.openAppUpdates(dsh.verified).catch(() => {}) }, t('Open updates'))
-            : null)
-            : !dsh.available && dshPhase === 'idle' ? null
-              : dshPhase === 'installed' ? null
-                : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: dshPhase === 'installing', onClick: startDsh,
-                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null) : null)
+    if (!active || mod) return undefined
+    let live = true
+    import('./sidebar-update-button.js').then(value => { if (live) setMod(value) }).catch(() => {})
+    return () => { live = false }
+  }, [active, mod])
+  return mod ? h(mod.SidebarUpdateButton, { update, actions }) : null
 }
 
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.

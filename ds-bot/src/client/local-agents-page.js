@@ -143,7 +143,7 @@ function quotaEligibleRoutesOf(viewData) {
   return routes
 }
 
-export function LocalAgentsPage({ run, readOnly = false }) {
+export function LocalAgentsPage({ run, readOnly = false, Row, Switch, autoQuota = false, onAutoQuotaChange }) {
   const [view, setView] = useState(null)
   const [editing, setEditing] = useState(null) // 'new' | 'profile:new' | custom.id | 'profile:' + route
   const [armedRemove, setArmedRemove] = useState(null) // custom.id | 'profile:' + route | 'logout:' + route
@@ -338,6 +338,10 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             : null,
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: refresh }, t('Refresh')))),
       h('div', { className: 'bt-set-card' },
+        Row && Switch && onAutoQuotaChange
+          ? h(Row, { label: t('Refresh sidebar quotas automatically'), settingId: 'local-agent-auto-quota' },
+            h(Switch, { label: t('Refresh sidebar quotas automatically'), on: autoQuota, disabled: readOnly, onChange: onAutoQuotaChange }))
+          : null,
         accountsError ? h('div', { className: 'bt-set-row' },
           h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, t('Could not load account details.')),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void loadAccounts() }, t('Try again'))) : null,

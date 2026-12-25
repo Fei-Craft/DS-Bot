@@ -10,6 +10,32 @@ function findAll(nodes, match) {
   return [...(match(nodes) ? [nodes] : []), ...findAll(nodes.children, match)]
 }
 
+test('Local agents settings writes the same opt-in that controls sidebar quota warming', async () => {
+  const code = await loadClientBundle("export { settingsPage } from './src/client/settings-part.js'")
+  const harness = makeStatefulReact()
+  const module = { exports: {} }
+  runInNewContext(code, {
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, value: { detected: [], profiles: [], custom: [] } }) }),
+    require: name => name === 'react' ? harness.React : {},
+  })
+  const writes = []
+  const actions = { setPrefs: patch => { writes.push(patch); return Promise.resolve() } }
+  const draw = (roster) => module.exports.settingsPage('local-agents', null, { roster, actions, run: promise => promise })
+  const page = draw({})
+  assert.equal(page.props.autoQuota, false)
+  await page.props.onAutoQuotaChange(true)
+  assert.equal(writes[0].localAgentAutoQuota, true)
+  const enabled = draw({ prefs: writes[0] })
+  harness.render(enabled)
+  await new Promise(resolve => setImmediate(resolve))
+  const tree = harness.render(enabled)
+  const toggle = findAll(tree, node => node.props.role === 'switch' && node.props['aria-label'] === 'Refresh sidebar quotas automatically')[0]
+  assert.equal(toggle.props['aria-checked'], true)
+  await toggle.props.onClick()
+  assert.equal(writes[1].localAgentAutoQuota, false)
+})
+
 test('LocalAgentsPage prefetches quotas on mount and shows one right-aligned floating popover on hover', async () => {
   const code = await loadClientBundle("export { LocalAgentsPage } from './src/client/local-agents-page.js'")
   const harness = makeStatefulReact()
