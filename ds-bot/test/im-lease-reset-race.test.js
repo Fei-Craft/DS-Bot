@@ -1737,3 +1737,129 @@ test('R5-P2c: inbound file upload rejects with staleRunner if write lease is los
   assert.equal(s.fake.sent.length, sentBefore, 'noFile fallback message must NOT be sent after write lease is lost')
   assert.equal(s.prompts.length, 0, 'prompt must NOT be admitted after write lease is lost')
 })
+
+test('R6-P1: unmarkCard after stale-lease writeRuntime ELOCKLOST never reloads and deletes Host B delivered card under unchanged runtimeEpoch', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'open form')
+  s.imTurn('a')
+
+  let barrierHit
+  const atBarrier = new Promise(resolve => { barrierHit = resolve })
+  let releaseBarrier
+  const barrierGate = new Promise(resolve => { releaseBarrier = resolve })
+  let armed = true
+  s.rt.imRuntimeWriteBarrier = async () => {
+    if (!armed) return
+    armed = false
+    barrierHit()
+    await barrierGate
+  }
+  t.after(() => {
+    releaseBarrier?.()
+    s.rt.imRuntimeWriteBarrier = undefined
+  })
+
+  const showTool = s.rt.teamTools.find(tool => tool.name === 'show_view')
+  const showPromise = showTool.execute({
+    title: 'Cross-Lease Form',
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'number', id: 'n', label: 'Count', min: 1, max: 5, value: 1 },
+        { type: 'submit', id: 'ok' },
+      ],
+    },
+  }, { agent: { id: 'a' }, concludeTurn() {} })
+  await atBarrier
+
+  const viewId = s.rt.state.views.a?.id
+  assert.ok(viewId !== undefined, 'pending view exists')
+  const cardKey = `v:${viewId}`
+
+  // Host B steals the lock, delivers the exact same form card into im/<id>.json without touching state.json,
+  // and releases the lock. Host A then reclaims the lock via rt.save() (lockLeaseSerial rotates 1 -> 2,
+  // hasWriteLease() === true, adopt() does NOT fire so runtimeEpoch stays unchanged).
+  stealLock(s.home)
+  writeFileSync(runtimeFile, JSON.stringify({
+    runtime: {},
+    cards: {
+      [cardKey]: [{
+        chatKey: 'dm-u1',
+        binding: 'bot:a',
+        numbered: false,
+        messageId: 'host-b-m1',
+        text: 'Host B delivered form',
+        delivered: true,
+        code: 'V1',
+        replyVersion: 3,
+      }],
+    },
+    viewCodeSeq: 1,
+    legacyViewCodeCutoff: 0,
+    privacyCardsScrubbed: true,
+  }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.save()
+
+  // Release Host A's pre-rename barrier: persistRuntime fails with ELOCKLOST -> sendCard catch invokes unmarkCard.
+  // unmarkCard must NOT call runtimeOf() to reload Host B's runtime under the fresh lease and delete Host B's card.
+  releaseBarrier()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.allSettled([showPromise])
+  await s.rt.imWhenIdle()
+  await delay(80)
+
+  const disk = JSON.parse(readFileSync(runtimeFile, 'utf8'))
+  const entry = disk.cards?.[cardKey]?.find(item => item.chatKey === 'dm-u1')
+  assert.ok(entry !== undefined, 'Host B delivered card must NOT be deleted by Host A stale-lease unmarkCard')
+  assert.equal(entry.delivered, true)
+  assert.equal(entry.messageId, 'host-b-m1')
+  assert.equal(s.fake.sent.filter(m => /Cross-Lease Form/.test(String(m.text ?? ''))).length, 0, 'Host A must not duplicate Host B delivered form')
+})
+
+test('R6-P2: retryable send failure after silent lock loss drops without setting retrying status or arming a retry timer', async (t) => {
+  let sendEntered
+  const atSend = new Promise(resolve => { sendEntered = resolve })
+  let rejectSend
+  const sendGate = new Promise((_resolve, reject) => { rejectSend = reject })
+
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (record.text === 'retry-after-lock-loss') {
+        sendEntered()
+        return sendGate
+      }
+      return { messageId: record.messageId }
+    },
+  })
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => rejectSend?.(Object.assign(new Error('cleanup'), { stopped: true })))
+
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hi')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'retry-after-lock-loss' }] } })
+  await atSend
+
+  // Lose lock silently on disk BEFORE runner.stopped becomes true, then reject send with a long retryAfter.
+  stealLock(s.home)
+  rejectSend(Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 30 }))
+
+  // If a 30s retry timer were armed, imWhenIdle() would hang for 30s and sendStatuses would show 'retrying'.
+  const startedAt = Date.now()
+  await s.rt.imWhenIdle()
+  assert.ok(Date.now() - startedAt < 5_000, 'imWhenIdle() must settle immediately without waiting on a 30s retry timer')
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'off', 'stale runner must transition to off instead of spurious retrying status')
+})
