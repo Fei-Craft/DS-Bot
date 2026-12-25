@@ -32,7 +32,7 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { keepViewApart, placeView, trimSavedCalls } from '../shared/view-in-place.js'
+import { keepViewApart, placeView, savedCallKey, trimSavedCalls } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
@@ -2250,19 +2250,23 @@ export function install(rt) {
         })
       }
       const turn = rt.live?.get(id)?.turn
-      const place = viewId !== undefined && exec.callId && Number.isInteger(turn)
-        ? { turn, step: rt.callStep?.(id, exec.callId), viewId, baseRevision, callId: exec.callId, title, view }
-        : undefined
-      const inPlace = place !== undefined && !checked.interactive
+      const call = { turn, step: rt.callStep?.(id, exec.callId), viewId, baseRevision, callId: exec.callId }
+      const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
+      const inPlace = placeable && !checked.interactive
       let recordedView = false
-      if (inPlace || (baseRevision !== undefined && exec.callId)) {
-        if (state.resolvedViews === undefined) state.resolvedViews = {}
+      if (placeable || (baseRevision !== undefined && exec.callId)) {
         const saved = rt.own(state.resolvedViews, id)
-        const nextBucket = inPlace
-          ? placeView(saved, place)
-          : { ...(place === undefined ? saved : keepViewApart(saved, place)), [exec.callId]: { title, view, interactive: checked.interactive } }
-        state.resolvedViews[id] = trimSavedCalls(nextBucket, 64)
-        recordedView = true
+        let next = saved
+        if (inPlace) next = placeView(saved, { ...call, title, view })
+        else {
+          if (placeable) next = keepViewApart(saved, call)
+          if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: { title, view, interactive: checked.interactive } }
+        }
+        if (next !== saved) {
+          state.resolvedViews ??= {}
+          state.resolvedViews[id] = trimSavedCalls(next, 64)
+          recordedView = true
+        }
       }
       const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
       const awaitReply = args.await_reply ?? checked.interactive

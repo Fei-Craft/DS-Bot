@@ -56937,29 +56937,34 @@ var DEEP_VIEW_CSS2 = [
 // src/shared/view-in-place.js
 var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
 var isPlacedKey = (key) => key.startsWith("@");
+var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
 var placeOf = (value) => Number.isInteger(value) ? value : 0;
-var placedOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
-function savedView(saved, { turn, step, viewId, baseRevision, callId }) {
+var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+var markOf = ({ step, baseRevision, callId }) => ({ callId, base: placeOf(baseRevision), ...Number.isInteger(step) ? { step } : {} });
+var isCall = (mark2, { step, baseRevision, callId }) => mark2.callId === callId && (Number.isInteger(step) && Number.isInteger(mark2.step) ? mark2.step === step : mark2.base === placeOf(baseRevision));
+function savedCall(saved, call2) {
+  const { turn, step, callId } = call2;
+  const key = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).findLast((item) => item.startsWith(`${callId}@${turn}.`)) ?? callId : savedCallKey(call2);
+  return ownOf(saved, key) ?? ownOf(saved, callId);
+}
+function savedView(saved, call2) {
   if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
-  const id = typeof viewId === "string" ? viewId.trim() : "";
-  const placed = id !== "" && Number.isInteger(turn) ? placedOf(saved, placedViewKey(turn, id)) : void 0;
-  if (placed === void 0) return placedOf(saved, callId);
-  const base = placeOf(baseRevision);
-  const sameStep = !Number.isInteger(step) || !Number.isInteger(placed.step) || step === placed.step;
-  if (placed.base === base && placed.callId === callId && sameStep) return placed.view === void 0 ? void 0 : placed;
-  return placed.apart?.includes(base) ? placedOf(saved, callId) : null;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
+  if (placed === void 0) return savedCall(saved, call2);
+  if (isCall(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2) : null;
 }
-function placeView(saved, { turn, step, viewId, baseRevision, callId, title, view }) {
+function placeView(saved, { turn, viewId, title, view, ...call2 }) {
   const key = placedViewKey(turn, viewId);
-  const placed = placedOf(saved, key);
-  const card = placed ?? { callId, base: placeOf(baseRevision), ...Number.isInteger(step) ? { step } : {} };
-  const complete = placed === void 0 && baseRevision === void 0;
-  return { ...saved, [key]: complete ? card : { ...card, title, view, interactive: false } };
+  const placed = ownOf(saved, key);
+  const complete = placed === void 0 && call2.baseRevision === void 0;
+  return { ...saved, [key]: { ...placed ?? markOf(call2), ...complete ? {} : { title, view, interactive: false } } };
 }
-function keepViewApart(saved, { turn, viewId, baseRevision }) {
+function keepViewApart(saved, { turn, viewId, ...call2 }) {
   const key = placedViewKey(turn, viewId);
-  const placed = placedOf(saved, key);
-  return placed === void 0 ? saved : { ...saved, [key]: { ...placed, apart: [...placed.apart ?? [], placeOf(baseRevision)] } };
+  const placed = ownOf(saved, key);
+  return placed === void 0 ? saved : { ...saved, [key]: { ...placed, apart: [...placed.apart ?? [], markOf(call2)] } };
 }
 function trimSavedCalls(saved, max) {
   const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
@@ -70454,13 +70459,13 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
-function WidgetCell({ sessionId, turn, step, callId, args, done, isError, roster, actions, heldCards }) {
+function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
   const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId;
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
   const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
-  const savedResolved = savedView(saved, { turn, step, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId });
+  const savedResolved = savedView(saved, { turn, step, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
   const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
@@ -85370,7 +85375,7 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     case "ask_user":
       return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callId: call2.callId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callId: call2.callId, modelCallId: call2.modelCallId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
@@ -125832,7 +125837,7 @@ function MemberPile({ room: room2, roster }) {
     more > 0 ? (0, import_react146.createElement)("span", { key: "more", className: "bt-pile-face bt-pile-more", style: { animationDelay: `${shown.length * 40}ms` } }, `+${more}`) : null
   );
 }
-var markOf = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
+var markOf2 = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
 function MemberRow({ member, entry, room: room2, roster, actions }) {
   const activeHere = entry?.here === true || entry?.approvals.some((item) => item.roomId === room2.id) || entry?.computerAsks.length > 0;
   const activity = activeHere && actions.openGroupActivity;
@@ -125849,7 +125854,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
           if (activity) activity(room2.id, member.id, entry.doing?.since, entry.doing?.switching === true);
           else actions.openSession(member.id);
         } },
-        (0, import_react146.createElement)(BotMark, { bot: member, size: 32, state: markOf(entry) }),
+        (0, import_react146.createElement)(BotMark, { bot: member, size: 32, state: markOf2(entry) }),
         (0, import_react146.createElement)(
           "span",
           { className: "bt-member-text" },

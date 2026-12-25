@@ -2257,6 +2257,10 @@ test('calls that share a short call id keep a row each, in the order they ran', 
     [1, 1, 'First', 'result'], [1, 2, 'Second', 'result'], [2, 1, 'Third', 'result'],
   ])
   assert.deepEqual(plain(tools.map(row => row.key)), ['call:call_0', 'call:call_0@1.2', 'call:call_0@2.1'])
+  // A waiting form or an approval is found by call id, so only the newest call answers to it.
+  assert.deepEqual(plain(tools.map(row => [row.callId, row.block.callId, row.block.modelCallId])), [
+    ['call_0@1.1', 'call_0@1.1', 'call_0'], ['call_0@1.2', 'call_0@1.2', 'call_0'], ['call_0', 'call_0', null],
+  ])
 })
 
 test('createTeam rescues unsubmitted question drafts on external question removal and avoids double roster.set on revision change', async () => {

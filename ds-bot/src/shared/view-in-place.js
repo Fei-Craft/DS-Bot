@@ -6,42 +6,54 @@
 // The card is saved in `state.resolvedViews[sessionId]` under the turn and the view id, and
 // stays as long as the chat does. Its content is saved once an update needs it; until then the
 // call that drew it has everything.
-// Call ids do not name the card: some models use the same short ones again and again. Within
-// a turn, the id and the step it ran in name one call.
+// Call ids do not name a call: some models use the same short ones again and again. The id with
+// the turn and the step it ran in does. DSH's own page does not tell the step; there the
+// revision a call updates stands in for it.
 export const placedViewKey = (turn, viewId) => `@${turn}:${viewId}`
 const isPlacedKey = key => key.startsWith('@')
+export const savedCallKey = ({ turn, step, callId }) => (
+  Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId
+)
 
 const placeOf = value => (Number.isInteger(value) ? value : 0)
-const placedOf = (saved, key) => (saved !== undefined && Object.hasOwn(saved, key) ? saved[key] : undefined)
+const ownOf = (saved, key) => (saved !== undefined && Object.hasOwn(saved, key) ? saved[key] : undefined)
+
+const markOf = ({ step, baseRevision, callId }) => ({ callId, base: placeOf(baseRevision), ...(Number.isInteger(step) ? { step } : {}) })
+const isCall = (mark, { step, baseRevision, callId }) => mark.callId === callId
+  && (Number.isInteger(step) && Number.isInteger(mark.step) ? mark.step === step : mark.base === placeOf(baseRevision))
+
+function savedCall(saved, call) {
+  const { turn, step, callId } = call
+  const key = Number.isInteger(turn) && !Number.isInteger(step)
+    ? Object.keys(saved).findLast(item => item.startsWith(`${callId}@${turn}.`)) ?? callId
+    : savedCallKey(call)
+  return ownOf(saved, key) ?? ownOf(saved, callId)
+}
 
 // What a show_view call draws: the saved view, null when it draws nothing, undefined when its
 // own arguments count.
-export function savedView(saved, { turn, step, viewId, baseRevision, callId }) {
+export function savedView(saved, call) {
   if (saved === undefined || saved === null || typeof saved !== 'object') return undefined
-  const id = typeof viewId === 'string' ? viewId.trim() : ''
-  const placed = id !== '' && Number.isInteger(turn) ? placedOf(saved, placedViewKey(turn, id)) : undefined
-  if (placed === undefined) return placedOf(saved, callId)
-  const base = placeOf(baseRevision)
-  // A refused call and its retry can share the id and the revision, but not the step.
-  const sameStep = !Number.isInteger(step) || !Number.isInteger(placed.step) || step === placed.step
-  if (placed.base === base && placed.callId === callId && sameStep) return placed.view === undefined ? undefined : placed
-  return placed.apart?.includes(base) ? placedOf(saved, callId) : null
+  const id = typeof call.viewId === 'string' ? call.viewId.trim() : ''
+  const placed = id !== '' && Number.isInteger(call.turn) ? ownOf(saved, placedViewKey(call.turn, id)) : undefined
+  if (placed === undefined) return savedCall(saved, call)
+  if (isCall(placed, call)) return placed.view === undefined ? undefined : placed
+  return placed.apart?.some(mark => isCall(mark, call)) ? savedCall(saved, call) : null
 }
 
 // The saved views after a display-only call: its content goes to the card of this turn.
-export function placeView(saved, { turn, step, viewId, baseRevision, callId, title, view }) {
+export function placeView(saved, { turn, viewId, title, view, ...call }) {
   const key = placedViewKey(turn, viewId)
-  const placed = placedOf(saved, key)
-  const card = placed ?? { callId, base: placeOf(baseRevision), ...(Number.isInteger(step) ? { step } : {}) }
-  const complete = placed === undefined && baseRevision === undefined
-  return { ...saved, [key]: complete ? card : { ...card, title, view, interactive: false } }
+  const placed = ownOf(saved, key)
+  const complete = placed === undefined && call.baseRevision === undefined
+  return { ...saved, [key]: { ...(placed ?? markOf(call)), ...(complete ? {} : { title, view, interactive: false }) } }
 }
 
 // A call that waits for an answer keeps a card of its own, also when it updates a view.
-export function keepViewApart(saved, { turn, viewId, baseRevision }) {
+export function keepViewApart(saved, { turn, viewId, ...call }) {
   const key = placedViewKey(turn, viewId)
-  const placed = placedOf(saved, key)
-  return placed === undefined ? saved : { ...saved, [key]: { ...placed, apart: [...(placed.apart ?? []), placeOf(baseRevision)] } }
+  const placed = ownOf(saved, key)
+  return placed === undefined ? saved : { ...saved, [key]: { ...placed, apart: [...(placed.apart ?? []), markOf(call)] } }
 }
 
 // Content saved for a single call only helps to draw it again, so the newest is kept. Cards are

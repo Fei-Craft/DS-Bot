@@ -340,11 +340,19 @@ function turnEndFailure(reason) {
 }
 
 // Some models use the same short call ids again and again. A settled call from another step is
-// an earlier one, so a new call with its id gets a row of its own.
+// an earlier one, so a new call with its id gets a row of its own. The id goes to the new call:
+// a form that waits, a request or an approval is looked up by it. The earlier one takes an id
+// with its turn and step, and keeps what the model sent as `modelCallId`.
 const isEarlierCall = (handle, { turn, step }) => (
   handle.phase === 'result' && Number.isInteger(turn) && Number.isInteger(step)
     && (handle.turn !== turn || handle.step !== step)
 )
+function releaseCallId(handle) {
+  const { block } = handle
+  const callId = `${block.callId}@${handle.turn}.${handle.step}`
+  handle.update({ ...block, callId, modelCallId: block.callId })
+  if (handle.row !== null) handle.row.callId = callId
+}
 const repeatedCallKey = ({ callId, turn, step }) => `call:${callId}@${turn}.${step}`
 
 function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, error }) {
@@ -358,6 +366,7 @@ function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, er
     turn: turn ?? prev.turn,
     step: step ?? prev.step,
     callId: prev.callId,
+    ...(prev.modelCallId ? { modelCallId: prev.modelCallId } : {}),
     ...(prev.parentCallId ? { parentCallId: prev.parentCallId } : {}),
     ...(prev.rootCallId ? { rootCallId: prev.rootCallId } : {}),
     name,
@@ -1163,7 +1172,10 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         const callId = block.id || `msg-${item.seq}-${callIdx}`
         callIdx += 1
         const known = callsById.get(callId)
-        if (known !== undefined && !isEarlierCall(known, { turn, step })) continue
+        if (known !== undefined) {
+          if (!isEarlierCall(known, { turn, step })) continue
+          releaseCallId(known)
+        }
         const name = typeof block.name === 'string' ? block.name : ''
         const argsRaw = stringifyArgs(block.arguments)
         addTopTool({
@@ -1190,7 +1202,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       if (hidden(turn, item) && !isClosedCard(name, callId)) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
       const known = callsById.get(callId)
-      const existing = known !== undefined && isEarlierCall(known, { turn, step }) ? undefined : known
+      const earlier = known !== undefined && isEarlierCall(known, { turn, step })
+      if (earlier) releaseCallId(known)
+      const existing = earlier ? undefined : known
       const block = {
         phase: 'start',
         seq: item.seq,

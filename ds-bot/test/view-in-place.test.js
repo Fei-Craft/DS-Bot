@@ -44,22 +44,25 @@ async function bot(t) {
   // Every call runs in a step of its own, as it does when the model waits for the result.
   const show = async (turn, callId, args) => {
     const step = calls.length + 1
-    rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step }]]) })
+    rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step, seq: step }]]) })
     calls.push({ turn, step, callId, args })
     return tool.execute(args, { agent: { id: 's1' }, callId })
   }
   // What the phone lists, and what each call draws in the web and desktop chat.
-  const phone = (list = calls) => rt.displayItems('s1', list.map(({ turn, step, callId, args }, index) => (
-    { type: 'tool/call', seq: index + 1, time: 1000 + index, data: { name: 'show_view', turn, step, callId, arguments: args } }
-  ))).filter(item => item.kind === 'view').map(item => item.view.value)
-  const web = () => calls.map(({ turn, step, callId, args }) => {
+  const items = (list = calls) => rt.displayItems('s1', list.map(({ turn, step, callId, args }, index) => (
+    { type: 'tool/call', seq: step ?? index + 1, time: 1000 + index, data: { name: 'show_view', turn, step, callId, arguments: args } }
+  ))).filter(item => item.kind === 'view')
+  const phone = list => items(list).map(item => item.view.value)
+  // `steps: false` is DSH's own page, whose settled calls do not tell their step.
+  const web = ({ steps = true } = {}) => calls.map(({ turn, step: ran, callId, args }) => {
+    const step = steps ? ran : undefined
     const html = renderToStaticMarkup(h(WidgetCell, {
       sessionId: 's1', turn, step, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
       args: { text: key => (typeof args[key] === 'string' ? args[key] : undefined), value: key => args[key] },
     }))
     return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
   })
-  return { rt, show, phone, web, calls, feed }
+  return { rt, show, items, phone, web, calls, feed }
 }
 
 test('updates of a view in one turn stay on the card that drew it first', async (t) => {
@@ -92,6 +95,7 @@ test('models that reuse one call id still update the right card', async (t) => {
   await show(3, 'call_0', { view_id: 'other', view: metric(5) })
   await show(3, 'call_0', { view_id: 'report', base_revision: 2, view: metric(6) })
   assert.deepEqual(web(), ['2', null, '9', '5', '6'])
+  assert.deepEqual(web({ steps: false }), ['2', null, '9', '5', '6'])
   assert.deepEqual(phone(), [2, 9, 5, 6])
 })
 
@@ -109,7 +113,7 @@ test('an update that asks for an answer is a card of its own', async (t) => {
   await show(1, 'b', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
   assert.equal(rt.state.views.s1.callId, 'b')
   assert.equal(rt.state.resolvedViews.s1['@1:report'].view, undefined, 'the call that drew the card has its content')
-  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [1])
+  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [{ callId: 'b', base: 1, step: 2 }])
   assert.deepEqual(phone().slice(0, 1), [1])
 })
 
@@ -131,4 +135,35 @@ test('an old card stays one card however many come after it', async (t) => {
   assert.equal(phone()[0], 2)
   assert.equal(phone().length, 81)
   assert.equal(rt.state.resolvedViews.s1['@2:other-2'].view, undefined, 'a card nothing updated is not stored twice')
+})
+
+test('a question under the id of a card already drawn stays on the phone, with or without base_revision', async (t) => {
+  for (const base of [undefined, 1]) {
+    const { rt, show, items } = await bot(t)
+    await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+    await show(1, 'call_0', { view_id: 'report', ...(base === undefined ? {} : { base_revision: base }), view: { type: 'confirm', id: 'go' } })
+    assert.deepEqual(items().map(item => [item.view.type, item.pending === true]), [['metric', false], ['confirm', true]])
+    rt.closeCard('s1', rt.state.views.s1, 'dismissed')
+    delete rt.state.views.s1
+    assert.deepEqual(items().map(item => item.view?.type ?? item.kind), ['metric', 'confirm'].slice(0, items().length))
+  }
+})
+
+test('a view sent again whole, under one call id, is still one card', async (t) => {
+  const { show, phone, web } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view_id: 'report', view: metric(2) })
+  assert.deepEqual(web(), ['2', null])
+  assert.deepEqual(phone(), [2])
+})
+
+test('a call never draws what another call with its id saved', async (t) => {
+  const { rt, show, phone, web } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
+  delete rt.state.views.s1
+  await show(2, 'call_0', { view: metric(9) })
+  assert.equal(web()[2], '9')
+  assert.equal(web({ steps: false })[2], '9')
+  assert.equal(phone().at(-1), 9)
 })
