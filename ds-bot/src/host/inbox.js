@@ -139,7 +139,7 @@ export function install(rt) {
     pending(state.secretRequests, (botId, request, sessionId) => {
       if (request.roomId !== undefined && sessionId === undefined) return
       const [place, extra] = request.roomId === undefined ? requestPlace(botId, request) : [{ botId }, {}]
-      add('secret', request.id, request.askedAt, place, { text: clip(request.name), need: request.kind === 'fill' ? 'fill' : 'allow', ...extra })
+      add('secret', request.id, request.askedAt, place, { text: clip(request.name), need: request.kind === 'replace' ? 'replace' : request.kind === 'fill' ? 'fill' : 'allow', ...extra })
     }, (botId, request) => request.roomId === undefined ? request.sessionId : rt.actionableGroupSecretSession(botId, request))
     pending(state.connectorRequests, (botId, request) => {
       const [place, extra] = requestPlace(botId, request)

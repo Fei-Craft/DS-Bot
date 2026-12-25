@@ -1708,7 +1708,9 @@ var init_zh = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "这个页面不是 HTTPS：密钥会以明文经过网络。",
       "Let {bot} use {name}?": "允许 {bot} 使用 {name}？",
       "{name} needs a key": "{name} 需要一个密钥",
+      "Update existing secret": "更新已有密钥",
       "Saved for {scope}": "已保存，可用范围：{scope}",
+      "Replaces saved key · {scope}": "将替换已有密钥 · {scope}",
       "Value of {name}": "{name} 的值",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} 永远看不到这个值。它会作为下面的环境变量进入 {bot} 的 shell：",
       " At least {count} characters.": " 至少 {count} 个字符。",
@@ -1720,8 +1722,10 @@ var init_zh = __esm({
       "Allowing…": "允许中…",
       Allow: "允许",
       "{bot} asked for {name}": "{bot} 请求了 {name}",
+      "{bot} asked to update {name}": "{bot} 请求更新 {name}",
       "Allowed {bot} to use {name}": "已允许 {bot} 使用 {name}",
       "Saved {name}": "已保存 {name}",
+      "Updated {name}": "已更新 {name}",
       Canceled: "已取消",
       Done: "完成",
       "{bot} is using {name}": "{bot} 正在使用 {name}",
@@ -3302,6 +3306,7 @@ var init_zh = __esm({
       "Proposal": "提议",
       "Alert": "提醒",
       "Asks for the secret {name}": "请求密钥 {name}",
+      "Asks to update the secret {name}": "请求更新密钥 {name}",
       "Asks to connect {name}": "请求连接 {name}",
       "Wants to send “{subject}” to {to}": "想把“{subject}”发给 {to}",
       "Wants to send “{subject}”": "想发送“{subject}”",
@@ -5927,7 +5932,9 @@ var init_ja = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "このページは HTTPS ではありません。シークレットは暗号化されずにネットワークを流れます。",
       "Let {bot} use {name}?": "{bot} に {name} の使用を許可しますか？",
       "{name} needs a key": "{name} にはシークレットが必要です",
+      "Update existing secret": "既存のシークレットを更新",
       "Saved for {scope}": "保存しました（対象: {scope}）",
+      "Replaces saved key · {scope}": "保存済みのキーを置換 · {scope}",
       "Value of {name}": "{name} の値",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} がこの値を直接見ることはありません。{bot} のシェルには次の環境変数として渡されます: ",
       " At least {count} characters.": " {count} 文字以上で入力してください。",
@@ -5939,8 +5946,10 @@ var init_ja = __esm({
       "Allowing…": "許可中…",
       "Allow": "許可",
       "{bot} asked for {name}": "{bot} が {name} をリクエストしました",
+      "{bot} asked to update {name}": "{bot} が {name} の更新をリクエストしました",
       "Allowed {bot} to use {name}": "{bot} に {name} の使用を許可しました",
       "Saved {name}": "{name} を保存しました",
+      "Updated {name}": "{name} を更新しました",
       "Canceled": "キャンセル済み",
       "Done": "完了",
       "{bot} is using {name}": "{bot} が {name} を使用中",
@@ -7889,6 +7898,7 @@ var init_ja = __esm({
       "Proposal": "提案",
       "Alert": "通知",
       "Asks for the secret {name}": "シークレット {name} を求めています",
+      "Asks to update the secret {name}": "シークレット {name} の更新を求めています",
       "Asks to connect {name}": "{name} への接続を求めています",
       "Wants to send “{subject}” to {to}": "「{subject}」を {to} に送信しようとしています",
       "Wants to send “{subject}”": "「{subject}」を送信しようとしています",
@@ -10676,7 +10686,9 @@ var init_ko = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "이 페이지는 HTTPS가 아니므로 시크릿이 암호화되지 않은 채 네트워크로 전송됩니다.",
       "Let {bot} use {name}?": "{bot}이(가) {name}을(를) 사용하도록 허용하시겠습니까?",
       "{name} needs a key": "{name}에 시크릿이 필요합니다",
+      "Update existing secret": "기존 시크릿 업데이트",
       "Saved for {scope}": "저장됨 · 사용 범위: {scope}",
+      "Replaces saved key · {scope}": "저장된 키 교체 · {scope}",
       "Value of {name}": "{name}의 값",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot}은(는) 실제 값을 볼 수 없으며, {bot}의 셸에 다음 환경 변수로 전달됩니다: ",
       " At least {count} characters.": " 최소 {count}자 이상이어야 합니다.",
@@ -10688,8 +10700,10 @@ var init_ko = __esm({
       "Allowing…": "허용 중…",
       Allow: "허용",
       "{bot} asked for {name}": "{bot}이(가) {name}을(를) 요청했습니다",
+      "{bot} asked to update {name}": "{bot}이(가) {name} 업데이트를 요청했습니다",
       "Allowed {bot} to use {name}": "{bot}의 {name} 사용을 허용했습니다",
       "Saved {name}": "{name} 저장됨",
+      "Updated {name}": "{name} 업데이트됨",
       Canceled: "취소됨",
       Done: "완료",
       "{bot} is using {name}": "{bot}이(가) {name}을(를) 사용 중입니다",
@@ -12649,6 +12663,7 @@ var init_ko = __esm({
       "Proposal": "제안",
       "Alert": "알림",
       "Asks for the secret {name}": "시크릿 {name}을(를) 요청합니다",
+      "Asks to update the secret {name}": "시크릿 {name} 업데이트를 요청합니다",
       "Asks to connect {name}": "{name} 연결을 요청합니다",
       "Wants to send “{subject}” to {to}": "“{subject}”을(를) {to}에게 보내려고 합니다",
       "Wants to send “{subject}”": "“{subject}”을(를) 보내려고 합니다",
@@ -15437,7 +15452,9 @@ var init_es = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Esta página no usa HTTPS: la clave viaja por la red sin cifrar.",
       "Let {bot} use {name}?": "¿Permitir que {bot} use {name}?",
       "{name} needs a key": "{name} necesita una clave",
+      "Update existing secret": "Actualizar secreto existente",
       "Saved for {scope}": "Guardado para {scope}",
+      "Replaces saved key · {scope}": "Reemplaza la clave guardada · {scope}",
       "Value of {name}": "Valor de {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} nunca ve el valor. Llega al terminal de {bot} como ",
       " At least {count} characters.": " Al menos {count} caracteres.",
@@ -15449,8 +15466,10 @@ var init_es = __esm({
       "Allowing…": "Permitiendo…",
       Allow: "Permitir",
       "{bot} asked for {name}": "{bot} solicitó {name}",
+      "{bot} asked to update {name}": "{bot} pidió actualizar {name}",
       "Allowed {bot} to use {name}": "Se permitió a {bot} usar {name}",
       "Saved {name}": "Se guardó {name}",
+      "Updated {name}": "{name} actualizado",
       Canceled: "Cancelado",
       Done: "Listo",
       "{bot} is using {name}": "{bot} está usando {name}",
@@ -17410,6 +17429,7 @@ var init_es = __esm({
       "Proposal": "Propuesta",
       "Alert": "Aviso",
       "Asks for the secret {name}": "Pide el secreto {name}",
+      "Asks to update the secret {name}": "Pide actualizar el secreto {name}",
       "Asks to connect {name}": "Pide conectar {name}",
       "Wants to send “{subject}” to {to}": "Quiere enviar «{subject}» a {to}",
       "Wants to send “{subject}”": "Quiere enviar «{subject}»",
@@ -20165,7 +20185,9 @@ var init_fr = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Cette page n’utilise pas HTTPS : la clé transite sur le réseau sans chiffrement.",
       "Let {bot} use {name}?": "Autoriser {bot} à utiliser {name} ?",
       "{name} needs a key": "{name} a besoin d’une clé",
+      "Update existing secret": "Mettre à jour le secret existant",
       "Saved for {scope}": "Enregistré pour {scope}",
+      "Replaces saved key · {scope}": "Remplace la clé enregistrée · {scope}",
       "Value of {name}": "Valeur de {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} ne voit jamais la valeur. Elle est transmise au shell de {bot} sous la forme ",
       " At least {count} characters.": " Au moins {count} caractères.",
@@ -20177,8 +20199,10 @@ var init_fr = __esm({
       "Allowing…": "Autorisation…",
       "Allow": "Autoriser",
       "{bot} asked for {name}": "{bot} a demandé {name}",
+      "{bot} asked to update {name}": "{bot} a demandé à mettre à jour {name}",
       "Allowed {bot} to use {name}": "{bot} a été autorisé à utiliser {name}",
       "Saved {name}": "{name} enregistré",
+      "Updated {name}": "{name} mis à jour",
       "Canceled": "Annulé",
       "Done": "Terminé",
       "{bot} is using {name}": "{bot} utilise {name}",
@@ -22127,6 +22151,7 @@ var init_fr = __esm({
       "Proposal": "Proposition",
       "Alert": "Alerte",
       "Asks for the secret {name}": "Demande le secret {name}",
+      "Asks to update the secret {name}": "Demande de mettre à jour le secret {name}",
       "Asks to connect {name}": "Demande à connecter {name}",
       "Wants to send “{subject}” to {to}": "Veut envoyer « {subject} » à {to}",
       "Wants to send “{subject}”": "Veut envoyer « {subject} »",
@@ -24914,7 +24939,9 @@ var init_de = __esm({
       "This page is not on HTTPS: the key crosses the network unencrypted.": "Diese Seite nutzt kein HTTPS: Der Schlüssel wird unverschlüsselt über das Netzwerk übertragen.",
       "Let {bot} use {name}?": "{bot} erlauben, {name} zu nutzen?",
       "{name} needs a key": "{name} benötigt einen Schlüssel",
+      "Update existing secret": "Vorhandenes Geheimnis aktualisieren",
       "Saved for {scope}": "Gespeichert für {scope}",
+      "Replaces saved key · {scope}": "Ersetzt gespeicherten Schlüssel · {scope}",
       "Value of {name}": "Wert von {name}",
       "{bot} never sees the value. It reaches {bot}'s shell as ": "{bot} sieht den Wert nie im Klartext. Er wird in der Shell von {bot} bereitgestellt als ",
       " At least {count} characters.": " Mindestens {count} Zeichen.",
@@ -24926,8 +24953,10 @@ var init_de = __esm({
       "Allowing…": "Wird erlaubt…",
       Allow: "Erlauben",
       "{bot} asked for {name}": "{bot} hat {name} angefordert",
+      "{bot} asked to update {name}": "{bot} hat um Aktualisierung von {name} gebeten",
       "Allowed {bot} to use {name}": "{bot} darf {name} verwenden",
       "Saved {name}": "{name} gespeichert",
+      "Updated {name}": "{name} aktualisiert",
       Canceled: "Abgebrochen",
       Done: "Fertig",
       "{bot} is using {name}": "{bot} verwendet {name}",
@@ -26887,6 +26916,7 @@ var init_de = __esm({
       "Proposal": "Vorschlag",
       "Alert": "Hinweis",
       "Asks for the secret {name}": "Fragt nach dem Geheimnis {name}",
+      "Asks to update the secret {name}": "Bittet um Aktualisierung des Geheimnisses {name}",
       "Asks to connect {name}": "Möchte {name} verbinden",
       "Wants to send “{subject}” to {to}": "Möchte „{subject}“ an {to} senden",
       "Wants to send “{subject}”": "Möchte „{subject}“ senden",
@@ -70541,11 +70571,19 @@ function SourceSwitch({ value, onChange, className = "bt-secret-scope-seg" }) {
   );
 }
 function SecretCard({ sessionId, bot, request: request2, roster, actions, inline = false }) {
+  const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
+  const isReplace = request2.kind === "replace";
   const [value, setValue] = (0, import_react47.useState)("");
-  const [reference, setReference] = (0, import_react47.useState)("");
-  const [source, setSource] = (0, import_react47.useState)("value");
+  const [reference, setReference] = (0, import_react47.useState)(() => isReplace && secret?.kind === "external" && typeof secret.reference === "string" ? secret.reference : "");
+  const [source, setSource] = (0, import_react47.useState)(() => isReplace && secret?.kind === "external" ? "onepassword" : "value");
   const [scope, setScope] = (0, import_react47.useState)("all");
   const [replacing, setReplacing] = (0, import_react47.useState)(false);
+  const touchedRef = (0, import_react47.useRef)(false);
+  (0, import_react47.useEffect)(() => {
+    if (!isReplace || touchedRef.current || secret?.kind !== "external") return;
+    setSource("onepassword");
+    if (typeof secret.reference === "string" && secret.reference !== "") setReference(secret.reference);
+  }, [isReplace, secret?.kind, secret?.reference]);
   const hold = useDockHold(sessionId, "secret", request2.id, actions, inline);
   const noteId = (0, import_react47.useId)();
   const delivery = request2.delivery ?? "vault";
@@ -70553,7 +70591,6 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const isRef = delivery === "ref";
   const isFile = delivery === "file";
   const shellFileMode = roster?.prefs?.secretShellMode === "file";
-  const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
   const { busy, error, run: run2 } = useCardAction(
     (make) => {
       hold();
@@ -70570,7 +70607,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const cancel = () => {
     void run2(() => actions.secretCancel(request2.id));
   };
-  const filling = request2.kind === "fill" || replacing;
+  const filling = request2.kind === "fill" || isReplace || replacing;
   const usingExternal = isVault && filling && source === "onepassword";
   const long = value.trim().length >= MIN_VALUE;
   const refReady = validOpRef(reference);
@@ -70578,9 +70615,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const save = () => {
     if (!ready || busy) return;
     if (usingExternal) {
-      void run2(() => actions.secretSet({ requestId: request2.id, reference: reference.trim(), scope }));
+      void run2(() => actions.secretSet(isReplace ? { requestId: request2.id, reference: reference.trim() } : { requestId: request2.id, reference: reference.trim(), scope }));
     } else if (isVault) {
-      void run2(() => actions.secretSet({ requestId: request2.id, value, scope }));
+      void run2(() => actions.secretSet(isReplace ? { requestId: request2.id, value } : { requestId: request2.id, value, scope }));
     } else {
       void run2(() => actions.secretSet({ requestId: request2.id, value }));
     }
@@ -70606,7 +70643,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     ".",
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ];
-  const submitLabel = busy ? t("Saving…") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
+  const submitLabel = busy ? isReplace ? t("Updating…") : t("Saving…") : isReplace ? t("Update") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
   const startReplace = () => {
     hold();
     if (secret?.kind === "external") {
@@ -70661,6 +70698,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     (0, import_react47.createElement)("span", { className: "bt-secret-note-text" }, ...note)
   );
   const fieldHeaderRight = isVault ? (0, import_react47.createElement)(SourceSwitch, { value: source, onChange: (next) => {
+    touchedRef.current = true;
     hold();
     setSource(next);
   }, className: "bt-secret-seg-compact" }) : null;
@@ -70677,6 +70715,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       headerRight: fieldHeaderRight,
       note: noteNode,
       onChange: (next) => {
+        touchedRef.current = true;
         hold();
         setReference(next);
       }
@@ -70684,13 +70723,14 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       id: "value",
       kind: "multiline-secret",
       label: t("Value"),
-      ariaLabel: t("Value of {name}", { name: request2.name }),
-      placeholder: t("Value of {name}", { name: request2.name }),
+      ariaLabel: isReplace ? t("New value of {name}", { name: request2.name }) : t("Value of {name}", { name: request2.name }),
+      placeholder: isReplace ? t("New value of {name}", { name: request2.name }) : t("Value of {name}", { name: request2.name }),
       value,
       autoFocus: replacing,
       headerRight: fieldHeaderRight,
       note: noteNode,
       onChange: (next) => {
+        touchedRef.current = true;
         hold();
         setValue(next);
       }
@@ -70707,7 +70747,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       onFocusCapture: hold,
       onPointerDownCapture: hold,
       icon: (0, import_react47.createElement)("span", { className: "bt-secret-who" }, (0, import_react47.createElement)(BotMark, { bot, size: 28 }), (0, import_react47.createElement)("span", { className: "bt-secret-lock" }, (0, import_react47.createElement)(LockIcon))),
-      title: request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
+      title: isReplace ? t("Update existing secret") : request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
       detail: (0, import_react47.createElement)(
         "span",
         { className: "bt-secret-meta" },
@@ -70721,7 +70761,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       error,
       footer
     },
-    request2.kind === "allow" ? (0, import_react47.createElement)("div", { className: "bt-secret-saved" }, (0, import_react47.createElement)(KeyIcon), t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
+    request2.kind === "allow" || isReplace ? (0, import_react47.createElement)("div", { className: "bt-secret-saved" }, (0, import_react47.createElement)(KeyIcon), isReplace ? t("Replaces saved key · {scope}", { scope: scopeLabel(secret?.scope, roster) }) : t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
     fileWarn,
     filling ? (0, import_react47.createElement)(DeepViewFields, { className: "bt-secret-body", fields, busy, onSubmit: save }) : noteNode,
     warn
@@ -70730,7 +70770,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
 function SettledSecret({ bot, request: request2, roster }) {
   const canceled = request2.status === "canceled";
   const delivery = request2.delivery ?? "vault";
-  const text = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request2.name }) : request2.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request2.name }) : delivery === "ref" ? t("Provided {name} once", { name: request2.name }) : delivery === "file" ? t("Saved {name} to temp file", { name: request2.name }) : t("Saved {name}", { name: request2.name });
+  const text = canceled ? request2.kind === "replace" ? t("{bot} asked to update {name}", { bot: bot.name, name: request2.name }) : t("{bot} asked for {name}", { bot: bot.name, name: request2.name }) : request2.status === "allowed" ? t("Allowed {bot} to use {name}", { bot: bot.name, name: request2.name }) : delivery === "ref" ? t("Provided {name} once", { name: request2.name }) : delivery === "file" ? t("Saved {name} to temp file", { name: request2.name }) : request2.kind === "replace" ? t("Updated {name}", { name: request2.name }) : t("Saved {name}", { name: request2.name });
   return (0, import_react47.createElement)(DeepView, {
     settled: true,
     className: "bt-secret bt-secret-done",
@@ -123354,7 +123394,7 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
       return item.taskTitle ? `${item.taskTitle} · ${what}` : what;
     }
     case "secret":
-      return t2("Asks for the secret {name}", { name: text });
+      return item.need === "replace" ? t2("Asks to update the secret {name}", { name: text }) : t2("Asks for the secret {name}", { name: text });
     case "connector":
       return t2("Asks to connect {name}", { name: text });
     case "mail":
@@ -123536,7 +123576,7 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
     case "view":
       return payload ? (0, import_react140.createElement)(PendingView, { sessionId: item.sessionId, view: payload, actions, inline: true }) : openFallback();
     case "secret":
-      return payload && bot ? (0, import_react140.createElement)(SecretCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+      return payload && bot ? (0, import_react140.createElement)(SecretCard, { key: JSON.stringify([payload.id, payload.kind]), sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
     case "connector":
       return payload && bot ? (0, import_react140.createElement)(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
     case "mail":

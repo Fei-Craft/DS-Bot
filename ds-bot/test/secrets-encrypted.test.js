@@ -305,3 +305,57 @@ test('a reading window can unlock locally and incremental polls include the unlo
     await owner.stop()
   }
 })
+
+test('request_secret rotate: true updates encrypted secrets.json without leaking plaintext, and cancel keeps encrypted value intact', async () => {
+  const oldVal = fresh()
+  const newVal = fresh()
+  const host = start()
+  const runTool = (name, args, agentId) => {
+    let concluded = false
+    const exec = { agent: { id: agentId }, callId: `call-${agentId}-${name}`, concludeTurn: () => { concluded = true } }
+    return host.rt.teamTools.find(d => d.name === name).execute(args, exec).then(text => ({ text, concluded }))
+  }
+  let restarted
+  try {
+    assert.equal((await host.call('secret-set', { name: 'ROTATE_ENC', value: oldVal, scope: ['b2'] })).ok, true)
+    assert.equal((await host.call('secret-encrypt', { passphrase: PASS })).ok, true)
+    assert.equal(isEncryptedSecretsFile(rawSecrets(host.home)), true)
+
+    // Cancel path leaves encrypted file and value untouched.
+    const cancelAsk = await runTool('request_secret', { name: 'ROTATE_ENC', purpose: 'Try rotate', rotate: true }, 'b2')
+    assert.equal(cancelAsk.concluded, true)
+    const cancelReq = (await host.view()).secretRequests.b2[0]
+    assert.equal(cancelReq.kind, 'replace')
+    const diskBeforeCancel = rawText(host.home)
+    assert.equal((await host.call('secret-cancel', { requestId: cancelReq.id })).ok, true)
+    assert.equal(rawText(host.home), diskBeforeCancel)
+    assert.equal(host.rt.secretValue('ROTATE_ENC'), oldVal)
+
+    // Update path writes encrypted ciphertext with new value and preserves scope.
+    const updateAsk = await runTool('request_secret', { name: 'ROTATE_ENC', purpose: 'Rotate expired', rotate: true }, 'b2')
+    assert.equal(updateAsk.concluded, true)
+    const updateReq = (await host.view()).secretRequests.b2.find(r => r.status === 'pending')
+    assert.equal(updateReq.kind, 'replace')
+    const saved = await host.call('secret-set', { requestId: updateReq.id, value: newVal })
+    assert.equal(saved.ok, true, JSON.stringify(saved.error))
+    assert.deepEqual(saved.value.scope, ['b2'])
+    const raw = rawText(host.home)
+    assert.equal(isEncryptedSecretsFile(JSON.parse(raw)), true)
+    assert.equal(raw.includes(oldVal), false)
+    assert.equal(raw.includes(newVal), false)
+    assert.equal(raw.includes('ROTATE_ENC'), false)
+
+    // Restart: locked store refuses rotate: true; unlocking recovers the rotated value.
+    const home = host.home
+    await host.stop({ keep: true })
+    restarted = start({ home })
+    const lockedRes = await restarted.rt.teamTools.find(d => d.name === 'request_secret')
+      .execute({ name: 'ROTATE_ENC', purpose: 'Locked rotate', rotate: true }, { agent: { id: 'b2' }, callId: 'c-locked', concludeTurn: () => {} })
+    assert.match(lockedRes, /locked/i)
+    assert.equal((await restarted.call('secret-unlock', { passphrase: PASS })).ok, true)
+    assert.equal(restarted.rt.secretValue('ROTATE_ENC'), newVal)
+  } finally {
+    if (restarted) await restarted.stop()
+    else await host.stop()
+  }
+})

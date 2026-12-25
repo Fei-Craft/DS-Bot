@@ -28,7 +28,7 @@ export function inboxSummary(item, t, nameOf = () => undefined) {
       const what = text ? `${item.tool}: ${text}` : String(item.tool ?? '')
       return item.taskTitle ? `${item.taskTitle} · ${what}` : what
     }
-    case 'secret': return t('Asks for the secret {name}', { name: text })
+    case 'secret': return item.need === 'replace' ? t('Asks to update the secret {name}', { name: text }) : t('Asks for the secret {name}', { name: text })
     case 'connector': return t('Asks to connect {name}', { name: text })
     case 'mail': return item.to ? t('Wants to send “{subject}” to {to}', { subject: text, to: item.to }) : t('Wants to send “{subject}”', { subject: text })
     case 'computer': return t('Wants to use {app}', { app: text })
