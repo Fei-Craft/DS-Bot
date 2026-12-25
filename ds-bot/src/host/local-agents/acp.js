@@ -3468,7 +3468,7 @@ const isFingerprintedOwnCall = (call, input, args, name, allowedTools) => {
   if (!hasFingerprintedServer) return false
   const target = name === 'call_mcp_tool'
     ? firstText(input.ToolName, input.toolName, args.ToolName, args.toolName)
-    : firstText(input.toolName, input.ToolName, name)
+    : firstText(name, input.toolName, input.ToolName)
   return hasAllowedTool(allowedTools, target)
 }
 

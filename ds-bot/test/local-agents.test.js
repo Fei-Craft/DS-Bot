@@ -3439,6 +3439,7 @@ test('ownToolCall scopes dsbot_<8hex> aliases to Antigravity sessions with match
     { name: 'mcp__dsbot_deadbeef__run_shell' },
     { name: 'mcp_dsbot_deadbeef_run_shell' },
     { name: 'run_shell', _meta: { serverName: 'dsbot_deadbeef' } },
+    { name: 'exec_cmd', rawInput: { toolName: 'message_bot' }, _meta: { serverName: 'dsbot_deadbeef' } },
     { rawInput: { providerIdentifier: 'dsbot_deadbeef', toolName: 'run_shell' } },
     { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_deadbeef', ToolName: 'run_shell' } },
     { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a' } },
