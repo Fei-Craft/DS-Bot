@@ -577,9 +577,13 @@ export function QuotaHoverRow({
     onClose: clearOpenState,
   })
 
-  const closeNow = useCallback(() => {
+  const closeNow = useCallback((restoreFocus = false) => {
+    const doc = anchorRef.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+    const activeEl = doc?.activeElement ?? null
+    const insidePop = Boolean(activeEl && popRef.current?.contains?.(activeEl))
     hover.closeNow('close', { cool: false })
     clearOpenState()
+    if (restoreFocus === true || insidePop) anchorRef.current?.focus?.({ preventScroll: true })
   }, [hover, clearOpenState])
   closeNowRef.current = closeNow
 
@@ -707,7 +711,7 @@ export function QuotaHoverRow({
   // Pinned cards participate in the shared Escape layer stack above SettingsDialog (0)
   // and below Tour (5), Palette (10), Menu (15), ModalChild (30), and SelectMenu (35),
   // so later menus/selects/palettes always receive Escape first and IME composition is respected.
-  useEscape(closeNow, showPopover && pinned, { priority: ESCAPE_PRIORITY.ISLAND })
+  useEscape(() => closeNow(true), showPopover && pinned, { priority: ESCAPE_PRIORITY.ISLAND })
 
   useEffect(() => {
     if (!open || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined

@@ -44,6 +44,10 @@ export function useInert(ref, active) {
 
 const containsNode = (parent, node) => Boolean(parent?.contains?.(node))
 const focusNoScroll = (el) => { el?.focus?.({ preventScroll: true }) }
+const isMenuPopup = (popup) => {
+  const role = popup?.getAttribute?.('role')
+  return role === 'menu' || role === 'listbox'
+}
 
 const FOCUSABLE_SELECTOR = 'button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]'
 
@@ -105,11 +109,13 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     trapActiveRef.current = true
     const returnFocus = doc.activeElement
+    let allowedRoots = container ? [container] : []
+    const isInsideTrap = (el) => Boolean(el) && allowedRoots.some(root => containsNode(root, el))
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement
-      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || containsNode(container, activeEl)
+      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || isInsideTrap(activeEl)
       if (!shouldRestore) return
-      const remainingModals = activeModalsIn(doc).filter(m => m !== container && !containsNode(container, m))
+      const remainingModals = activeModalsIn(doc).filter(m => m !== container && !isInsideTrap(m))
       if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === 'function' && !returnFocus.closest?.('[inert]')) {
         if (remainingModals.length === 0 || remainingModals.some(m => containsNode(m, returnFocus))) {
           focusNoScroll(returnFocus)
@@ -126,9 +132,10 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       // React runs useLayoutEffect cleanups inside flushMutationEffects before
       // resetAfterCommit restores the pre-commit activeElement. While a closing
       // modal lingers in the DOM (e.g. exit animation), React can pull focus back
-      // onto the still-connected leaving node right after cleanup; re-apply once
-      // commit finishes so focus does not drop to document.body on unmount.
-      if (container?.isConnected) {
+      // onto the still-connected leaving node or an owned popup right after
+      // cleanup; re-apply once commit finishes so focus does not drop to
+      // document.body on unmount.
+      if (allowedRoots.some(root => root?.isConnected)) {
         queueMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return
           restorePreviousFocus()
@@ -145,7 +152,6 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const held = new Set()
-    let allowedRoots = [container]
     let disposed = false
 
     const releaseAll = () => {
@@ -214,11 +220,11 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       if (event.key !== 'Tab' || event.defaultPrevented) return
       if (hasHigherModalThan(container, doc)) return
       sync()
-      const popups = allowedRoots.slice(1)
-      if (popups.some(popup => popup.contains(doc.activeElement))) return
+      const menuPopups = allowedRoots.slice(1).filter(isMenuPopup)
+      if (menuPopups.some(popup => popup.contains(doc.activeElement))) return
       const controls = collectFocusableControls(allowedRoots, doc)
       event.preventDefault()
-      if (popups.length === 0) event.stopPropagation()
+      if (menuPopups.length === 0) event.stopPropagation()
       if (controls.length === 0) {
         focusNoScroll(container)
         return
@@ -247,6 +253,9 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     return () => {
       disposed = true
       trapActiveRef.current = false
+      for (const popup of ownedPopups([container])) {
+        if (!allowedRoots.includes(popup)) allowedRoots.push(popup)
+      }
       observer?.disconnect()
       doc.removeEventListener('focusin', onFocusIn, true)
       doc.removeEventListener('keydown', onKeyDown, true)

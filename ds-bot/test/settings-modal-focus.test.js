@@ -18,9 +18,10 @@ const { outputFiles } = await build({
       export { SettingsDialog } from './src/client/settings-home.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { Dialog, DIALOG_VARIANTS } from './src/client/ui/dialog.js'
-      export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
+      export { acquireInert, closeTopCloseLayer, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { registerPopupOwner } from './src/client/popup-ownership.js'
       export { QuotaHoverRow } from './src/client/quota-strip.js'
+      export { MemoryDialog } from './src/client/memory-panel.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
@@ -1133,6 +1134,237 @@ test('QuotaHoverRow inside a trapped console Dialog stays non-inert when portale
 
     act(() => { refreshBtn.click() })
     assert.equal(refreshes, 1, 'refresh button inside portaled quota popover triggers onRefresh')
+
+    // Tab and Shift+Tab cycle between the dialog and the role="region" quota popover with preventDefault().
+    refreshBtn.focus()
+    assert.equal(dom.window.document.activeElement, refreshBtn)
+    const tabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { refreshBtn.dispatchEvent(tabEvt) })
+    assert.equal(tabEvt.defaultPrevented, true, 'Tab from role="region" quota popover is trapped with preventDefault()')
+    assert.equal(dom.window.document.activeElement, row, 'Tab wraps from quota popover refresh button back to row inside Dialog')
+
+    const shiftTabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { row.dispatchEvent(shiftTabEvt) })
+    assert.equal(shiftTabEvt.defaultPrevented, true, 'Shift+Tab is trapped with preventDefault()')
+    assert.equal(dom.window.document.activeElement, refreshBtn, 'Shift+Tab cycles back into quota popover refresh button')
+
+    // Pressing Escape while focus is inside the pinned quota popover closes it and restores focus to the trigger row.
+    const escEvt = new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => { refreshBtn.dispatchEvent(escEvt) })
+    assert.equal(dom.window.document.querySelector('.bt-la-q-pop'), null, 'Escape closes pinned quota popover')
+    assert.equal(dom.window.document.activeElement, row, 'Escape restores focus to triggering QuotaHoverRow')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('Closing a lingering trapped Dialog while focus is inside an owned QuotaHoverRow popover restores returnFocus', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="bg-btn" type="button">Bg</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.MouseEvent = dom.window.MouseEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog, QuotaHoverRow, closeTopCloseLayer } = loadSettingsModule()
+  const bgBtn = dom.window.document.getElementById('bg-btn')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  const quota = {
+    status: 'ok',
+    fetchedAt: Date.now(),
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0.75, resetAt: Date.now() + 3_600_000 }] }],
+  }
+
+  let open = true
+  let leaving = false
+  const render = () => act(() => {
+    root.render(React.createElement(Dialog, {
+      variant: 'console',
+      label: 'Settings console',
+      open,
+      leaving,
+      onClose: () => {
+        open = false
+        leaving = true
+        render()
+      },
+    }, React.createElement(QuotaHoverRow, {
+      route: 'claude',
+      quota,
+      loading: false,
+      onRefresh: () => {},
+    }, React.createElement('span', { className: 'row-label' }, 'Claude'))))
+  })
+
+  try {
+    bgBtn.focus()
+    assert.equal(dom.window.document.activeElement, bgBtn)
+    render()
+
+    const row = dom.window.document.querySelector('.bt-la-hover-quota')
+    assert.ok(row)
+    act(() => { row.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await Promise.resolve() })
+
+    const refreshBtn = dom.window.document.querySelector('.bt-la-q-refresh')
+    assert.ok(refreshBtn)
+    refreshBtn.focus()
+    assert.equal(dom.window.document.activeElement, refreshBtn)
+
+    // Close the Dialog via Cmd/Ctrl+W close layer while focus is still in the body-portaled popover.
+    act(() => { closeTopCloseLayer() })
+    await act(async () => { await Promise.resolve() })
+
+    assert.equal(dom.window.document.activeElement, bgBtn, 'returnFocus is restored even while leaving dialog and owned popover are still mounted')
+
+    // Finish exit animation and unmount both Dialog and QuotaHoverRow popover.
+    leaving = false
+    render()
+    await act(async () => { await Promise.resolve() })
+
+    assert.equal(dom.window.document.querySelector('.bt-la-q-pop'), null, 'owned popover unmounted with Dialog')
+    assert.equal(dom.window.document.activeElement, bgBtn, 'focus remains on background trigger after exit animation completes')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('MemoryDialog MoveMenu stays non-inert, restores focus on Escape, and closes cleanly on Tab', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="bg-btn" type="button">Bg</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.MouseEvent = dom.window.MouseEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { MemoryDialog } = loadSettingsModule()
+  const bg = dom.window.document.getElementById('bg')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  const view = {
+    entries: [{ scope: 'own', topic: 'Prefs', text: 'Uses dark theme', pinned: false, always: false }],
+    summary: { text: 'Summary', at: Date.now() },
+    fresh: true,
+    summarizing: false,
+    sizes: { own: 15, team: 0, group: 0 },
+    limits: { own: 2000, team: 2000, group: 2000 },
+    keys: { own: 'bot:alpha', team: 'team' },
+    places: [
+      { kind: 'bot', key: 'bot:alpha', name: 'Alpha' },
+      { kind: 'bot', key: 'bot:beta', name: 'Beta' },
+    ],
+  }
+  const actions = {
+    memoryView: async () => view,
+    closeMemory: () => {},
+    memoryMove: async () => view,
+    memoryForget: async () => view,
+    memoryPin: async () => view,
+    memoryLayer: async () => view,
+    memoryAsk: async () => ({ reply: '', changes: [], view }),
+    memoryRestore: async () => view,
+    memoryTidyUndo: async () => view,
+  }
+
+  try {
+    act(() => {
+      root.render(React.createElement(MemoryDialog, {
+        owner: { id: 'alpha', name: 'Alpha', group: false },
+        actions,
+      }))
+    })
+    await act(async () => { await Promise.resolve() })
+
+    assert.equal(Boolean(bg.inert), true, 'background is inert while MemoryDialog is open')
+
+    // Open options menu and navigate to All entries.
+    const optsBtn = dom.window.document.querySelector('button[aria-label="Memory options"]')
+    assert.ok(optsBtn)
+    act(() => { optsBtn.click() })
+    const allEntriesItem = [...dom.window.document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent.includes('All entries'))
+    assert.ok(allEntriesItem)
+    act(() => { allEntriesItem.click() })
+    await act(async () => { await Promise.resolve() })
+
+    const moveBtn = dom.window.document.querySelector('button[aria-label="Move to…"]')
+    assert.ok(moveBtn, 'Move to… trigger button rendered')
+    act(() => { moveBtn.click() })
+    await act(async () => { await Promise.resolve() })
+
+    const moveMenu = dom.window.document.querySelector('.bt-mem-move')
+    const menuItems = moveMenu ? [...moveMenu.querySelectorAll('[role="menuitem"]')] : []
+    assert.ok(moveMenu && menuItems.length > 0, 'MoveMenu rendered with menu items')
+    assert.equal(Boolean(moveMenu.inert), false, 'MoveMenu sibling popup is not marked inert by MemoryDialog focus trap')
+    assert.equal(menuItems[0].closest('[inert]'), null, 'MoveMenu item is interactive')
+
+    // Escape closes MoveMenu and returns focus to the Move to… trigger button.
+    menuItems[0].focus()
+    assert.equal(dom.window.document.activeElement, menuItems[0])
+    act(() => { menuItems[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    assert.equal(moveMenu.hasAttribute('data-leaving'), true, 'Escape starts closing MoveMenu')
+    assert.equal(dom.window.document.activeElement, moveBtn, 'Escape restores focus to Move to… button')
+
+    // Re-open MoveMenu and verify Tab closes it cleanly while keeping focus trapped inside MemoryDialog.
+    act(() => { moveBtn.click() })
+    await act(async () => { await Promise.resolve() })
+    const reopenedMenu = dom.window.document.querySelector('.bt-mem-move')
+    const reopenedItem = reopenedMenu?.querySelector('[role="menuitem"]')
+    assert.ok(reopenedMenu && reopenedItem)
+    reopenedItem.focus()
+    const tabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { reopenedItem.dispatchEvent(tabEvt) })
+    assert.equal(tabEvt.defaultPrevented, true, 'Tab stays trapped inside MemoryDialog after MoveMenu closes')
+    const dialogEl = dom.window.document.querySelector('.bt-mem')
+    assert.equal(dialogEl.contains(dom.window.document.activeElement), true, 'focus stays inside MemoryDialog after Tab from MoveMenu')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()

@@ -48412,6 +48412,10 @@ var containsNode = (parent, node) => Boolean(parent?.contains?.(node));
 var focusNoScroll = (el) => {
   el?.focus?.({ preventScroll: true });
 };
+var isMenuPopup = (popup) => {
+  const role = popup?.getAttribute?.("role");
+  return role === "menu" || role === "listbox";
+};
 var FOCUSABLE_SELECTOR = "button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]";
 function isElementFocusable(element, doc, requireRects) {
   if (!element || typeof element.focus !== "function") return false;
@@ -48461,11 +48465,13 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     if (!doc) return void 0;
     trapActiveRef.current = true;
     const returnFocus = doc.activeElement;
+    let allowedRoots = container ? [container] : [];
+    const isInsideTrap = (el) => Boolean(el) && allowedRoots.some((root) => containsNode(root, el));
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement;
-      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || containsNode(container, activeEl);
+      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || isInsideTrap(activeEl);
       if (!shouldRestore) return;
-      const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !containsNode(container, m));
+      const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !isInsideTrap(m));
       if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === "function" && !returnFocus.closest?.("[inert]")) {
         if (remainingModals.length === 0 || remainingModals.some((m) => containsNode(m, returnFocus))) {
           focusNoScroll(returnFocus);
@@ -48479,7 +48485,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     };
     const restoreAfterCommit = () => {
       restorePreviousFocus();
-      if (container?.isConnected) {
+      if (allowedRoots.some((root) => root?.isConnected)) {
         queueMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return;
           restorePreviousFocus();
@@ -48494,7 +48500,6 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       };
     }
     const held = /* @__PURE__ */ new Set();
-    let allowedRoots = [container];
     let disposed = false;
     const releaseAll = () => {
       for (const el of held) releaseInert(el);
@@ -48556,11 +48561,11 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       if (event.key !== "Tab" || event.defaultPrevented) return;
       if (hasHigherModalThan(container, doc)) return;
       sync2();
-      const popups = allowedRoots.slice(1);
-      if (popups.some((popup) => popup.contains(doc.activeElement))) return;
+      const menuPopups = allowedRoots.slice(1).filter(isMenuPopup);
+      if (menuPopups.some((popup) => popup.contains(doc.activeElement))) return;
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
-      if (popups.length === 0) event.stopPropagation();
+      if (menuPopups.length === 0) event.stopPropagation();
       if (controls2.length === 0) {
         focusNoScroll(container);
         return;
@@ -48585,6 +48590,9 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     return () => {
       disposed = true;
       trapActiveRef.current = false;
+      for (const popup of ownedPopups([container])) {
+        if (!allowedRoots.includes(popup)) allowedRoots.push(popup);
+      }
       observer2?.disconnect();
       doc.removeEventListener("focusin", onFocusIn, true);
       doc.removeEventListener("keydown", onKeyDown, true);
@@ -75587,6 +75595,11 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
       close();
     };
     const onKey = (event) => {
+      if (event.key === "Tab") {
+        triggerRef.current?.focus?.({ preventScroll: true });
+        close();
+        return;
+      }
       stepMenuFocus(menuRef.current, event, triggerRef.current);
     };
     window.addEventListener("mousedown", onDown);
@@ -76010,6 +76023,7 @@ function MemoryDialog({ owner, actions, leaving = false }) {
   const [moveShown, moveLeaving] = useLinger(moveOpen, MENU_EXIT_MS3);
   const moveRef = (0, import_react56.useRef)(null);
   const moveAnchor = (0, import_react56.useRef)(null);
+  (0, import_react56.useLayoutEffect)(() => registerPopupOwner(moveAnchor, moveRef), []);
   const [text, setText] = (0, import_react56.useState)("");
   const [answer, setAnswer] = (0, import_react56.useState)(null);
   const menuRef = (0, import_react56.useRef)(null);
@@ -90289,9 +90303,13 @@ function QuotaHoverRow({
     },
     onClose: clearOpenState
   });
-  const closeNow = (0, import_react79.useCallback)(() => {
+  const closeNow = (0, import_react79.useCallback)((restoreFocus = false) => {
+    const doc = anchorRef.current?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const activeEl = doc?.activeElement ?? null;
+    const insidePop = Boolean(activeEl && popRef.current?.contains?.(activeEl));
     hover.closeNow("close", { cool: false });
     clearOpenState();
+    if (restoreFocus === true || insidePop) anchorRef.current?.focus?.({ preventScroll: true });
   }, [hover, clearOpenState]);
   closeNowRef.current = closeNow;
   (0, import_react79.useEffect)(() => {
@@ -90402,7 +90420,7 @@ function QuotaHoverRow({
   };
   const showPopover = open && canShow;
   useScrollFade(popBodyRef, { axis: "y", active: showPopover });
-  useEscape(closeNow, showPopover && pinned, { priority: ESCAPE_PRIORITY.ISLAND });
+  useEscape(() => closeNow(true), showPopover && pinned, { priority: ESCAPE_PRIORITY.ISLAND });
   (0, import_react79.useEffect)(() => {
     if (!open || typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
     const isNode = (value) => typeof Node !== "undefined" ? value instanceof Node : Boolean(value && typeof value.contains === "function");
