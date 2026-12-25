@@ -31,6 +31,8 @@ export function createManagedGrants(rt, managedStore, kills) {
   let records = []
   // Teams without managed installs need no extra disk wait during Agent startup.
   let initialized = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
+  // Read-only snapshots do not run crash/kill-list recovery; track that separately.
+  let resumed = false
   let loading
   let epoch = 0
   let stopped = false
@@ -44,12 +46,15 @@ export function createManagedGrants(rt, managedStore, kills) {
     const before = epoch
     try {
       await kills.load()
-      const next = !initialized && store.resume && rt.readOnly() === undefined
+      const writable = rt.readOnly() === undefined
+      const runResume = writable && !resumed && store.resume
+      const next = runResume
         ? await managedStore(rt.teamWriteLease()).resume(terminated) : await store.list()
       if (before === epoch) {
         records = next.map(item => changing.has(item.sourceId)
           ? records.find(r => r.sourceId === item.sourceId) ?? item : item)
         initialized = true
+        if (writable && (runResume || !store.resume)) resumed = true
       }
       return records
     } catch (error) {
@@ -341,7 +346,12 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   const managed = { store, records: () => records, refresh, terminated, enabled, dataDirectory,
     resolveDataDirectory: async (record, botId) => (await checkedDataDirectory(record, botId)).dir,
-    ready: () => initialized ? undefined : refresh().catch(() => {}),
+    ready: () => {
+      // Read-only windows keep reading the primary's disk state; after lock takeover
+      // resume() must run once for crash cleanup and kill-list revocation.
+      const needsRefresh = !initialized || rt.readOnly() !== undefined || !resumed
+      return needsRefresh ? refresh().catch(() => {}) : undefined
+    },
     pending: sourceId => pending.has(sourceId) || changing.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
   return { managed, endpoint, view, notify, dispose }

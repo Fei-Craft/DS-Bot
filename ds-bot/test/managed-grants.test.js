@@ -279,3 +279,36 @@ test('package disable supersedes a failed revoke without reopening either Bot or
   assert.deepEqual(events.at(-1), [false, false])
   assert.equal(managed.pending('kit'), false)
 })
+
+test('managed ready refreshes read-only windows and resumes once after lock takeover', async () => {
+  let readOnlyState = 'lock-held'
+  let current = []
+  let lists = 0
+  let resumes = 0
+  const store = {
+    list: async () => { lists += 1; return current },
+    resume: async () => { resumes += 1; return current },
+  }
+  const rt = {
+    readOnly: () => readOnlyState,
+    home: '/nonexistent-managed-grants-home',
+    teamWriteLease: () => ({}),
+    botOf: id => ({ id }),
+  }
+  const { managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  try {
+    await managed.ready()
+    assert.equal(lists, 1, 'absent dir in read-only window must still read disk')
+    assert.equal(resumes, 0)
+    current = [{ sourceId: 'pkg-1' }]
+    await managed.ready()
+    assert.equal(managed.records().length, 1, 'read-only ready sees plugins installed by the primary')
+    readOnlyState = undefined
+    await managed.ready()
+    assert.equal(resumes, 1, 'lock takeover runs resume once')
+    await managed.ready()
+    assert.equal(resumes, 1, 'resumed latch avoids repeating writable recovery')
+  } finally {
+    dispose()
+  }
+})
