@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
@@ -906,6 +907,39 @@ describe('finding the team', () => {
     assert.equal(teamInUse(from, elsewhere), false, 'a stale lock of another machine stays gone')
     write(lock, JSON.stringify({ pid: 4242, host: 'here', pidStart: 'start-of-4242' }))
     assert.equal(teamInUse(from, { ...same, now: statSync(lock).mtimeMs + 59_000 }), true, 'a fresh lock is in use as before')
+  })
+
+  test('teamInUse stays conservative on EACCES/EPERM procfs errors and treats ENOENT/ESRCH with readable self stat as exited', (t) => {
+    const lock = join(from, 'bot', 'state.lock')
+    write(lock, JSON.stringify({ pid: 4242, host: 'here', pidStart: '424242' }))
+    const stale = statSync(lock).mtimeMs + 120_000
+    const originalRead = fs.readFileSync
+    let pidError = 'EACCES'
+    let selfReadable = true
+    fs.readFileSync = (file, ...args) => {
+      if (typeof file === 'string' && /^\/proc\/(?:self|\d+)\/stat$/.test(file)) {
+        if (file === '/proc/self/stat' && selfReadable) return 'self stat'
+        throw Object.assign(new Error('stat read failed'), { code: file === '/proc/self/stat' ? 'ENOENT' : pidError })
+      }
+      return originalRead(file, ...args)
+    }
+    syncBuiltinESMExports()
+    t.after(() => {
+      fs.readFileSync = originalRead
+      syncBuiltinESMExports()
+    })
+    for (const platform of ['linux', 'android']) {
+      for (pidError of ['EACCES', 'EPERM']) {
+        selfReadable = true
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${platform} ${pidError} must keep team in use`)
+      }
+      for (pidError of ['ENOENT', 'ESRCH']) {
+        selfReadable = true
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), false, `${platform} ${pidError} with readable self stat frees stale lock`)
+        selfReadable = false
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${platform} ${pidError} with unreadable procfs stays conservative`)
+      }
+    }
   })
 
   // A process identity must not depend on the machine's timezone: a user crossing timezones,

@@ -196,12 +196,12 @@ export function homeLock(path, {
     // load, a machine just woken), it is dead and an unrelated process now owns the pid,
     // or it exited and sits unreaped as a zombie (where kill(pid, 0) still succeeds).
     // Only the process identity can tell them apart, and when the lock records one the
-    // probe decides fully: null means exited or not visible, a match means the very
-    // process is still running, a mismatch a reused pid. An identity that cannot be read
-    // at all (undefined — a machine so loaded that ps or PowerShell times out, restricted
-    // permissions) is no evidence of death either, so the probe stays conservative and
-    // never takes the lock from a live pid: a truly dead holder fails the pid check above,
-    // freeing the lock at once without deadlock.
+    // probe decides fully: null means confirmed exited (zombie, or missing from a readable
+    // procfs), a match means the very process is still running, a mismatch a reused pid.
+    // An identity that cannot be read at all (undefined — a machine so loaded that ps or
+    // PowerShell times out, restricted permissions) is no evidence of death either, so the
+    // probe stays conservative and never takes the lock from a live pid: a truly dead
+    // holder fails the pid check above, freeing the lock at once without deadlock.
     if (typeof holder.pidStart === 'string' && holder.pidStart !== '') {
       const start = startOf(holder.pid)
       if (start === null) return false
@@ -210,7 +210,7 @@ export function homeLock(path, {
     }
     // Reclaim guards are always short-lived files written by current code: if the
     // creator's pidStart probe timed out under load, never declare a live same-host
-    // reclaimer dead while its PID is still alive unless the identity probe returns null.
+    // reclaimer dead while its PID is still alive (only confirmed exited/missing frees it).
     if (isGuard) {
       const start = startOf(holder.pid)
       if (start === null) return false

@@ -169,9 +169,11 @@ function powershellFileTime(pid, execFile = execFileSync) {
 }
 
 // The kernel identity of `pid` on this machine: a non-empty string for a live process,
-// null when the process has exited or is not visible to the probe, or undefined where
-// identity cannot be checked (an unsupported platform, a timed-out probe, no /proc).
-// Linux normally reads one pure-memory file;
+// null when the kernel confirms the process has exited (an unreaped zombie, a missing
+// `/proc/<pid>/stat` while `/proc/self/stat` is readable on Linux/Android, or a foreign
+// higher-privilege service on Windows), or undefined where identity cannot be checked
+// (an unsupported platform, a timed-out probe, restricted `/proc/<pid>/stat` permissions
+// such as EACCES/EPERM, or no /proc). Linux normally reads one pure-memory file;
 // macOS forks ps once per claim and per rare stale-lock probe — never on a fresh
 // heartbeat path; Windows reads kernel32 GetProcessTimes directly via koffi when
 // available and falls back to PowerShell otherwise. The pid must be a positive integer:
@@ -185,8 +187,11 @@ export function processStartDefault(platform, pid, { execFile, winNative } = {})
       try {
         stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
       } catch (error) {
-        if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error?.code)) return undefined
-        // A failed PID read is only evidence about that PID if procfs itself is readable.
+        // Permission denials (EACCES/EPERM, e.g. Linux hidepid=1 or LSM) mean the process
+        // may still be alive under another UID/context, so stay conservative (undefined).
+        // Only a missing procfs entry (ENOENT/ESRCH) while /proc/self/stat is readable
+        // confirms the PID is absent (such as proot/Termux stale-PID false positives).
+        if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') return undefined
         readFileSync('/proc/self/stat', 'utf8')
         return null
       }

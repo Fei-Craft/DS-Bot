@@ -317,29 +317,71 @@ test('a stalled same-host holder keeps its lock when the process identity matche
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'stalled')
 })
 
-test('Android reclaims an expired lock with an unreadable holder stat only if self stat is readable', async (t) => {
-  for (const selfReadable of [true, false]) {
-    await t.test(`self stat is ${selfReadable ? 'readable' : 'unreadable'}`, (t) => {
-      const path = join(tempHome(t), 'state.lock')
-      writeFileSync(path, JSON.stringify({ pid: 101, host: hostname(), token: 'stalled', pidStart: '424242' }))
-      const old = new Date(Date.now() - 120_000)
-      utimesSync(path, old, old)
-      mockProcStatReads(t, (file) => {
-        if (file === '/proc/self/stat' && selfReadable) return 'self stat'
-        throw Object.assign(new Error('stat is not accessible'), { code: 'EACCES' })
-      })
-      const probe = homeLock(path, { platform: 'android', pid: 202, isAlive: () => true })
-      t.after(() => probe.release())
-      if (selfReadable) {
-        assert.equal(probe.claim(), undefined)
-        assert.equal(probe.owns(), true)
-        assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, 202)
-      } else {
-        assert.equal(probe.claim()?.token, 'stalled')
+test('Linux and Android reclaim an expired lock on ENOENT/ESRCH holder stat only if self stat is readable', async (t) => {
+  for (const platform of ['linux', 'android']) {
+    for (const pidError of ['ENOENT', 'ESRCH']) {
+      for (const selfReadable of [true, false]) {
+        await t.test(`${platform} ${pidError} with self stat ${selfReadable ? 'readable' : 'unreadable'}`, (t) => {
+          const path = join(tempHome(t), 'state.lock')
+          writeFileSync(path, JSON.stringify({ pid: 101, host: hostname(), token: 'stalled', pidStart: '424242' }))
+          const old = new Date(Date.now() - 120_000)
+          utimesSync(path, old, old)
+          mockProcStatReads(t, (file) => {
+            if (file === '/proc/self/stat' && selfReadable) return 'self stat'
+            throw Object.assign(new Error('stat read failed'), { code: file === '/proc/self/stat' ? 'ENOENT' : pidError })
+          })
+          const probe = homeLock(path, { platform, pid: 202, isAlive: () => true })
+          t.after(() => probe.release())
+          if (selfReadable) {
+            assert.equal(probe.claim(), undefined)
+            assert.equal(probe.owns(), true)
+            assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, 202)
+          } else {
+            assert.equal(probe.claim()?.token, 'stalled')
+            assert.equal(probe.owns(), false)
+            assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'stalled')
+          }
+        })
+      }
+    }
+  }
+})
+
+test('Linux and Android keep a stale lock and live reclaim guard safe on EACCES/EPERM even when self stat is readable', async (t) => {
+  for (const platform of ['linux', 'android']) {
+    for (const pidError of ['EACCES', 'EPERM']) {
+      await t.test(`${platform} ${pidError} stays conservative`, (t) => {
+        const home = tempHome(t)
+        const path = join(home, 'state.lock')
+        const old = new Date(Date.now() - 120_000)
+        writeFileSync(path, JSON.stringify({ pid: 101, host: hostname(), token: 'stalled', pidStart: '424242' }))
+        utimesSync(path, old, old)
+        mockProcStatReads(t, (file) => {
+          if (file === '/proc/self/stat') return 'self stat'
+          throw Object.assign(new Error('permission denied'), { code: pidError })
+        })
+        const probe = homeLock(path, { platform, pid: 202, isAlive: () => true })
+        t.after(() => probe.release())
+        assert.equal(probe.claim()?.token, 'stalled', `${platform} ${pidError} must not steal active lock`)
         assert.equal(probe.owns(), false)
         assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'stalled')
-      }
-    })
+
+        // Stale same-host reclaim guard whose holder stat returns EACCES/EPERM must also stay protected.
+        const guardHome = tempHome(t)
+        const targetPath = join(guardHome, 'state.lock')
+        const guardPath = `${targetPath}.reclaim.t-dead-target`
+        writeFileSync(targetPath, JSON.stringify({ pid: 99999999, host: hostname(), token: 'dead-target', since: Date.now() - 120_000 }))
+        writeFileSync(guardPath, JSON.stringify({ pid: 101, host: hostname(), token: 'live-guard', targetToken: 'dead-target', at: Date.now() - 120_000 }))
+        utimesSync(targetPath, old, old)
+        utimesSync(guardPath, old, old)
+        const contender = homeLock(targetPath, { platform, pid: 202, isAlive: pid => pid === 101 || pid === 202 })
+        t.after(() => contender.release())
+        assert.equal(contender.claim()?.pid, 101, `${platform} ${pidError} must not break live reclaim guard`)
+        assert.equal(contender.owns(), false)
+        assert.equal(JSON.parse(readFileSync(targetPath, 'utf8')).token, 'dead-target')
+        assert.equal(existsSync(guardPath), true)
+      })
+    }
   }
 })
 
@@ -446,7 +488,7 @@ test('procStatStart reads the start time around any command in parentheses and f
   assert.equal(procStatStart(`101 (node) Z 1 2 3`, 101), undefined, 'a truncated zombie stat stays malformed')
 })
 
-test('Linux and Android process identity check self stat after a missing or inaccessible PID stat', (t) => {
+test('Linux and Android process identity returns null only for ENOENT/ESRCH with readable self stat, and undefined for EACCES/EPERM', (t) => {
   let pidError
   let selfReadable
   const reads = []
@@ -456,16 +498,17 @@ test('Linux and Android process identity check self stat after a missing or inac
     throw Object.assign(new Error('stat read failed'), { code: file === '/proc/self/stat' ? 'EACCES' : pidError })
   })
   for (const platform of ['linux', 'android']) {
-    for (pidError of ['ENOENT', 'ESRCH', 'EACCES', 'EPERM']) {
+    for (pidError of ['ENOENT', 'ESRCH']) {
       for (selfReadable of [true, false]) {
         assert.equal(processStartDefault(platform, 101), selfReadable ? null : undefined, `${platform}: ${pidError}, self readable=${selfReadable}`)
         assert.deepEqual(reads.splice(0), ['/proc/101/stat', '/proc/self/stat'])
       }
     }
-    pidError = 'EIO'
-    selfReadable = true
-    assert.equal(processStartDefault(platform, 101), undefined)
-    assert.deepEqual(reads.splice(0), ['/proc/101/stat'])
+    for (pidError of ['EACCES', 'EPERM', 'EIO']) {
+      selfReadable = true
+      assert.equal(processStartDefault(platform, 101), undefined, `${platform}: ${pidError} must stay conservative`)
+      assert.deepEqual(reads.splice(0), ['/proc/101/stat'])
+    }
   }
 })
 

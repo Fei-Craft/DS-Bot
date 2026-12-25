@@ -138,10 +138,11 @@ export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive =
   }
   if (typeof holder.pidStart === 'string' && holder.pidStart !== '') {
     if (!isAlive(holder.pid)) return false
-    // null means the kernel confirmed exit (an unreaped zombie) or a foreign elevated
-    // service on Windows; a match is the stalled holder, still writing; a mismatch is a
-    // reused pid, and the lock is free. An unreadable probe (undefined) rechecks isAlive
-    // to close exit-during-probe races, then stays conservative while the pid still lives.
+    // null means the kernel confirmed exit (an unreaped zombie, or missing `/proc/<pid>/stat`
+    // while `/proc/self/stat` is readable on Linux/Android) or a foreign elevated service on
+    // Windows; a match is the stalled holder, still writing; a mismatch is a reused pid, and
+    // the lock is free. An unreadable probe (undefined) rechecks isAlive to close
+    // exit-during-probe races, then stays conservative while the pid still lives.
     const start = startOf(holder.pid)
     if (start === null) return false
     if (start === undefined) return isAlive(holder.pid)
