@@ -1673,6 +1673,7 @@ export function install(rt) {
   const mailApi = installMail(rt, { entries: () => entries().find(e => e.id === 'mail'), offFor, secrets: { writeSecret, value: name => rt.secretValue(name) }, reason })
   const mailHasAccounts = () => mailApi.hasAccounts()
   rt.mailView = mailApi.mailView
+  rt.mailSearchUnread = mailApi.searchUnread
   const deleteSecret = async (name) => {
     await rt.loadSecrets()
     if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})

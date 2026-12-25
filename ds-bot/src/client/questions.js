@@ -501,18 +501,18 @@ export function usePendingTailItems(head, Item, props) {
 }
 
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
-export function QuestionTail({ ctx }) {
+export function QuestionTail({ ctx, inlineCards = true }) {
   const head = ctx.use.roster(value => value.questions?.[ctx.sessionId])
-  return usePendingTailItems(head, QuestionTailItem, { ctx })
+  return usePendingTailItems(head, QuestionTailItem, { ctx, inlineCards })
 }
 
-function QuestionTailItem({ card: question, duplicateCall, ctx }) {
+function QuestionTailItem({ card: question, duplicateCall, ctx, inlineCards }) {
   const { sessionId, actions, use } = ctx
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
   const drawn = ctx.useDrawn(question?.callId)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
-  const handedOff = !duplicateCall && inPart && Boolean(question?.callId) && drawn && !held
+  const handedOff = inlineCards && !duplicateCall && inPart && Boolean(question?.callId) && drawn && !held
   const visible = question !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, question: undefined, handedOff: false })
