@@ -1694,7 +1694,16 @@ export const Transcript = memo(function Transcript({
   const autoLoadKey = isRoom
     ? (room?.id ? `room:${room.id}:${roomChat.view.windowEpoch ?? 0}` : '')
     : (viewedSessionId ? `dm:${viewedSessionId}:${dmChat.reloadEpoch}` : '')
-  const freshAutoLoad = key => ({ key, fillCount: 0, emptyScrollCount: 0, emptyScanActive: false, tried: new Set(), pendingScrollBaseCount: null })
+  const freshAutoLoad = key => ({
+    key,
+    fillCount: 0,
+    emptyScrollCount: 0,
+    emptyScanActive: false,
+    lastFillVisibleCount: null,
+    lastFillHasEarlierBridge: false,
+    tried: new Set(),
+    pendingScrollBaseCount: null,
+  })
   const autoLoadRef = useRef(freshAutoLoad(''))
   if (autoLoadRef.current.key !== autoLoadKey) autoLoadRef.current = freshAutoLoad(autoLoadKey)
   const resetAutoLoad = useCallback(() => { autoLoadRef.current = freshAutoLoad(autoLoadKey) }, [autoLoadKey])
@@ -1802,28 +1811,41 @@ export const Transcript = memo(function Transcript({
   const visibleCountOf = () => (isRoom ? roomChat.view.items.length : dmVisibleRef.current.count)
   maybeAutoFillRef.current = () => {
     const tracker = autoLoadRef.current
+    const scroller = scrollerRef.current
+    const visibleCount = visibleCountOf()
+    const hasEarlierBridge = !isRoom && Boolean(dmVisibleRef.current.hasEarlierBridge)
     const isEmpty = isRoom
       ? roomChat.view.items.length === 0
-      : (dmVisibleRef.current.count === 0 && !dmVisibleRef.current.hasEarlierBridge)
+      : (visibleCount === 0 && !hasEarlierBridge)
+    const underfilled = isEmpty || Boolean(scroller && scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight + 1)
+    if (!busy && !isEmpty && scroller?.clientHeight > 0 && !underfilled) {
+      tracker.emptyScanActive = false
+      tracker.lastFillVisibleCount = null
+      tracker.lastFillHasEarlierBridge = false
+    }
     if (!shouldAutoFillEarlier({
       messageJump: Boolean(messageJump),
       canAutoLoadEarlier,
       deferringHead: deferHeadRef.current || (!isRoom && dmVisibleRef.current.preparing),
       following: follow.current,
       isEmpty,
-      scroller: scrollerRef.current,
+      scroller,
       cursorKey: earlierCursorKey,
       fillCount: tracker.fillCount,
       tried: tracker.tried,
       maxPages: MAX_AUTO_FILL_PAGES,
     })) return
+    const stalledUnderfilled = !isRoom
+      && underfilled
+      && tracker.lastFillVisibleCount !== null
+      && visibleCount <= tracker.lastFillVisibleCount
+      && hasEarlierBridge === tracker.lastFillHasEarlierBridge
+    if (!isRoom && (isEmpty || stalledUnderfilled)) tracker.emptyScanActive = true
+    const useEmptyPageSize = !isRoom && (isEmpty || (tracker.emptyScanActive && underfilled))
     tracker.fillCount += 1
     tracker.tried.add(earlierCursorKey)
-    const scroller = scrollerRef.current
-    const underfilled = isEmpty || Boolean(scroller && scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight + 1)
-    if (!isRoom && isEmpty) tracker.emptyScanActive = true
-    else if (!underfilled) tracker.emptyScanActive = false
-    const useEmptyPageSize = !isRoom && (isEmpty || (tracker.emptyScanActive && underfilled))
+    tracker.lastFillVisibleCount = visibleCount
+    tracker.lastFillHasEarlierBridge = hasEarlierBridge
     loadEarlierRef.current?.(false, useEmptyPageSize ? { maxMessages: EMPTY_AUTO_FILL_PAGE_SIZE } : undefined)
   }
 

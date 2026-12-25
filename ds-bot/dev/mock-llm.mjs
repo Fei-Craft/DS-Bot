@@ -209,6 +209,19 @@ function decideCalls(body) {
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]
       : [text('Code-mode is off.')]
   }
+  if (last?.role === 'user' && userText === '后台脚本烟测') {
+    return tools.has('run_code')
+      ? [tool('run_code', {
+        code: [
+          '// @script: {"startInBackground": true}',
+          'await new Promise(r => setTimeout(r, 1200))',
+          'const r = await tools.bot_recall({ query: "smoke-bg" })',
+          'text("BG_SCRIPT_OK:" + (typeof r === "string" && r.includes("Nothing in your memory") ? "recall" : "bad:" + String(r).slice(0, 40)))',
+        ].join('\n'),
+        description: 'Background code-mode smoke',
+      })]
+      : [text('Code-mode is off.')]
+  }
   // A side-chat question (side.js). The first line is the marker; the reply is
   // fixed and calls nothing. Its count of earlier answers proves follow-ups
   // carry the chat's finished pairs.
