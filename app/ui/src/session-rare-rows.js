@@ -595,3 +595,15 @@ export const ClassicGroupedRows = memo(function ClassicGroupedRows({
     }, renderRows).elements
   return h(Fragment, null, ...committedElements, ...liveElements)
 })
+
+// Top-level rows Classic shows after folding: a turn's process bar counts once.
+ClassicGroupedRows.countVisible = (committed, live, isVisible) => {
+  const { settled, trailing } = splitClassicTrailingOpenTurn(committed, live)
+  let count = 0
+  for (const rows of [settled, [...trailing, ...live]]) {
+    for (const seg of groupClassicTurnRows(rows)) {
+      if (seg.kind === 'turn-process' ? seg.rows.some(isVisible) : isVisible(seg.row)) count += 1
+    }
+  }
+  return count
+}
