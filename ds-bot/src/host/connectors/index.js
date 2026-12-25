@@ -447,19 +447,68 @@ export function install(rt) {
     }
   }
 
-  const collectCanceledRequests = (predicate) => {
-    const settled = []
-    const now = Date.now()
+  const isReleasableConnectorId = (id) =>
+    entryOf(id) === undefined && id !== 'github' && id !== 'mail' && id !== 'x'
+  const matchesEntryIdentity = (expected, actual) => {
+    if (actual === undefined) return false
+    const expectedCustom = expected.custom !== undefined
+    const actualCustom = actual.custom !== undefined
+    if (expectedCustom !== actualCustom) return false
+    if (!expectedCustom) return true
+    return actual.custom.url === expected.custom.url && actual.custom.command === expected.custom.command
+  }
+
+  const pendingRequestsMatching = (predicate) => {
+    const matched = []
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
       if (!Array.isArray(list)) continue
       for (const request of list) {
         if (request?.status !== 'pending' || !predicate(request)) continue
-        request.status = 'canceled'
-        request.settledAt = now
-        settled.push({ botId, request })
+        matched.push({
+          botId,
+          request,
+          prevStatus: request.status,
+          hadSettledAt: Object.hasOwn(request, 'settledAt'),
+          prevSettledAt: request.settledAt,
+        })
       }
     }
-    return settled
+    return matched
+  }
+
+  const saveTransactional = async (prepare) => {
+    let tx = null
+    let applied = false
+    const ensureTx = () => {
+      if (tx === null) tx = prepare()
+      return tx
+    }
+    const apply = () => {
+      if (applied) return
+      const current = ensureTx()
+      applied = true
+      current.apply()
+    }
+    const rollback = () => {
+      if (!applied || tx === null) return
+      applied = false
+      tx.rollback()
+    }
+    const stage = () => {
+      apply()
+      return rollback
+    }
+    const commit = () => {
+      apply()
+    }
+    try {
+      await rt.save({ required: true, stage, commit })
+    } catch (error) {
+      rollback()
+      throw error
+    }
+    commit()
+    return tx?.result
   }
 
   const deliverCanceledRequests = async (settled, textFor) => {
@@ -470,15 +519,33 @@ export function install(rt) {
         text: textFor(request),
         ...(request.callId ? { callId: request.callId } : {}),
         ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
-      }).catch(() => {})
+      }).catch(error => rt.warn('ds-bot: connector note to %s failed: %s', botId, reason(error)))
     }
   }
 
   const cancelPendingRequests = async (predicate, textFor) => {
-    const settled = collectCanceledRequests(predicate)
-    if (settled.length === 0) return
-    await rt.save()
-    await deliverCanceledRequests(settled, textFor)
+    if (pendingRequestsMatching(predicate).length === 0) return
+    const settled = await saveTransactional(() => {
+      const matched = pendingRequestsMatching(predicate)
+      const now = Date.now()
+      return {
+        apply() {
+          for (const item of matched) {
+            item.request.status = 'canceled'
+            item.request.settledAt = now
+          }
+        },
+        rollback() {
+          for (const item of matched) {
+            item.request.status = item.prevStatus
+            if (item.hadSettledAt) item.request.settledAt = item.prevSettledAt
+            else delete item.request.settledAt
+          }
+        },
+        result: matched.map(({ botId, request }) => ({ botId, request })),
+      }
+    })
+    if (settled.length > 0) await deliverCanceledRequests(settled, textFor)
   }
 
   // Migrates legacy state left by retired catalog entries before mounting so
@@ -610,10 +677,12 @@ export function install(rt) {
     const account = await readAccount(id, entry, tokens.access_token).catch(() => undefined)
     return updateCredentials(id, async () => {
       if (typeof extra.canCommit === 'function' && !extra.canCommit()) return false
+      if (isCatalogCapabilityCollision(id) || !matchesEntryIdentity(entry, entryFor(id))) return false
       await rt.loadSecrets()
       // Re-verify attempt ownership AFTER `await rt.loadSecrets()` with zero awaits
       // before our first mutation so a cancel/replacement during loadSecrets aborts cleanly.
       if (typeof extra.canCommit === 'function' && !extra.canCommit()) return false
+      if (isCatalogCapabilityCollision(id) || !matchesEntryIdentity(entry, entryFor(id))) return false
       const purpose = `${entry.name} connector`
       const prevConnector = state.connectors?.[id]
       const prevSecrets = {
@@ -979,7 +1048,7 @@ export function install(rt) {
       if (result.state !== pending.expectedState) throw new Error('The sign-in answer did not match this attempt (state mismatch). Try again.')
       if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
       const entry = entryFor(id)
-      if (entry === undefined) throw new Error('No such connector')
+      if (entry === undefined || (pending.expectedEntry !== undefined && !matchesEntryIdentity(pending.expectedEntry, entry))) throw new Error('No such connector')
       const tokens = await oauth.exchange(pending.discovery, pending.clientInformation, { code: result.code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: result.iss ?? undefined })
       // Re-confirm this attempt was not cancelled or superseded while `exchange()`
       // was in flight so a late callback can never overwrite credentials or wipe a
@@ -1046,11 +1115,15 @@ export function install(rt) {
     if (isAllowlistBlocked(entry)) throw new Error(allowlistMessage(entry))
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
+    if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
+    if (!matchesEntryIdentity(entry, entryFor(id))) throw new Error('No such connector')
     const currentStatus = statuses.get(id)
     const previousStatus = pendings.get(id)?.previousStatus
       ?? (currentStatus?.owner === 'refresh' ? currentStatus : undefined)
     if (pendings.has(id)) await endPending(id)
-    const marker = { previousStatus }
+    if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
+    if (!matchesEntryIdentity(entry, entryFor(id))) throw new Error('No such connector')
+    const marker = { previousStatus, expectedEntry: entry }
     pendings.set(id, marker)
     statuses.set(id, { state: 'connecting', owner: 'sign-in' })
     try {
@@ -1075,7 +1148,7 @@ export function install(rt) {
         issuer: typeof discovery.metadata.issuer === 'string' ? discovery.metadata.issuer : undefined,
         tokenEndpointOrigin: oauth.tokenEndpointOrigin(discovery.authorizationServerUrl, discovery.metadata),
       }
-      await startBrowserFlow(id, entry, { discovery, pendingOauth, previousStatus }, marker)
+      await startBrowserFlow(id, entry, { discovery, pendingOauth, previousStatus, expectedEntry: entry }, marker)
     } catch (error) {
       await endPending(id, { state: 'error', error: reason(error), owner: 'sign-in' }, marker)
     }
@@ -1588,6 +1661,7 @@ export function install(rt) {
       await xApi.disconnect()
       return connectorsView()
     }
+    if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     let canceledRequests = []
     await updateCredentials(entry.id, async () => {
       const current = state.connectors?.[entry.id]
@@ -1595,18 +1669,47 @@ export function install(rt) {
         && (current.custom !== undefined || legacyCustomFor(entry.id, current) !== undefined)
       await endPending(entry.id)
       await dropSecrets(entry.id)
-      taintedCredentials.delete(entry.id)
       if (state.connectors?.[entry.id] !== undefined) {
-        delete state.connectors[entry.id]
-        if (isCustom) {
+        canceledRequests = await saveTransactional(() => {
+          const prevRow = state.connectors?.[entry.id]
+          const hadConnectors = state.connectors !== undefined
           // Cancel pending requests atomically with deleting the custom row so a
-          // colliding built-in connector can never claim and settle them.
-          canceledRequests = collectCanceledRequests(request => request.connectorId === entry.id)
-        }
-        await rt.save()
+          // colliding built-in connector can never claim and settle them, and roll
+          // both back cleanly if persistence fails.
+          const matched = isCustom ? pendingRequestsMatching(request => request.connectorId === entry.id) : []
+          const now = Date.now()
+          return {
+            apply() {
+              if (prevRow !== undefined && state.connectors?.[entry.id] === prevRow) {
+                delete state.connectors[entry.id]
+              }
+              for (const item of matched) {
+                item.request.status = 'canceled'
+                item.request.settledAt = now
+              }
+            },
+            rollback() {
+              for (const item of matched) {
+                item.request.status = item.prevStatus
+                if (item.hadSettledAt) item.request.settledAt = item.prevSettledAt
+                else delete item.request.settledAt
+              }
+              if (prevRow !== undefined) {
+                if (state.connectors === undefined && hadConnectors) state.connectors = {}
+                if (state.connectors !== undefined) state.connectors[entry.id] = prevRow
+              }
+            },
+            result: matched.map(({ botId, request }) => ({ botId, request })),
+          }
+        })
+      }
+      taintedCredentials.delete(entry.id)
+      if (state.connectors?.[entry.id] === undefined && isReleasableConnectorId(entry.id)) {
+        CONNECTOR_IDS.delete(entry.id)
       }
       gateways.gw?.forget(entry.id)
     })
+    rt.reapplyToolMasks?.()
     await sync()
     if (canceledRequests.length > 0) {
       await deliverCanceledRequests(
@@ -1660,7 +1763,14 @@ export function install(rt) {
         if (entry.id === 'github') account = (await signIn(rawToken, { api: options.api })).login
         else if (entry.whoami !== undefined) account = await readAccount(entry.id, entry, rawToken)
         await updateCredentials(entry.id, async () => {
-          await writeSecret(tokenSecretOf(entry.id), rawToken, `${entry.name} connector`)
+          if (isCatalogCapabilityCollision(entry.id)) throw capabilityCollisionError(entry.id)
+          const liveEntry = entryFor(entry.id)
+          if (!matchesEntryIdentity(entry, liveEntry)) {
+            throw new Error(entry.custom !== undefined
+              ? 'This custom connector was removed before the token could be saved'
+              : 'No such connector')
+          }
+          await writeSecret(tokenSecretOf(entry.id), rawToken, `${liveEntry.name} connector`)
           // A pasted static token replaces any prior OAuth grant; drop stale
           // refresh credentials so a later 401 cannot overwrite it with an old account.
           if (await keptSecret(refreshSecretOf(entry.id))) {
@@ -1763,6 +1873,8 @@ export function install(rt) {
       // a failing WAL write or rollback can never overwrite a concurrent readOnly/offFor update,
       // and per-Bot toggles merge atomically against the latest persisted offFor list.
       await mutateConnector(entry.id, () => {
+        if (isCatalogCapabilityCollision(entry.id)) throw capabilityCollisionError(entry.id)
+        if (!matchesEntryIdentity(entry, entryFor(entry.id))) throw new Error('No such connector')
         const patch = {}
         if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
         if (hasBotToggle) {
@@ -1863,6 +1975,7 @@ export function install(rt) {
           }
         } else continue
         await saveState(id, { custom, connectedAt: Date.now() })
+        CONNECTOR_IDS.add(id)
         created.push(id)
       }
       await sync(true)

@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Live availability audit for built-in connectors in ds-bot/src/host/connectors/catalog.js.
+// NOTE: This script makes live outbound network requests, including real Dynamic
+// Client Registration (POST registration_endpoint) against live OAuth authorization
+// servers for DCR-based connectors. Run manually only when auditing catalog health.
 // Verifies every entry against its real remote endpoint:
 //   - auth.kind === 'none' (remote): MCP Streamable HTTP initialize + tools/list
 //   - auth.kind === 'oauth' (deviceFlow): GitHub device code initiation
 //   - auth.kind === 'oauth' (browser): PRM + AS metadata discovery -> CIMD or DCR -> PKCE authorize redirect check
-//   - auth.kind === 'key': remote endpoint reachability + keyUrl reachability
+//   - auth.kind === 'key': remote endpoint reachability (POST entry.remote.url)
 //   - auth.kind === 'cli' (x): Grok CLI release manifest reachability
 //   - mail: local IMAP/SMTP built-in (skipped for network probe)
 //

@@ -119,10 +119,25 @@ export const keySecretOf = id => `${secretPrefix(id)}_KEY`
 export const envSecretOf = (id, name) => `${secretPrefix(id)}_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`.slice(0, 64)
 
 // Custom connector ids come from the name the user typed; never a catalog id.
-export function customId(name, taken) {
+export function customId(name, taken = new Set()) {
   const base = String(name ?? '').toLowerCase().trim()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').replace(/^(\d)/, 'c-$1').slice(0, 28) || 'custom'
-  let id = entryOf(base) === undefined && base !== 'github' && base !== 'mail' ? base : `${base}-x`
-  while (taken.has(id) || entryOf(id) !== undefined || id.length > 32) id = `${id.slice(0, 28)}-${Math.random().toString(36).slice(2, 6)}`
-  return id
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').replace(/^(\d)/, 'c-$1').slice(0, 28).replace(/-+$/g, '') || 'custom'
+  const isReserved = candidate =>
+    entryOf(candidate) !== undefined || candidate === 'github' || candidate === 'mail' || candidate === 'x'
+  const isTaken = candidate => taken.has(candidate) || isReserved(candidate) || candidate.length > 32
+  let id = !isReserved(base) ? base : `${base}-x`
+  if (!isTaken(id)) return id
+  const prefix = base.slice(0, 32 - 5).replace(/-+$/g, '') || 'custom'
+  for (let attempt = 0; attempt < 1024; attempt += 1) {
+    const suffix = Math.floor(Math.random() * (36 ** 4)).toString(36).padStart(4, '0')
+    id = `${prefix}-${suffix}`
+    if (!isTaken(id)) return id
+  }
+  const shortPrefix = base.slice(0, 32 - 9).replace(/-+$/g, '') || 'custom'
+  for (let attempt = 0; attempt < 256; attempt += 1) {
+    const suffix = Math.floor(Math.random() * (36 ** 8)).toString(36).padStart(8, '0')
+    id = `${shortPrefix}-${suffix}`
+    if (!isTaken(id)) return id
+  }
+  throw new Error('Could not allocate a unique connector id')
 }

@@ -415,11 +415,12 @@ export function skillProblem(proposal, { skills, learned, editable, packInherite
   const { action } = proposal
   if (action === 'none') return undefined
   if (action !== 'create' && action !== 'update' && action !== 'retire') return `unknown action ${String(action)}`
+  if (typeof proposal.name !== 'string') return 'the skill name must be a string'
   let name
-  const rawName = String(proposal.name ?? '').trim()
+  const rawName = proposal.name.trim()
   const existingSkill = Object.hasOwn(skills, rawName) ? skills[rawName] : undefined
   try {
-    name = validateCapabilityName(rawName, undefined, { allowExisting: action === 'update' && existingSkill?.kind === 'skill' })
+    name = validateCapabilityName(rawName, undefined, { allowExisting: (action === 'update' || action === 'retire') && existingSkill?.kind === 'skill' })
   } catch (error) {
     return error.message
   }

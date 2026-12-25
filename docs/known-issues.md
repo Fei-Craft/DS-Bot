@@ -9,7 +9,7 @@ Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients appr
 **Workaround (official local MCP server):**
 
 1. In the **Figma desktop app**, enable the Dev Mode local MCP server (requires a Dev or Full seat; listens at `http://127.0.0.1:3845/mcp` by default).
-2. In DS Bot, open **Settings → Connectors → Custom → Address**, enter `http://127.0.0.1:3845/mcp`, and leave **Sign in** off.
+2. In DS Bot, open **Settings → Connectors → Custom → Address**, enter a **Name** (for example, `Figma`) and **Server address** `http://127.0.0.1:3845/mcp`, leave **Sign in** off, and click **Add**.
 
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
