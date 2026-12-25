@@ -253,6 +253,27 @@ test('rewrites outer link of a linked image while preserving inner image file://
   )
 })
 
+test('isImageLabel ignores `[` inside inline code spans in link labels and image alt text', () => {
+  // Link with a code-span label containing `![` is still a link, not an image.
+  assert.equal(
+    normalizeFileLinks('[`![`](file:///repo/a.md)'),
+    '[`![`](/repo/a.md)',
+  )
+  assert.equal(
+    normalizeFileLinks('[`a [` b`](file:///repo/a.md)'),
+    '[`a [` b`](/repo/a.md)',
+  )
+  // Image whose alt code span contains `[` remains an image and keeps file://.
+  assert.equal(
+    normalizeFileLinks('![a `[` b](file:///repo/img.png)'),
+    '![a `[` b](file:///repo/img.png)',
+  )
+  assert.equal(
+    normalizeFileLinks('![`![` alt](file:///repo/img.png)'),
+    '![`![` alt](file:///repo/img.png)',
+  )
+})
+
 test('skips inline code spans, multi-backtick spans, fenced blocks (``` and ~~~), and indented code blocks', () => {
   const input = [
     'Inline `[a](C:\\work\\.dsh\\a.md)` and multi `` ``` [b](C:\\work\\.dsh\\b.md) `` plus [real](C:\\work\\.dsh\\real.md).',

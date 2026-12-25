@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import http from 'node:http'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '../index.js'
@@ -306,6 +306,37 @@ test('tickets are single-use under sequential and concurrent redemption, and exp
   assert.equal((await tiny.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${a.ticket}`, { headers: head }))).status, 404)
 })
 
+test('cookie fingerprint binds to DSH auth cookies without burning tickets on unrelated cookie churn', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-cookie-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const filePath = join(dir, 'cookie.txt')
+  writeFileSync(filePath, 'cookie bytes')
+  const store = createPresentedDownloads({
+    resolvePresentedFile: async () => {
+      const info = statSync(filePath)
+      return { path: realpathSync(filePath), name: 'cookie.txt', size: info.size, version: `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` }
+    },
+  })
+  const head = cookie => ({ host: '127.0.0.1:3000', cookie })
+  const coords = { sessionId: 's1', seq: 1, index: 0 }
+
+  const first = await store.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh-auth-abc=tok1; theme=dark' })
+  const churned = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${first.ticket}`, {
+    headers: head('theme=light; dsh-auth-abc=tok1; analytics=xyz'),
+  }))
+  assert.equal(churned.status, 200)
+  assert.equal(await churned.text(), 'cookie bytes')
+
+  // Rotating the DSH auth cookie itself still refuses (403) and consumes the ticket.
+  const second = await store.issueTicket(coords, { requestHost: '127.0.0.1:3000', requestCookie: 'dsh-auth-abc=tok1' })
+  assert.equal((await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${second.ticket}`, {
+    headers: head('dsh-auth-abc=tok2'),
+  }))).status, 403)
+  assert.equal((await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${second.ticket}`, {
+    headers: head('dsh-auth-abc=tok1'),
+  }))).status, 404)
+})
+
 test('RPC refuses invalid shapes, extra path/attachmentId fields, cross-part/wrong seq/wrong index, remote, and private/data paths', async (t) => {
   const h = await setupHost(t)
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-scope-'))
@@ -348,27 +379,89 @@ test('RPC refuses invalid shapes, extra path/attachmentId fields, cross-part/wro
   const res = await h.getDownload(fromPart2.body.value.ticket)
   assert.equal(await res.text(), 'two')
 
-  // Protected data root and private Bot workDir are refused at ticket issue.
+  // Protected data root and other/private Bot folders are refused by the real guards
+  // on a canonical owned Session (not merely rejected by session ownership).
   const dataFile = join(h.rt.home, 'state.json')
   const secretDir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-priv-'))
-  t.after(() => rmSync(secretDir, { recursive: true, force: true, maxRetries: 5 }))
+  const otherSecretDir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-other-priv-'))
+  t.after(() => {
+    rmSync(secretDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(otherSecretDir, { recursive: true, force: true, maxRetries: 5 })
+  })
   const privateFile = join(secretDir, 'secret.txt')
+  const otherPrivateFile = join(otherSecretDir, 'other-secret.txt')
   writeFileSync(privateFile, 'private')
+  writeFileSync(otherPrivateFile, 'other private')
   const privateBotId = h.chief
+  const otherPrivateBotId = 's-pdl-other-private-bot'
   const prevWork = h.rt.state.bots[privateBotId].workDir
   const prevPrivate = h.rt.state.bots[privateBotId].private
+  const prevSegments = h.rt.state.bots[privateBotId].segments
   h.rt.state.bots[privateBotId].private = true
   h.rt.state.bots[privateBotId].workDir = secretDir
+  h.rt.state.bots[otherPrivateBotId] = { id: otherPrivateBotId, name: 'Other Private', private: true, workDir: otherSecretDir }
   t.after(() => {
     h.rt.state.bots[privateBotId].workDir = prevWork
     h.rt.state.bots[privateBotId].private = prevPrivate
+    h.rt.state.bots[privateBotId].segments = prevSegments
+    delete h.rt.state.bots[otherPrivateBotId]
   })
-  // Use a separate Bot chat session owned by the private Bot (not part1, which has an older part sessionId).
+
+  const inDataSpy = h.rt.inData
+  const privateSpy = h.rt.isPrivatePathBlocked
+  let inDataCalls = 0
+  let privateCalls = 0
+  h.rt.inData = async (...args) => { inDataCalls += 1; return inDataSpy(...args) }
+  h.rt.isPrivatePathBlocked = async (...args) => { privateCalls += 1; return privateSpy(...args) }
+  t.after(() => { h.rt.inData = inDataSpy; h.rt.isPrivatePathBlocked = privateSpy })
+
+  // An orphan chatOwners entry that is not a canonical part is rejected by ownership alone.
+  const orphanSession = 's-pdl-orphan-session'
+  h.rt.chatOwners.set(orphanSession, privateBotId)
+  h.history[orphanSession] = [{ seq: 3, type: 'deliverables/presented', data: { turn: 1, files: [{ path: otherPrivateFile }] } }]
+  assert.equal((await h.issueTicket({ sessionId: orphanSession, seq: 3, index: 0 })).body.ok, false)
+  assert.equal(inDataCalls, 0, 'ownership refusal runs before inData')
+  assert.equal(privateCalls, 0, 'ownership refusal runs before isPrivatePathBlocked')
+  h.rt.chatOwners.delete(orphanSession)
+
+  // Attach privSession as a canonical earlier part of the Bot so `owned` accepts it.
   const privSession = 's-pdl-priv-bot'
-  h.rt.chatOwners.set(privSession, privateBotId)
-  h.history[privSession] = [{ seq: 3, type: 'deliverables/presented', data: { turn: 1, files: [{ path: privateFile }, { path: dataFile }] } }]
-  assert.equal((await h.issueTicket({ sessionId: privSession, seq: 3, index: 0 })).body.ok, false)
-  assert.equal((await h.issueTicket({ sessionId: privSession, seq: 3, index: 1 })).body.ok, false)
+  h.rt.state.bots[privateBotId].segments = [...(prevSegments ?? []), { sessionId: privSession, endedAt: 20 }]
+  h.rt.pastOwners.set(privSession, { botId: privateBotId })
+  t.after(() => h.rt.pastOwners.delete(privSession))
+  h.history[privSession] = [{ seq: 3, type: 'deliverables/presented', data: { turn: 1, files: [{ path: dataFile }, { path: otherPrivateFile }, { path: privateFile }] } }]
+
+  const dataRefusal = await h.issueTicket({ sessionId: privSession, seq: 3, index: 0 })
+  assert.equal(dataRefusal.body.ok, false)
+  assert.equal(dataRefusal.body.error.code, 'bot/not-found')
+  assert.equal(inDataCalls, 1, 'data root guard reached and refused')
+
+  const privRefusal = await h.issueTicket({ sessionId: privSession, seq: 3, index: 1 })
+  assert.equal(privRefusal.body.ok, false)
+  assert.equal(privRefusal.body.error.code, 'bot/not-found')
+  assert.equal(inDataCalls, 2, 'inData also checked on private folder path')
+  assert.equal(privateCalls, 1, 'private path guard reached and refused cross-Bot private folder')
+
+  // In DM the private Bot's own workDir is its own chat's folder (`self` exempt); in a
+  // group task session `room` is set and even the presenter's own private workDir is closed.
+  const ownDm = await h.issueTicket({ sessionId: privSession, seq: 3, index: 2 })
+  assert.equal(ownDm.body.ok, true, `DM own workDir deliverable downloads: ${JSON.stringify(ownDm.body)}`)
+
+  const groupRoom = { id: 'room-pdl-priv', sessionId: 's-pdl-room-main', members: [privateBotId], sessions: {} }
+  h.rt.state.rooms[groupRoom.id] = groupRoom
+  h.rt.taskOwners.set('s-pdl-group-task', { botId: privateBotId, taskId: 'task-group-pdl', roomId: groupRoom.id })
+  h.rt.state.bots[privateBotId].tasks = [{
+    id: 'task-group-pdl', roomId: groupRoom.id, sessionId: 's-pdl-group-task', status: 'running',
+  }]
+  t.after(() => {
+    delete h.rt.state.rooms[groupRoom.id]
+    h.rt.taskOwners.delete('s-pdl-group-task')
+    delete h.rt.state.bots[privateBotId].tasks
+  })
+  h.history['s-pdl-group-task'] = [{ seq: 4, type: 'deliverables/presented', data: { turn: 1, files: [{ path: privateFile }] } }]
+  const groupPriv = await h.issueTicket({ sessionId: 's-pdl-group-task', seq: 4, index: 0 })
+  assert.equal(groupPriv.body.ok, false)
+  assert.equal(privateCalls, 3, 'private path guard also reached in group task session')
 
   // Non-regular file (directory) presented by mistake cannot mint a ticket.
   h.history[h.part1].push({ seq: 12, type: 'deliverables/presented', data: { turn: 2, files: [{ path: dir }] } })

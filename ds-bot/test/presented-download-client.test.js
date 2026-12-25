@@ -228,6 +228,25 @@ test('legacy 404/405 responses fall back to chunks while auth refusals never do'
   }
 })
 
+test('legacy host in a read-only window (bot/read-only on unregistered ticket RPC) falls back to chunks', async () => {
+  const endpoints = []
+  const env = loadSandbox({ location: { protocol: 'https:' } })
+  const result = await env.downloadPresentedFile(target, {
+    callImpl: async (endpoint) => {
+      endpoints.push(endpoint)
+      if (endpoint === 'presented-download-ticket') {
+        throw Object.assign(new Error('The Bot team is open in another dsh'), { code: 'bot/read-only' })
+      }
+      assert.equal(endpoint, 'file-download')
+      return { name: 'ro.txt', mime: 'text/plain', bytes: Buffer.from('read-only-ok').toString('base64'), size: 12, nextOffset: 12, done: true }
+    },
+  })
+  assert.equal(result.mode, 'blob')
+  assert.deepEqual(endpoints, ['presented-download-ticket', 'file-download'])
+  assert.deepEqual(env.clicked, [{ href: 'blob:test/0', download: 'ro.txt' }])
+  assert.equal(Buffer.concat(env.blobs[0].parts).toString('utf8'), 'read-only-ok')
+})
+
 test('malformed ticket strings are never interpolated into download URLs', async () => {
   const env = loadSandbox()
   await env.downloadPresentedFile(target, {

@@ -1532,7 +1532,11 @@ export function install(rt) {
         const realPath = typeof rt.real === 'function' ? await rt.real(file.path).catch(() => undefined) : undefined
         if (typeof realPath !== 'string' || realPath === '') throw unavailable()
         if (await rt.inData?.(realPath)) throw unavailable()
-        if (await rt.isPrivatePathBlocked?.(realPath, memberBotId ?? botId)) throw unavailable()
+        // Match markdownImage privacy: in group context no private Bot's folder (not
+        // even the presenter's own workDir) is exposed; in DM only other private Bots'
+        // folders are closed to the session's Bot.
+        const privateSelf = room !== undefined ? undefined : (memberBotId ?? botId)
+        if (await rt.isPrivatePathBlocked?.(realPath, privateSelf)) throw unavailable()
         const path = realPath
         const info = await stat(path).catch(() => undefined)
         if (info?.isFile() !== true) throw unavailable()

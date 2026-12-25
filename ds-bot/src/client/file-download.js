@@ -29,6 +29,10 @@ export function shouldFallbackToChunks(error) {
   // file/session unavailability uses bot/not-found with a different message and never falls back.
   if (error?.code === 'bot/not-found' && typeof error?.message === 'string'
     && error.message.includes(`Unknown endpoint ${PRESENTED_TICKET_ENDPOINT}`)) return true
+  // An older host in a read-only window refuses unregistered non-READS endpoints with
+  // bot/read-only before reaching Unknown endpoint. This host registers the ticket RPC
+  // with readOnly: true, so it never returns bot/read-only here; `file-download` stays allowed.
+  if (error?.code === 'bot/read-only') return true
   // Non-DSH reverse proxy / non-standard channel without the RPC route.
   if (error?.code === 'HTTP_404' || error?.code === 'HTTP_405' || error?.code === 'HTTP_501') return true
   return false

@@ -43,12 +43,14 @@ export function normalizeAuthority(hostHeader) {
 }
 
 function cookieFingerprint(cookieHeader, salt) {
-  const normalized = String(cookieHeader ?? '')
+  const parts = String(cookieHeader ?? '')
     .split(';')
     .map(part => part.trim())
     .filter(Boolean)
-    .sort()
-    .join('; ')
+  // Bind to DSH's own browser auth cookie(s) when present: cookies are shared across
+  // ports on a hostname, so unrelated cookie churn must not burn a one-time ticket.
+  const authParts = parts.filter(part => part.slice(0, part.indexOf('=')).trim().startsWith('dsh-auth-'))
+  const normalized = [...(authParts.length > 0 ? authParts : parts)].sort().join('; ')
   return createHmac('sha256', salt).update(normalized, 'utf8').digest()
 }
 
