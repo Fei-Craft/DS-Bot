@@ -13,6 +13,7 @@
 //     directed wait-cycle detection, single-settlement barrier back to the fixed caller,
 //     and hard-signal no-progress pause (no fixed round/text heuristics).
 import { createHash, randomUUID } from 'node:crypto'
+import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -472,6 +473,10 @@ const postDigestOf = (post) => {
   const shape = [post?.botId ?? null, post?.name ?? null, post?.text ?? null, post?.goal ?? null, post?.goalId ?? null, post?.route?.reportId ?? null]
   return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 16)
 }
+
+// The tools whose first call is answered by the gate with a receipt. Their `tool/call`
+// is not work by itself; an adopted round counts them when the result is not a refusal.
+const GUARDED_WORK_TOOLS = new Set(['group_goal', 'delete_group', 'stop_bot', 'cancel_work'])
 
 export function install(rt) {
   const { ctx } = rt
@@ -6768,7 +6773,20 @@ export function install(rt) {
       }
       if (matchedTurn === undefined || openTurn !== matchedTurn) return
       if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') {
-        if (isWorkTool(String(event.data?.name ?? ''))) worked = true
+        const name = String(event.data?.name ?? '')
+        if (isWorkTool(name) && !GUARDED_WORK_TOOLS.has(name)) worked = true
+        return
+      }
+      if (event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
+        const name = String(event.data?.message?.source?.toolName ?? event.data?.name ?? '')
+        const isError = event.data?.isError === true || event.data?.ok === false || event.data?.error !== undefined
+        if (!isError && isWorkTool(name) && GUARDED_WORK_TOOLS.has(name)) {
+          const content = event.data?.message?.content ?? event.data?.content
+          const text = typeof content === 'string'
+            ? content
+            : (Array.isArray(content) ? content.map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : '')).join('\n') : '')
+          if (guardOutcomeOf(text) === undefined) worked = true
+        }
         return
       }
       if (event.type === 'assistant/message') {

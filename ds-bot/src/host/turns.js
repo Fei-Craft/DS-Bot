@@ -1,6 +1,14 @@
 // Turns: live Session activity & mascot views, group round waiters/inboxes, failure
 // diagnostics, and normalized turn lifecycle forwarding to `dsh-adapter.js` (`coordDb`).
 import { createHash, randomUUID } from 'node:crypto'
+
+// The text of a tool result event, from either the message-shaped or the flat event data.
+const toolResultTextOf = (data) => {
+  const content = data?.message?.content ?? data?.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : '')).join('\n')
+}
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
@@ -8,6 +16,7 @@ import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
+import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { presentedFiles } from '../shared/group-replies.js'
@@ -2560,7 +2569,7 @@ export function install(rt) {
           } else if (ev?.type === 'tool/result' || ev?.type === 'tool/ptc-dispatch') {
             const isError = ev.data?.isError === true || ev.data?.ok === false || ev.data?.error !== undefined
             const name = String(ev.data?.message?.source?.toolName ?? ev.data?.name ?? '')
-            if (!isError && isWorkTool(name)) entry.workToolCount = (entry.workToolCount ?? 0) + 1
+            if (!isError && isWorkTool(name) && guardOutcomeOf(toolResultTextOf(ev.data)) === undefined) entry.workToolCount = (entry.workToolCount ?? 0) + 1
           } else if (collectTexts && ev?.type === 'assistant/message') {
             const said = textOf(ev.data?.message?.content).trim()
             if (said !== '' && said !== HANDOFF_ACK) entry.texts.push(absoluteLinks(said, folder))
@@ -4317,7 +4326,7 @@ export function install(rt) {
               noteGuardError(guard, meta.name, toolErrorReasonOf(event.data?.content))
             }
           }
-          if (!isError && isWorkTool(meta.name)) {
+          if (!isError && isWorkTool(meta.name) && guardOutcomeOf(toolResultTextOf(event.data)) === undefined) {
             entry.workToolCount = (entry.workToolCount ?? 0) + 1
             const activeWork = rt.workOf?.(entry.info)
             if (activeWork !== undefined && rt.ownsWork?.(rt.selfOf(id), activeWork)) rt.markWorkWorked?.(activeWork)
@@ -4402,7 +4411,7 @@ export function install(rt) {
                 noteGuardError(guard, meta.name, reason)
               }
             }
-            if (!isError && isWorkTool(meta.name)) {
+            if (!isError && isWorkTool(meta.name) && guardOutcomeOf(toolResultTextOf(event.data)) === undefined) {
               entry.workToolCount = (entry.workToolCount ?? 0) + 1
               const activeWork = rt.workOf?.(entry.info)
               if (activeWork !== undefined && rt.ownsWork?.(rt.selfOf(id), activeWork)) rt.markWorkWorked?.(activeWork)

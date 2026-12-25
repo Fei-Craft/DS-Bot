@@ -11626,3 +11626,61 @@ test('delete_group lists posts held in laterPosts and binds them', async (t) => 
   assert.match(String(refused), /The group changed since you read the list/, 'a new held post voids the delete receipt')
   assert.ok(rt.roomOf('r1'), 'the group still exists')
 })
+
+// A guarded refusal is a string result with isError=false. Treating it as work progress
+// makes a member's [PASS] look like work (unblocking tasks) and marks slots/reports worked.
+test('a receipt-only group_goal call is not counted as work progress', async (t) => {
+  const host = await start(t)
+  let unblocks = 0
+  let reportMarks = 0
+  const realUnblock = rt.unblockTasks
+  const realMark = rt.markRoomReportsWorked
+  rt.unblockTasks = (...args) => { unblocks += 1; return realUnblock?.apply(rt, args) }
+  rt.markRoomReportsWorked = (...args) => { reportMarks += 1; return realMark?.apply(rt, args) }
+  t.after(() => { rt.unblockTasks = realUnblock; rt.markRoomReportsWorked = realMark })
+  const result = host.round('c1', host.say('@Writer 收尾'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const activeRound = [...rt.roomProgress.values()].find(r => r.roomId === 'r1')
+  const receipt = 'This will do more than it looks like it does.\n\n- nothing is running in the group right now\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123".'
+  host.emit('gb', 'tool/call', { callId: 'gc-1', name: 'group_goal', arguments: '{"action":"stop","reason":"tidy"}' })
+  host.emit('gb', 'tool/result', { callId: 'gc-1', name: 'group_goal', isError: false, content: [{ type: 'text', text: receipt }] })
+  host.finish('gb', '[PASS]')
+  await waitRound(result)
+  assert.equal(unblocks, 0, 'a pure [PASS] after only a receipt does not unblock tasks')
+  assert.equal(reportMarks, 0, 'a receipt is not progress for room reports')
+  assert.equal(activeRound?.slots.find(slot => slot.id === 'b')?.worked ?? false, false, 'the slot did not record worked')
+})
+
+test('a delete_group receipt alone is not work progress', async (t) => {
+  const host = await start(t)
+  let unblocks = 0
+  const realUnblock = rt.unblockTasks
+  rt.unblockTasks = (...args) => { unblocks += 1; return realUnblock?.apply(rt, args) }
+  t.after(() => { rt.unblockTasks = realUnblock })
+  const first = host.round('c1', host.say('@Writer 删一下'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const receipt = 'This will do more than it looks like it does.\n\n- deletes the group chat "Ops"\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123".'
+  host.emit('gb', 'tool/call', { callId: 'dg-1', name: 'delete_group', arguments: '{"group":"Ops"}' })
+  host.emit('gb', 'tool/result', { callId: 'dg-1', name: 'delete_group', isError: false, content: [{ type: 'text', text: receipt }] })
+  host.finish('gb', '[PASS]')
+  await waitRound(first)
+  assert.equal(unblocks, 0, 'a delete_group receipt is not work progress')
+})
+
+test('a real guarded success still counts as work progress', async (t) => {
+  const host = await start(t)
+  let unblocks = 0
+  const realUnblock = rt.unblockTasks
+  rt.unblockTasks = (...args) => { unblocks += 1; return realUnblock?.apply(rt, args) }
+  t.after(() => { rt.unblockTasks = realUnblock })
+  const round = host.round('c2', host.say('@Writer 再收尾一次'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emit('gb', 'tool/call', { callId: 'dg-2', name: 'delete_group', arguments: '{"group":"Ops"}' })
+  host.emit('gb', 'tool/result', { callId: 'dg-2', name: 'delete_group', isError: false, content: [{ type: 'text', text: 'Deleted "Ops". Its history is archived.' }] })
+  host.finish('gb', '[PASS]')
+  await waitRound(round)
+  assert.ok(unblocks >= 1, 'a real guarded success still counts as work')
+})
