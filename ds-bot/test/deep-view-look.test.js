@@ -81,3 +81,9 @@ test('a view does not say the card title twice', () => {
     ['Health report', { type: 'text', text: 'Health report' }],
   ]) assert.equal(viewUnderTitle(title, view), view)
 })
+
+test('finished steps stay quiet, only the current and the blocked one take a colour', () => {
+  assert.match(viewStyles, /\.dvui-step-dot \{[^}]*background: var\(--dsw-alias-label-tertiary\)/)
+  const coloured = [...viewStyles.matchAll(/\.dvui-step\[data-status=(\w+)\] \.dvui-step-dot \{ background: var/g)].map(m => m[1])
+  assert.deepEqual(coloured.sort(), ['active', 'blocked'])
+})

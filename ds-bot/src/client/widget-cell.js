@@ -365,6 +365,9 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:2;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
 .dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
+.bt-view-card .dvui-stack>.bt-md,.bt-view-card .dvui-callout .bt-md{font-size:16px;line-height:24px}
+.bt-view-card .dvui-stack>.bt-md{margin-block:14px}
+.bt-view-card .dvui-callout-icon{padding-top:5px}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt{counter-increment:bt-opt;gap:16px;align-items:center}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt:not(:has(.dv-q-check)){visibility:hidden;height:0;min-height:0;padding-block:0;overflow:hidden}

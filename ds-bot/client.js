@@ -55737,7 +55737,7 @@ var viewStyles = `
 .dvui-root .dvui-row { display: flex; flex-wrap: wrap; gap: 12px 24px; min-width: 0; align-items: flex-start; }
 .dvui-root .dvui-row > * { flex: 1 1 160px; min-width: 0; }
 .dvui-root .dvui-row > .dvui-metric { flex-basis: 120px; }
-.dvui-root .dvui-stack > .dvui-steps + * { margin-top: 6px; }
+.dvui-root .dvui-stack > .dvui-steps + * { margin-top: 4px; }
 .dvui-root .dvui-metric { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .dvui-root .dvui-metric-label,.dvui-root .dvui-caption,.dvui-root .dvui-field-label,.dvui-root .dvui-input-label { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .dvui-root .dvui-metric-delta { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
@@ -55750,8 +55750,8 @@ var viewStyles = `
 .dvui-root .dvui-metric-target-bar i { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-business-primary); }
 .dvui-root .dvui-metric-value { font-size: 22px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary); }
 .dvui-root .dvui-metric[data-tone=accent] .dvui-metric-value { color: var(--dsw-alias-state-business-primary); }
-.dvui-root .dvui-metric[data-tone=good] .dvui-metric-value { color: var(--dvui-good-ink); }
-.dvui-root .dvui-metric[data-tone=warn] .dvui-metric-value { color: var(--dvui-warn-ink); }
+.dvui-root .dvui-metric[data-tone=good] .dvui-metric-value { color: var(--dsw-alias-state-success-primary); }
+.dvui-root .dvui-metric[data-tone=warn] .dvui-metric-value { color: var(--dsw-alias-state-warn-primary); }
 .dvui-root .dvui-metric[data-tone=bad] .dvui-metric-value { color: var(--dsw-alias-state-error-primary); }
 .dvui-root .dvui-muted { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
 .dvui-root .dvui-muted * { font-size: inherit !important; line-height: inherit !important; color: inherit !important; }
@@ -55786,16 +55786,26 @@ var viewStyles = `
 .dvui-root .dvui-progress[data-tone=warn] .dvui-progress-fill { background: var(--dsw-alias-state-warn-primary); }
 .dvui-root .dvui-progress[data-tone=bad] .dvui-progress-fill { background: var(--dsw-alias-state-error-primary); }
 .dvui-root .dvui-progress[data-tone=bad] .dvui-progress-label > span:last-child { color: var(--dsw-alias-state-error-primary); }
-.dvui-root .dvui-step-dot { background: transparent; transition: background-color var(--dvui-dur-fast) ease-out; }
-.dvui-root .dvui-step[data-status=pending] .dvui-step-dot { box-shadow: inset 0 0 0 1.5px var(--dsw-alias-border-l3); }
-.dvui-root .dvui-step[data-status=done] .dvui-step-dot { background: var(--dsw-alias-state-success-primary); }
+.dvui-root .dvui-steps { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.dvui-root .dvui-steps > .dvui-step.dvui-step { display: flex; gap: 10px; min-width: 0; margin: 0; padding: 0; }
+.dvui-root .dvui-step-rail { flex: none; width: 8px; display: flex; flex-direction: column; align-items: center; }
+.dvui-root .dvui-step-dot { flex: none; box-sizing: border-box; width: 7px; height: 7px; margin-top: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); transition: background-color var(--dvui-dur-fast) ease-out; }
+.dvui-root .dvui-step[data-status=pending] .dvui-step-dot { background: none; border: 1.5px solid var(--dsw-alias-border-l3); }
 .dvui-root .dvui-step[data-status=active] .dvui-step-dot { background: var(--dsw-alias-state-business-primary); }
 .dvui-root .dvui-step[data-status=blocked] .dvui-step-dot { background: var(--dsw-alias-state-error-primary); }
-.dvui-root .dvui-step-line { width: 1.5px; background: var(--dsw-alias-border-l2); }
+.dvui-root .dvui-step-line { flex: 1 1 auto; min-height: 6px; width: 1px; margin: 3px 0 -5px; background: var(--dsw-alias-border-l2); }
+.dvui-root .dvui-step-body { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; padding-bottom: 6px; }
+.dvui-root .dvui-step:last-child .dvui-step-body { padding-bottom: 0; }
+.dvui-root .dvui-step-label { font-size: 14px; line-height: 22px; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary); }
+.dvui-root .dvui-step[data-status=active] .dvui-step-label { font-weight: 600; }
+.dvui-root .dvui-step[data-status=blocked] .dvui-step-label { color: var(--dsw-alias-state-error-primary); }
+.dvui-root .dvui-step[data-status=pending] .dvui-step-label { color: var(--dsw-alias-label-secondary); }
+.dvui-root .dvui-step-note { font-size: 12px; line-height: 22px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); }
+.dvui-root .dvui-step-detail { flex: 1 0 100%; }
 .dvui-root .dvui-step-time { margin-left: 8px; font-size: 11px; line-height: 16px; font-weight: 400; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
 .dvui-root .dvui-step-detail > summary { cursor: pointer; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-step-detail > summary:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
-.dvui-root .dvui-callout { display: flex; gap: 8px; padding: 8px 12px; border-radius: var(--dvui-radius-ctl); background: var(--dvui-info-bg); color: var(--dsw-alias-label-primary); }
+.dvui-root .dvui-callout { display: flex; gap: 8px; padding: 12px 14px; border-radius: var(--dvui-radius-ctl); background: var(--dvui-info-bg); color: var(--dsw-alias-label-primary); }
 .dvui-root .dvui-callout[data-tone=good] { background: var(--dvui-good-bg); }
 .dvui-root .dvui-callout[data-tone=warn] { background: var(--dvui-warn-bg); }
 .dvui-root .dvui-callout[data-tone=bad] { background: var(--dvui-bad-bg); }
@@ -67623,21 +67633,15 @@ function WidgetSources({ node, t: t2 }) {
   }));
 }
 var STEP_STATUSES2 = /* @__PURE__ */ new Set(["done", "active", "blocked", "pending"]);
-var STEP_LABEL = {
-  active: { color: "var(--dsw-alias-label-primary)", fontWeight: 600 },
-  blocked: { color: "var(--dsw-alias-state-error-primary)" },
-  pending: { color: "var(--dsw-alias-label-secondary)" },
-  done: { color: "var(--dsw-alias-label-primary)" }
-};
 function WidgetSteps({ node, lookup, t: t2 }) {
   const items = stepsOf(node);
-  return /* @__PURE__ */ import_react40.default.createElement("ol", { className: "dvui-steps", role: "list", "aria-label": t2("Steps"), "aria-live": "polite", style: { display: "flex", flexDirection: "column", gap: 2, margin: 0, padding: 0, listStyle: "none" } }, items.map((item, index) => {
+  return /* @__PURE__ */ import_react40.default.createElement("ol", { className: "dvui-steps", role: "list", "aria-label": t2("Steps"), "aria-live": "polite" }, items.map((item, index) => {
     const status = resolve(item.status, lookup, "pending");
     const state = typeof status === "string" && STEP_STATUSES2.has(status) ? status : "pending";
     const detail = item.detail === void 0 ? "" : asText(resolve(item.detail, lookup, ""));
     const time = item.time === void 0 ? "" : asText(resolve(item.time, lookup, ""));
     const last = index === items.length - 1;
-    return /* @__PURE__ */ import_react40.default.createElement("li", { key: `${item.label}-${index}`, className: "dvui-step", "data-status": state, "aria-current": state === "active" ? "step" : void 0, style: { display: "flex", gap: 10, minWidth: 0 } }, /* @__PURE__ */ import_react40.default.createElement("span", { "aria-hidden": "true", style: { flex: "none", width: 12, display: "flex", flexDirection: "column", alignItems: "center" } }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-dot", style: { flex: "none", width: 9, height: 9, marginTop: 6, borderRadius: "50%" } }), last ? null : /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-line", style: { flex: "1 1 auto", minHeight: 8, margin: "2px 0 -2px" } })), /* @__PURE__ */ import_react40.default.createElement("span", { style: { flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column", gap: 1, paddingBottom: last ? 0 : 10 } }, /* @__PURE__ */ import_react40.default.createElement("span", { style: { fontSize: 13, lineHeight: "20px", fontWeight: 500, overflowWrap: "anywhere", ...STEP_LABEL[state] } }, item.label, time !== "" ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-time" }, time) : null), detail === "" ? null : node.collapsible === true ? /* @__PURE__ */ import_react40.default.createElement("details", { className: "dvui-step-detail" }, /* @__PURE__ */ import_react40.default.createElement("summary", null, t2("Details")), /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-option-desc" }, detail)) : /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-option-desc" }, detail)));
+    return /* @__PURE__ */ import_react40.default.createElement("li", { key: `${item.label}-${index}`, className: "dvui-step", "data-status": state, "aria-current": state === "active" ? "step" : void 0 }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-rail", "aria-hidden": "true" }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-dot" }), last ? null : /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-line" })), /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-step-body" }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-label" }, item.label, time !== "" ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-time" }, time) : null), detail === "" ? null : node.collapsible === true ? /* @__PURE__ */ import_react40.default.createElement("details", { className: "dvui-step-detail" }, /* @__PURE__ */ import_react40.default.createElement("summary", null, t2("Details")), /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-option-desc" }, detail)) : /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-step-note" }, detail)));
   }));
 }
 function InputHead({ id, label, value }) {
@@ -70465,6 +70469,9 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:2;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
 .dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
+.bt-view-card .dvui-stack>.bt-md,.bt-view-card .dvui-callout .bt-md{font-size:16px;line-height:24px}
+.bt-view-card .dvui-stack>.bt-md{margin-block:14px}
+.bt-view-card .dvui-callout-icon{padding-top:5px}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt{counter-increment:bt-opt;gap:16px;align-items:center}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt:not(:has(.dv-q-check)){visibility:hidden;height:0;min-height:0;padding-block:0;overflow:hidden}

@@ -707,17 +707,10 @@ function WidgetSources({ node, t }) {
 }
 
 const STEP_STATUSES = new Set(['done', 'active', 'blocked', 'pending'])
-const STEP_LABEL = {
-  active: { color: 'var(--dsw-alias-label-primary)', fontWeight: 600 },
-  blocked: { color: 'var(--dsw-alias-state-error-primary)' },
-  pending: { color: 'var(--dsw-alias-label-secondary)' },
-  done: { color: 'var(--dsw-alias-label-primary)' },
-}
-
 function WidgetSteps({ node, lookup, t }) {
   const items = stepsOf(node)
   return (
-    <ol className="dvui-steps" role="list" aria-label={t('Steps')} aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: 2, margin: 0, padding: 0, listStyle: 'none' }}>
+    <ol className="dvui-steps" role="list" aria-label={t('Steps')} aria-live="polite">
       {items.map((item, index) => {
         const status = resolve(item.status, lookup, 'pending')
         const state = typeof status === 'string' && STEP_STATUSES.has(status) ? status : 'pending'
@@ -725,19 +718,19 @@ function WidgetSteps({ node, lookup, t }) {
         const time = item.time === undefined ? '' : asText(resolve(item.time, lookup, ''))
         const last = index === items.length - 1
         return (
-          <li key={`${item.label}-${index}`} className="dvui-step" data-status={state} aria-current={state === 'active' ? 'step' : undefined} style={{ display: 'flex', gap: 10, minWidth: 0 }}>
-            <span aria-hidden="true" style={{ flex: 'none', width: 12, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <span className="dvui-step-dot" style={{ flex: 'none', width: 9, height: 9, marginTop: 6, borderRadius: '50%' }} />
-              {last ? null : <span className="dvui-step-line" style={{ flex: '1 1 auto', minHeight: 8, margin: '2px 0 -2px' }} />}
+          <li key={`${item.label}-${index}`} className="dvui-step" data-status={state} aria-current={state === 'active' ? 'step' : undefined}>
+            <span className="dvui-step-rail" aria-hidden="true">
+              <span className="dvui-step-dot" />
+              {last ? null : <span className="dvui-step-line" />}
             </span>
-            <span style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1, paddingBottom: last ? 0 : 10 }}>
-              <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 500, overflowWrap: 'anywhere', ...STEP_LABEL[state] }}>
+            <div className="dvui-step-body">
+              <span className="dvui-step-label">
                 {item.label}{time !== '' ? <span className="dvui-step-time">{time}</span> : null}
               </span>
               {detail === '' ? null : node.collapsible === true
                 ? <details className="dvui-step-detail"><summary>{t('Details')}</summary><span className="dvui-option-desc">{detail}</span></details>
-                : <span className="dvui-option-desc">{detail}</span>}
-            </span>
+                : <span className="dvui-step-note">{detail}</span>}
+            </div>
           </li>
         )
       })}
