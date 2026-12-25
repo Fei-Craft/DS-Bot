@@ -22,7 +22,7 @@ function makeCliHome() {
   const dir = join(dshRoot, 'bot')
   mkdirSync(join(dir, 'memory'), { recursive: true })
   mkdirSync(join(dir, 'ledger'), { recursive: true })
-  mkdirSync(join(dshRoot, 'sessions', 'part-cli'), { recursive: true })
+  mkdirSync(join(dshRoot, 'sessions', '_no-cwd', 'part-cli'), { recursive: true })
   writeFileSync(join(dir, 'state.json'), JSON.stringify({
     version: 1,
     workspaceId: 'ws-cli-source',
@@ -34,11 +34,16 @@ function makeCliHome() {
     },
   }, null, 2))
   writeFileSync(join(dir, 'memory', 'MEMORY.md'), '# CLI Memory\n')
-  // Real DSH session log file for Bot CLI export
-  writeFileSync(join(dshRoot, 'sessions', 'part-cli', 'session.jsonl'), [
-    JSON.stringify({ type: 'user/message', time: '2026-01-15T09:00:00Z', data: { source: { kind: 'user' }, content: 'Hello from DSH session' } }),
-    JSON.stringify({ type: 'assistant/message', time: '2026-01-15T09:00:03Z', data: { message: { content: 'Reply from CliBot' } } }),
-  ].join('\n') + '\n')
+  // Real canonical DSH v4 session log file for Bot CLI export
+  const cliHeader = { type: 'session', version: 4, id: 'part-cli', createdAt: 1736931600000 }
+  const cliEvents = [
+    { seq: 1, type: 'user/message', time: '2026-01-15T09:00:00Z', data: { source: { kind: 'user' }, content: 'Hello from DSH session' } },
+    { seq: 2, type: 'assistant/message', time: '2026-01-15T09:00:03Z', data: { message: { content: 'Reply from CliBot' } } },
+  ]
+  writeFileSync(
+    join(dshRoot, 'sessions', '_no-cwd', 'part-cli', 'session.v4.jsonl'),
+    serializeSessionLogBuffer(cliHeader, cliEvents, { compressed: false }),
+  )
   // Real group ledger book format (user: kind='user', bot: no kind, round event: kind='round' skipped)
   writeFileSync(join(dir, 'ledger', 'group-room-cli.jsonl'), [
     JSON.stringify({ kind: 'user', text: 'Ping group', at: '2026-01-15T10:00:00Z' }),
@@ -51,7 +56,9 @@ function makeCliHome() {
 test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with --json', () => {
   const { dshRoot, home: srcHome } = makeCliHome()
   const destDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dest-'))
-  const dstHome = mkdtempSync(join(tmpdir(), 'ds-bot-cli-restore-'))
+  const dstDshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-restore-dsh-'))
+  const dstHome = join(dstDshRoot, 'bot')
+  mkdirSync(dstHome, { recursive: true })
   try {
     // 1. Backup to local directory
     const backupOut = runCli(['backup', '--home', srcHome, '--target', 'local', '--dir', destDir, '--json'])
@@ -86,7 +93,7 @@ test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with -
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
     rmSync(destDir, { recursive: true, force: true })
-    rmSync(dstHome, { recursive: true, force: true })
+    rmSync(dstDshRoot, { recursive: true, force: true })
   }
 })
 
@@ -132,13 +139,16 @@ test('ds-bot CLI export reads real DSH session logs and group ledgers for md, js
       /session/i,
     )
 
-    // 4. Duplicate Bot and group display names must be deduplicated in bulk --all ZIP export.
+    // 4. Duplicate display names must be deduplicated in bulk --all ZIP export, and missing-log bots recorded in _export-errors.json.
     const allPath = join(outDir, 'all.zip')
     const allRes = JSON.parse(runCli(['export', '--home', home, '--all', '--format', 'md', '--out', allPath, '--json']))
     assert.equal(allRes.ok, true)
-    assert.equal(allRes.conversationCount, 4)
+    assert.equal(allRes.conversationCount, 3)
+    assert.equal(allRes.errors?.length, 1)
+    assert.equal(allRes.errors[0].id, 'bot-cli-2')
     const allEntries = readZipBuffer(readFileSync(allPath))
-    assert.equal(allEntries.size, 4, 'all 4 conversations must produce unique ZIP entries')
+    assert.equal(allEntries.size, 4, '3 exported conversations + _export-errors.json')
+    assert.ok(allEntries.has('_export-errors.json'))
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })
@@ -226,14 +236,15 @@ test('ds-bot CLI boolean flags before positional args and DS_BOT_SHELL_DATA disc
     assert.equal(backed.botCount, 1)
 
     // Restore with boolean --merge immediately before positional archive path (must not swallow archive path).
-    const restoreTarget = mkdtempSync(join(tmpdir(), 'ds-bot-cli-merge-pos-'))
+    const restoreDshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-merge-pos-dsh-'))
+    const restoreTarget = join(restoreDshRoot, 'bot')
     try {
       const restored = JSON.parse(runCli(['restore', '--json', '--merge', archiveOut, '--home', restoreTarget]))
       assert.equal(restored.ok, true)
       assert.equal(restored.report.mode, 'merge')
       assert.deepEqual(restored.report.addedBots, ['bot-cli'])
     } finally {
-      rmSync(restoreTarget, { recursive: true, force: true })
+      rmSync(restoreDshRoot, { recursive: true, force: true })
     }
 
     // Export with boolean --json immediately before positional bot name (must export CliBot, not --all).
@@ -297,9 +308,23 @@ test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersed
       { seq: 7, type: 'turn/start', time: 1736931602900, data: { turn: 3 } },
       { seq: 8, type: 'user/message', time: 1736931603000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Real question' }, { type: 'image', attachment: { name: 'diagram.png', mediaType: 'image/png' } }] } },
       { seq: 9, type: 'assistant/message', time: 1736931605000, data: { turn: 3, message: { content: '</DSML invoke>Clean answer' } } },
-      // Turn 4: REPLY_KIND ('user-question-reply') structured reply.
+      // Turn 4: REPLY_KIND ('user-question-reply') structured reply envelope.
       { seq: 10, type: 'turn/start', time: 1736931605500, data: { turn: 4 } },
-      { seq: 11, type: 'user/message', time: 1736931606000, data: { source: { kind: 'user-question-reply' }, content: 'Selected Option A' } },
+      {
+        seq: 11,
+        type: 'user/message',
+        time: 1736931606000,
+        data: {
+          source: { kind: 'user-question-reply' },
+          content: JSON.stringify({
+            kind: 'answer_to_pending_question',
+            tool: 'ask_user',
+            callId: 'call_1',
+            questions: [{ id: 'q1', question: 'Pick one' }],
+            answers: [{ id: 'q1', selected: ['Option A'] }],
+          }),
+        },
+      },
       // Turn 5: attachment-only user message + deliverables/presented -> no duplicate fallback text in Markdown.
       { seq: 12, type: 'turn/start', time: 1736931606500, data: { turn: 5 } },
       { seq: 13, type: 'user/message', time: 1736931607000, data: { source: { kind: 'user' }, content: [{ type: 'image', attachment: { name: 'solo.png', mediaType: 'image/png' } }] } },
@@ -326,7 +351,7 @@ test('ds-bot CLI export filters [PASS], tool tags, exchangeTurns, group supersed
     assert.equal(botParsed.messages[0].attachments?.[0]?.name, 'diagram.png')
     assert.equal(botParsed.messages[1].text, 'Clean answer')
     assert.equal(botParsed.messages[2].role, 'user')
-    assert.equal(botParsed.messages[2].text, 'Selected Option A')
+    assert.match(botParsed.messages[2].text, /Option A/)
     assert.equal(botParsed.messages[3].text, '')
     assert.equal(botParsed.messages[3].attachments?.[0]?.name, 'solo.png')
     assert.equal(botParsed.messages[4].text, '')
@@ -378,5 +403,69 @@ test('ds-bot CLI backup local target reuses backup-config.json local.dir (with ~
     rmSync(fakeHome, { recursive: true, force: true })
   }
 })
+
+test('ds-bot CLI supports --flag=true|false, rejects corrupt backup-config.json, redacts group vault secrets, and merges turn deliverables', () => {
+  const { dshRoot, home } = makeCliHome()
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-reg-'))
+  try {
+    // 1. --json=true and --no-sessions=true work properly, and invalid boolean fails.
+    const noSessZip = join(outDir, 'no-sessions.zip')
+    const backupJson = JSON.parse(runCli(['backup', '--home', home, '--no-sessions=true', '--json=true', '--out', noSessZip]))
+    assert.equal(backupJson.ok, true)
+    assert.equal(backupJson.includesSessions, false)
+    assert.throws(
+      () => runCli(['backup', '--home', home, '--json=maybe', '--out', join(outDir, 'bad.zip')]),
+      /Invalid boolean value/i,
+    )
+
+    // 2. Corrupt backup-config.json must fail loudly instead of silently writing to default dir.
+    writeFileSync(join(home, 'backup-config.json'), '{"target":"local"')
+    assert.throws(
+      () => runCli(['backup', '--home', home]),
+      /Invalid JSON/i,
+    )
+    rmSync(join(home, 'backup-config.json'), { force: true })
+
+    // 3. Group export redacts plaintext secrets from secrets.json.
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+      version: 1,
+      secrets: [{ id: 's1', name: 'MY_TOKEN', value: 'super-secret-value-9999', scope: 'all' }],
+    }))
+    writeFileSync(join(home, 'ledger', 'group-room-cli.jsonl'), [
+      JSON.stringify({ seq: 1, kind: 'user', text: 'Leak check: super-secret-value-9999', at: '2026-01-15T10:00:00Z' }),
+    ].join('\n') + '\n')
+    const grpPath = join(outDir, 'redacted-group.md')
+    runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'md', '--out', grpPath, '--json'])
+    const grpMd = readFileSync(grpPath, 'utf8')
+    assert.ok(!grpMd.includes('super-secret-value-9999'), 'secret value must be redacted in CLI group export')
+    assert.match(grpMd, /\[secret\]/)
+
+    // 4. Mixed-turn hidden bot input hides pre-human replies and deliverables merge into owning assistant message.
+    const mixedHeader = { type: 'session', version: 4, id: 'part-cli', createdAt: 1736931600000 }
+    const mixedEvents = [
+      { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+      { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'bot', role: 'request' }, content: 'Internal request' } },
+      { seq: 3, type: 'assistant/message', time: 1736931602000, data: { turn: 1, message: { content: 'Hidden pre-human reply' } } },
+      { seq: 4, type: 'user/message', time: 1736931603000, data: { source: { kind: 'user' }, content: 'Human steer' } },
+      { seq: 5, type: 'deliverables/presented', time: 1736931604000, data: { turn: 1, files: [{ path: '/work/report.pdf', bytes: 100 }] } },
+      { seq: 6, type: 'assistant/message', time: 1736931605000, data: { turn: 1, message: { content: 'Final visible answer' } } },
+    ]
+    writeFileSync(
+      join(dshRoot, 'sessions', '_no-cwd', 'part-cli', 'session.v4.jsonl'),
+      serializeSessionLogBuffer(mixedHeader, mixedEvents, { compressed: false }),
+    )
+    const botJsonPath = join(outDir, 'mixed-bot.json')
+    runCli(['export', '--home', home, '--bot', 'bot-cli', '--format', 'json', '--out', botJsonPath, '--json'])
+    const botExport = JSON.parse(readFileSync(botJsonPath, 'utf8'))
+    assert.equal(botExport.messages.length, 2)
+    assert.equal(botExport.messages[0].text, 'Human steer')
+    assert.equal(botExport.messages[1].text, 'Final visible answer')
+    assert.equal(botExport.messages[1].attachments?.[0]?.name, 'report.pdf')
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
 
 

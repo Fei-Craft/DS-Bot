@@ -369,7 +369,7 @@ test('host exportConversation preserves attachments/deliverables, errors on pagi
   assert.equal(errReport.errors[0].id, 'bot-bad')
 })
 
-test('collectGroupTranscript room.log fallback skips eventSource, lifecycle event, and session mirror rows', async () => {
+test('collectGroupTranscript room.log fallback skips eventSource, lifecycle event, and duplicate session mirror rows while preserving unique session:true user rows', async () => {
   const rt = {
     state: {
       bots: { 'bot-a': { id: 'bot-a', name: 'Alice' } },
@@ -378,11 +378,11 @@ test('collectGroupTranscript room.log fallback skips eventSource, lifecycle even
           id: 'room-fallback',
           name: 'FallbackRoom',
           log: [
-            { text: 'User opener', time: 1736935100000 },
+            { who: 'User', text: 'User opener', session: true, time: 1736935100000 },
             { eventSource: true, sourceName: 'Watch', text: 'System watch trigger', time: 1736935101000 },
             { event: 'member-joined', text: 'Alice joined', time: 1736935102000 },
-            { session: true, botId: 'bot-a', text: 'Mirrored text', time: 1736935103000 },
-            { botId: 'bot-a', text: 'Alice reply', time: 1736935104000 },
+            { session: true, botId: 'bot-a', rpcId: 'rpc-1', text: 'Mirrored duplicate text', time: 1736935103000 },
+            { botId: 'bot-a', rpcId: 'rpc-1', text: 'Alice reply', time: 1736935104000 },
           ],
         },
       },
@@ -433,4 +433,56 @@ test('shared pure helpers normalize group ledger rows and attachments consistent
     [{ kind: 'deliverable', name: 'out.pdf', path: '/tmp/out.pdf', bytes: 99 }],
   )
 })
+
+test('exportConversation passes deliverables:true, resolves whole.file text with roomFileTextMask, and preserves raw ledger attachment metadata', async () => {
+  let receivedOpts = null
+  const rt = {
+    state: {
+      bots: { 'bot-1': { id: 'bot-1', name: 'Helper' } },
+      rooms: {},
+    },
+    botOf: id => rt.state.bots[id],
+    chatPage: (_botId, _cursor, _steps, opts) => {
+      receivedOpts = opts
+      return {
+        items: [
+          {
+            kind: 'bot',
+            text: 'Truncated preview...',
+            whole: { file: { name: 'full-reply.txt', path: '/tmp/full-reply.txt' } },
+            files: [{ path: '/tmp/report.pdf', description: 'Monthly report', seq: 7, index: 0 }],
+            time: 1736935200000,
+          },
+        ],
+        next: null,
+      }
+    },
+    roomFileTextMask: () => (s => s.replace('SECRET_VAL', '[secret]')),
+    fileText: async (_file, _opts, mask) => ({
+      text: mask('Full expanded text with SECRET_VAL inside'),
+    }),
+  }
+
+  const res = await exportConversation(rt, { targetId: 'bot-1', kind: 'bot', format: 'json' })
+  assert.deepEqual(receivedOpts, { deliverables: true })
+  const payload = JSON.parse(res.bytes.toString('utf8'))
+  assert.equal(payload.messages.length, 1)
+  assert.equal(payload.messages[0].text, 'Full expanded text with [secret] inside')
+  assert.deepEqual(payload.messages[0].attachments, [
+    { kind: 'deliverable', name: 'report.pdf', path: '/tmp/report.pdf', seq: 7, index: 0 },
+  ])
+
+  // Raw group ledger shape (mediaType, attachmentId, presented path without name)
+  const rawAtt = extractItemAttachments({
+    images: [{ attachmentId: 'i1', name: 'shot.png', mediaType: 'image/png', bytes: 34 }],
+    files: [{ attachmentId: 'f1', name: 'build.log', mediaType: 'text/plain', bytes: 12 }],
+    presented: [{ path: '/work/output/summary.pdf', description: 'Summary' }],
+  })
+  assert.deepEqual(rawAtt, [
+    { kind: 'image', name: 'shot.png', mime: 'image/png', attachmentId: 'i1' },
+    { kind: 'file', name: 'build.log', mime: 'text/plain', bytes: 12, attachmentId: 'f1' },
+    { kind: 'deliverable', name: 'summary.pdf', path: '/work/output/summary.pdf', description: 'Summary' },
+  ])
+})
+
 

@@ -1,5 +1,51 @@
 // Pure conversation export formatters for Markdown (.md), JSON (.json), and Word (.docx).
 import { buildConversationDocx } from './docx.js'
+import { readViewReply, viewReplyText } from '../deep-view/core.js'
+
+export function readReply(text) {
+  let value
+  try { value = JSON.parse(text) } catch { return undefined }
+  if (value?.kind === 'answer_to_pending_handoff') {
+    if (typeof value.callId !== 'string' || typeof value.reason !== 'string') return undefined
+    return {
+      handoff: {
+        callId: value.callId,
+        reason: value.reason,
+        note: typeof value.note === 'string' ? value.note : '',
+        outcome: value.outcome === 'skipped' || value.outcome === 'returned' ? value.outcome : 'done',
+      },
+    }
+  }
+  const viewReplyData = readViewReply(text)
+  if (viewReplyData !== undefined) {
+    return typeof value.issueReportResult === 'string' ? { ...viewReplyData, issueReportResult: value.issueReportResult } : viewReplyData
+  }
+  const questions = Array.isArray(value?.questions)
+    ? value.questions.filter(item => typeof item?.id === 'string' && typeof item.question === 'string')
+    : []
+  if (questions.length === 0) return undefined
+  const answers = (Array.isArray(value.answers) ? value.answers : [])
+    .filter(item => typeof item?.id === 'string' && Array.isArray(item.selected))
+  return { questions, answers }
+}
+
+export function replyText(text) {
+  const reply = readReply(text)
+  if (reply === undefined) return text
+  if (reply.handoff !== undefined) {
+    const { reason, note, outcome } = reply.handoff
+    return `[Browser handoff] ${note === '' ? reason : `${reason} — ${note}`}\nAnswer: ${outcome}`
+  }
+  if (reply.views !== undefined) {
+    const answer = viewReplyText(text)
+    return reply.issueReportResult === undefined ? answer : `${answer}\n${reply.issueReportResult}`
+  }
+  return reply.questions.map((question) => {
+    const answer = reply.answers.find(item => item.id === question.id)
+    const values = [...(answer?.selected ?? []), ...(answer?.custom ? [answer.custom] : [])]
+    return `[Answer to question card] ${question.question}\nAnswer: ${values.length > 0 ? values.join(', ') : '(skipped)'}`
+  }).join('\n\n')
+}
 
 export const EXPORT_FORMATS = Object.freeze(['md', 'json', 'docx'])
 
@@ -38,6 +84,25 @@ export function formatTimestamp(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString()
 }
 
+function basenameOfPath(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+  const parts = rawPath.replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts.length > 0 ? parts[parts.length - 1] : ''
+}
+
+function redactAttachments(attachments, { redactText = null, redactAttachmentMeta = null } = {}) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return attachments
+  if (typeof redactAttachmentMeta !== 'function' && typeof redactText !== 'function') return attachments
+  const mask = typeof redactAttachmentMeta === 'function' ? redactAttachmentMeta : redactText
+  return attachments.map((att) => {
+    const next = { ...att }
+    if (typeof next.name === 'string' && next.name !== '') next.name = mask(next.name, 'name')
+    if (typeof next.path === 'string' && next.path !== '') next.path = mask(next.path, 'path')
+    if (typeof next.description === 'string' && next.description !== '') next.description = mask(next.description, 'description')
+    return next
+  })
+}
+
 /**
  * Pure helper to extract normalized attachment descriptors from a host display/group item.
  */
@@ -48,18 +113,19 @@ export function extractItemAttachments(item) {
       attachments.push({
         kind: 'image',
         ...(ref?.name ? { name: String(ref.name) } : {}),
-        ...(ref?.mime ? { mime: String(ref.mime) } : {}),
+        ...(ref?.mime || ref?.mediaType ? { mime: String(ref.mime || ref.mediaType) } : {}),
         ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
       })
     }
   } else if (Array.isArray(item?.images) && item.images.length > 0) {
     for (const ref of item.images) {
       if (!ref || typeof ref !== 'object') continue
+      const src = ref.attachment && typeof ref.attachment === 'object' ? ref.attachment : ref
       attachments.push({
         kind: 'image',
-        ...(ref.name ? { name: String(ref.name) } : {}),
-        ...(ref.mime || ref.mimeType ? { mime: String(ref.mime || ref.mimeType) } : {}),
-        ...(ref.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+        ...(src.name ? { name: String(src.name) } : {}),
+        ...(src.mime || src.mimeType || src.mediaType ? { mime: String(src.mime || src.mimeType || src.mediaType) } : {}),
+        ...(src.attachmentId ? { attachmentId: String(src.attachmentId) } : {}),
       })
     }
   } else if (Number.isInteger(item?.images) && item.images > 0) {
@@ -69,37 +135,68 @@ export function extractItemAttachments(item) {
   }
   if (Array.isArray(item?.fileRefs)) {
     for (const ref of item.fileRefs) {
+      const name = ref?.name ? String(ref.name) : basenameOfPath(ref?.path)
       attachments.push({
         kind: 'file',
-        ...(ref?.name ? { name: String(ref.name) } : {}),
+        ...(name ? { name } : {}),
         ...(ref?.path ? { path: String(ref.path) } : {}),
         ...(Number.isFinite(ref?.bytes) ? { bytes: ref.bytes } : {}),
+        ...(ref?.mime || ref?.mediaType ? { mime: String(ref.mime || ref.mediaType) } : {}),
         ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
       })
     }
   }
   if (item?.file && typeof item.file === 'object') {
+    const name = item.file.name ? String(item.file.name) : basenameOfPath(item.file.path)
     attachments.push({
       kind: 'file',
-      ...(item.file.name ? { name: String(item.file.name) } : {}),
+      ...(name ? { name } : {}),
       ...(item.file.path ? { path: String(item.file.path) } : {}),
       ...(Number.isFinite(item.file.bytes) ? { bytes: item.file.bytes } : {}),
+      ...(item.file.mime || item.file.mediaType ? { mime: String(item.file.mime || item.file.mediaType) } : {}),
       ...(item.file.attachmentId ? { attachmentId: String(item.file.attachmentId) } : {}),
     })
   }
-  const deliverableList = [
-    ...(Array.isArray(item?.files) ? item.files : []),
-    ...(Array.isArray(item?.presented) ? item.presented : []),
-  ]
-  for (const file of deliverableList) {
-    if (!file || typeof file !== 'object') continue
-    attachments.push({
-      kind: item?.kind === 'deliverables' || Array.isArray(item?.presented) ? 'deliverable' : 'file',
-      ...(file.name ? { name: String(file.name) } : {}),
-      ...(file.path ? { path: String(file.path) } : {}),
-      ...(Number.isFinite(file.bytes) ? { bytes: file.bytes } : {}),
-      ...(file.mime ? { mime: String(file.mime) } : {}),
-    })
+  const filesAreDeliverables = item?.kind === 'deliverables'
+    || item?.kind === 'bot'
+    || item?.kind === 'post'
+  if (Array.isArray(item?.files)) {
+    for (const rawFile of item.files) {
+      if (!rawFile || typeof rawFile !== 'object') continue
+      const file = rawFile.attachment && typeof rawFile.attachment === 'object' ? rawFile.attachment : rawFile
+      const name = file.name ? String(file.name) : basenameOfPath(file.path)
+      const mime = file.mime || file.mimeType || file.mediaType
+      attachments.push({
+        kind: filesAreDeliverables ? 'deliverable' : 'file',
+        ...(name ? { name } : {}),
+        ...(file.path ? { path: String(file.path) } : {}),
+        ...(Number.isFinite(file.bytes) ? { bytes: file.bytes } : {}),
+        ...(mime ? { mime: String(mime) } : {}),
+        ...(file.attachmentId ? { attachmentId: String(file.attachmentId) } : {}),
+        ...(file.sessionId ? { sessionId: String(file.sessionId) } : {}),
+        ...(Number.isInteger(file.seq) ? { seq: file.seq } : {}),
+        ...(Number.isInteger(file.index) ? { index: file.index } : {}),
+      })
+    }
+  }
+  if (Array.isArray(item?.presented)) {
+    for (const file of item.presented) {
+      if (!file || typeof file !== 'object') continue
+      const name = file.name ? String(file.name) : basenameOfPath(file.path)
+      const mime = file.mime || file.mimeType || file.mediaType
+      attachments.push({
+        kind: 'deliverable',
+        ...(name ? { name } : {}),
+        ...(file.path ? { path: String(file.path) } : {}),
+        ...(file.description ? { description: String(file.description) } : {}),
+        ...(Number.isFinite(file.bytes) ? { bytes: file.bytes } : {}),
+        ...(mime ? { mime: String(mime) } : {}),
+        ...(file.attachmentId ? { attachmentId: String(file.attachmentId) } : {}),
+        ...(file.sessionId ? { sessionId: String(file.sessionId) } : {}),
+        ...(Number.isInteger(file.seq) ? { seq: file.seq } : {}),
+        ...(Number.isInteger(file.index) ? { index: file.index } : {}),
+      })
+    }
   }
   return attachments
 }
@@ -135,14 +232,18 @@ export function extractContentAttachments(content) {
 
 /**
  * Pure helper to filter and normalize a single raw group ledger or legacy `room.log` row.
- * Skips lifecycle records (`event`), superseded rows, `session: true` mirrors,
+ * Skips lifecycle records (`event`), superseded rows, `session: true` mirrors (unless `keepSessionMirrors` is set),
  * `eventSource: true` system rows, and non-user `kind` records.
  */
-export function normalizeGroupLedgerRow(row, botsById = {}, supersededSeqs = null) {
+export function normalizeGroupLedgerRow(row, botsById = {}, supersededSeqs = null, {
+  keepSessionMirrors = false,
+  redactText = null,
+  redactAttachmentMeta = null,
+} = {}) {
   if (!row || typeof row.text !== 'string') return null
   if (row.event !== undefined) return null
   if (supersededSeqs && Number.isInteger(row.seq) && supersededSeqs.has(row.seq)) return null
-  if (row.session === true) return null
+  if (!keepSessionMirrors && row.session === true) return null
   if (row.eventSource === true) return null
   if (row.kind !== undefined && row.kind !== 'user') return null
 
@@ -153,13 +254,14 @@ export function normalizeGroupLedgerRow(row, botsById = {}, supersededSeqs = nul
     || whoRaw === ''
     || whoRaw === 'User'
     || whoRaw === 'user'
-  const attachments = extractItemAttachments(row)
+  const text = typeof redactText === 'function' ? redactText(row.text) : row.text
+  const attachments = redactAttachments(extractItemAttachments(row), { redactText, redactAttachmentMeta })
   if (isUser) {
     return {
       role: 'user',
       speaker: 'User',
       timestamp: formatTimestamp(row.time ?? row.at ?? row.ts),
-      text: row.text,
+      text,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
@@ -168,7 +270,7 @@ export function normalizeGroupLedgerRow(row, botsById = {}, supersededSeqs = nul
     role: 'assistant',
     speaker: String(row.name || bot?.name || whoRaw || 'Bot'),
     timestamp: formatTimestamp(row.time ?? row.at ?? row.ts),
-    text: row.text,
+    text,
     ...(attachments.length > 0 ? { attachments } : {}),
   }
 }
@@ -176,17 +278,47 @@ export function normalizeGroupLedgerRow(row, botsById = {}, supersededSeqs = nul
 /**
  * Pure helper to filter and normalize a list of raw group ledger or legacy `room.log` rows.
  */
-export function normalizeGroupLedgerRows(rawRows, botsById = {}) {
+export function normalizeGroupLedgerRows(rawRows, botsById = {}, {
+  keepSessionMirrors = false,
+  redactText = null,
+  redactAttachmentMeta = null,
+} = {}) {
   if (!Array.isArray(rawRows) || rawRows.length === 0) return []
   const supersededSeqs = new Set()
+  const primaryRpcIds = new Set()
+  const primaryMessageIds = new Set()
+  const primaryEventKeys = new Set()
   for (const row of rawRows) {
     if (row?.event === 'supersede' && Number.isInteger(row.targetSeq)) {
       supersededSeqs.add(row.targetSeq)
     }
   }
+  if (keepSessionMirrors) {
+    for (const row of rawRows) {
+      if (!row || row.event !== undefined || row.session === true) continue
+      if (Number.isInteger(row.seq) && supersededSeqs.has(row.seq)) continue
+      if (typeof row.rpcId === 'string' && row.rpcId) primaryRpcIds.add(row.rpcId)
+      if (typeof row.messageId === 'string' && row.messageId) primaryMessageIds.add(row.messageId)
+      if (typeof row.eventSession === 'string' && Number.isInteger(row.eventSeq)) {
+        primaryEventKeys.add(`${row.eventSession}:${row.eventSeq}`)
+      }
+    }
+  }
   const messages = []
   for (const row of rawRows) {
-    const normalized = normalizeGroupLedgerRow(row, botsById, supersededSeqs)
+    if (keepSessionMirrors && row?.session === true) {
+      if ((typeof row.rpcId === 'string' && primaryRpcIds.has(row.rpcId))
+        || (typeof row.messageId === 'string' && primaryMessageIds.has(row.messageId))
+        || (typeof row.eventSession === 'string' && Number.isInteger(row.eventSeq)
+          && primaryEventKeys.has(`${row.eventSession}:${row.eventSeq}`))) {
+        continue
+      }
+    }
+    const normalized = normalizeGroupLedgerRow(row, botsById, supersededSeqs, {
+      keepSessionMirrors,
+      redactText,
+      redactAttachmentMeta,
+    })
     if (normalized) messages.push(normalized)
   }
   return messages

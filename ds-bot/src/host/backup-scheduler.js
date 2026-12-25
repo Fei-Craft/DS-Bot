@@ -2,7 +2,8 @@
 // maxBackups retention pruning, secrets.json credential storage, and channel RPC routes.
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { expandHome, within } from './folders.js'
@@ -100,7 +101,7 @@ export function nextAnchoredDelayMs(schedule, nowMs = Date.now()) {
   return Math.max(1000, target.getTime() - nowMs)
 }
 
-function normalizeConfig(raw, home) {
+export function normalizeConfig(raw, home) {
   const base = defaultBackupConfig(home)
   if (!raw || typeof raw !== 'object') return base
   const target = ['local', 'webdav', 's3'].includes(raw.target) ? raw.target : base.target
@@ -179,8 +180,54 @@ export function createBackupScheduler({
   let consecutiveFailures = 0
   let deferredCount = 0
   let nextRunAt = null
+  let pendingTimerKind = null // 'anchor' | 'retry' | 'defer'
+  let pendingRetryDelayMs = null
+  let pendingRetryKind = null
   let disposed = false
   let persistQueue = Promise.resolve()
+
+  async function realBeyond(targetPath) {
+    const resolved = resolve(targetPath)
+    const rest = []
+    for (let at = resolved; ; at = dirname(at)) {
+      try {
+        const found = await realpath(at)
+        return rest.length > 0 ? join(found, ...rest) : found
+      } catch {
+        const parent = dirname(at)
+        if (parent === at) return resolved
+        rest.unshift(basename(at))
+      }
+    }
+  }
+
+  function foldForPlatform(p) {
+    return process.platform === 'linux' ? p : p.toLowerCase()
+  }
+
+  function mergeConfigPatch(baseConfig, patch = {}) {
+    if (!patch || typeof patch !== 'object') return baseConfig
+    return {
+      ...baseConfig,
+      ...(patch.target !== undefined ? { target: patch.target } : {}),
+      local: { ...baseConfig.local, ...(patch.local && typeof patch.local === 'object' ? patch.local : {}) },
+      webdav: { ...baseConfig.webdav, ...(patch.webdav && typeof patch.webdav === 'object' ? patch.webdav : {}) },
+      s3: { ...baseConfig.s3, ...(patch.s3 && typeof patch.s3 === 'object' ? patch.s3 : {}) },
+      ...(patch.includeSessions !== undefined ? { includeSessions: patch.includeSessions === true } : {}),
+      ...(patch.includeSecrets !== undefined ? { includeSecrets: patch.includeSecrets === true } : {}),
+      schedule: { ...baseConfig.schedule, ...(patch.schedule && typeof patch.schedule === 'object' ? patch.schedule : {}) },
+    }
+  }
+
+  function validateCredentialValue(value, label) {
+    if (typeof value !== 'string' || value.length === 0) return
+    if (value.includes('\0')) {
+      throw new Error(`${label} cannot contain null bytes`)
+    }
+    if (value.length > 16384) {
+      throw new Error(`${label} exceeds maximum length`)
+    }
+  }
 
   function loadConfigSync() {
     if (!existsSync(configPath)) return defaultBackupConfig(home)
@@ -216,15 +263,29 @@ export function createBackupScheduler({
       timer = null
     }
     nextRunAt = null
+    pendingTimerKind = null
   }
 
-  function scheduleTimer(delayMs) {
+  function scheduleTimer(delayMs, kind = 'anchor') {
+    if (disposed || config.schedule.enabled !== true) {
+      clearTimer()
+      return
+    }
+    if (restoringCount > 0) {
+      if (kind === 'retry' || kind === 'defer') {
+        pendingRetryDelayMs = Math.min(MAX_TIMER_MS, Math.max(1, Math.trunc(delayMs)))
+        pendingRetryKind = kind
+      }
+      clearTimer()
+      return
+    }
     clearTimer()
-    if (disposed || restoringCount > 0 || config.schedule.enabled !== true) return
     const clamped = Math.min(MAX_TIMER_MS, Math.max(1, Math.trunc(delayMs)))
     nextRunAt = nowFn() + clamped
+    pendingTimerKind = kind
     timer = setTimeout(() => {
       timer = null
+      pendingTimerKind = null
       if (disposed) return
       void runBackup({ trigger: 'scheduled' }).catch(error => warn('ds-bot: scheduled backup failed: %s', error))
     }, clamped)
@@ -238,7 +299,7 @@ export function createBackupScheduler({
       return
     }
     const delay = nextAnchoredDelayMs(config.schedule, nowFn())
-    scheduleTimer(delay)
+    scheduleTimer(delay, 'anchor')
   }
 
   function resolvedSecrets() {
@@ -280,35 +341,46 @@ export function createBackupScheduler({
     if (patch.s3?.prefix !== undefined) {
       normalizeS3Prefix(patch.s3.prefix)
     }
-    // Store remote credentials in secrets.json, never in backup-config.json.
-    if (typeof patch.webdavPassword === 'string' && patch.webdavPassword !== '') {
-      await writeSecret(BACKUP_SECRET_NAMES.webdavPassword, patch.webdavPassword, 'WebDAV backup password')
-    } else if (patch.webdavPassword === null) {
-      await deleteSecret(BACKUP_SECRET_NAMES.webdavPassword)
-    }
-    if (typeof patch.s3AccessKey === 'string' && patch.s3AccessKey !== '') {
-      await writeSecret(BACKUP_SECRET_NAMES.s3AccessKey, patch.s3AccessKey, 'S3 backup access key ID')
-    } else if (patch.s3AccessKey === null) {
-      await deleteSecret(BACKUP_SECRET_NAMES.s3AccessKey)
-    }
-    if (typeof patch.s3SecretKey === 'string' && patch.s3SecretKey !== '') {
-      await writeSecret(BACKUP_SECRET_NAMES.s3SecretKey, patch.s3SecretKey, 'S3 backup secret access key')
-    } else if (patch.s3SecretKey === null) {
-      await deleteSecret(BACKUP_SECRET_NAMES.s3SecretKey)
+    if (typeof patch.webdavPassword === 'string') validateCredentialValue(patch.webdavPassword, 'WebDAV backup password')
+    if (typeof patch.s3AccessKey === 'string') validateCredentialValue(patch.s3AccessKey, 'S3 backup access key ID')
+    if (typeof patch.s3SecretKey === 'string') validateCredentialValue(patch.s3SecretKey, 'S3 backup secret access key')
+
+    const prevSecrets = resolvedSecrets()
+    const secretOps = [
+      { key: 'webdavPassword', name: BACKUP_SECRET_NAMES.webdavPassword, purpose: 'WebDAV backup password', patchVal: patch.webdavPassword },
+      { key: 's3AccessKey', name: BACKUP_SECRET_NAMES.s3AccessKey, purpose: 'S3 backup access key ID', patchVal: patch.s3AccessKey },
+      { key: 's3SecretKey', name: BACKUP_SECRET_NAMES.s3SecretKey, purpose: 'S3 backup secret access key', patchVal: patch.s3SecretKey },
+    ]
+    const mutatedSecrets = []
+    const nextConfig = normalizeConfig(mergeConfigPatch(config, patch), home)
+
+    try {
+      // Store remote credentials in secrets.json, never in backup-config.json.
+      for (const op of secretOps) {
+        if (typeof op.patchVal === 'string' && op.patchVal !== '') {
+          await writeSecret(op.name, op.patchVal, op.purpose)
+          mutatedSecrets.push(op)
+        } else if (op.patchVal === null) {
+          await deleteSecret(op.name)
+          mutatedSecrets.push(op)
+        }
+      }
+      await persistConfig(nextConfig)
+    } catch (err) {
+      for (let i = mutatedSecrets.length - 1; i >= 0; i -= 1) {
+        const op = mutatedSecrets[i]
+        const prevVal = prevSecrets[op.key]
+        try {
+          if (prevVal) {
+            await writeSecret(op.name, prevVal, op.purpose)
+          } else {
+            await deleteSecret(op.name)
+          }
+        } catch { /* best-effort credential rollback */ }
+      }
+      throw err
     }
 
-    const merged = {
-      ...config,
-      ...(patch.target !== undefined ? { target: patch.target } : {}),
-      local: { ...config.local, ...(patch.local && typeof patch.local === 'object' ? patch.local : {}) },
-      webdav: { ...config.webdav, ...(patch.webdav && typeof patch.webdav === 'object' ? patch.webdav : {}) },
-      s3: { ...config.s3, ...(patch.s3 && typeof patch.s3 === 'object' ? patch.s3 : {}) },
-      ...(patch.includeSessions !== undefined ? { includeSessions: patch.includeSessions === true } : {}),
-      ...(patch.includeSecrets !== undefined ? { includeSecrets: patch.includeSecrets === true } : {}),
-      schedule: { ...config.schedule, ...(patch.schedule && typeof patch.schedule === 'object' ? patch.schedule : {}) },
-    }
-    const nextConfig = normalizeConfig(merged, home)
-    await persistConfig(nextConfig)
     config = nextConfig
     consecutiveFailures = 0
     reconcileSchedule()
@@ -316,15 +388,18 @@ export function createBackupScheduler({
   }
 
   async function testConnection(overridePatch = null) {
-    const effective = overridePatch ? normalizeConfig({ ...config, ...overridePatch }, home) : config
+    const effective = overridePatch ? normalizeConfig(mergeConfigPatch(config, overridePatch), home) : config
     const secrets = resolvedSecrets()
     if (typeof overridePatch?.webdavPassword === 'string' && overridePatch.webdavPassword !== '') {
+      validateCredentialValue(overridePatch.webdavPassword, 'WebDAV backup password')
       secrets.webdavPassword = overridePatch.webdavPassword
     }
     if (typeof overridePatch?.s3AccessKey === 'string' && overridePatch.s3AccessKey !== '') {
+      validateCredentialValue(overridePatch.s3AccessKey, 'S3 backup access key ID')
       secrets.s3AccessKey = overridePatch.s3AccessKey
     }
     if (typeof overridePatch?.s3SecretKey === 'string' && overridePatch.s3SecretKey !== '') {
+      validateCredentialValue(overridePatch.s3SecretKey, 'S3 backup secret access key')
       secrets.s3SecretKey = overridePatch.s3SecretKey
     }
     const target = buildBackupTarget(effective, secrets, { fetchImpl })
@@ -368,7 +443,7 @@ export function createBackupScheduler({
       if (archive.deferred) {
         deferredCount += 1
         if (trigger === 'scheduled' && config.schedule.enabled) {
-          scheduleTimer(deferDelayMs)
+          scheduleTimer(deferDelayMs, 'defer')
         }
         return {
           ok: false,
@@ -421,11 +496,19 @@ export function createBackupScheduler({
       }
 
       consecutiveFailures = 0
-      config.lastBackup = { ...entry, status: archive.verified ? 'verified' : 'unverified' }
-      config.history = [entry, ...config.history.filter(item => item.filename !== entry.filename)].slice(0, MAX_HISTORY_ITEMS)
-      if (!isReadOnly()) {
-        await persistConfig(config).catch(error => warn('ds-bot: could not save backup history: %s', error))
-      }
+      const recordRun = saveQueue.catch(() => {}).then(async () => {
+        const nextConfig = normalizeConfig({
+          ...config,
+          lastBackup: { ...entry, status: archive.verified ? 'verified' : 'unverified' },
+          history: [entry, ...config.history.filter(item => item.filename !== entry.filename)].slice(0, MAX_HISTORY_ITEMS),
+        }, home)
+        if (!isReadOnly()) {
+          await persistConfig(nextConfig).catch(error => warn('ds-bot: could not save backup history: %s', error))
+        }
+        config = nextConfig
+      })
+      saveQueue = recordRun.catch(() => {})
+      await recordRun
       if (trigger === 'scheduled' && config.schedule.enabled) {
         reconcileSchedule()
       }
@@ -443,7 +526,7 @@ export function createBackupScheduler({
         const retryIdx = Math.min(consecutiveFailures - 1, retryDelaysMs.length - 1)
         const backoff = retryDelaysMs[retryIdx]
         if (consecutiveFailures <= retryDelaysMs.length && Number.isFinite(backoff)) {
-          scheduleTimer(backoff)
+          scheduleTimer(backoff, 'retry')
         } else {
           reconcileSchedule()
         }
@@ -464,17 +547,46 @@ export function createBackupScheduler({
     return job
   }
 
+  function assertCanRestore() {
+    if (disposed) {
+      throw Object.assign(new Error('Backup scheduler has been disposed'), { code: 'bot/disposed' })
+    }
+    if (isReadOnly()) {
+      throw Object.assign(new Error('Cannot restore a backup in read-only mode'), { code: 'bot/read-only' })
+    }
+    assertWriteLease?.('backup-restore')
+  }
+
   async function restore(opts = {}) {
+    if (restoringCount === 0 && timer !== null && (pendingTimerKind === 'retry' || pendingTimerKind === 'defer') && nextRunAt !== null) {
+      pendingRetryDelayMs = Math.max(1, nextRunAt - nowFn())
+      pendingRetryKind = pendingTimerKind
+    }
     restoringCount += 1
     clearTimer()
-    const run = opQueue.catch(() => {}).then(() => restoreUnlocked(opts))
+    let succeeded = false
+    const run = opQueue.catch(() => {}).then(async () => {
+      const res = await restoreUnlocked(opts)
+      succeeded = true
+      return res
+    })
     opQueue = run.catch(() => {})
     try {
       return await run
     } finally {
       restoringCount -= 1
       if (restoringCount === 0 && !disposed) {
-        reconcileSchedule()
+        if (!succeeded && pendingRetryDelayMs !== null && config.schedule.enabled) {
+          const delay = pendingRetryDelayMs
+          const kind = pendingRetryKind || 'retry'
+          pendingRetryDelayMs = null
+          pendingRetryKind = null
+          scheduleTimer(delay, kind)
+        } else {
+          pendingRetryDelayMs = null
+          pendingRetryKind = null
+          reconcileSchedule()
+        }
       }
     }
   }
@@ -487,51 +599,116 @@ export function createBackupScheduler({
     mode = 'merge',
     passphrase = '',
   } = {}) {
-    if (isReadOnly()) {
-      throw Object.assign(new Error('Cannot restore a backup in read-only mode'), { code: 'bot/read-only' })
-    }
-    assertWriteLease?.('backup-restore')
+    assertCanRestore()
     let archiveBuffer = null
     let validatedArchivePath = ''
-    if (typeof archiveBase64 === 'string' && archiveBase64.trim() !== '') {
-      archiveBuffer = Buffer.from(archiveBase64.trim(), 'base64')
-    } else if (typeof archivePath === 'string' && archivePath.trim() !== '') {
-      const candidate = resolve(expandHome(archivePath.trim()))
-      const allowedRoots = [
-        resolve(expandHome(config.local?.dir || join(home, 'backups'))),
-        resolve(join(home, 'backups')),
-      ]
-      const insideAllowed = allowedRoots.some(root => within(candidate, root))
-      const name = basename(candidate)
-      if (!insideAllowed || !name.startsWith(BACKUP_ARCHIVE_PREFIX) || !name.endsWith('.zip')) {
-        throw Object.assign(
-          new Error('archivePath must point to a ds-bot-*.zip archive inside the configured backup folder'),
-          { code: 'bot/invalid-archive-path' },
-        )
-      }
-      validatedArchivePath = candidate
-    } else if (typeof filename === 'string' && filename.trim() !== '') {
-      const effectiveConfig = targetOverride ? normalizeConfig({ ...config, target: targetOverride }, home) : config
-      const adapter = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
-      archiveBuffer = await adapter.download(filename.trim())
-    } else {
-      throw new Error('Provide an archive file, archivePath, or recent backup filename to restore')
-    }
+    let tempDownloadPath = ''
 
-    const res = await restoreBackupArchive({
-      ...(validatedArchivePath ? { archivePath: validatedArchivePath } : { archiveBuffer }),
-      home,
-      dshHome,
-      mode,
-      passphrase,
-      liveHost,
-      ensureWorkspace,
-      reloadHost,
-    })
-    // Reload backup-config.json from disk in case the restored archive updated backup settings.
-    config = loadConfigSync()
-    consecutiveFailures = 0
-    return res
+    try {
+      if (typeof archiveBase64 === 'string' && archiveBase64.trim() !== '') {
+        archiveBuffer = Buffer.from(archiveBase64.trim(), 'base64')
+      } else if (typeof archivePath === 'string' && archivePath.trim() !== '') {
+        const rawCandidate = resolve(expandHome(archivePath.trim()))
+        let candidateReal
+        try {
+          candidateReal = await realpath(rawCandidate)
+        } catch {
+          throw Object.assign(
+            new Error('archivePath must point to an existing ds-bot-*.zip archive inside the configured backup folder'),
+            { code: 'bot/invalid-archive-path' },
+          )
+        }
+        const allowedRoots = await Promise.all([
+          realBeyond(resolve(expandHome(config.local?.dir || join(home, 'backups')))),
+          realBeyond(resolve(join(home, 'backups'))),
+        ])
+        const foldedCandidate = foldForPlatform(candidateReal)
+        const insideAllowed = allowedRoots.some(root => within(foldedCandidate, foldForPlatform(root)))
+        const name = basename(candidateReal)
+        if (!insideAllowed || !name.startsWith(BACKUP_ARCHIVE_PREFIX) || !name.endsWith('.zip')) {
+          throw Object.assign(
+            new Error('archivePath must point to a ds-bot-*.zip archive inside the configured backup folder'),
+            { code: 'bot/invalid-archive-path' },
+          )
+        }
+        validatedArchivePath = candidateReal
+      } else if (typeof filename === 'string' && filename.trim() !== '') {
+        const cleanFilename = filename.trim()
+        const effectiveConfig = targetOverride ? normalizeConfig({ ...config, target: targetOverride }, home) : config
+        if (effectiveConfig.target === 'local') {
+          if (!cleanFilename.startsWith(BACKUP_ARCHIVE_PREFIX)
+            || !cleanFilename.endsWith('.zip')
+            || cleanFilename.includes('/')
+            || cleanFilename.includes('\\')
+            || cleanFilename.includes('\0')
+            || cleanFilename.includes('..')
+            || basename(cleanFilename) !== cleanFilename) {
+            throw Object.assign(
+              new Error(`Invalid backup archive filename: ${cleanFilename}`),
+              { code: 'bot/invalid-archive-path' },
+            )
+          }
+          const localRootReal = await realBeyond(resolve(expandHome(effectiveConfig.local?.dir || join(home, 'backups'))))
+          let candidateReal
+          try {
+            candidateReal = await realpath(join(localRootReal, cleanFilename))
+          } catch {
+            throw Object.assign(
+              new Error(`Backup archive not found in local backup folder: ${cleanFilename}`),
+              { code: 'bot/invalid-archive-path' },
+            )
+          }
+          if (!within(foldForPlatform(candidateReal), foldForPlatform(localRootReal))) {
+            throw Object.assign(
+              new Error('Backup archive path escapes local backup folder'),
+              { code: 'bot/invalid-archive-path' },
+            )
+          }
+          validatedArchivePath = candidateReal
+        } else {
+          const adapter = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
+          if (typeof adapter.downloadToFile === 'function') {
+            tempDownloadPath = join(tmpdir(), `ds-bot-restore-dl-${process.pid}-${randomUUID()}.zip`)
+            await adapter.downloadToFile(cleanFilename, tempDownloadPath)
+            validatedArchivePath = tempDownloadPath
+          } else {
+            archiveBuffer = await adapter.download(cleanFilename)
+          }
+        }
+      } else {
+        throw new Error('Provide an archive file, archivePath, or recent backup filename to restore')
+      }
+
+      // Re-verify write lease, read-only state, and disposal after any async waits/downloads.
+      assertCanRestore()
+
+      const res = await restoreBackupArchive({
+        ...(validatedArchivePath ? { archivePath: validatedArchivePath } : { archiveBuffer }),
+        home,
+        dshHome,
+        mode,
+        passphrase,
+        liveHost,
+        ownLockToken: ownLockToken(),
+        ensureWorkspace,
+        reloadHost,
+        beforeSwapHook: () => {
+          assertCanRestore()
+        },
+      })
+      // Reload backup-config.json via saveQueue so it cannot race with concurrent saveConfig calls.
+      const reloadCfg = saveQueue.catch(() => {}).then(() => {
+        config = loadConfigSync()
+        consecutiveFailures = 0
+      })
+      saveQueue = reloadCfg.catch(() => {})
+      await reloadCfg
+      return res
+    } finally {
+      if (tempDownloadPath) {
+        await rm(tempDownloadPath, { force: true }).catch(() => {})
+      }
+    }
   }
 
   function status() {
@@ -585,7 +762,7 @@ export function install(rt) {
     }),
     writeSecret: async (name, value, purpose) => {
       if (typeof rt.secretEndpoint === 'function') {
-        await rt.secretEndpoint('secret-set', { name, value, purpose, scope: [] })
+        await rt.secretEndpoint('secret-set', { name, value, purpose, scope: [], preserveRaw: true })
       }
     },
     deleteSecret: async (name) => {

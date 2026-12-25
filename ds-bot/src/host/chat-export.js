@@ -9,6 +9,7 @@ import {
   formatTimestamp,
   normalizeExportFormat,
   normalizeGroupLedgerRow,
+  normalizeGroupLedgerRows,
   sanitizeExportSlug,
 } from './chat-export-format.js'
 
@@ -43,7 +44,40 @@ function extractAnswerText(item) {
   return extractText(item)
 }
 
-function normalizeBotItem(item, botName) {
+async function resolveLongTextAndAttachments(rt, item, fallbackText, baseAttachments) {
+  const longFile = item?.whole?.file ?? (item?.whole && item?.file ? item.file : null)
+  if (!longFile || typeof longFile !== 'object') {
+    return { text: fallbackText, attachments: baseAttachments }
+  }
+  if (typeof rt?.fileText === 'function') {
+    try {
+      const full = await rt.fileText(longFile, undefined, rt.roomFileTextMask?.())
+      const fullText = typeof full === 'string' ? full : (typeof full?.text === 'string' ? full.text : '')
+      if (fullText.length > 0) {
+        return { text: fullText, attachments: baseAttachments }
+      }
+    } catch { /* fall back to preview + attachment */ }
+  }
+  const alreadyIncluded = baseAttachments.some(
+    att => (longFile.attachmentId && att.attachmentId === longFile.attachmentId)
+      || (longFile.name && att.name === longFile.name),
+  )
+  const attachments = alreadyIncluded
+    ? baseAttachments
+    : [
+        ...baseAttachments,
+        {
+          kind: 'file',
+          ...(longFile.name ? { name: String(longFile.name) } : {}),
+          ...(longFile.path ? { path: String(longFile.path) } : {}),
+          ...(Number.isFinite(longFile.bytes) ? { bytes: longFile.bytes } : {}),
+          ...(longFile.attachmentId ? { attachmentId: String(longFile.attachmentId) } : {}),
+        },
+      ]
+  return { text: fallbackText, attachments }
+}
+
+async function normalizeBotItem(rt, item, botName) {
   if (!item || typeof item !== 'object') return null
   const kind = item.kind
   if (kind === 'divider' || kind === 'event' || kind === 'view' || kind === 'closed' || kind === 'relay') {
@@ -61,8 +95,9 @@ function normalizeBotItem(item, botName) {
     }
   }
   if (kind === 'user') {
-    const text = extractText(item)
-    const attachments = extractItemAttachments(item)
+    const baseText = extractText(item)
+    const baseAttachments = extractItemAttachments(item)
+    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments)
     return {
       role: 'user',
       speaker: 'User',
@@ -82,8 +117,9 @@ function normalizeBotItem(item, botName) {
     }
   }
   if (kind === 'bot' || kind === 'post') {
-    const text = extractText(item)
-    const attachments = extractItemAttachments(item)
+    const baseText = extractText(item)
+    const baseAttachments = extractItemAttachments(item)
+    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments)
     return {
       role: 'assistant',
       speaker: item.name || item.speaker || botName || 'Bot',
@@ -95,7 +131,7 @@ function normalizeBotItem(item, botName) {
   return null
 }
 
-function normalizeGroupItem(item, botsById) {
+async function normalizeGroupItem(rt, item, botsById) {
   if (!item || typeof item !== 'object') return null
   if (item.kind === 'event' || item.kind === 'divider' || item.kind === 'relay') return null
   if (item.kind === 'deliverables') {
@@ -111,8 +147,9 @@ function normalizeGroupItem(item, botsById) {
     }
   }
   if (item.kind === 'user') {
-    const text = extractText(item)
-    const attachments = extractItemAttachments(item)
+    const baseText = extractText(item)
+    const baseAttachments = extractItemAttachments(item)
+    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments)
     return {
       role: 'user',
       speaker: 'User',
@@ -124,8 +161,9 @@ function normalizeGroupItem(item, botsById) {
   if (item.kind === 'bot' || item.kind === 'post') {
     const bot = item.botId ? botsById?.[item.botId] : undefined
     const speaker = item.name || bot?.name || item.botId || 'Bot'
-    const text = extractText(item)
-    const attachments = extractItemAttachments(item)
+    const baseText = extractText(item)
+    const baseAttachments = extractItemAttachments(item)
+    const { text, attachments } = await resolveLongTextAndAttachments(rt, item, baseText, baseAttachments)
     return {
       role: 'assistant',
       speaker: String(speaker),
@@ -155,7 +193,7 @@ export async function collectBotTranscript(rt, botId, { maxPages = DEFAULT_MAX_P
   if (typeof rt.chatPage === 'function') {
     let exhausted = false
     for (let i = 0; i < maxPages; i += 1) {
-      const page = await rt.chatPage(bot.id, cursor, false)
+      const page = await rt.chatPage(bot.id, cursor, false, { deliverables: true })
       if (!page) break
       const items = Array.isArray(page.items) ? page.items : []
       if (items.length > 0) pages.push(items)
@@ -171,10 +209,11 @@ export async function collectBotTranscript(rt, botId, { maxPages = DEFAULT_MAX_P
     }
   }
   pages.reverse()
-  const messages = pages
-    .flat()
-    .map(item => normalizeBotItem(item, bot.name || bot.id))
-    .filter(Boolean)
+  const messages = []
+  for (const item of pages.flat()) {
+    const msg = await normalizeBotItem(rt, item, bot.name || bot.id)
+    if (msg) messages.push(msg)
+  }
 
   return {
     title: bot.name || bot.id,
@@ -223,9 +262,17 @@ export async function collectGroupTranscript(rt, roomId, { maxPages = DEFAULT_MA
   }
 
   const botsById = rt.state?.bots ?? {}
-  const messages = rawItems
-    .map(item => normalizeGroupItem(item, botsById))
-    .filter(Boolean)
+  let messages
+  if (typeof rt.mobileEndpoint === 'function') {
+    messages = []
+    for (const item of rawItems) {
+      const msg = await normalizeGroupItem(rt, item, botsById)
+      if (msg) messages.push(msg)
+    }
+  } else {
+    // Legacy `room.log` fallback: preserve non-duplicate `session: true` rows (user questions / external posts).
+    messages = normalizeGroupLedgerRows(rawItems, botsById, { keepSessionMirrors: true })
+  }
 
   return {
     title: room.name || room.id,

@@ -105,6 +105,16 @@ export function resolveToken({ tokenFile } = {}) {
   return ''
 }
 
+function expandHomePath(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (trimmed === '~') return homedir()
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2))
+  }
+  return trimmed
+}
+
 function parseFlags(argv, { booleanFlags = null } = {}) {
   const flags = {}
   const positional = []
@@ -124,7 +134,16 @@ function parseFlags(argv, { booleanFlags = null } = {}) {
     }
     const eq = arg.indexOf('=')
     if (eq > 2) {
-      setFlag(arg.slice(2, eq), arg.slice(eq + 1))
+      const name = arg.slice(2, eq)
+      const rawValue = arg.slice(eq + 1)
+      if (booleanFlags?.has(name)) {
+        const lower = rawValue.trim().toLowerCase()
+        if (lower === 'true') setFlag(name, true)
+        else if (lower === 'false') setFlag(name, false)
+        else throw new Error(`Invalid boolean value for --${name}: "${rawValue}". Expected true or false.`)
+        continue
+      }
+      setFlag(name, rawValue)
       continue
     }
     const name = arg.slice(2)
@@ -156,6 +175,9 @@ function usage() {
     '  event                   Submit an external event to /v1/events',
     '  health                  Check local API server health',
     '  backup [options]        Create a manifest-driven backup archive (--target, --out, --with-secrets)',
+    '                          Remote credentials: env vars (DS_BOT_BACKUP_WEBDAV_PASSWORD, DS_BOT_BACKUP_S3_ACCESS_KEY,',
+    '                          DS_BOT_BACKUP_S3_SECRET_KEY) or saved entries in <home>/secrets.json',
+    '                          (set DS_BOT_SECRETS_PASSPHRASE / DS_BOT_SECRETS_PASSPHRASE_FILE if encrypted)',
     '  restore <archive.zip>   Restore a backup archive (--merge or --mode replace|merge)',
     '  export [options]        Export conversation(s) (--bot, --group, --all, --format md|json|docx)',
     '  doctor [--fix]          Diagnose or repair stale DSH package pins',
@@ -455,29 +477,46 @@ export async function main(argv) {
   }
 
   if (command === 'backup' || command === 'restore' || command === 'export') {
-    const { flags, positional } = parseFlags(rest, { booleanFlags: BACKUP_CLI_BOOLEAN_FLAGS })
+    const wantsJsonHint = rest.some(a => a === '--json' || a.toLowerCase() === '--json=true')
+    let flags
+    let positional
+    try {
+      ({ flags, positional } = parseFlags(rest, { booleanFlags: BACKUP_CLI_BOOLEAN_FLAGS }))
+    } catch (error) {
+      if (wantsJsonHint) console.log(JSON.stringify({ ok: false, error: error?.message ?? String(error) }, null, 2))
+      else console.error(`ds-bot ${command}: ${error?.message ?? error}`)
+      return 2
+    }
     const asJson = flags.json === true
     const legacyProductName = (await import('../src/host/legacy.mjs').catch(() => ({}))).LEGACY_PRODUCT_NAME || ''
     const resolveBotHome = () => {
-      const explicit = typeof flags.home === 'string' && flags.home.trim() !== ''
+      const explicitBot = typeof flags.home === 'string' && flags.home.trim() !== ''
         ? flags.home.trim()
-        : (process.env.DS_BOT_HOME?.trim() || process.env.DSH_HOME?.trim() || '')
-      if (explicit) {
-        const resolved = resolve(explicit)
+        : (process.env.DS_BOT_HOME?.trim() || '')
+      if (explicitBot) {
+        const resolved = resolve(expandHomePath(explicitBot))
         if (existsSync(join(resolved, 'state.json'))) return { home: resolved, dshHome: dirname(resolved) }
         if (existsSync(join(resolved, 'bot', 'state.json'))) return { home: join(resolved, 'bot'), dshHome: resolved }
         return basename(resolved) === 'bot'
           ? { home: resolved, dshHome: dirname(resolved) }
           : { home: join(resolved, 'bot'), dshHome: resolved }
       }
+      const envDsh = process.env.DSH_HOME?.trim() || ''
+      const resolvedEnvDsh = envDsh ? resolve(expandHomePath(envDsh)) : ''
       const appData = desktopDataDir(legacyProductName)
       const candidates = [
+        ...(resolvedEnvDsh ? [resolvedEnvDsh, join(resolvedEnvDsh, 'bot')] : []),
         ...(appData ? [join(appData, 'bot')] : []),
         join(homedir(), '.ds-bot', 'bot'),
         join(homedir(), '.dsh', 'bot'),
       ]
       for (const dir of candidates) {
         if (existsSync(join(dir, 'state.json'))) return { home: dir, dshHome: dirname(dir) }
+      }
+      if (resolvedEnvDsh) {
+        return basename(resolvedEnvDsh) === 'bot'
+          ? { home: resolvedEnvDsh, dshHome: dirname(resolvedEnvDsh) }
+          : { home: join(resolvedEnvDsh, 'bot'), dshHome: resolvedEnvDsh }
       }
       if (appData) {
         return { home: join(appData, 'bot'), dshHome: appData }
@@ -489,13 +528,40 @@ export async function main(argv) {
       return { home: fallback, dshHome: dirname(fallback) }
     }
 
+    const loadLocalSecretsVault = async (homeDir) => {
+      const secretsFile = join(homeDir, 'secrets.json')
+      let raw
+      try {
+        raw = readFileSync(secretsFile, 'utf8')
+      } catch (err) {
+        if (err?.code === 'ENOENT') return { exists: false, locked: false, secrets: [] }
+        throw new Error(`Cannot read ${secretsFile}: ${err?.message ?? err}`)
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(raw)
+      } catch (err) {
+        throw new Error(`Invalid JSON in ${secretsFile}: ${err?.message ?? err}`)
+      }
+      const { decryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } = await import('../src/host/secrets-crypto.js')
+      if (isEncryptedSecretsFile(parsed)) {
+        const envPass = passphraseFromEnv(process.env)
+        if (!envPass || typeof envPass.passphrase !== 'string') {
+          return { exists: true, locked: true, secrets: [], lockError: envPass?.error }
+        }
+        const payload = decryptSecrets(parsed, envPass.passphrase)
+        return { exists: true, locked: false, secrets: Array.isArray(payload?.secrets) ? payload.secrets : [] }
+      }
+      return { exists: true, locked: false, secrets: Array.isArray(parsed?.secrets) ? parsed.secrets : [] }
+    }
+
     try {
       if (command === 'backup') {
         const [
           { rm },
           { createBackupArchive },
           { buildBackupTarget, pruneRetention },
-          { BACKUP_CONFIG_FILE },
+          { BACKUP_CONFIG_FILE, BACKUP_SECRET_NAMES, normalizeConfig },
         ] = await Promise.all([
           import('node:fs/promises'),
           import('../src/host/backup.js'),
@@ -506,7 +572,9 @@ export async function main(argv) {
         const includeSecrets = flags['with-secrets'] === true
         const includeSessions = flags['no-sessions'] !== true
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
-        const explicitOut = typeof flags.out === 'string' && flags.out.trim() !== '' ? resolve(flags.out.trim()) : ''
+        const explicitOut = typeof flags.out === 'string' && flags.out.trim() !== ''
+          ? resolve(expandHomePath(flags.out))
+          : ''
         const result = await createBackupArchive({
           home,
           dshHome,
@@ -527,46 +595,74 @@ export async function main(argv) {
         try {
           const readSavedBackupConfig = () => {
             const cfgPath = join(home, BACKUP_CONFIG_FILE)
-            if (!existsSync(cfgPath)) return {}
+            let raw
             try {
-              const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'))
-              return parsed && typeof parsed === 'object' ? parsed : {}
-            } catch {
-              return {}
+              raw = readFileSync(cfgPath, 'utf8')
+            } catch (err) {
+              if (err?.code === 'ENOENT') return normalizeConfig({}, home)
+              throw new Error(`Cannot read ${cfgPath}: ${err?.message ?? err}`)
             }
+            let parsed
+            try {
+              parsed = JSON.parse(raw)
+            } catch (err) {
+              throw new Error(`Invalid JSON in ${cfgPath}: ${err?.message ?? err}`)
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              throw new Error(`Invalid backup config in ${cfgPath}: expected a JSON object`)
+            }
+            return normalizeConfig(parsed, home)
           }
           if (explicitOut) {
             outputLocation = explicitOut
           } else if (targetKind === 'local') {
             const cfg = readSavedBackupConfig()
-            const configuredDir = typeof cfg?.local?.dir === 'string' && cfg.local.dir.trim() !== ''
-              ? cfg.local.dir.trim()
-              : ''
             const dir = typeof flags.dir === 'string' && flags.dir.trim() !== ''
               ? flags.dir.trim()
-              : (configuredDir || join(home, 'backups'))
+              : (cfg.local.dir || join(home, 'backups'))
             const localTarget = buildBackupTarget({ target: 'local', local: { dir } })
             const uploaded = await localTarget.uploadFile(result.filename, result.archivePath)
             outputLocation = uploaded.location
-            const retention = flags.retention !== undefined ? Number(flags.retention) : (cfg?.schedule?.retention ?? 0)
+            const retention = flags.retention !== undefined ? Number(flags.retention) : cfg.schedule.retention
             if (Number.isInteger(retention) && retention > 0) {
               pruned = await pruneRetention({ list: () => localTarget.list(), remove: n => localTarget.remove(n), maxBackups: retention })
             }
           } else if (targetKind === 'webdav' || targetKind === 's3') {
             const cfg = readSavedBackupConfig()
+            let webdavPassword = process.env.DS_BOT_BACKUP_WEBDAV_PASSWORD ?? ''
+            let s3AccessKey = process.env.DS_BOT_BACKUP_S3_ACCESS_KEY ?? ''
+            let s3SecretKey = process.env.DS_BOT_BACKUP_S3_SECRET_KEY ?? ''
+            const needsVaultLookup = (targetKind === 'webdav' && !webdavPassword)
+              || (targetKind === 's3' && (!s3AccessKey || !s3SecretKey))
+            if (needsVaultLookup) {
+              const vault = await loadLocalSecretsVault(home)
+              if (vault.locked) {
+                const detail = vault.lockError ? ` (${vault.lockError})` : ''
+                throw new Error(
+                  `Remote backup credentials are not set in environment variables and ${join(home, 'secrets.json')} is encrypted${detail}. `
+                  + 'Set DS_BOT_SECRETS_PASSPHRASE / DS_BOT_SECRETS_PASSPHRASE_FILE or pass DS_BOT_BACKUP_* environment variables.',
+                )
+              }
+              const byName = new Map(vault.secrets.map(s => [s?.name, s?.value]))
+              if (!webdavPassword && typeof byName.get(BACKUP_SECRET_NAMES.webdavPassword) === 'string') {
+                webdavPassword = byName.get(BACKUP_SECRET_NAMES.webdavPassword)
+              }
+              if (!s3AccessKey && typeof byName.get(BACKUP_SECRET_NAMES.s3AccessKey) === 'string') {
+                s3AccessKey = byName.get(BACKUP_SECRET_NAMES.s3AccessKey)
+              }
+              if (!s3SecretKey && typeof byName.get(BACKUP_SECRET_NAMES.s3SecretKey) === 'string') {
+                s3SecretKey = byName.get(BACKUP_SECRET_NAMES.s3SecretKey)
+              }
+            }
             const remoteTarget = buildBackupTarget(
               { ...cfg, target: targetKind },
-              {
-                webdavPassword: process.env.DS_BOT_BACKUP_WEBDAV_PASSWORD ?? '',
-                s3AccessKey: process.env.DS_BOT_BACKUP_S3_ACCESS_KEY ?? '',
-                s3SecretKey: process.env.DS_BOT_BACKUP_S3_SECRET_KEY ?? '',
-              },
+              { webdavPassword, s3AccessKey, s3SecretKey },
             )
             const uploaded = typeof remoteTarget.uploadFile === 'function'
               ? await remoteTarget.uploadFile(result.filename, result.archivePath)
               : await remoteTarget.upload(result.filename, readFileSync(result.archivePath))
             outputLocation = uploaded.location
-            const retention = flags.retention !== undefined ? Number(flags.retention) : (cfg?.schedule?.retention ?? 0)
+            const retention = flags.retention !== undefined ? Number(flags.retention) : cfg.schedule.retention
             if (Number.isInteger(retention) && retention > 0) {
               pruned = await pruneRetention({ list: () => remoteTarget.list(), remove: n => remoteTarget.remove(n), maxBackups: retention })
             }
@@ -609,7 +705,7 @@ export async function main(argv) {
           : (typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : 'merge')
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
         const restored = await restoreBackupArchive({
-          archivePath: resolve(archivePath),
+          archivePath: resolve(expandHomePath(archivePath)),
           home,
           dshHome,
           mode,
@@ -633,11 +729,14 @@ export async function main(argv) {
             formatTimestamp,
             normalizeExportFormat,
             normalizeGroupLedgerRows,
+            readReply,
+            replyText,
           },
           { createZipBuffer },
           { bookFile, parseBook },
           { parseSessionLogBuffer },
           { REPLY_KIND, SOURCE_KIND, shouldHideSilentText },
+          { redactDeep, redactor },
           { stripToolCallTags },
         ] = await Promise.all([
           import('node:fs'),
@@ -646,6 +745,7 @@ export async function main(argv) {
           import('../src/host/ledger.js'),
           import('../src/host/session-log-repair.js'),
           import('../src/host/constants.js'),
+          import('../src/host/secrets-redact.js'),
           import('../src/shared/assistant-text.js'),
         ])
         const { home, dshHome } = resolveBotHome()
@@ -658,16 +758,134 @@ export async function main(argv) {
         const bots = state.bots ?? {}
         const rooms = state.rooms ?? {}
 
+        let cachedGroupMask = null
+        const getGroupVaultMask = async () => {
+          if (cachedGroupMask !== null) return cachedGroupMask
+          const vault = await loadLocalSecretsVault(home)
+          if (vault.locked) {
+            const detail = vault.lockError ? ` (${vault.lockError})` : ''
+            throw new Error(
+              `Cannot export group chat while ${join(home, 'secrets.json')} is encrypted and locked${detail}. `
+              + 'Set DS_BOT_SECRETS_PASSPHRASE or DS_BOT_SECRETS_PASSPHRASE_FILE so group vault redaction can run.',
+            )
+          }
+          const entries = vault.secrets
+            .filter(s => typeof s?.value === 'string' && s.value.length > 0)
+            .map(s => ({ name: s.name, value: s.value }))
+          const metadata = [
+            ...vault.secrets.map(({ name, purpose }) => ({ name, purpose })),
+            ...Object.values(state.secretRequests ?? {}).flat().map(({ name, purpose }) => ({ name, purpose })),
+          ]
+          const maskFn = (entries.length === 0 && metadata.length === 0)
+            ? (v => v)
+            : redactor(entries, { anonymous: true, metadata })
+          cachedGroupMask = {
+            redactText: value => (typeof value === 'string' ? maskFn(value) : value),
+            redactAttachmentMeta: (file) => {
+              if (!file || typeof file !== 'object') return file
+              const {
+                attachmentId: _attachmentId,
+                sessionId: _sessionId,
+                mediaType: _mediaType,
+                mime: _mime,
+                mimeType: _mimeType,
+                ...display
+              } = file
+              const masked = redactDeep(display, maskFn)
+              return masked === display ? file : { ...file, ...masked }
+            },
+          }
+          return cachedGroupMask
+        }
+
+        const isLegacyUserRowShape = rec => (
+          rec !== null
+          && typeof rec === 'object'
+          && rec.event === undefined
+          && rec.kind === undefined
+          && rec.botId === undefined
+          && rec.who === 'User'
+          && rec.schedule !== true
+          && rec.dispatch !== 'pending'
+          && !Number.isFinite(rec.originTime)
+          && !(typeof rec.rpcId === 'string' && rec.rpcId.trim() !== '')
+          && !(typeof rec.messageId === 'string' && rec.messageId.trim() !== '')
+        )
+
+        const filterAndSortGroupRows = (rawRows) => {
+          const legacySkippedAll = new Set()
+          const legacyUserEvents = new Map()
+          for (const rec of rawRows) {
+            if (!rec || typeof rec !== 'object') continue
+            if (
+              rec.event === 'dispatched'
+              && Number.isInteger(rec.targetSeq)
+              && rec.all === true
+              && rec.skipped === 'legacy-round-completed'
+            ) {
+              legacySkippedAll.add(rec.targetSeq)
+            }
+            if (
+              isLegacyUserRowShape(rec)
+              && Number.isInteger(rec.eventSeq)
+              && typeof rec.eventSession === 'string'
+              && rec.eventSession !== ''
+            ) {
+              let set = legacyUserEvents.get(rec.eventSession)
+              if (!set) {
+                set = new Set()
+                legacyUserEvents.set(rec.eventSession, set)
+              }
+              set.add(rec.eventSeq)
+            }
+          }
+          const isLegacyColdDuplicate = rec => (
+            rec !== null
+            && typeof rec === 'object'
+            && rec.event === undefined
+            && rec.kind === undefined
+            && rec.botId === undefined
+            && rec.session !== true
+            && (
+              (Number.isInteger(rec.seq) && legacySkippedAll.has(rec.seq))
+              || (
+                Number.isFinite(rec.originTime)
+                && typeof rec.eventSession === 'string'
+                && rec.eventSession !== ''
+                && Number.isInteger(rec.eventSeq)
+                && legacyUserEvents.get(rec.eventSession)?.has(rec.eventSeq) === true
+              )
+            )
+          )
+          const indexed = rawRows
+            .filter(rec => !isLegacyColdDuplicate(rec))
+            .map((rec, idx) => ({ rec, idx }))
+          indexed.sort((a, b) => {
+            const sa = Number.isInteger(a.rec?.seq) ? a.rec.seq : null
+            const sb = Number.isInteger(b.rec?.seq) ? b.rec.seq : null
+            if (sa !== null && sb !== null && sa !== sb) return sa - sb
+            return a.idx - b.idx
+          })
+          return indexed.map(item => item.rec)
+        }
+
         const readGroupLedger = (roomId) => {
           const file = join(home, 'ledger', bookFile(`group-${roomId}`))
           if (!existsSync(file)) return []
           return parseBook(readFileSync(file, 'utf8'))
         }
 
-        const buildGroupTranscript = (room) => {
+        const buildGroupTranscript = async (room) => {
+          const mask = await getGroupVaultMask()
           const ledgerRows = readGroupLedger(room.id)
-          const rawRows = ledgerRows.length > 0 ? ledgerRows : (Array.isArray(room.log) ? room.log : [])
-          const messages = normalizeGroupLedgerRows(rawRows, bots)
+          const fromLegacyRoomLog = ledgerRows.length === 0
+          const rawRows = !fromLegacyRoomLog ? ledgerRows : (Array.isArray(room.log) ? room.log : [])
+          const filteredRows = filterAndSortGroupRows(rawRows)
+          const messages = normalizeGroupLedgerRows(filteredRows, bots, {
+            keepSessionMirrors: fromLegacyRoomLog,
+            redactText: mask.redactText,
+            redactAttachmentMeta: mask.redactAttachmentMeta,
+          })
           return {
             title: room.name || room.id,
             exportedAt: new Date().toISOString(),
@@ -697,20 +915,47 @@ export async function main(argv) {
           || fname.endsWith('.jsonl')
         )
 
-        const selectPreferredSessionLogs = (files) => {
+        const selectPreferredSessionLogs = (files, dirPath) => {
           const v4Files = files.filter(isV4SessionLog)
           const candidates = v4Files.length > 0 ? v4Files : files.filter(isLegacySessionLog)
-          // Avoid double-reading when both compressed (.zstd/.zst) and uncompressed (.jsonl) exist for the same stem.
           const stemOf = fname => fname.replace(/(?:\.v4)?\.jsonl(?:\.zstd|\.zst)?$/, '')
-          const compressedStems = new Set(
-            candidates.filter(f => f.endsWith('.zstd') || f.endsWith('.zst')).map(stemOf),
-          )
-          return candidates.filter(f => (
-            f.endsWith('.zstd') || f.endsWith('.zst') || !compressedStems.has(stemOf(f))
-          ))
+          const priorityOf = (fname) => {
+            if (fname.endsWith('.zstd')) return 3
+            if (fname.endsWith('.zst')) return 2
+            return 1
+          }
+          const byStem = new Map()
+          for (const fname of candidates) {
+            const stem = stemOf(fname)
+            const prev = byStem.get(stem)
+            if (!prev) {
+              byStem.set(stem, fname)
+              continue
+            }
+            const pNew = priorityOf(fname)
+            const pOld = priorityOf(prev)
+            if (pNew > pOld) {
+              byStem.set(stem, fname)
+            } else if (pNew === pOld && dirPath) {
+              try {
+                if (statSync(join(dirPath, fname)).mtimeMs > statSync(join(dirPath, prev)).mtimeMs) {
+                  byStem.set(stem, fname)
+                }
+              } catch { /* keep previous */ }
+            }
+          }
+          return [...byStem.values()].sort()
         }
 
-        const findSessionDirs = (rootDir, sessionId, depth = 0, out = []) => {
+        const isFlatSessionFileFor = (fname, sessionId) => (
+          (isV4SessionLog(fname) || isLegacySessionLog(fname))
+          && (
+            fname.startsWith(`${sessionId}.`)
+            || fname.includes(`-${sessionId}.`)
+          )
+        )
+
+        const findSessionLogSources = (rootDir, sessionId, depth = 0, out = []) => {
           if (depth > 3 || !existsSync(rootDir)) return out
           let entries
           try {
@@ -718,52 +963,168 @@ export async function main(argv) {
           } catch {
             return out
           }
+          const flatMatches = []
           for (const dirent of entries) {
-            if (!dirent.isDirectory()) continue
             const full = join(rootDir, dirent.name)
-            if (dirent.name === sessionId) {
-              out.push(full)
-            } else if (depth < 3) {
-              findSessionDirs(full, sessionId, depth + 1, out)
+            if (dirent.isDirectory()) {
+              if (dirent.name === sessionId) {
+                out.push({ kind: 'dir', dir: full })
+              } else if (depth < 3) {
+                findSessionLogSources(full, sessionId, depth + 1, out)
+              }
+            } else if (dirent.isFile() && isFlatSessionFileFor(dirent.name, sessionId)) {
+              flatMatches.push(dirent.name)
             }
+          }
+          if (flatMatches.length > 0) {
+            out.push({ kind: 'flat', dir: rootDir, files: flatMatches.sort() })
           }
           return out
         }
 
-        const readSessionEvents = (sessionId) => {
+        const readSessionEvents = (sessionId, warnings) => {
           const sessionsRoot = join(dshHome, 'sessions')
-          const sessionDirs = findSessionDirs(sessionsRoot, sessionId)
-          if (sessionDirs.length === 0) return null
-          const events = []
-          let foundLog = false
-          for (const sessionDir of sessionDirs) {
-            const files = selectPreferredSessionLogs(readdirSync(sessionDir).sort())
-            for (const fname of files) {
-              const full = join(sessionDir, fname)
-              foundLog = true
-              const rawBytes = readFileSync(full)
-              const isZstd = fname.endsWith('.zstd') || fname.endsWith('.zst')
+          const sources = findSessionLogSources(sessionsRoot, sessionId)
+          if (sources.length === 0) return null
+          if (sources.length > 1) {
+            const locations = sources.map(s => s.dir).join(', ')
+            throw new Error(`Duplicate session logs found for session "${sessionId}" in multiple directories: ${locations}`)
+          }
+          const source = sources[0]
+          const candidateNames = source.kind === 'dir' ? readdirSync(source.dir).sort() : source.files
+          const files = selectPreferredSessionLogs(candidateNames, source.dir)
+          if (files.length === 0) return null
+
+          const rawEvents = []
+          let sawValidLog = false
+          for (const fname of files) {
+            const full = join(source.dir, fname)
+            const rawBytes = readFileSync(full)
+            const isZstd = fname.endsWith('.zstd') || fname.endsWith('.zst')
+            try {
+              const parsed = parseSessionLogBuffer(rawBytes, isZstd ? { compressed: true } : undefined)
+              if (Array.isArray(parsed.frameIssues) && parsed.frameIssues.length > 0) {
+                const codes = [...new Set(parsed.frameIssues.map(i => i?.code || i?.message || 'parse-issue'))].join(', ')
+                warnings.push(`Session "${sessionId}" (${fname}) had ${parsed.frameIssues.length} truncation/parse issue(s): ${codes}`)
+              }
+              let count = 0
+              for (const ev of parsed.events) {
+                if (ev?.type) {
+                  rawEvents.push(ev)
+                  count += 1
+                }
+              }
+              if (count > 0 || (parsed.frameIssues?.length ?? 0) === 0) {
+                sawValidLog = true
+              }
+            } catch (err) {
+              if (isZstd) throw err
+              // Line-by-line fallback is only for genuine headerless legacy plain-text JSONL files.
+              const text = rawBytes.toString('utf8')
+              const lines = text.split('\n').filter(line => line.trim() !== '')
+              if (lines.length === 0) continue
+              let firstRow
               try {
-                const parsed = parseSessionLogBuffer(rawBytes, isZstd ? { compressed: true } : undefined)
-                for (const ev of parsed.events) {
-                  if (ev?.type) events.push(ev)
+                firstRow = JSON.parse(lines[0])
+              } catch {
+                throw err
+              }
+              if (firstRow?.type === 'session') {
+                throw err
+              }
+              let validInFile = 0
+              let skippedLines = 0
+              for (const line of lines) {
+                try {
+                  const row = JSON.parse(line)
+                  if (row?.kind === 'event' && row.event?.type) {
+                    rawEvents.push(row.event)
+                    validInFile += 1
+                  } else if (row?.type) {
+                    rawEvents.push(row)
+                    validInFile += 1
+                  }
+                } catch {
+                  skippedLines += 1
                 }
-              } catch (err) {
-                if (isZstd) throw err
-                // Fallback for legacy headerless plain-text JSONL session files.
-                const text = rawBytes.toString('utf8')
-                for (const line of text.split('\n')) {
-                  if (!line.trim()) continue
-                  try {
-                    const row = JSON.parse(line)
-                    if (row?.kind === 'event' && row.event) events.push(row.event)
-                    else if (row?.type) events.push(row)
-                  } catch { /* skip partial line */ }
-                }
+              }
+              if (skippedLines > 0) {
+                warnings.push(`Session "${sessionId}" (${fname}) skipped ${skippedLines} unreadable line(s)`)
+              }
+              if (validInFile > 0) {
+                sawValidLog = true
               }
             }
           }
-          return foundLog ? events : null
+          if (!sawValidLog) return null
+
+          // Sort by integer seq (preserving order for events without seq) and deduplicate by seq.
+          const indexed = rawEvents.map((ev, idx) => ({ ev, idx }))
+          indexed.sort((a, b) => {
+            const sa = Number.isInteger(a.ev?.seq) ? a.ev.seq : null
+            const sb = Number.isInteger(b.ev?.seq) ? b.ev.seq : null
+            if (sa !== null && sb !== null && sa !== sb) return sa - sb
+            return a.idx - b.idx
+          })
+          const deduped = []
+          const seenSeq = new Set()
+          for (const { ev } of indexed) {
+            if (Number.isInteger(ev?.seq)) {
+              if (seenSeq.has(ev.seq)) continue
+              seenSeq.add(ev.seq)
+            }
+            deduped.push(ev)
+          }
+          return deduped
+        }
+
+        const NON_FOREGROUND_RE = /^fg:/
+        const isHiddenBotInputSource = (src) => {
+          if (src?.kind !== SOURCE_KIND) return false
+          if (src.audience === 'user') return false
+          if (src.handoff === true && src.resume !== true) return false
+          if (src.role === 'request' || src.role === 'room') return true
+          if (!['reply', 'report', 'task-report', 'ask_back', 'answer'].includes(src.role)) return false
+          const coordWorkId = typeof src.coordWorkId === 'string' ? src.coordWorkId : ''
+          const workId = typeof src.work === 'string' ? src.work : ''
+          return (coordWorkId !== '' && !NON_FOREGROUND_RE.test(coordWorkId))
+            || (workId !== '' && !NON_FOREGROUND_RE.test(workId))
+        }
+
+        const scanTurnBoundaries = (events) => {
+          const humanBoundary = new Map()
+          const hiddenBotInputTurns = new Set()
+          let scanTurn
+          let pendingHumanIdx
+          let pendingHiddenBot = false
+          for (const [eventIndex, event] of events.entries()) {
+            if (event.type === 'turn/start' && typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) {
+              scanTurn = event.data.turn
+              if (pendingHiddenBot) hiddenBotInputTurns.add(scanTurn)
+              if (pendingHumanIdx !== undefined) {
+                if (!humanBoundary.has(scanTurn)) humanBoundary.set(scanTurn, pendingHumanIdx)
+                pendingHumanIdx = undefined
+              }
+              pendingHiddenBot = false
+            } else if (event.type === 'turn/end') {
+              scanTurn = undefined
+              pendingHumanIdx = undefined
+              pendingHiddenBot = false
+            } else if (event.type === 'user/message') {
+              const src = event.data?.source
+              const eventTurn = typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn) ? event.data.turn : scanTurn
+              if (isHiddenBotInputSource(src)) {
+                if (eventTurn !== undefined) hiddenBotInputTurns.add(eventTurn)
+                else pendingHiddenBot = true
+              }
+              if (src?.kind === 'user' || src?.kind === REPLY_KIND) {
+                if (eventTurn !== undefined) {
+                  if (!humanBoundary.has(eventTurn)) humanBoundary.set(eventTurn, eventIndex)
+                } else if (pendingHumanIdx === undefined) pendingHumanIdx = eventIndex
+              }
+            }
+          }
+          return { humanBoundary, hiddenBotInputTurns }
         }
 
         const isBotRelayTrigger = src => src?.kind === SOURCE_KIND
@@ -772,7 +1133,7 @@ export async function main(argv) {
           && src.handoff !== true
           && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
 
-        const buildBotTranscript = (bot, { requireReadable = false } = {}) => {
+        const buildBotTranscript = (bot, { requireReadable = false, warnings = [] } = {}) => {
           const sessionIds = []
           const seenIds = new Set()
           for (const seg of Array.isArray(bot.segments) ? bot.segments : []) {
@@ -791,17 +1152,53 @@ export async function main(argv) {
           const messages = []
           let readableSessions = 0
           for (const sid of sessionIds) {
-            const events = readSessionEvents(sid)
+            const events = readSessionEvents(sid, warnings)
             if (events === null) continue
             readableSessions += 1
             const hiddenTurns = new Set(Array.isArray(state.exchangeTurns?.[sid]) ? state.exchangeTurns[sid] : [])
+            const { humanBoundary, hiddenBotInputTurns } = scanTurnBoundaries(events)
+            const isHidden = (eventTurn, eventIndex) => {
+              const boundary = eventTurn === undefined ? undefined : humanBoundary.get(eventTurn)
+              const mixed = boundary !== undefined && hiddenBotInputTurns.has(eventTurn)
+              if (boundary !== undefined && Number.isInteger(eventIndex) && eventIndex >= boundary) return false
+              if (mixed) return true
+              return hiddenTurns.has(eventTurn)
+            }
+
             let currentTurn = undefined
             let turnKind = undefined
-            for (const ev of events) {
+            const pendingDeliverables = new Map()
+            const lastAssistantByTurn = new Map()
+            const flushTurnDeliverables = (turnKey) => {
+              const entry = pendingDeliverables.get(turnKey)
+              if (!entry || entry.attachments.length === 0) return
+              pendingDeliverables.delete(turnKey)
+              const owner = lastAssistantByTurn.get(turnKey)
+              if (owner) {
+                owner.attachments = [...(owner.attachments ?? []), ...entry.attachments]
+              } else {
+                messages.push({
+                  role: 'assistant',
+                  speaker: bot.name || bot.id,
+                  timestamp: entry.timestamp,
+                  text: '',
+                  attachments: entry.attachments,
+                })
+              }
+            }
+
+            for (const [eventIndex, ev] of events.entries()) {
               if (ev?.type === 'turn/start') {
+                if (currentTurn !== undefined) flushTurnDeliverables(currentTurn)
                 if (typeof ev.data?.turn === 'number' && Number.isInteger(ev.data.turn)) {
                   currentTurn = ev.data.turn
                 }
+                turnKind = undefined
+                continue
+              }
+              if (ev?.type === 'turn/end') {
+                if (currentTurn !== undefined) flushTurnDeliverables(currentTurn)
+                currentTurn = undefined
                 turnKind = undefined
                 continue
               }
@@ -812,7 +1209,21 @@ export async function main(argv) {
                 } else if (turnKind === undefined && isBotRelayTrigger(source)) {
                   turnKind = 'bot'
                 }
-                if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+                if (source?.kind === REPLY_KIND) {
+                  const rawText = extractContentText(ev.data?.content ?? ev.data?.message?.content)
+                  const parsedReply = readReply(rawText)
+                  if (!parsedReply || (parsedReply.questions === undefined && parsedReply.handoff === undefined && parsedReply.views === undefined)) {
+                    continue
+                  }
+                  const formattedReply = replyText(rawText)
+                  if (!formattedReply) continue
+                  messages.push({
+                    role: 'user',
+                    speaker: 'User',
+                    timestamp: formatTimestamp(ev.time),
+                    text: formattedReply,
+                  })
+                } else if (source?.kind === 'user') {
                   const content = ev.data?.content ?? ev.data?.message?.content
                   const text = extractContentText(content)
                   const attachments = extractContentAttachments(content)
@@ -827,35 +1238,48 @@ export async function main(argv) {
                 }
               } else if (ev?.type === 'deliverables/presented') {
                 const deliveryTurn = ev.data?.turn ?? currentTurn
-                if (hiddenTurns.has(deliveryTurn)) continue
+                if (isHidden(deliveryTurn, eventIndex)) continue
                 const files = (Array.isArray(ev.data?.files) ? ev.data.files : [])
                   .filter(f => typeof f?.path === 'string' && f.path.trim() !== '')
                 const attachments = extractItemAttachments({ kind: 'deliverables', files })
-                if (attachments.length > 0) {
-                  messages.push({
-                    role: 'assistant',
-                    speaker: bot.name || bot.id,
-                    timestamp: formatTimestamp(ev.time),
-                    text: '',
-                    attachments,
-                  })
+                if (attachments.length === 0) continue
+                const turnKey = deliveryTurn ?? `__untracked_${eventIndex}`
+                const owner = deliveryTurn !== undefined ? lastAssistantByTurn.get(deliveryTurn) : undefined
+                if (owner) {
+                  owner.attachments = [...(owner.attachments ?? []), ...attachments]
+                } else {
+                  const existing = pendingDeliverables.get(turnKey)
+                  if (existing) {
+                    existing.attachments.push(...attachments)
+                  } else {
+                    pendingDeliverables.set(turnKey, { timestamp: formatTimestamp(ev.time), attachments: [...attachments] })
+                  }
                 }
               } else if (ev?.type === 'assistant/message') {
                 const eventTurn = ev.data?.turn ?? currentTurn
-                if (hiddenTurns.has(eventTurn)) continue
+                if (isHidden(eventTurn, eventIndex)) continue
                 const content = ev.data?.message?.content
                 const blocks = Array.isArray(content)
                   ? content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => stripToolCallTags(b.text).trim()).filter(Boolean)
                   : (typeof content === 'string' ? [stripToolCallTags(content).trim()].filter(Boolean) : [])
                 const visibleBlocks = blocks.filter(text => !shouldHideSilentText(text, turnKind === 'bot'))
                 if (visibleBlocks.length === 0) continue
-                messages.push({
+                const turnKey = eventTurn
+                const pending = turnKey !== undefined ? pendingDeliverables.get(turnKey) : undefined
+                if (pending) pendingDeliverables.delete(turnKey)
+                const msg = {
                   role: 'assistant',
                   speaker: bot.name || bot.id,
                   timestamp: formatTimestamp(ev.time),
                   text: visibleBlocks.join('\n\n'),
-                })
+                  ...(pending && pending.attachments.length > 0 ? { attachments: pending.attachments } : {}),
+                }
+                messages.push(msg)
+                if (turnKey !== undefined) lastAssistantByTurn.set(turnKey, msg)
               }
+            }
+            for (const turnKey of [...pendingDeliverables.keys()]) {
+              flushTurnDeliverables(turnKey)
             }
           }
           if (requireReadable && readableSessions === 0) {
@@ -880,6 +1304,8 @@ export async function main(argv) {
         let outBytes
         let messageCount = 0
         let conversationCount = 0
+        const warnings = []
+        const errors = []
 
         if (exportAll) {
           const zipEntries = []
@@ -898,23 +1324,40 @@ export async function main(argv) {
             return candidate
           }
           for (const bot of Object.values(bots)) {
-            const formatted = formatConversationExport(buildBotTranscript(bot), format)
-            zipEntries.push({ name: uniqueName('bots', formatted.filename), data: formatted.bytes })
-            messageCount += formatted.messageCount
-            conversationCount += 1
+            try {
+              const formatted = formatConversationExport(buildBotTranscript(bot, { requireReadable: true, warnings }), format)
+              zipEntries.push({ name: uniqueName('bots', formatted.filename), data: formatted.bytes })
+              messageCount += formatted.messageCount
+              conversationCount += 1
+            } catch (err) {
+              errors.push({ kind: 'bot', id: bot.id, name: bot.name || bot.id, error: err?.message ?? String(err) })
+            }
           }
           for (const room of Object.values(rooms)) {
-            const formatted = formatConversationExport(buildGroupTranscript(room), format)
-            zipEntries.push({ name: uniqueName('groups', formatted.filename), data: formatted.bytes })
-            messageCount += formatted.messageCount
-            conversationCount += 1
+            try {
+              const formatted = formatConversationExport(await buildGroupTranscript(room), format)
+              zipEntries.push({ name: uniqueName('groups', formatted.filename), data: formatted.bytes })
+              messageCount += formatted.messageCount
+              conversationCount += 1
+            } catch (err) {
+              errors.push({ kind: 'group', id: room.id, name: room.name || room.id, error: err?.message ?? String(err) })
+            }
+          }
+          if (conversationCount === 0 && errors.length > 0) {
+            throw new Error(`Export failed for all ${errors.length} conversation(s): ${errors[0].error}`)
+          }
+          if (errors.length > 0) {
+            zipEntries.push({
+              name: '_export-errors.json',
+              data: Buffer.from(`${JSON.stringify(errors, null, 2)}\n`, 'utf8'),
+            })
           }
           outFilename = `ds-bot-conversations-${new Date().toISOString().slice(0, 10)}.zip`
           outBytes = createZipBuffer(zipEntries)
         } else if (typeof flags.group === 'string') {
           const room = findByIdOrName(rooms, flags.group)
           if (!room) throw new Error(`Group "${flags.group}" not found`)
-          const formatted = formatConversationExport(buildGroupTranscript(room), format)
+          const formatted = formatConversationExport(await buildGroupTranscript(room), format)
           outFilename = formatted.filename
           outBytes = formatted.bytes
           messageCount = formatted.messageCount
@@ -924,7 +1367,9 @@ export async function main(argv) {
           const bot = findByIdOrName(bots, query)
           const room = bot ? null : findByIdOrName(rooms, query)
           if (!bot && !room) throw new Error(`Conversation "${query}" not found`)
-          const transcript = bot ? buildBotTranscript(bot, { requireReadable: true }) : buildGroupTranscript(room)
+          const transcript = bot
+            ? buildBotTranscript(bot, { requireReadable: true, warnings })
+            : await buildGroupTranscript(room)
           const formatted = formatConversationExport(transcript, format)
           outFilename = formatted.filename
           outBytes = formatted.bytes
@@ -933,7 +1378,7 @@ export async function main(argv) {
         }
 
         const outPath = typeof flags.out === 'string' && flags.out.trim() !== ''
-          ? resolve(flags.out.trim())
+          ? resolve(expandHomePath(flags.out))
           : resolve(process.cwd(), outFilename)
         mkdirSync(dirname(outPath), { recursive: true })
         writeFileSync(outPath, outBytes)
@@ -945,9 +1390,18 @@ export async function main(argv) {
           byteLength: outBytes.length,
           messageCount,
           conversationCount,
+          ...(warnings.length > 0 ? { warnings } : {}),
+          ...(errors.length > 0 ? { errors } : {}),
         }
-        if (asJson) console.log(JSON.stringify(summary, null, 2))
-        else console.log(`Exported ${conversationCount} conversation(s) (${messageCount} messages) to ${outPath}`)
+        if (asJson) {
+          console.log(JSON.stringify(summary, null, 2))
+        } else {
+          console.log(`Exported ${conversationCount} conversation(s) (${messageCount} messages) to ${outPath}`)
+          for (const w of warnings) console.error(`Warning: ${w}`)
+          if (errors.length > 0) {
+            console.error(`Note: ${errors.length} conversation(s) could not be exported; details written to _export-errors.json.`)
+          }
+        }
         return 0
       }
     } catch (error) {

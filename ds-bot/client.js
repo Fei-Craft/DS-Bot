@@ -65,6 +65,9 @@ var init_zh = __esm({
       "Choose a backup archive file first.": "请先选择一个备份归档文件。",
       "Restore complete: +{added} Bots, {skipped} skipped.": "恢复完成：新增 {added} 个 Bot，跳过 {skipped} 个。",
       "Exported {name}": "已导出 {name}",
+      "Export failed for all {failed} conversations.{detail}": "全部 {failed} 个会话导出失败。{detail}",
+      "No conversations to export.": "没有可导出的会话。",
+      "Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.": "已导出 {exported} 个会话，但有 {failed} 个失败。详见压缩包中的 _export-errors.json。",
       "All workspaces": "所有会话",
       "Schedule automatic team backups and export full conversations.": "配置团队自动备份计划，并导出完整对话记录。",
       "Restore archive": "恢复归档",
@@ -4471,6 +4474,9 @@ var init_ja = __esm({
       "Choose a backup archive file first.": "先にバックアップアーカイブを選択してください。",
       "Restore complete: +{added} Bots, {skipped} skipped.": "復元が完了しました：+{added} Bot、{skipped} 件スキップ。",
       "Exported {name}": "{name} をエクスポートしました",
+      "Export failed for all {failed} conversations.{detail}": "全 {failed} 件の会話のエクスポートに失敗しました。{detail}",
+      "No conversations to export.": "エクスポートする会話がありません。",
+      "Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.": "{exported} 件の会話をエクスポートしましたが、{failed} 件が失敗しました。アーカイブ内の _export-errors.json を確認してください。",
       "All workspaces": "すべての会話",
       "Schedule automatic team backups and export full conversations.": "チームの自動バックアップを設定し、会話履歴をエクスポートします。",
       "Restore archive": "アーカイブから復元",
@@ -9277,6 +9283,9 @@ var init_ko = __esm({
       "Choose a backup archive file first.": "먼저 백업 아카이브 파일을 선택하세요.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "복원 완료: +{added} Bot, {skipped}건 건너뜀.",
       "Exported {name}": "{name} 내보내기 완료",
+      "Export failed for all {failed} conversations.{detail}": "전체 {failed}개 대화 내보내기에 실패했습니다.{detail}",
+      "No conversations to export.": "내보낼 대화가 없습니다.",
+      "Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.": "{exported}개 대화를 내보냈지만 {failed}개는 실패했습니다. 아카이브의 _export-errors.json을 확인하세요.",
       "All workspaces": "모든 대화",
       "Schedule automatic team backups and export full conversations.": "팀 자동 백업을 예약하고 전체 대화를 내보냅니다.",
       "Restore archive": "아카이브 복원",
@@ -14128,6 +14137,9 @@ var init_es = __esm({
       "Choose a backup archive file first.": "Elige primero un archivo de copia de seguridad.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "Restauración completa: +{added} Bots, {skipped} omitidos.",
       "Exported {name}": "Exportado {name}",
+      "Export failed for all {failed} conversations.{detail}": "Error al exportar las {failed} conversaciones.{detail}",
+      "No conversations to export.": "No hay conversaciones para exportar.",
+      "Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.": "Se exportaron {exported} conversaciones, pero {failed} fallaron. Consulta _export-errors.json en el archivo.",
       "All workspaces": "Todas las conversaciones",
       "Schedule automatic team backups and export full conversations.": "Programa copias automáticas del equipo y exporta conversaciones completas.",
       "Restore archive": "Restaurar archivo",
@@ -18979,6 +18991,9 @@ var init_fr = __esm({
       "Choose a backup archive file first.": "Sélectionnez d’abord une archive de sauvegarde.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "Restauration terminée : +{added} Bots, {skipped} ignorés.",
       "Exported {name}": "{name} exporté",
+      "Export failed for all {failed} conversations.{detail}": "Échec de l’export pour les {failed} conversations.{detail}",
+      "No conversations to export.": "Aucune conversation à exporter.",
+      "Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.": "{exported} conversations exportées, mais {failed} ont échoué. Voir _export-errors.json dans l’archive.",
       "All workspaces": "Toutes les conversations",
       "Schedule automatic team backups and export full conversations.": "Planifiez des sauvegardes automatiques d’équipe et exportez vos conversations complètes.",
       "Restore archive": "Restaurer une archive",
@@ -23785,6 +23800,9 @@ var init_de = __esm({
       "Choose a backup archive file first.": "Wähle zuerst eine Sicherungsarchivdatei aus.",
       "Restore complete: +{added} Bots, {skipped} skipped.": "Wiederherstellung abgeschlossen: +{added} Bots, {skipped} übersprungen.",
       "Exported {name}": "{name} exportiert",
+      "Export failed for all {failed} conversations.{detail}": "Export für alle {failed} Unterhaltungen fehlgeschlagen.{detail}",
+      "No conversations to export.": "Keine Unterhaltungen zum Exportieren.",
+      "Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.": "{exported} Unterhaltungen exportiert, aber {failed} fehlgeschlagen. Siehe _export-errors.json im Archiv.",
       "All workspaces": "Alle Unterhaltungen",
       "Schedule automatic team backups and export full conversations.": "Plane automatische Team-Sicherungen und exportiere vollständige Unterhaltungen.",
       "Restore archive": "Archiv wiederherstellen",
@@ -92152,15 +92170,35 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
   const [restoreError, setRestoreError] = (0, import_react82.useState)("");
   const fileInputRef = (0, import_react82.useRef)(null);
   const draftVersionRef = (0, import_react82.useRef)({});
-  const savePromiseRef = (0, import_react82.useRef)(null);
+  const saveQueueRef = (0, import_react82.useRef)(Promise.resolve());
+  const draftRef = (0, import_react82.useRef)(null);
+  draftRef.current = {
+    target,
+    localDir,
+    webdavUrl,
+    webdavUser,
+    webdavPassword,
+    s3Endpoint,
+    s3Bucket,
+    s3Region,
+    s3Prefix,
+    s3AccessKey,
+    s3SecretKey,
+    includeSecrets,
+    passphrase,
+    autoEnabled,
+    interval,
+    retention
+  };
   const MAX_BROWSER_RESTORE_BYTES = 25 * 1024 * 1024;
   const markDraft = (field, setter) => (value) => {
     draftVersionRef.current[field] = (draftVersionRef.current[field] ?? 0) + 1;
     setter(value);
   };
-  const applyStatus = (next, sentVersions = null) => {
+  const applyStatus = (next, sentVersions = null, { preserveDraft = false } = {}) => {
     if (!next) return;
     setStatus(next);
+    if (preserveDraft) return;
     const cfg = next.config ?? {};
     const shouldApply = (field) => !sentVersions || (draftVersionRef.current[field] ?? 0) === (sentVersions[field] ?? 0);
     if (shouldApply("target")) setTarget(cfg.target ?? "local");
@@ -92176,21 +92214,40 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     if (shouldApply("interval")) setIntervalValue(cfg.schedule?.interval ?? "daily");
     if (shouldApply("retention")) setRetention(String(cfg.schedule?.retention ?? 10));
   };
-  const refresh = () => {
+  const refresh = ({ preserveDraft = false } = {}) => {
     const sentVersions = { ...draftVersionRef.current };
     return call("backup-status").then((next) => {
-      applyStatus(next, sentVersions);
+      applyStatus(next, sentVersions, { preserveDraft });
       return next;
     });
   };
   (0, import_react82.useEffect)(() => {
     void (run2 ? run2(refresh()) : refresh().catch((err) => setError(err?.message ?? String(err))));
   }, []);
-  const saveConfigPatch = (patch) => {
+  const buildConfigPatchFrom = (d, overrides = {}) => ({
+    target: d.target,
+    local: { dir: d.localDir },
+    webdav: { url: d.webdavUrl, username: d.webdavUser },
+    s3: { endpoint: d.s3Endpoint, bucket: d.s3Bucket, region: d.s3Region, prefix: d.s3Prefix },
+    includeSecrets: d.includeSecrets,
+    schedule: {
+      enabled: d.autoEnabled,
+      interval: d.interval,
+      retention: Number(d.retention)
+    },
+    ...d.webdavPassword ? { webdavPassword: d.webdavPassword } : {},
+    ...d.s3AccessKey ? { s3AccessKey: d.s3AccessKey } : {},
+    ...d.s3SecretKey ? { s3SecretKey: d.s3SecretKey } : {},
+    ...overrides
+  });
+  const buildConfigPatch = (overrides = {}) => buildConfigPatchFrom(draftRef.current, overrides);
+  const saveConfigPatch = (patchOrOverrides) => {
     setError("");
     setNotice("");
-    const sentVersions = { ...draftVersionRef.current };
-    const job = (async () => {
+    const job = saveQueueRef.current.catch(() => {
+    }).then(async () => {
+      const sentVersions = { ...draftVersionRef.current };
+      const patch = typeof patchOrOverrides === "function" ? patchOrOverrides(draftRef.current) : patchOrOverrides;
       try {
         const next = await call("backup-config", patch);
         applyStatus(next, sentVersions);
@@ -92200,41 +92257,24 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         setNotice(t("Backup settings saved."));
       } catch (err) {
         setError(err?.message ?? String(err));
-      } finally {
-        if (savePromiseRef.current === job) savePromiseRef.current = null;
       }
-    })();
-    savePromiseRef.current = job;
+    });
+    saveQueueRef.current = job;
     return job;
   };
-  const buildConfigPatch = (overrides = {}) => ({
-    target,
-    local: { dir: localDir },
-    webdav: { url: webdavUrl, username: webdavUser },
-    s3: { endpoint: s3Endpoint, bucket: s3Bucket, region: s3Region, prefix: s3Prefix },
-    includeSecrets,
-    schedule: {
-      enabled: autoEnabled,
-      interval,
-      retention: Number(retention)
-    },
-    ...webdavPassword ? { webdavPassword } : {},
-    ...s3AccessKey ? { s3AccessKey } : {},
-    ...s3SecretKey ? { s3SecretKey } : {},
-    ...overrides
-  });
   const saveIfDirty = (draftValue, savedValue) => {
     if (String(draftValue ?? "").trim() === String(savedValue ?? "").trim()) return;
-    void saveConfigPatch(buildConfigPatch());
+    void saveConfigPatch((d) => buildConfigPatchFrom(d));
   };
   const onTestConnection = async () => {
     setError("");
     setTestResult("");
     setBusy("test");
     try {
-      if (savePromiseRef.current) await savePromiseRef.current.catch(() => {
+      await saveQueueRef.current.catch(() => {
       });
-      await call("backup-test", buildConfigPatch());
+      const latest = draftRef.current;
+      await call("backup-test", buildConfigPatchFrom(latest));
       setTestResult(t("Connection verified"));
     } catch (err) {
       setError(err?.message ?? String(err));
@@ -92247,19 +92287,24 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     setNotice("");
     setBusy("backup");
     try {
-      if (savePromiseRef.current) await savePromiseRef.current.catch(() => {
+      await saveQueueRef.current.catch(() => {
       });
-      await call("backup-config", buildConfigPatch());
+      const latest = draftRef.current;
+      const saveRun = saveQueueRef.current.catch(() => {
+      }).then(() => call("backup-config", buildConfigPatchFrom(latest)));
+      saveQueueRef.current = saveRun.catch(() => {
+      });
+      await saveRun;
       const result = await call("backup-now", {
-        target,
-        ...includeSecrets && passphrase ? { passphrase } : {}
+        target: latest.target,
+        ...latest.includeSecrets && latest.passphrase ? { passphrase: latest.passphrase } : {}
       });
       if (result?.deferred) {
         setNotice(t("Backup deferred: {reason}", { reason: result.detail || result.reason }));
       } else {
         setNotice(t("Backup completed: {name}", { name: result?.entry?.filename ?? "" }));
       }
-      await refresh();
+      await refresh({ preserveDraft: true });
     } catch (err) {
       setError(err?.message ?? String(err));
     } finally {
@@ -92317,13 +92362,32 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     setBusy("export");
     try {
       const selected = exportOptions.find((opt) => opt.value === exportTarget);
+      const kind = selected?.kind ?? "all";
       const res = await call("chat-export", {
         targetId: exportTarget,
-        kind: selected?.kind ?? "all",
+        kind,
         format: exportFormat
       });
+      const errors = Array.isArray(res?.errors) ? res.errors : [];
+      const exportedCount = Number.isInteger(res?.conversationCount) ? res.conversationCount : 0;
+      if (kind === "all" && exportedCount === 0) {
+        if (errors.length > 0) {
+          const firstErr = errors[0]?.error ? ` (${errors[0].name}: ${errors[0].error})` : "";
+          setError(t("Export failed for all {failed} conversations.{detail}", { failed: errors.length, detail: firstErr }));
+        } else {
+          setError(t("No conversations to export."));
+        }
+        return;
+      }
       triggerBase64Download(res);
-      setNotice(t("Exported {name}", { name: res.filename }));
+      if (errors.length > 0) {
+        setError(t("Exported {exported} conversations, but {failed} failed. See _export-errors.json in the archive.", {
+          exported: exportedCount,
+          failed: errors.length
+        }));
+      } else {
+        setNotice(t("Exported {name}", { name: res.filename }));
+      }
     } catch (err) {
       setError(err?.message ?? String(err));
     } finally {

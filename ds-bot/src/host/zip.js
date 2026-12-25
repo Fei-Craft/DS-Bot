@@ -12,7 +12,55 @@ const EOCD_SIG = 0x06054b50
 const ZIP64_EOCD_SIG = 0x06064b50
 const ZIP64_EOCD_LOCATOR_SIG = 0x07064b50
 const ZIP64_EXTRA_ID = 0x0001
+const UNICODE_PATH_EXTRA_ID = 0x7075
 const UTF8_FLAG = 0x0800
+
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true })
+let gb18030FatalDecoder = null
+try {
+  gb18030FatalDecoder = new TextDecoder('gb18030', { fatal: true })
+} catch {
+  gb18030FatalDecoder = null
+}
+const latin1Decoder = new TextDecoder('windows-1252')
+
+function parseUnicodePathExtra(extraBuf, rawNameBytes) {
+  if (!extraBuf || extraBuf.length < 9) return null
+  let pos = 0
+  while (pos + 4 <= extraBuf.length) {
+    const id = extraBuf.readUInt16LE(pos)
+    const size = extraBuf.readUInt16LE(pos + 2)
+    pos += 4
+    if (pos + size > extraBuf.length) break
+    if (id === UNICODE_PATH_EXTRA_ID && size >= 5) {
+      const version = extraBuf.readUInt8(pos)
+      if (version === 1) {
+        const expectedCrc = extraBuf.readUInt32LE(pos + 1)
+        if (expectedCrc === crc32(rawNameBytes)) {
+          return extraBuf.subarray(pos + 5, pos + size).toString('utf8')
+        }
+      }
+    }
+    pos += size
+  }
+  return null
+}
+
+function decodeZipEntryName(rawNameBytes, flags, extraBuf) {
+  const unicodeExtra = parseUnicodePathExtra(extraBuf, rawNameBytes)
+  if (unicodeExtra !== null) return unicodeExtra
+  if ((flags & UTF8_FLAG) !== 0) return rawNameBytes.toString('utf8')
+  try {
+    return utf8FatalDecoder.decode(rawNameBytes)
+  } catch {
+    if (gb18030FatalDecoder) {
+      try {
+        return gb18030FatalDecoder.decode(rawNameBytes)
+      } catch { /* fall through */ }
+    }
+    return latin1Decoder.decode(rawNameBytes)
+  }
+}
 const DATA_DESCRIPTOR_FLAG = 0x0008
 const METHOD_STORE = 0
 const METHOD_DEFLATE = 8
@@ -152,7 +200,7 @@ function writeBufferChunk(stream, buf) {
  * Stream a ZIP archive directly to `outputPath` on disk without buffering all entry data in RAM.
  * Each entry supports `{ name, data?: Buffer|Uint8Array|string, filePath?: string, mtime?: Date, compress?: boolean }`.
  */
-export async function createZipFile(outputPath, entries) {
+export async function createZipFile(outputPath, entries, { strictWindows = process.platform === 'win32' } = {}) {
   if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
   const out = createWriteStream(outputPath)
   let outError = null
@@ -166,7 +214,7 @@ export async function createZipFile(outputPath, entries) {
 
   try {
     for (const entry of entries) {
-      const name = normalizeZipPath(entry.name)
+      const name = normalizeZipPath(entry.name, { strictWindows })
       if (seen.has(name)) {
         throw new Error(`Duplicate ZIP entry: ${name}`)
       }
@@ -429,7 +477,11 @@ async function readExact(fh, position, length) {
  * validating CRC-32, decompressed length, duplicate names, and zip-slip safety
  * without loading the entire archive into RAM.
  */
-export async function readZipFile(zipPath, onEntry = null, { maxEntries = 200_000, maxTotalBytes = 16 * 1024 * 1024 * 1024 } = {}) {
+export async function readZipFile(
+  zipPath,
+  onEntry = null,
+  { maxEntries = 200_000, maxTotalBytes = 16 * 1024 * 1024 * 1024, strictWindows = process.platform === 'win32' } = {},
+) {
   const fh = await open(zipPath, 'r')
   try {
     const st = await fh.stat()
@@ -497,6 +549,7 @@ export async function readZipFile(zipPath, onEntry = null, { maxEntries = 200_00
       if (centralBuf.readUInt32LE(cursor) !== CENTRAL_DIR_HEADER_SIG) {
         throw new Error('Invalid ZIP archive: bad central directory signature')
       }
+      const flags = centralBuf.readUInt16LE(cursor + 8)
       const method = centralBuf.readUInt16LE(cursor + 10)
       const expectedCrc = centralBuf.readUInt32LE(cursor + 16)
       let compSize = centralBuf.readUInt32LE(cursor + 20)
@@ -506,8 +559,9 @@ export async function readZipFile(zipPath, onEntry = null, { maxEntries = 200_00
       const commentLen = centralBuf.readUInt16LE(cursor + 32)
       let localOffset = centralBuf.readUInt32LE(cursor + 42)
 
-      const rawName = centralBuf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8')
+      const rawNameBytes = centralBuf.subarray(cursor + 46, cursor + 46 + nameLen)
       const extraBuf = centralBuf.subarray(cursor + 46 + nameLen, cursor + 46 + nameLen + extraLen)
+      const rawName = decodeZipEntryName(rawNameBytes, flags, extraBuf)
       cursor += 46 + nameLen + extraLen + commentLen
 
       if (uncompSize === UINT32_MAX || compSize === UINT32_MAX || localOffset === UINT32_MAX) {
@@ -518,7 +572,7 @@ export async function readZipFile(zipPath, onEntry = null, { maxEntries = 200_00
       }
 
       if (rawName.endsWith('/')) continue
-      const name = normalizeZipPath(rawName)
+      const name = normalizeZipPath(rawName, { strictWindows })
       if (seen.has(name)) {
         throw new Error(`Duplicate ZIP entry: ${name}`)
       }
@@ -612,9 +666,9 @@ export async function readZipFile(zipPath, onEntry = null, { maxEntries = 200_00
   }
 }
 
-export async function verifyZipFile(zipPath) {
+export async function verifyZipFile(zipPath, opts) {
   try {
-    const res = await readZipFile(zipPath, null)
+    const res = await readZipFile(zipPath, null, opts)
     return { ok: true, entryCount: res.entryCount, totalBytes: res.totalBytes }
   } catch (error) {
     return { ok: false, error: error?.message ?? String(error) }
@@ -625,10 +679,10 @@ const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|
 
 /**
  * Normalize and validate a ZIP entry path, rejecting absolute paths, drive letters,
- * NUL/control bytes, `..` traversal segments, Windows trailing dot/space segments,
- * colons (ADS), and Windows reserved device names.
+ * NUL/control bytes, and `..` traversal segments. When `strictWindows` is true (default),
+ * also rejects Windows trailing dot/space segments, colons (ADS), and reserved device names.
  */
-export function normalizeZipPath(raw) {
+export function normalizeZipPath(raw, { strictWindows = true } = {}) {
   if (typeof raw !== 'string' || raw.length === 0) {
     throw new Error('ZIP entry path must be a non-empty string')
   }
@@ -656,14 +710,16 @@ export function normalizeZipPath(raw) {
     if (/^[a-zA-Z]:/.test(seg)) {
       throw new Error(`ZIP entry path contains drive letter segment: ${raw}`)
     }
-    if (seg.includes(':')) {
-      throw new Error(`ZIP entry path contains disallowed colon character: ${raw}`)
-    }
-    if (/[. ]$/.test(seg)) {
-      throw new Error(`ZIP entry path contains trailing dot or space segment: ${raw}`)
-    }
-    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
-      throw new Error(`ZIP entry path contains reserved Windows device name: ${raw}`)
+    if (strictWindows) {
+      if (seg.includes(':')) {
+        throw new Error(`ZIP entry path contains disallowed colon character: ${raw}`)
+      }
+      if (/[. ]$/.test(seg)) {
+        throw new Error(`ZIP entry path contains trailing dot or space segment: ${raw}`)
+      }
+      if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
+        throw new Error(`ZIP entry path contains reserved Windows device name: ${raw}`)
+      }
     }
   }
   return segments.join('/')
@@ -685,7 +741,7 @@ function dosDateTime(date = new Date()) {
 /**
  * Build a ZIP archive Buffer from an array of `{ name: string, data: Buffer | Uint8Array | string, mtime?: Date, compress?: boolean }`.
  */
-export function createZipBuffer(entries) {
+export function createZipBuffer(entries, { strictWindows = process.platform === 'win32' } = {}) {
   if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
   const localParts = []
   const centralParts = []
@@ -693,7 +749,7 @@ export function createZipBuffer(entries) {
   const seen = new Set()
 
   for (const entry of entries) {
-    const name = normalizeZipPath(entry.name)
+    const name = normalizeZipPath(entry.name, { strictWindows })
     if (seen.has(name)) {
       throw new Error(`Duplicate ZIP entry: ${name}`)
     }
@@ -775,7 +831,10 @@ export function createZipBuffer(entries) {
  * Rejects truncated archives, unsupported compression methods, CRC mismatches,
  * and path traversal entries.
  */
-export function readZipBuffer(input, { maxEntries = 50_000, maxTotalBytes = 512 * 1024 * 1024 } = {}) {
+export function readZipBuffer(
+  input,
+  { maxEntries = 50_000, maxTotalBytes = 512 * 1024 * 1024, strictWindows = process.platform === 'win32' } = {},
+) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(input)
   if (buf.length < 22) {
     throw new Error('Invalid ZIP archive: file is too small')
@@ -819,6 +878,7 @@ export function readZipBuffer(input, { maxEntries = 50_000, maxTotalBytes = 512 
     if (buf.readUInt32LE(cursor) !== CENTRAL_DIR_HEADER_SIG) {
       throw new Error('Invalid ZIP archive: bad central directory signature')
     }
+    const flags = buf.readUInt16LE(cursor + 8)
     const method = buf.readUInt16LE(cursor + 10)
     const expectedCrc = buf.readUInt32LE(cursor + 16)
     const compSize = buf.readUInt32LE(cursor + 20)
@@ -828,12 +888,14 @@ export function readZipBuffer(input, { maxEntries = 50_000, maxTotalBytes = 512 
     const commentLen = buf.readUInt16LE(cursor + 32)
     const localOffset = buf.readUInt32LE(cursor + 42)
 
-    const rawName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8')
+    const rawNameBytes = buf.subarray(cursor + 46, cursor + 46 + nameLen)
+    const extraBuf = buf.subarray(cursor + 46 + nameLen, cursor + 46 + nameLen + extraLen)
+    const rawName = decodeZipEntryName(rawNameBytes, flags, extraBuf)
     cursor += 46 + nameLen + extraLen + commentLen
 
     // Skip explicit directory markers (trailing `/`).
     if (rawName.endsWith('/')) continue
-    const name = normalizeZipPath(rawName)
+    const name = normalizeZipPath(rawName, { strictWindows })
     if (files.has(name)) {
       throw new Error(`Duplicate ZIP entry: ${name}`)
     }
@@ -863,12 +925,15 @@ export function readZipBuffer(input, { maxEntries = 50_000, maxTotalBytes = 512 
       data = Buffer.from(compressed)
     } else if (method === METHOD_DEFLATE) {
       try {
-        data = inflateRawSync(compressed, { maxOutputLength: remainingBudget })
+        data = inflateRawSync(compressed, { maxOutputLength: Math.max(1, remainingBudget) })
       } catch (err) {
         if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
           throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`, { cause: err })
         }
         throw err
+      }
+      if (data.length > remainingBudget) {
+        throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
       }
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)

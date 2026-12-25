@@ -585,13 +585,16 @@ test('replace restore preserves unbacked-up local/protected files and rolls back
   const targetHome = join(targetDsh, 'bot')
   try {
     mkdirSync(join(sourceHome, 'memory'), { recursive: true })
-    mkdirSync(join(sourceDsh, 'sessions'), { recursive: true })
+    mkdirSync(join(sourceDsh, 'sessions', '_no-cwd', 'sess-1'), { recursive: true })
     writeFileSync(join(sourceHome, 'state.json'), JSON.stringify({
       version: 1,
       bots: { 'bot-new': { id: 'bot-new', name: 'RestoredBot' } },
       rooms: {},
     }))
-    writeFileSync(join(sourceDsh, 'sessions', 'sess-1.jsonl'), '{"type":"message"}\n')
+    writeFileSync(
+      join(sourceDsh, 'sessions', '_no-cwd', 'sess-1', 'session.v4.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 4, id: 'sess-1', createdAt: 1736931600000 })}\n`,
+    )
 
     mkdirSync(join(targetHome, 'secret-refs'), { recursive: true })
     mkdirSync(join(targetHome, 'secret-files'), { recursive: true })
@@ -970,14 +973,15 @@ test('normalizeZipPath rejects nested Windows drive letters and restore rejects 
     )
 
     // Manifest-approved dsh-home/sessions/... restores cleanly
+    const sessionHeader = `${JSON.stringify({ type: 'session', version: 4, id: 'sess-1', createdAt: 1736931600000 })}\n`
     const goodDshZip = createZipBuffer([
       { name: 'manifest.json', data: manifest },
       { name: 'bot-home/state.json', data: baseState },
-      { name: 'dsh-home/sessions/cwd-1/sess-1/session.jsonl', data: '{}\n' },
+      { name: 'dsh-home/sessions/_no-cwd/sess-1/session.v4.jsonl', data: sessionHeader },
     ])
     const ok = await restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: goodDshZip, mode: 'merge' })
     assert.equal(ok.ok, true)
-    assert.equal(existsSync(join(dshRoot, 'sessions', 'cwd-1', 'sess-1', 'session.jsonl')), true)
+    assert.equal(existsSync(join(dshRoot, 'sessions', '_no-cwd', 'sess-1', 'session.v4.jsonl')), true)
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
   }
@@ -1665,7 +1669,7 @@ test('offline merge restore rejects active foreign state.lock and fresh target r
     const zipWithSession = createZipBuffer([
       { name: 'manifest.json', data: JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 }) },
       { name: 'bot-home/state.json', data: JSON.stringify({ version: 1, bots: {}, rooms: {} }) },
-      { name: 'dsh-home/sessions/s1/log.jsonl', data: '{}\n' },
+      { name: 'dsh-home/sessions/_no-cwd/s1/session.v4.jsonl', data: `${JSON.stringify({ type: 'session', version: 4, id: 's1', createdAt: 1736931600000 })}\n` },
     ])
     writeFileSync(join(freshRoot, 'sessions'), 'blocking-file-not-dir')
     await assert.rejects(
@@ -2111,6 +2115,106 @@ test('backup scheduler serializes runBackup after in-flight restore and pauses s
     rmSync(dshHome, { recursive: true, force: true })
   }
 })
+
+test('normalizeZipPath allows POSIX colons when strictWindows is false and enforces them when strictWindows is true', () => {
+  assert.equal(
+    normalizeZipPath('bot-home/plugin-data/plugin:v1/state.json', { strictWindows: false }),
+    'bot-home/plugin-data/plugin:v1/state.json',
+  )
+  assert.throws(
+    () => normalizeZipPath('bot-home/plugin-data/plugin:v1/state.json', { strictWindows: true }),
+    /disallowed colon/i,
+  )
+})
+
+test('backup requires state.json, excludes memory/pending.json and *.partial, and backs up dsh-home/attachments', async () => {
+  const emptyHome = mkdtempSync(join(tmpdir(), 'ds-bot-no-state-'))
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-attach-dsh-'))
+  const srcHome = join(dshRoot, 'bot')
+  try {
+    await assert.rejects(
+      () => createBackupArchive({ home: emptyHome, dshHome: emptyHome, skipDeferralCheck: true }),
+      /state\.json/i,
+    )
+
+    mkdirSync(join(srcHome, 'memory'), { recursive: true })
+    mkdirSync(join(dshRoot, 'attachments'), { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(srcHome, 'memory', 'MEMORY.md'), '# ok\n')
+    writeFileSync(join(srcHome, 'memory', 'pending.json'), '{"secret":"unencrypted"}')
+    writeFileSync(join(srcHome, 'memory', 'draft.partial'), 'partial-temp')
+    writeFileSync(join(dshRoot, 'attachments', 'att-1.bin'), 'hello-attachment')
+
+    const archive = await createBackupArchive({ home: srcHome, dshHome: dshRoot, skipDeferralCheck: true })
+    const entries = readZipBuffer(archive.buffer)
+    assert.ok(entries.has('bot-home/memory/MEMORY.md'))
+    assert.ok(!entries.has('bot-home/memory/pending.json'), 'memory/pending.json must be excluded')
+    assert.ok(!entries.has('bot-home/memory/draft.partial'), '*.partial must be excluded')
+    assert.ok(entries.has('dsh-home/attachments/att-1.bin'), 'dsh-home/attachments must be backed up')
+  } finally {
+    rmSync(emptyHome, { recursive: true, force: true })
+    rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
+test('restore enforces canonical DSH session layout/headers and atomically swaps sessions in replace mode', async () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-sess-strict-'))
+  const targetHome = join(dshRoot, 'bot')
+  mkdirSync(targetHome, { recursive: true })
+  const manifest = JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 })
+  const baseState = JSON.stringify({ version: 1, bots: {}, rooms: {} })
+  try {
+    // 1. Non-canonical depth-2 session path must be rejected.
+    const badDepthZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/sess-1/session.v4.jsonl', data: `${JSON.stringify({ type: 'session', version: 4, id: 'sess-1' })}\n` },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badDepthZip, mode: 'merge' }),
+      /Invalid dsh-home\/sessions layout/i,
+    )
+
+    // 2. Mismatched header id must be rejected.
+    const badIdZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-1/session.v4.jsonl', data: `${JSON.stringify({ type: 'session', version: 4, id: 'other-id' })}\n` },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badIdZip, mode: 'merge' }),
+      /does not match directory/i,
+    )
+
+    // 3. Retired sandboxMode field must be rejected.
+    const retiredFieldZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-1/session.v4.jsonl', data: `${JSON.stringify({ type: 'session', version: 4, id: 'sess-1', sandboxMode: 'off' })}\n` },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: retiredFieldZip, mode: 'merge' }),
+      /retired policy baseline fields/i,
+    )
+
+    // 4. Replace mode atomically removes stale sessions not in the archive.
+    mkdirSync(join(dshRoot, 'sessions', '_no-cwd', 'stale-sess'), { recursive: true })
+    writeFileSync(join(dshRoot, 'sessions', '_no-cwd', 'stale-sess', 'session.v4.jsonl'), `${JSON.stringify({ type: 'session', version: 4, id: 'stale-sess' })}\n`)
+    writeFileSync(join(targetHome, 'state.json'), baseState)
+    const cleanZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/fresh-sess/session.v4.jsonl', data: `${JSON.stringify({ type: 'session', version: 4, id: 'fresh-sess' })}\n` },
+    ])
+    const res = await restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: cleanZip, mode: 'replace' })
+    assert.equal(res.ok, true)
+    assert.equal(existsSync(join(dshRoot, 'sessions', '_no-cwd', 'fresh-sess', 'session.v4.jsonl')), true)
+    assert.equal(existsSync(join(dshRoot, 'sessions', '_no-cwd', 'stale-sess')), false, 'stale session must be removed in replace mode')
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
 
 
 
