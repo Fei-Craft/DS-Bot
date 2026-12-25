@@ -16,8 +16,8 @@ import { syncDirSync } from './files.js'
 import { HISTORY_TIMEOUT_MS, SEND_CONFIRM_CLAIM_WAIT_MS, SOURCE_KIND, safeSendConfirmErrorCode } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
+import { isTerminalTaskStatus } from '../shared/task-status.js'
 
-const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
 const MAX_INSPECTED_SESSIONS = 128
 const MAX_REISSUED_RPC_IDS = 128
 const MAX_SETTLED_TASKS = 50
@@ -1979,7 +1979,7 @@ export function install(rt) {
   // no longer have any UI entry after #2808, so every settled legacy task session
   // migrates its schedules back to the Bot/room chat and archives cleanly.
   const unarchivedSettledHandoffIds = (task) => {
-    if (!task || !TERMINAL_TASK_STATUSES.has(task.status)) return []
+    if (!task || !isTerminalTaskStatus(task.status)) return []
     return ownedTaskSessionIds(task).filter(id => !hasLiveSessionOwner(id) && !isInherited(id) && !sessionAlreadyArchived(id))
   }
   const retirementTarget = ({ botId, roomId }) => {
@@ -2008,7 +2008,7 @@ export function install(rt) {
   }
 
   function pruneSettledTasks(bot, keepSessions = new Set()) {
-    const settled = tasksOf(bot).filter(task => task && TERMINAL_TASK_STATUSES.has(task.status))
+    const settled = tasksOf(bot).filter(task => task && isTerminalTaskStatus(task.status))
     const excess = settled.length - MAX_SETTLED_TASKS
     if (excess <= 0) return []
     const dropped = new Set()
@@ -2229,7 +2229,7 @@ export function install(rt) {
       botsWithTasks.push(bot)
       for (const task of bot.tasks) {
         const owned = markers.ownedSessions.get(task) ?? []
-        if (!task || TERMINAL_TASK_STATUSES.has(task.status)) continue
+        if (!task || isTerminalTaskStatus(task.status)) continue
         task.status = 'stopped'
         task.retired = true
         task.finishedAt ??= now
