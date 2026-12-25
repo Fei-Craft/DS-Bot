@@ -41,17 +41,41 @@ async function createColdRoomHarness(t, { roomSessionEvents = [], emitAgentCreat
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed()))
   const agents = new Map()
   const warnings = []
+  const persistedEvents = new Map()
+  if (roomSessionEvents.length > 0) persistedEvents.set('r1', [...roomSessionEvents])
   const ctx = fakeContext({
     services: {
       agents,
       sessionPersistence: {
         open: async sid => ({
-          read: async () => ({ events: sid === 'r1' ? [...roomSessionEvents] : [] }),
+          read: async () => ({ events: [...(persistedEvents.get(sid) ?? [])] }),
           close: async () => {},
         }),
       },
     },
   })
+  const recordDeliveredReceipt = (args) => {
+    const sid = args?.sessionId
+    if (typeof sid !== 'string' || sid === '') return
+    const list = persistedEvents.get(sid) ?? []
+    list.push({
+      seq: list.length + 1,
+      type: 'user/message',
+      time: Date.now(),
+      data: {
+        source: {
+          kind: 'bot',
+          role: 'room',
+          roomId: args.roomId,
+          ...(args.exchangeId !== undefined ? { exchangeId: args.exchangeId } : {}),
+          ...(args.idempotencyKey !== undefined ? { idempotencyKey: args.idempotencyKey } : {}),
+          ...(Array.isArray(args.ledgerDispatchSeqs) ? { ledgerDispatchSeqs: [...args.ledgerDispatchSeqs] } : {}),
+          ...(Array.isArray(args.roomMessageIdentities) ? { roomMessageIdentities: [...args.roomMessageIdentities] } : {}),
+        },
+      },
+    })
+    persistedEvents.set(sid, list)
+  }
   ctx.logger = {
     warn(...args) {
       warnings.push(args.map(String).join(' '))
@@ -137,7 +161,7 @@ async function createColdRoomHarness(t, { roomSessionEvents = [], emitAgentCreat
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
-  return { rt, ctx, agents, warnings, getRoomSnapshotCalls: () => roomSnapshotCalls }
+  return { rt, ctx, agents, warnings, recordDeliveredReceipt, getRoomSnapshotCalls: () => roomSnapshotCalls }
 }
 
 async function flushTimersAndMicrotasks(t, count, stepMs = 30_000) {
@@ -515,7 +539,7 @@ test('new activity behind an exhausted ledger head resumes retries and drains he
 })
 
 test('Margo-1 (#3726): post-stop pending dispatch retries after suspended stopRoomWork finishes while pre-stop work stays cancelled', async (t) => {
-  const { rt, ctx } = await createColdRoomHarness(t)
+  const { rt, ctx, recordDeliveredReceipt } = await createColdRoomHarness(t)
   const room = rt.roomOf('r1')
   const book = 'group-r1'
   rt.ledger.append(book, { seq: 1, who: 'User', text: 'pre-stop A', rpcId: 'rpc-a', dispatch: 'pending', time: 100 })
@@ -550,6 +574,7 @@ test('Margo-1 (#3726): post-stop pending dispatch retries after suspended stopRo
   }
   const delivered = []
   rt.deliver = async (args) => {
+    recordDeliveredReceipt(args)
     delivered.push(args.text)
     setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
     return { ok: true }
@@ -713,7 +738,7 @@ test('Margo-3 (#3726): retry timer firing while an explicit recovery is in fligh
 })
 
 test('[R2-1] (#3726) Devin P1: cross-stop old recovery must not swallow post-stop retry deferred while it is active', async (t) => {
-  const { rt } = await createColdRoomHarness(t)
+  const { rt, recordDeliveredReceipt } = await createColdRoomHarness(t)
   const room = rt.roomOf('r1')
   const book = 'group-r1'
   rt.ledger.append(book, { seq: 1, who: 'User', text: 'pre-stop A', rpcId: 'rpc-r2-1-a', dispatch: 'pending', time: 100 })
@@ -736,6 +761,9 @@ test('[R2-1] (#3726) Devin P1: cross-stop old recovery must not swallow post-sto
   }
   const delivered = []
   rt.deliver = async (args) => {
+    // Mirror real deliver() persisting the member receipt so confirmLiveMemberReceiptsPersisted
+    // marks the ledger row dispatched instead of re-arming a legitimate retry on later ticks.
+    recordDeliveredReceipt(args)
     delivered.push(args.text)
     setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
     return { ok: true }
@@ -778,7 +806,7 @@ test('[R2-1] (#3726) Devin P1: cross-stop old recovery must not swallow post-sto
 })
 
 test('[R2-2] (#3726) Margo high: overlapping Stop A + Stop B must still resume Stop A post-stop pending work when both finish', async (t) => {
-  const { rt } = await createColdRoomHarness(t)
+  const { rt, recordDeliveredReceipt } = await createColdRoomHarness(t)
   const room = rt.roomOf('r1')
   const book = 'group-r1'
   rt.ledger.append(book, { seq: 1, who: 'User', text: 'pre-stop A', rpcId: 'rpc-r2-2-a', dispatch: 'pending', time: 100 })
@@ -812,6 +840,7 @@ test('[R2-2] (#3726) Margo high: overlapping Stop A + Stop B must still resume S
   }
   const delivered = []
   rt.deliver = async (args) => {
+    recordDeliveredReceipt(args)
     delivered.push(args.text)
     setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
     return { ok: true }
@@ -854,7 +883,7 @@ test('[R2-2] (#3726) Margo high: overlapping Stop A + Stop B must still resume S
 })
 
 test('[R2-3] (#3726) Margo 0069897beed0: untagged stopGen retry request during stop is deferred and re-armed at stop exit', async (t) => {
-  const { rt } = await createColdRoomHarness(t)
+  const { rt, recordDeliveredReceipt } = await createColdRoomHarness(t)
   const room = rt.roomOf('r1')
   const book = 'group-r1'
 
@@ -883,6 +912,7 @@ test('[R2-3] (#3726) Margo 0069897beed0: untagged stopGen retry request during s
   }
   const delivered = []
   rt.deliver = async (args) => {
+    recordDeliveredReceipt(args)
     delivered.push(args.text)
     setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
     return { ok: true }
@@ -985,7 +1015,7 @@ test('[R2-4] (#3726) Margo 6ce8869d01c5: stale cold reconstruction after stop co
 })
 
 test('[R2-5] (#3726) Margo 7a84fa0d271f: stale recovery exiting after stop completed cleans cold marker and re-arms current-gen retry', async (t) => {
-  const { rt } = await createColdRoomHarness(t)
+  const { rt, recordDeliveredReceipt } = await createColdRoomHarness(t)
   const room = rt.roomOf('r1')
   const book = 'group-r1'
 
@@ -1030,6 +1060,7 @@ test('[R2-5] (#3726) Margo 7a84fa0d271f: stale recovery exiting after stop compl
 
   const delivered = []
   rt.deliver = async (args) => {
+    recordDeliveredReceipt(args)
     delivered.push(args.text)
     setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
     return { ok: true }
