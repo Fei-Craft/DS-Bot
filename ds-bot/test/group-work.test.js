@@ -11559,3 +11559,44 @@ test('an inside-room stop does not list queued user messages', async (t) => {
   const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
   assert.doesNotMatch(String(shown), /queued user message/, 'the inside-room stop leaves user messages alone')
 })
+
+// A cold room Session's agent is not in the live registry, but cancelRoomQueues still
+// loads it and drains cancellable inbox messages. The preview reads that inbox through
+// readSessionInbox asynchronously instead of pretending the room is empty.
+test('a cold room session inbox is read and listed before a stop', async (t) => {
+  let host
+  host = await start(t, {}, { agents: { get: id => (id === 'r1' ? undefined : host?.agentOf(id)) } })
+  await host.tool('group_goal', {
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'a')
+  const realReader = rt.readSessionInbox
+  let coldMessages = [{ id: 'm-cold', source: { kind: SOURCE_KIND, role: 'post', exchangeId: 'ex-cold', botId: 'b' } }]
+  rt.readSessionInbox = async () => ({ nextStep: coldMessages, nextTurn: [] })
+  t.after(() => { rt.readSessionInbox = realReader })
+  const shown = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy' }, 'a')
+  assert.match(String(shown), /queued group post/, 'the cold inbox post is listed')
+  assert.doesNotMatch(String(shown), /nothing is running/, 'the room is not called empty')
+  const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  coldMessages = [...coldMessages, { id: 'm-cold-2', source: { kind: SOURCE_KIND, role: 'post', exchangeId: 'ex-cold-2', botId: 'c' } }]
+  const refused = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy', confirm: receipt }, 'a')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new cold inbox post voids the receipt')
+  assert.equal(rt.roomOf('r1').goal.status, 'active', 'the stop did not run')
+})
+
+test('when the cold inbox cannot be read, the receipt does not claim the room is empty', async (t) => {
+  let host
+  host = await start(t, {}, { agents: { get: id => (id === 'r1' ? undefined : host?.agentOf(id)) } })
+  await host.tool('group_goal', {
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'a')
+  const realReader = rt.readSessionInbox
+  rt.readSessionInbox = async () => { throw new Error('session store unreadable') }
+  t.after(() => { rt.readSessionInbox = realReader })
+  const shown = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy' }, 'a')
+  assert.match(String(shown), /could not read/, 'the receipt says the inbox could not be read')
+  assert.match(String(shown), /Session inbox/i, 'and names what was unreadable')
+  assert.doesNotMatch(String(shown), /nothing is running/, 'an unread inbox is not called empty')
+})

@@ -112,7 +112,7 @@ export const impactScope = (rt, tool, args, exec) => {
 // `roomWorkView`), so a Bot is named once: the first source wins and the second skips
 // it. What the room view adds beyond that is subagents and engine switches, which are
 // in-flight work, not queued work — there is no queue in this view.
-const impactOf = (rt, tool, args, exec) => {
+const impactOf = async (rt, tool, args, exec) => {
   const lines = []
   const facts = []
   const addFact = value => { if (value !== undefined && value !== null && value !== '') facts.push(value) }
@@ -164,8 +164,16 @@ const impactOf = (rt, tool, args, exec) => {
       // What stop really cancels, read from the same sources the stop paths read. A
       // queued room work, a pending post, a background job or an approval is not a
       // live turn, so the two views above do not see them.
-      const preview = rt.roomStopPreview?.(room.id, insideRoom ? { keepBotId: self } : {})
+      const preview = rt.roomStopPreviewAsync !== undefined
+        ? await rt.roomStopPreviewAsync(room.id, insideRoom ? { keepBotId: self } : {})
+        : rt.roomStopPreview?.(room.id, insideRoom ? { keepBotId: self } : {})
       if (preview !== undefined) {
+        // The cold room's Session inbox could not be read: say so and bind the status,
+        // so an unreadable inbox never lets the receipt call the room empty.
+        if (preview.inboxUnknown === true) {
+          addFact('inbox:unknown')
+          lines.push('also clears the room Session inbox, which this preview could not read')
+        }
         if (insideRoom) {
           const waiting = preview.waitingSlotBotIds ?? []
           for (const id of waiting) addFact(`waitingslot:${id}`)
@@ -347,7 +355,7 @@ const impactOf = (rt, tool, args, exec) => {
   return { lines: [...new Set(lines)].sort(), facts: [...new Set(facts)].sort() }
 }
 
-export const describeImpact = (rt, tool, args, exec) => impactOf(rt, tool, args, exec).lines
+export const describeImpact = async (rt, tool, args, exec) => (await impactOf(rt, tool, args, exec)).lines
 
 // What a call is aimed at, so a receipt can tell two calls apart. Only the fields that
 // choose the target take part: prose (`reason`, `title`, `summary`) and layout fields
@@ -563,7 +571,7 @@ export const guardTool = (rt, def) => {
         if (typeof blocked === 'object' && blocked.throw !== undefined) throw new Error(blocked.throw)
         return blocked
       }
-      const { lines, facts } = impactOf(rt, def.name, args, exec)
+      const { lines, facts } = await impactOf(rt, def.name, args, exec)
       // The snapshot hashes the stable facts, not the display lines: who would be
       // stopped, which tool would do it, and what it is aimed at. Display detail that
       // moves while the caller reads (a member's current step) is shown above and

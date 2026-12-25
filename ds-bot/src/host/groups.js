@@ -11587,7 +11587,9 @@ export function install(rt) {
     const goalRelays = []
     const seenGoalRelays = new Set()
     const liveRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
-    const inboxUnknown = liveRoomAgent?.inbox === undefined
+    // Only claim the inbox is unknown when this runtime has an agent registry to look
+    // it up in; a runtime without one (unit fixtures) simply has no room inbox here.
+    const inboxUnknown = typeof ctx.get?.('agents')?.get === 'function' && liveRoomAgent?.inbox === undefined
     if (liveRoomAgent?.inbox !== undefined) {
       for (const lane of [liveRoomAgent.inbox.nextStep, liveRoomAgent.inbox.nextTurn]) {
         for (const message of Array.from(lane ?? [])) {
@@ -11650,6 +11652,72 @@ export function install(rt) {
     }
   }
   rt.roomStopPreview = roomStopPreview
+  // The stop preview, completed for a cold room Session: when the synchronous preview
+  // could not read the room agent's inbox, read it through the durable inbox projection
+  // and merge the cancellable messages with the same rules the synchronous path uses.
+  // A failed read leaves `inboxUnknown` true so the gate does not call the room empty.
+  rt.roomStopPreviewAsync = async (roomId, opts = {}) => {
+    const preview = roomStopPreview(roomId, opts)
+    if (preview === undefined || preview.inboxUnknown !== true) return preview
+    const reader = rt.readSessionInbox
+    if (typeof reader !== 'function') return preview
+    let snap
+    try {
+      snap = await reader.call(rt, rt.sessionOfRoom(rt.roomOf(roomId)), { includeEvents: false })
+    } catch { snap = undefined }
+    if (snap === undefined) return preview
+    const queuedPosts = [...preview.queuedPosts]
+    const seen = new Set(queuedPosts.map(post => post.key))
+    const digestCounts = new Map()
+    for (const key of seen) {
+      const matched = /^(digest:[0-9a-f]+):(\d+)$/.exec(key)
+      if (matched !== null) digestCounts.set(matched[1], Math.max(digestCounts.get(matched[1]) ?? 0, Number(matched[2])))
+    }
+    const goalRelays = [...(preview.goalRelays ?? [])]
+    const seenRelays = new Set(goalRelays.map(relay => relay.key))
+    const userMessages = [...(preview.userMessages ?? [])]
+    const seenUsers = new Set(userMessages.map(message => message.key))
+    const addUser = ({ inboxId, rpcId } = {}) => {
+      const msg = typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined
+      const rpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined
+      if (msg === undefined && rpc === undefined) return
+      const key = msg !== undefined ? `user:${msg}` : `userrpc:${rpc}`
+      if (seenUsers.has(key)) return
+      seenUsers.add(key)
+      userMessages.push({ key, inboxId: msg, rpcId: rpc })
+    }
+    for (const lane of [snap.nextStep, snap.nextTurn]) {
+      for (const message of Array.from(lane ?? [])) {
+        const src = message?.source
+        if (src?.kind === 'user') {
+          if (opts.keepBotId === undefined) addUser({ inboxId: message.id, rpcId: src.rpcId })
+          continue
+        }
+        if (src?.kind !== SOURCE_KIND) continue
+        if (src.role === 'goal' && src.goal !== 'draft') {
+          const key = postIdentityOf(src) ?? (typeof message.id === 'string' && message.id !== '' ? `inbox:${message.id}` : undefined)
+          if (key === undefined || seenRelays.has(key)) continue
+          seenRelays.add(key)
+          goalRelays.push({ key, botId: src.botId })
+          continue
+        }
+        if (!(src.role === 'post' && src.stopped !== true)) continue
+        const identity = postIdentityOf(src)
+        let key = identity ?? (typeof message.id === 'string' && message.id !== '' ? `inbox:${message.id}` : undefined)
+        if (key === undefined) continue
+        if (seen.has(key)) continue
+        seen.add(key)
+        queuedPosts.push({ key, botId: src.botId ?? src.senderBotId })
+      }
+    }
+    return {
+      ...preview,
+      queuedPosts: queuedPosts.sort((a, b) => a.key.localeCompare(b.key)),
+      goalRelays: goalRelays.sort((a, b) => a.key.localeCompare(b.key)),
+      userMessages: userMessages.sort((a, b) => a.key.localeCompare(b.key)),
+      inboxUnknown: false,
+    }
+  }
   // The keys of the bot posts currently queued in the room inbox, for the delete preview.
   rt.roomQueuedPostKeys = (roomId) => {
     const digestCounts = new Map()
