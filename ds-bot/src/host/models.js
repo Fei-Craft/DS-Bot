@@ -1680,11 +1680,40 @@ export function install(rt) {
     return ref
   }
 
-  async function acceptsRoomEntry(entry, sessionId, room, { requireImage = true } = {}) {
+  async function isSessionOnProvider(sessionId, provider) {
+    const applied = sessionSelections.get(sessionId)
+    if (applied !== undefined) return applied.provider === provider
+    const witnessed = state.sessionModelSelections?.[sessionId]
+    const requested = witnessed?.requested ?? witnessed
+    const resolved = witnessed?.resolved ?? witnessed
+    if (requested?.provider === provider || resolved?.provider === provider) return true
+    if (requested !== undefined || resolved !== undefined) return false
+    const live = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    const liveCurrent = live?.model?.current?.()
+    if (liveCurrent?.provider !== undefined) return liveCurrent.provider === provider
+    const liveSession = live?.session ?? serviceOf(ctx, 'sessions')?.get?.(sessionId)
+    const attached = liveSession === undefined ? undefined
+      : serviceOf(ctx, 'sessionProjections')?.snapshot?.(liveSession, ['modelSelection'])?.values?.modelSelection
+    const attachedSel = attached?.next ?? attached?.pending ?? attached?.lastUsed
+    if (attachedSel?.provider !== undefined) return attachedSel.provider === provider
+    const recorded = await recordedSelection(sessionId)
+    return recorded?.provider === provider
+  }
+
+  async function roomLocalScope(scopes, sessionId, room, ref) {
+    const provider = splitRef(ref)?.provider
+    if (provider === undefined) return { cwd: room?.workDir }
+    if (!scopes.has(provider)) {
+      scopes.set(provider, await sessionModelScope(sessionId, { cwd: room?.workDir }, ref))
+    }
+    return scopes.get(provider)
+  }
+
+  async function acceptsRoomEntry(entry, sessionId, room, { requireImage = true, scopes = new Map() } = {}) {
     if (entry === undefined) return false
     if (requireImage && !await acceptsImages(entry)) return false
     if (!isLocal(entry.ref)) return true
-    const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, entry.ref)
+    const modelScope = await roomLocalScope(scopes, sessionId, room, entry.ref)
     const scoped = workspaceModels(entry.ref, modelScope)
     if (scoped === undefined) return true
     try {
@@ -1724,7 +1753,7 @@ export function install(rt) {
   // and per-session provider integrations (such as regional account/quota badges). When all
   // members share one provider, reflect that provider before falling back to the team
   // default while preserving image admission whenever an image-capable route exists (#4542).
-  async function roomModel(sessionId, room = rt.roomOf?.(sessionId)) {
+  async function roomModel(sessionId, room = rt.roomOf?.(sessionId), { scopes = new Map() } = {}) {
     const { entries, failed } = await listedCatalog()
     const fallback = pickBotDefault(entries)
     const defaultFallback = pickDefault(entries)
@@ -1762,32 +1791,37 @@ export function install(rt) {
       ? [...providers][0]
       : undefined
 
+    const probeOptions = { scopes }
     if (sharedProvider !== undefined) {
-      // Avoid overwriting a room Session onto another provider/region while the
-      // shared provider's model listing is transiently unavailable.
-      if (failed.has(sharedProvider)) return undefined
-      const rankedShared = rankRoomEntries(memberRoutes)
-      const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room)
-      if (sharedMemberImage !== undefined) return sharedMemberImage
-      // All members use text-only models on this provider: stay on the same provider
-      // via another image-capable route if it serves one, preserving region isolation.
-      const sameProviderUsable = await firstRoomModel(usable.filter(entry => entry.provider === sharedProvider), sessionId, room)
-      if (sameProviderUsable !== undefined) return sameProviderUsable
-      const sameProviderLocal = await firstRoomModel(local.filter(entry => entry.provider === sharedProvider), sessionId, room)
-      if (sameProviderLocal !== undefined) return sameProviderLocal
+      // Preserve an existing room Session already aligned to the shared provider while
+      // its catalog listing is transiently unavailable; fresh Sessions still fall back
+      // to a healthy image-capable route so they never stay on an unusable DSH default.
+      if (failed.has(sharedProvider)) {
+        if (await isSessionOnProvider(sessionId, sharedProvider)) return undefined
+      } else {
+        const rankedShared = rankRoomEntries(memberRoutes)
+        const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room, probeOptions)
+        if (sharedMemberImage !== undefined) return sharedMemberImage
+        // All members use text-only models on this provider: stay on the same provider
+        // via another image-capable route if it serves one, preserving region isolation.
+        const sameProviderUsable = await firstRoomModel(usable.filter(entry => entry.provider === sharedProvider), sessionId, room, probeOptions)
+        if (sameProviderUsable !== undefined) return sameProviderUsable
+        const sameProviderLocal = await firstRoomModel(local.filter(entry => entry.provider === sharedProvider), sessionId, room, probeOptions)
+        if (sameProviderLocal !== undefined) return sameProviderLocal
+      }
     }
 
     if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
-    const memberUsable = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && !isLocal(item.entry.ref))), sessionId, room)
+    const memberUsable = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && !isLocal(item.entry.ref))), sessionId, room, probeOptions)
     if (memberUsable !== undefined) return memberUsable
-    const anyUsable = await firstRoomModel(usable, sessionId, room)
+    const anyUsable = await firstRoomModel(usable, sessionId, room, probeOptions)
     if (anyUsable !== undefined) return anyUsable
-    const memberLocal = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && isLocal(item.entry.ref))), sessionId, room)
+    const memberLocal = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && isLocal(item.entry.ref))), sessionId, room, probeOptions)
     if (memberLocal !== undefined) return memberLocal
-    const anyLocal = await firstRoomModel(local, sessionId, room)
+    const anyLocal = await firstRoomModel(local, sessionId, room, probeOptions)
     if (anyLocal !== undefined) return anyLocal
-    if (sharedProvider !== undefined) {
-      const sharedText = await firstRoomModel(rankRoomEntries(memberRoutes), sessionId, room, { requireImage: false })
+    if (sharedProvider !== undefined && !failed.has(sharedProvider)) {
+      const sharedText = await firstRoomModel(rankRoomEntries(memberRoutes), sessionId, room, { requireImage: false, scopes })
       if (sharedText !== undefined) return sharedText
     }
     return fallback
@@ -1817,12 +1851,15 @@ export function install(rt) {
       }
       const forced = force === true || roomRetry.get(sessionId) === true
       try {
-        const ref = await roomModel(sessionId, room)
+        const scopes = new Map()
+        const ref = await roomModel(sessionId, room, { scopes })
         if (ref === undefined) return
         const route = splitRef(ref)
         const applied = sessionSelections.get(sessionId)
         if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
-        const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
+        const modelScope = isLocal(ref)
+          ? await roomLocalScope(scopes, sessionId, room, ref)
+          : { cwd: room?.workDir }
         await selectSessionModel(sessionId, route, { force: forced, modelScope })
         if (llm() === undefined || readOnly()) return
         roomRetry.delete(sessionId)

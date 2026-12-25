@@ -2182,6 +2182,7 @@ test('group Session handles local-agent members, workspace model scoping, cold-s
       },
     },
   }
+  let workspaceModelProbes = 0
   const rt = {
     ctx,
     state: {
@@ -2215,6 +2216,7 @@ test('group Session handles local-agent members, workspace model scoping, cold-s
     isLocalAgentRef: ref => typeof ref === 'string' && ref.startsWith('local-'),
     localAgentWorkspaceModels: (provider, _model, cwd) => {
       if (provider !== 'local-opencode') return undefined
+      workspaceModelProbes += 1
       return Promise.resolve(cwd === '/team/room' ? [{ id: 'room-vision' }] : [{ id: 'private-only' }])
     },
     withLocalAgentWorkspaceModels: (_provider, _scoped, fn) => fn(),
@@ -2232,8 +2234,15 @@ test('group Session handles local-agent members, workspace model scoping, cold-s
     'rMixedLocal:workbuddy/hy4flash-free',
     'rScopedLocal:local-opencode/room-vision',
   ])
+  // Shared scope per provider reuses workspaceModels entries between roomModel probes and selectSessionModel
+  // (private-only probed once + room-vision probed once for rScopedLocal; oc1/oc2 own chats probe once each).
+  const probesBeforeReselect = workspaceModelProbes
+  await rt.selectRoomSession('rScopedLocal', rt.state.rooms.rScopedLocal, { force: true })
+  assert.equal(workspaceModelProbes - probesBeforeReselect, 2)
 
-  // A transient workbuddy-global catalog failure must not overwrite rCold back onto domestic workbuddy.
+  // A transient workbuddy-global catalog failure must not overwrite rCold back onto domestic workbuddy,
+  // while a fresh room Session with no existing workbuddy-global selection still falls back to a healthy
+  // image-capable route instead of staying on an unusable DSH default.
   selected.length = 0
   failGlobal = true
   rt.dropCatalog()
@@ -2242,12 +2251,18 @@ test('group Session handles local-agent members, workspace model scoping, cold-s
   assert.deepEqual(selected.filter(entry => entry.startsWith('rCold:')), [])
   assert.deepEqual(actual.get('rCold'), { provider: 'workbuddy-global', model: 'deepseek-v4.1-flash-sg' })
 
-  // Once workbuddy-global recovers, syncModels settles cleanly without regressing.
+  rt.state.rooms.rFresh = { id: 'rFresh', members: ['sg1', 'sg2'] }
+  await rt.selectRoomSession('rFresh', rt.state.rooms.rFresh)
+  assert.deepEqual(selected.filter(entry => entry.startsWith('rFresh:')), ['rFresh:workbuddy/hy4flash-free'])
+
+  // Once workbuddy-global recovers, syncModels realigns rFresh to workbuddy-global and leaves rCold untouched.
+  selected.length = 0
   failGlobal = false
   rt.dropCatalog()
   await rt.catalog()
   await rt.syncModels()
   assert.deepEqual(selected.filter(entry => entry.startsWith('rCold:')), [])
+  assert.deepEqual(selected.filter(entry => entry.startsWith('rFresh:')), ['rFresh:workbuddy-global/deepseek-v4.1-flash-sg'])
 })
 
 test('concurrent selectRoomSession calls for the same room serialize without duplicate writes (#4542)', async () => {
