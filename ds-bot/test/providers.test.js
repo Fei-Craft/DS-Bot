@@ -2525,3 +2525,220 @@ test('boot-time repairRoutes self-heals oversized maxTokens idempotently across 
   assert.deepEqual(writes, [])
   assert.equal(clearedWindows, beforeSecond)
 })
+
+test('#3876: custom-namespace adapter providers keep API keys writable, save without mutating settings, and test via their own discovery namespace', async () => {
+  const { rt, store, writes } = dsh()
+  const origDescribe = rt.ctx.get('settings').describe
+  rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'modelgo',
+      revision: 3,
+      value: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      base: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      user: {},
+    },
+  ]
+  const origList = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...origList(),
+    {
+      provider: 'modelgo',
+      displayName: 'ModelGo',
+      settingsNs: 'modelgo',
+      settingsPath: ['sites', 'modelgo'],
+      declared: false,
+      defaultBaseURL: 'https://api.modelgo.ai',
+    },
+  ]
+  const discoveryCalls = []
+  rt.ctx.llm.discoverModels = async (ns, req) => {
+    discoveryCalls.push([ns, req])
+    if (req?.apiKey === 'mgk_bad_secret') {
+      throw Object.assign(new Error('401 Unauthorized for key mgk_bad_secret'), { status: 401 })
+    }
+    return [
+      { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', contextWindow: 200000 },
+      { id: 'gpt-5', name: 'GPT-5', contextWindow: 128000 },
+    ]
+  }
+
+  const detail = await rt.providerDetail('modelgo')
+  assert.equal(detail.family, null)
+  assert.deepEqual(detail.fields, [])
+  assert.equal(detail.writable, false)
+  assert.deepEqual(detail.key, { ref: 'MODELGO_API_KEY', configured: false, writable: true })
+
+  // Testing with a typed key delegates to the adapter's own `settingsNs` instead of failing on missing baseURL.
+  const okProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_probe_ok' })
+  assert.equal(okProbe.ok, true)
+  assert.equal(okProbe.mode, 'models')
+  assert.equal(okProbe.count, 2)
+  assert.deepEqual(discoveryCalls.at(-1), ['modelgo', { provider: 'modelgo', apiKey: 'mgk_probe_ok' }])
+
+  // Failed discovery sanitizes both typed and stored keys (even with custom prefixes) from errors.
+  const badProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_bad_secret' })
+  assert.equal(badProbe.ok, false)
+  assert.equal(badProbe.status, 401)
+  assert.doesNotMatch(badProbe.error, /mgk_bad_secret/)
+
+  store.MODELGO_API_KEY = 'custom_prefix_stored_key_xyz'
+  rt.ctx.get('credentials').resolve = async ref => (ref in store ? { value: store[ref] } : undefined)
+  const prevDiscover = rt.ctx.llm.discoverModels
+  rt.ctx.llm.discoverModels = async () => {
+    throw Object.assign(new Error('401 Unauthorized for custom_prefix_stored_key_xyz'), { status: 401 })
+  }
+  const storedBadProbe = await rt.testProvider({ provider: 'modelgo' })
+  assert.equal(storedBadProbe.ok, false)
+  assert.equal(storedBadProbe.status, 401)
+  assert.doesNotMatch(storedBadProbe.error, /custom_prefix_stored_key_xyz/)
+  rt.ctx.llm.discoverModels = prevDiscover
+  delete rt.ctx.get('credentials').resolve
+  delete store.MODELGO_API_KEY
+
+  // Staging key removal must not fall back to the stored key during connection test.
+  const countBeforeRemoved = discoveryCalls.length
+  const removedProbe = await rt.testProvider({ provider: 'modelgo', key: null })
+  assert.equal(removedProbe.ok, false)
+  assert.equal(removedProbe.code, 'MISSING_CREDENTIAL')
+  assert.equal(discoveryCalls.length, countBeforeRemoved)
+
+  // Saving and removing the key writes directly to credentials without calling settings.mutate.
+  writes.length = 0
+  const afterSave = await rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: 'mgk_saved_123' })
+  assert.equal(store.MODELGO_API_KEY, 'mgk_saved_123')
+  assert.deepEqual(writes, [['set', 'MODELGO_API_KEY']])
+  assert.equal(afterSave.key.configured, true)
+  assert.equal(afterSave.key.writable, true)
+
+  writes.length = 0
+  const afterRemove = await rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: null })
+  assert.equal('MODELGO_API_KEY' in store, false)
+  assert.deepEqual(writes, [['unset', 'MODELGO_API_KEY']])
+  assert.equal(afterRemove.key.configured, false)
+
+  // A pi-ai provider without a named apiKeyEnv requires settings.mutate to attach one, so
+  // read-only settings must report its key as non-writable.
+  const ro = dsh({ catalog: { anthropic: ['claude-sonnet-4-5'] }, user: { providers: { anthropic: {} } } })
+  ro.rt.ctx.get('settings').writable = false
+  const roDetail = await ro.rt.providerDetail('anthropic')
+  assert.equal(roDetail.writable, false)
+  assert.equal(roDetail.key.writable, false)
+})
+
+test('#4683: read-only settings rejects removing a page-derived nativeAuth key before touching credentials, while preserving rotation and credential-only removal', async () => {
+  const withFileCreds = (env) => {
+    env.rt.ctx.get('credentials').describe = async ref => (ref in env.store
+      ? { configured: true, writable: true, source: 'file', masked: 'sk-a••••aved' }
+      : { configured: false, writable: true })
+    return env
+  }
+  const withNativeAuth = (env, id = 'anthropic') => {
+    const orig = env.rt.ctx.llm.listConfigurableProviders
+    env.rt.ctx.llm.listConfigurableProviders = () => orig().map(entry => (entry.provider === id
+      ? { ...entry, nativeAuth: { env: [keyRefFor(id)], oauth: false } }
+      : entry))
+    return env
+  }
+
+  // 1) Read-only settings on a catalog pi-ai provider with nativeAuth and a page-derived apiKeyEnv:
+  //    removing the key would require unsetting apiKeyEnv, so reject before touching credentials.
+  const derived = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-saved' },
+  })))
+  derived.rt.ctx.get('settings').writable = false
+
+  const detail = await derived.rt.providerDetail('anthropic')
+  assert.equal(detail.writable, false)
+  assert.equal(detail.key.writable, true)
+  assert.equal(detail.key.removable, false)
+
+  derived.writes.length = 0
+  await assert.rejects(
+    derived.rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: {}, key: null }),
+    err => err?.code === 'bot/invalid' && /cannot be removed while settings are read-only/.test(err.message),
+  )
+  assert.equal(derived.store.ANTHROPIC_API_KEY, 'sk-ant-saved')
+  assert.deepEqual(derived.writes, [])
+
+  // Rotating the key still writes directly to credentials without mutating settings.
+  const rotated = await derived.rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: {}, key: 'sk-ant-rotated' })
+  assert.equal(derived.store.ANTHROPIC_API_KEY, 'sk-ant-rotated')
+  assert.deepEqual(derived.writes, [['set', 'ANTHROPIC_API_KEY']])
+  assert.equal(rotated.key.writable, true)
+  assert.equal(rotated.key.removable, false)
+
+  // 2) Even when settings reports writable, a failed settings.mutate must abort before credentials.unset.
+  const atomic = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-saved' },
+  })))
+  atomic.rt.ctx.get('settings').mutate = async () => { throw new Error('settings file locked') }
+  atomic.writes.length = 0
+  await assert.rejects(
+    atomic.rt.saveProvider({ provider: 'anthropic', revision: 0, patch: {}, key: null }),
+    /settings file locked/,
+  )
+  assert.equal(atomic.store.ANTHROPIC_API_KEY, 'sk-ant-saved')
+  assert.deepEqual(atomic.writes, [])
+
+  // 3) Read-only settings still allows credential-only removal when no apiKeyEnv cleanup is needed:
+  //    (a) custom-namespace adapter (ModelGo)
+  const customNs = withFileCreds(dsh({ keys: { MODELGO_API_KEY: 'mgk_saved_ro' } }))
+  const origDescribe = customNs.rt.ctx.get('settings').describe
+  customNs.rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'modelgo',
+      revision: 3,
+      value: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      base: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      user: {},
+    },
+  ]
+  const origList = customNs.rt.ctx.llm.listConfigurableProviders
+  customNs.rt.ctx.llm.listConfigurableProviders = () => [
+    ...origList(),
+    { provider: 'modelgo', displayName: 'ModelGo', settingsNs: 'modelgo', settingsPath: ['sites', 'modelgo'], declared: false },
+  ]
+  customNs.rt.ctx.get('settings').writable = false
+  const modelgoDetail = await customNs.rt.providerDetail('modelgo')
+  assert.equal(modelgoDetail.key.writable, true)
+  assert.equal(modelgoDetail.key.removable, undefined)
+  customNs.writes.length = 0
+  const afterModelgoRemove = await customNs.rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: null })
+  assert.equal('MODELGO_API_KEY' in customNs.store, false)
+  assert.deepEqual(customNs.writes, [['unset', 'MODELGO_API_KEY']])
+  assert.equal(afterModelgoRemove.key.configured, false)
+
+  //    (b) nativeAuth catalog provider whose apiKeyEnv comes from base (unsetting user layer would not drop it)
+  const baseNamed = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    base: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-base' },
+  })))
+  baseNamed.rt.ctx.get('settings').writable = false
+  const baseDetail = await baseNamed.rt.providerDetail('anthropic')
+  assert.equal(baseDetail.key.removable, undefined)
+  baseNamed.writes.length = 0
+  await baseNamed.rt.saveProvider({ provider: 'anthropic', revision: baseDetail.revision, patch: {}, key: null })
+  assert.equal('ANTHROPIC_API_KEY' in baseNamed.store, false)
+  assert.deepEqual(baseNamed.writes, [['unset', 'ANTHROPIC_API_KEY']])
+
+  // 4) Read-only settings also rejects attaching a new derived apiKeyEnv on a pi-ai route without one.
+  const unnamed = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: {} } },
+  })))
+  unnamed.rt.ctx.get('settings').writable = false
+  unnamed.writes.length = 0
+  await assert.rejects(
+    unnamed.rt.saveProvider({ provider: 'anthropic', revision: 0, patch: {}, key: 'sk-ant-new' }),
+    err => err?.code === 'bot/invalid' && /cannot be set while settings are read-only/.test(err.message),
+  )
+  assert.equal('ANTHROPIC_API_KEY' in unnamed.store, false)
+  assert.deepEqual(unnamed.writes, [])
+})
