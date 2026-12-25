@@ -8714,7 +8714,7 @@ export function install(rt) {
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
-  const pendingIdleOriginClear = new Set()
+  const pendingIdleOriginClear = new Map()
   const isRoomTrulyIdle = (room, { ignoreRoomTurn = false, ignoreRoomInbox = false, ignoreIncomingTurn = false } = {}) => {
     if (room === undefined || disposed || rt.roomOf(room.id) !== room) return false
     if (rt.roomActive?.(room.id) === true || runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
@@ -8746,10 +8746,10 @@ export function install(rt) {
         if (rt.waitsForApproval?.(roomSid) === true || rt.hasPendingApproval?.(roomSid) === true) return false
         if (rt.hasSubagents?.(roomSid) === true) return false
         if (rt.state?.questions?.[roomSid] !== undefined || rt.state?.views?.[roomSid] !== undefined) return false
-        if (!ignoreIncomingTurn) {
-          const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
-          if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
-        }
+      }
+      if (!ignoreIncomingTurn) {
+        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+        if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
       }
     }
     for (const botId of room.members) {
@@ -8781,7 +8781,8 @@ export function install(rt) {
     // A fast/zero-member round (e.g. a late visible post) can settle before the room's own
     // `group_relay` turn emits `turn/end`; defer the idle clear until that turn finishes.
     if (isRoomTrulyIdle(room, { ignoreRoomTurn: true, ignoreRoomInbox })) {
-      pendingIdleOriginClear.add(room.id)
+      const prev = pendingIdleOriginClear.get(room.id) === true
+      pendingIdleOriginClear.set(room.id, prev || Boolean(ignoreRoomInbox))
     }
   }
   // A post whose line landed after its round closed waits here for the next round, which
@@ -14330,8 +14331,10 @@ export function install(rt) {
         }
         handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent: ctx.get?.('agents')?.get?.(sid) })
         const abortedOrFailed = event.data?.reason?.kind === 'error' || event.data?.reason?.kind === 'aborted'
-        if (pendingIdleOriginClear.delete(room.id) || !rt.roomActive(room.id)) {
-          queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(room.id), { ignoreRoomInbox: abortedOrFailed }))
+        const pendingIgnoreInbox = pendingIdleOriginClear.get(room.id)
+        const hadPending = pendingIdleOriginClear.delete(room.id)
+        if (hadPending || !rt.roomActive(room.id)) {
+          queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(room.id), { ignoreRoomInbox: abortedOrFailed || pendingIgnoreInbox === true }))
         }
       }
       wakeSessionTurnWaiters(sid)
@@ -14457,8 +14460,12 @@ export function install(rt) {
     }
     if (status !== 'idle') return
     const idleRoomId = roomIdForAgent(agent)
-    if (idleRoomId !== undefined && (pendingIdleOriginClear.delete(idleRoomId) || !rt.roomActive(idleRoomId))) {
-      queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(idleRoomId)))
+    if (idleRoomId !== undefined) {
+      const pendingIgnoreInbox = pendingIdleOriginClear.get(idleRoomId)
+      const hadPending = pendingIdleOriginClear.delete(idleRoomId)
+      if (hadPending || !rt.roomActive(idleRoomId)) {
+        queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(idleRoomId), { ignoreRoomInbox: pendingIgnoreInbox === true }))
+      }
     }
     if (!rewakeAfterStrippedPreStep.delete(sid)) return
     wakePendingRoomAgentInbox(idleRoomId, agent)
