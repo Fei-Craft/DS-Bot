@@ -418,13 +418,46 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   async function install(input, lease, signal) {
     if (!hasRead) await refresh()
-    const record = await managedStore(lease).install(input, signal)
-    epoch++
-    const index = records.findIndex(r => r.sourceId === record.sourceId)
-    records = [...records]
-    records[index < 0 ? records.length : index] = record
-    hasRead = true
-    await notify(record.sourceId).catch(() => {})
+    let heldSourceId
+    let writing
+    let draining
+    let next
+    let failure
+    try {
+      next = await managedStore(lease).install({ ...input, async stop(sourceId) {
+        if (granting.has(sourceId)) refuse('Stale or pending managed plugin change')
+        heldSourceId = sourceId
+        writing = Promise.withResolvers()
+        granting.set(sourceId, writing)
+        changing.add(sourceId)
+        draining = notify(sourceId).then(() => null, error => error)
+        const error = await draining
+        if (error) throw error
+      } }, signal)
+    } catch (error) {
+      failure = error
+    } finally {
+      const sourceId = heldSourceId
+      if (!next && sourceId) {
+        next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
+      }
+      if (next) {
+        epoch++
+        const index = records.findIndex(r => r.sourceId === next.sourceId)
+        records = [...records]
+        records[index < 0 ? records.length : index] = next
+        hasRead = true
+      }
+      if (sourceId) {
+        changing.delete(sourceId)
+        if (granting.get(sourceId) === writing) granting.delete(sourceId)
+        writing.resolve(next ?? records.find(r => r.sourceId === sourceId))
+        const current = records.find(r => r.sourceId === sourceId)
+        if (current && pending.get(sourceId)?.retry) await reconcileDenial(sourceId, current).catch(() => {})
+        else if (!pending.has(sourceId)) await notify(sourceId).catch(() => {})
+      }
+    }
+    if (failure) throw failure
     return { managed: view() }
   }
 

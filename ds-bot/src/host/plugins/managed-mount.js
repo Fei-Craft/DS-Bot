@@ -166,16 +166,28 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
     }
   }
   const ready = mount()
+  let disposed = false
   async function dispose() {
     controller.abort()
-    const pending = Promise.allSettled(Array.from(removers, async remove => {
-      await remove()
-      removers.delete(remove)
+    if (disposed) return
+    // Cordis disposers are single-use: remove them from the set before awaiting so a
+    // failed or repeated call never re-invokes a dead scope's unregister callback.
+    const activeRemovers = [...removers]
+    for (const remove of activeRemovers) removers.delete(remove)
+    const pending = Promise.allSettled(activeRemovers.map(async remove => {
+      try {
+        await remove()
+      } catch (error) {
+        if (error?.code !== 'INACTIVE_EFFECT') rt.warn?.('ds-bot: managed tool unregistration failed')
+      }
     }))
     await ready.catch(() => {})
-    if (handle) await (skill ? handle.dispose() : handle.release())
-    const results = await pending
-    if (results.some(r => r.status === 'rejected')) throw unavailable()
+    try {
+      if (handle) await (skill ? handle.dispose() : handle.release())
+      disposed = true
+    } finally {
+      await pending
+    }
   }
   return { await: () => ready, dispose }
 }

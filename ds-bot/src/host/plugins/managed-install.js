@@ -149,56 +149,67 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     }
   }
 
-  async function install({ path, fingerprint, sourceId, confirmMigration, expectedGeneration }, signal) {
-    signal?.throwIfAborted()
-    assertWritable()
-    const records = await list()
-    const preview = await previewPluginDirectory(path, signal)
-    if (preview.fingerprint !== fingerprint) throw new Error('Plugin changed since preview')
-    if (!preview.components.length) throw new Error('No usable components')
-    const sourcePath = preview.sourceCandidate
-    if (contains(sourcePath, root) || contains(root, sourcePath)) throw new Error('Unsafe managed plugin source')
-    const samePath = records.find(item => !relative(item.sourcePath, sourcePath))
-    const prior = sourceId === undefined ? samePath : records.find(item => item.sourceId === sourceId)
-    if (sourceId !== undefined && !prior) throw new Error('Unknown plugin source')
-    if (prior?.removed || prior?.transition || prior?.pendingCleanup) throw new Error('Managed plugin requires recovery')
-    if (prior && prior.packageId !== preview.name) throw new Error('Plugin package identity changed')
-    if (samePath && prior !== samePath) throw new Error('Plugin source already registered')
-    if (expectedGeneration !== undefined) checkGeneration(prior, expectedGeneration)
-    if (prior && samePath && prior.fingerprint === fingerprint) {
-      try {
-        await verify(prior, signal)
-        return prior
-      } catch (error) {
-        signal?.throwIfAborted()
-        if (!sourceId || expectedGeneration === undefined) throw error
+  async function install({ path, fingerprint, sourceId, confirmMigration, expectedGeneration, stop }, signal, runSerial) {
+    // Phase 1 runs inside the root write serializer, but stop() must run outside it
+    // because mount teardown can itself resolve components on this serializer.
+    const staged = await runSerial(async () => {
+      signal?.throwIfAborted()
+      assertWritable()
+      const records = await list()
+      const preview = await previewPluginDirectory(path, signal)
+      if (preview.fingerprint !== fingerprint) throw new Error('Plugin changed since preview')
+      if (!preview.components.length) throw new Error('No usable components')
+      const sourcePath = preview.sourceCandidate
+      if (contains(sourcePath, root) || contains(root, sourcePath)) throw new Error('Unsafe managed plugin source')
+      const samePath = records.find(item => !relative(item.sourcePath, sourcePath))
+      const prior = sourceId === undefined ? samePath : records.find(item => item.sourceId === sourceId)
+      if (sourceId !== undefined && !prior) throw new Error('Unknown plugin source')
+      if (prior?.removed || prior?.transition || prior?.pendingCleanup) throw new Error('Managed plugin requires recovery')
+      if (prior && prior.packageId !== preview.name) throw new Error('Plugin package identity changed')
+      if (samePath && prior !== samePath) throw new Error('Plugin source already registered')
+      if (expectedGeneration !== undefined) checkGeneration(prior, expectedGeneration)
+      if (prior && samePath && prior.fingerprint === fingerprint) {
+        try {
+          await verify(prior, signal)
+          return { record: prior }
+        } catch (error) {
+          signal?.throwIfAborted()
+          if (!sourceId || expectedGeneration === undefined) throw error
+        }
       }
-    }
-    if (prior) {
-      if (!sourceId) throw new Error('Use the original plugin sourceId')
-      if (!samePath && confirmMigration !== true) throw new Error('Confirm plugin source migration')
-      checkGeneration(prior, expectedGeneration)
-    }
-    sourceId = prior?.sourceId ?? randomUUID()
-    assertWritable()
-    await mkdir(root, { recursive: true, mode: 0o700 })
-    if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
-    const dir = await mkdtemp(join(root, 'snapshot-'))
-    let record
-    try {
-      record = await stage({ sourcePath, sourceId, fingerprint, generation: (prior?.generation ?? 0) + 1 },
-        dir, records, prior, signal)
       if (prior) {
-        record.pendingCleanup = { discard: prior.snapshot, discardBackup: true }
-        records[records.indexOf(prior)] = record
+        if (!sourceId) throw new Error('Use the original plugin sourceId')
+        if (!samePath && confirmMigration !== true) throw new Error('Confirm plugin source migration')
+        checkGeneration(prior, expectedGeneration)
       }
-      else records.push(record)
-      await commit(records, signal)
-    } catch (error) {
-      await rm(dir, { recursive: true, force: true })
-      throw error
-    }
-    return prior ? storage.cleanup(records, record) : record
+      sourceId = prior?.sourceId ?? randomUUID()
+      assertWritable()
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
+      const dir = await mkdtemp(join(root, 'snapshot-'))
+      let record
+      try {
+        record = await stage({ sourcePath, sourceId, fingerprint, generation: (prior?.generation ?? 0) + 1 },
+          dir, records, prior, signal)
+        if (prior) {
+          record.pendingCleanup = { discard: prior.snapshot, discardBackup: true }
+          records[records.indexOf(prior)] = record
+        }
+        else records.push(record)
+        await commit(records, signal)
+      } catch (error) {
+        await rm(dir, { recursive: true, force: true })
+        throw error
+      }
+      return { records, record, prior, cleanup: () => runSerial(() => storage.cleanup(records, record)) }
+    })
+    if (!staged.prior) return staged.record
+    // The committed G+1 record has grants: [] and pendingCleanup, so managed.enabled is
+    // already false. Drain live mounts before deleting prior.snapshot; if draining fails,
+    // keep pendingCleanup on disk for retry-cleanup-managed rather than racing live processes.
+    if (typeof stop === 'function') await stop(staged.prior.sourceId)
+    // Cleanup runs inside the root serializer; lifecycle lock is still held by our caller.
+    return staged.cleanup()
   }
 
   async function stage({ sourcePath, sourceId, fingerprint, generation }, dir, records, prior, signal) {
@@ -272,7 +283,7 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     list,
     change: (input, signal) => lifecycle(() => storage.change(input, signal, fn => serialize(root, fn))),
     resume: (terminated, warn) => write(() => storage.resume(terminated, warn)),
-    install: (input, signal) => write(() => install(input, signal)),
+    install: (input, signal) => lifecycle(() => install(input, signal, fn => serialize(root, fn))),
     setGrants: (input, signal) => write(() => setGrants(input, signal)),
     resolveComponent: (key, signal) => serialize(root, () => resolveComponent(key, signal)),
     recover: signal => write(() => recover(signal)),

@@ -83,11 +83,22 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (!closing) {
         signal.removeEventListener('abort', release)
         controller.abort()
-        for (const key of boundKeys) delete boundFields[key]
+        if (boundFields) for (const key of boundKeys) delete boundFields[key]
         value = undefined
-        closing = Promise.allSettled([gateway?.close(), fiber?.dispose()]).then(results => {
-          if (results.some(result => result.status === 'rejected')) throw denied()
+        // Track gateway and fiber disposal separately so a transient failure can be
+        // retried without re-closing the half that already shut down cleanly.
+        const attempt = Promise.allSettled([
+          Promise.resolve().then(() => gateway?.close()),
+          Promise.resolve().then(() => fiber?.dispose()),
+        ]).then(([http, client]) => {
+          if (http.status === 'fulfilled') gateway = undefined
+          if (client.status === 'fulfilled') fiber = undefined
+          if (http.status === 'rejected' || client.status === 'rejected') {
+            if (closing === attempt) closing = undefined
+            throw denied()
+          }
         })
+        closing = attempt
         closing.catch(() => {})
       }
       return closing

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, stat, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, stat, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -532,6 +532,52 @@ test('install-managed stays visible under concurrent stale refresh, cleans faile
   })
   assert.equal(granted.managed[0].generation, record.generation + 1)
   assert.ok((await stat(dir)).isDirectory())
+})
+
+test('same-source grants.install drains before cleanup and syncs memory when post-commit cleanup fails', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-install-fail-sync-'))
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }))
+  const root = join(home, 'managed-plugins')
+  const store = createManagedInstallStore({ root, assertWritable() {} })
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ name: 'kit', version: '1', $schema: schema }))
+  const skillDir = join(path, 'skills', 'notes')
+  await mkdir(skillDir, { recursive: true })
+  await writeFile(join(skillDir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nBody')
+  const first = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
+  const key = first.components[0].key
+  const approved = await store.setGrants({ sourceId: first.sourceId, expectedGeneration: first.generation,
+    grants: [skillGrant('reader', key, first.fingerprint, first.generation + 1)] })
+
+  const rt = { home, readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  const { install, managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(dispose)
+  await managed.refresh()
+  assert.equal(managed.records()[0].grants.length, 1)
+
+  // Make the old snapshot a linked path so post-commit cleanup refuses to delete it.
+  const old = join(root, first.snapshot)
+  const moved = join(home, 'moved-snapshot')
+  await rename(old, moved)
+  await symlink(moved, old, 'junction')
+  let drainSawOldSnapshot = false
+  const unsubscribe = managed.subscribe(async () => {
+    if (await stat(old).then(() => true, () => false)) drainSawOldSnapshot = true
+  })
+  t.after(unsubscribe)
+
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ name: 'kit', version: '2', $schema: schema }))
+  const fingerprint = (await previewPluginDirectory(path)).fingerprint
+  await assert.rejects(install({ path, fingerprint, sourceId: first.sourceId, expectedGeneration: approved.generation }, {}),
+    /Unsafe managed data directory/)
+  assert.equal(drainSawOldSnapshot, true)
+  const inMemory = managed.records()[0]
+  assert.equal(inMemory.generation, approved.generation + 1)
+  assert.deepEqual(inMemory.grants, [])
+  assert.equal(inMemory.pendingCleanup.discard, first.snapshot)
+  assert.equal(managed.pending(first.sourceId), false)
 })
 
 test('preview-change-managed rejects symlink-redirected sourcePath', async t => {

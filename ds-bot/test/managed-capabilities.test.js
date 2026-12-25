@@ -144,6 +144,24 @@ test('use_pack scopes managed skills and deduplicates inherited MCP tools across
   assert.equal(alice.tools.size + bob.tools.size, 0)
 })
 
+test('tool unregistrars that already disposed with INACTIVE_EFFECT do not poison managed cleanup', async t => {
+  const { rt, alice, demo, echo, revoke } = await setup(t)
+  await rt.usePack('alice', demo)
+  assert.equal(alice.tools.has(echo), true)
+  const register = alice.ctx.tools.register.bind(alice.ctx.tools)
+  alice.ctx.tools.register = tool => {
+    const remove = register(tool)
+    return () => {
+      alice.tools.delete(tool.name)
+      throw Object.assign(new Error('scope is inactive'), { code: 'INACTIVE_EFFECT' })
+    }
+  }
+  // Remount once with the failing remover installed, then revoke.
+  await rt.usePack('alice', demo)
+  await revoke('alice')
+  assert.equal(alice.tools.size, 0)
+})
+
 test('resource wrappers ignore ungranted same-name tools but keep an authorized tool', async t => {
   const { rt, alice, demo } = await setup(t, {
     operations: ['resources/list', 'resources/read:file:///ok', 'tools/call:read_resource'],
