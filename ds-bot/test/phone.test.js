@@ -2801,3 +2801,57 @@ test('remote file-text proves server-side attachment ownership and blocks spoofe
     await phoneLink.client.close()
   }
 })
+
+test('phoneView exposes friendly relay capacity error and errorCode when hourly traffic cap is hit', async (t) => {
+  const capped = await startRelayServer({ maxBytesPerHour: 120 })
+  t.after(() => capped.close())
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-phone-cap-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const desk = open(home)
+  t.after(async () => { await desk.ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await desk.call('phone-set', { server: capped.url, on: true })
+  const state = await until(() => desk.call('state', {}), s => s.value?.phone?.errorCode === 'RATE_LIMITED')
+  assert.equal(state.value.phone.errorCode, 'RATE_LIMITED')
+  assert.equal(state.value.phone.error, 'The relay server is busy right now due to high traffic. Please try again later.')
+})
+
+test('installPhone forwards injected fetchFn to HostLink capacity probe on upgrade failure', async (t) => {
+  const { createServer: createHttpServer } = await import('node:http')
+  const rejector = createHttpServer((_req, res) => { res.writeHead(503); res.end('busy') })
+  rejector.on('upgrade', (_req, socket) => {
+    socket.write('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n')
+    socket.destroy()
+  })
+  await new Promise(resolve => rejector.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => rejector.close(() => resolve())))
+  const port = rejector.address().port
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-phone-fetchfn-'))
+  const ctx = fakeContext()
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 0 },
+    load: async () => {},
+    readOnly: () => undefined,
+  }
+  const probedUrls = []
+  installPhone(rt, {
+    fetchFn: async (url) => {
+      probedUrls.push(String(url))
+      return new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+  rt.phoneServe(async () => ({ ok: true, value: { revision: 0 } }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await rt.phoneEndpoint('phone-set', { server: `ws://127.0.0.1:${port}`, on: true })
+  const view = await until(async () => rt.phoneView(), v => v.errorCode === 'SERVER_FULL')
+  assert.equal(view.errorCode, 'SERVER_FULL')
+  assert.equal(view.error, 'The relay server is currently at capacity. Please try again later.')
+  assert.ok(probedUrls.some(u => u === `http://127.0.0.1:${port}/v1/auth-info`), `expected injected fetchFn to probe /v1/auth-info, got ${JSON.stringify(probedUrls)}`)
+})
