@@ -12,10 +12,34 @@ import {
 // Chinese entries here; the English source stays the key, as on the desktop.
 const ZH = DESKTOP_ZH as Record<string, string>
 const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readonly (readonly [RegExp, string])[]
-// Words the desktop uses in another sense (its "New" badge, "Light" motion, the
-// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified");
-// the phone's own meaning wins for these.
-export const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified'])
+// Words the desktop uses in another sense (e.g. its "New" badge, "Light"
+// motion, browser "Back", "Files" file tree, "View" noun, "Private" privacy,
+// "Active" in-progress, "Blocked" task, "Month" noun, etc.); the phone's own
+// meaning wins for these.
+export const MOBILE_SENSE = new Set([
+  'Active',
+  'Approval',
+  'Back',
+  'Blocked',
+  'Everyone',
+  'Files',
+  'Instructions',
+  'Light',
+  'Month',
+  'New',
+  'Not installed',
+  'Off',
+  'On',
+  'Private',
+  'Question',
+  'Side chat',
+  'Status',
+  'System',
+  'Team workspace',
+  'Unknown',
+  'Verified',
+  'View',
+])
 
 export const MOBILE_ZH: Record<string, string> = {
   'queued': '排队中',
@@ -352,6 +376,23 @@ export const MOBILE_ZH: Record<string, string> = {
   '1 Bot also working': '还有 1 个 Bot 也在跑',
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
   'Stuck': '卡住',
+  'Files': '文件',
+  'Instructions': '指令',
+  'Private': '私有',
+  'Everyone': '全体轮流',
+  'View': '查看',
+  'Side chat': '旁聊',
+  'System': '跟随系统',
+  'Off': '关闭',
+  'On': '开启',
+  'Active': '已启用',
+  'Not installed': '未安装分发器',
+  'Blocked': '已拦截',
+  'Team workspace': '团队工作区',
+  'Status': '状态',
+  'Month': '本月',
+  'Approval': '批准',
+  'Question': '提问',
 }
 
 const systemZh = (): boolean => {

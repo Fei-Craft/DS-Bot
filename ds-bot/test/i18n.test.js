@@ -282,6 +282,13 @@ test('checkLocales rejects unsorted keys, duplicate keys within or across shards
       '{\n  "0": "zero",\n  "10": "ten",\n  "2": "two"\n}\n',
     )
     assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
+
+    // Sorted numeric keys with only a formatting deviation must report formatting, not sort order.
+    writeFileSync(join(dir, 'zh', 'a.json'), '{"0":"zero","10":"ten","2":"two"}')
+    const numericUnformatted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(numericUnformatted.ok, false)
+    assert.ok(numericUnformatted.errors.some(e => e.includes('formatting does not match canonical JSON')))
+    assert.equal(numericUnformatted.errors.some(e => e.includes('not in alphabetical order')), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

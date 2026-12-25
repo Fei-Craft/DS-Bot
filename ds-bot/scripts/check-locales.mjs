@@ -17,10 +17,12 @@ export function compareKeys(a, b) {
 }
 
 /**
- * Scan raw JSON text for duplicate top-level object keys before JSON.parse drops them.
+ * Scan raw JSON text for top-level object keys in source order and any duplicates
+ * before JSON.parse drops duplicates or reorders integer-index keys.
  * Expects a flat JSON object (`{ "key": "value", ... }`).
  */
-export function findDuplicateJsonKeys(rawText) {
+export function scanTopLevelJsonKeys(rawText) {
+  const keys = []
   const duplicates = []
   const seen = new Set()
   let i = 0
@@ -49,7 +51,7 @@ export function findDuplicateJsonKeys(rawText) {
   }
 
   skipWs()
-  if (rawText[i] !== '{') return duplicates
+  if (rawText[i] !== '{') return { keys, duplicates }
   i += 1
   let depth = 1
   while (i < n && depth > 0) {
@@ -79,7 +81,10 @@ export function findDuplicateJsonKeys(rawText) {
         skipWs()
         if (rawText[i] === ':') {
           if (seen.has(str)) duplicates.push(str)
-          else seen.add(str)
+          else {
+            seen.add(str)
+            keys.push(str)
+          }
           i += 1
           continue
         }
@@ -89,7 +94,11 @@ export function findDuplicateJsonKeys(rawText) {
     }
     i += 1
   }
-  return duplicates
+  return { keys, duplicates }
+}
+
+export function findDuplicateJsonKeys(rawText) {
+  return scanTopLevelJsonKeys(rawText).duplicates
 }
 
 export function formatShardObject(obj) {
@@ -145,7 +154,7 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
         continue
       }
 
-      const inlineDupes = findDuplicateJsonKeys(raw)
+      const { keys: rawKeys, duplicates: inlineDupes } = scanTopLevelJsonKeys(raw)
       for (const dup of inlineDupes) {
         errors.push(`${relPath}: duplicate key within shard: ${JSON.stringify(dup)}`)
       }
@@ -175,10 +184,12 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
             updated.push(relPath)
           }
         } else {
-          const sortedKeys = [...keys].sort(compareKeys)
-          const firstOutOfOrder = keys.findIndex((k, idx) => k !== sortedKeys[idx])
+          // Compare against raw JSON key order so integer-index keys ("0", "10", "2")
+          // that are already sorted in source order report a formatting error rather than a sort error.
+          const sortedKeys = [...rawKeys].sort(compareKeys)
+          const firstOutOfOrder = rawKeys.findIndex((k, idx) => k !== sortedKeys[idx])
           if (firstOutOfOrder >= 0) {
-            errors.push(`${relPath}: keys are not in alphabetical order (first mismatch at index ${firstOutOfOrder}: ${JSON.stringify(keys[firstOutOfOrder])}); run \`node scripts/check-locales.mjs --write\``)
+            errors.push(`${relPath}: keys are not in alphabetical order (first mismatch at index ${firstOutOfOrder}: ${JSON.stringify(rawKeys[firstOutOfOrder])}); run \`node scripts/check-locales.mjs --write\``)
           } else {
             errors.push(`${relPath}: formatting does not match canonical JSON; run \`node scripts/check-locales.mjs --write\``)
           }

@@ -228,7 +228,7 @@ dev/bench.sh dev 3081 8771 reset    # 模拟模型 + DSH Web；数据在 ../.dsh
 - 遵守界面与架构门禁：
   - `ds-bot/src/client/` 与 `app/ui/src/` 统一复用 `ds-bot/src/client/ui/` 中的标准载体（`DeepView`、`DynamicIsland`、`Dialog`、`Slider`、`PopoverMenu`、`LAYER`、`controls.js`）；颜色用 `--bt-*` 变量，圆角只用 `0`、`4`、`6`、`8`、`10`、`12`、`16`、`18`、`20`、`22`、`999px`、`50%`、`inherit`，弹簧用 `motion.js`。由 `ui-architecture-guard.test.js`、`composer-slot-guard.test.js`、`style-debt.test.js`、`scripts/check-desktop-selectors.mjs` 与 `mobile/src/ui/architecture-guard.test.ts` 强制检查；清理已有债务后运行 `node scripts/style-debt.mjs --write` 或 `node scripts/ui-architecture-guard.mjs --write` 同步下调基线。
   - 保持 `ds-bot/src/host/` 无 ESM 循环依赖（`host-cycles.test.js`）并与 `rt` 契约一致（`rt-contract.test.js`）。
-  - 在 `ds-bot/src/client/` 和 `ds-bot/src/shared/` 新增的任何 `t('...')` 文案，都须同步补齐所有多语言包（`ds-bot/src/client/locales/{zh,ja,ko,es,fr,de}.js`，由 `i18n.test.js` 校验）。
+  - 在 `ds-bot/src/client/` 和 `ds-bot/src/shared/` 新增的任何 `t('...')` 文案，都须同步补齐所有多语言包（`ds-bot/src/client/locales/{zh,ja,ko,es,fr,de}/<domain>.json`，可运行 `npm run format:locales` / `npm run check:locales`，由 `i18n.test.js` 校验）。
 - 跟随改动周围代码的风格。只有当代码本身看不出原因时才写注释。
 - 提交说明用英文。标题简短，用祈使句（如 "Keep group replies visible"），在正文里写原因。
 - 提交的作者是做出改动的人。用 AI 工具辅助时，不要把它加为作者，也不要加 `Co-authored-by` 行；在工具里关掉这个设置。促成改动的高质量外部 Issue 或被采纳想法的人类提出者，可以按规范署名（见[为高质量 Issue 署名 Co-author](#为高质量-issue-署名-co-author)）。
