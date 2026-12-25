@@ -288,8 +288,8 @@ const RATE_LIMIT_TEXT = /\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota|usage\s+lim
 const OUTPUT_LIMIT_TEXT = /\b(?:output|completion|max[_\s-]?output|max[_\s-]?completion|max_tokens)\b/i
 
 const CONTEXT_WINDOW_LIMIT_PATTERNS = [
-  // Anthropic combined sum: "context limit: 140000 + 65536 > 200000" -> capture 200000 (never 140000).
-  { regex: /\bcontext(?:\s+tokens?)?\s+limit\s*(?:is|of|:|=|\()\s*[\d,]+\s*\+\s*[\d,]+\s*>\s*([\d,]+)/gi, contextAnchored: true },
+  // Anthropic combined sum: "context [window|length|size|tokens] [limit]: 140000 + 65536 > 200000" -> capture 200000 (never 140000).
+  { regex: /\bcontext(?:\s+(?:length|window|size|tokens?))?(?:\s+limit)?\s*(?:is|of|:|=|\()\s*[\d,]+\s*\+\s*[\d,]+\s*>\s*([\d,]+)/gi, contextAnchored: true },
   // Combined input+output ceilings (e.g. "accepts at most 1048576 combined input and output tokens").
   { regex: new RegExp(String.raw`\b(?:accepts?|allows?|supports?)\s+(?:at\s+most|up\s+to)\s+([\d,]+)\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'gi'), contextAnchored: true },
   { regex: new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}\s+(?:limit|cap|maximum|max)\s*(?:is|of|:|=|\()\s*([\d,]+)`, 'gi'), contextAnchored: true },
@@ -298,13 +298,13 @@ const CONTEXT_WINDOW_LIMIT_PATTERNS = [
   { regex: /(?:max(?:imum)?\s+)?context\s+(?:length|window|size)\s*(?:limit)?\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: true },
   { regex: /\btokens?\s*>\s*([\d,]+)\s*(?:max(?:imum)?|limit|tokens?)/gi, contextAnchored: false },
   { regex: /maximum\s+(?:number\s+of\s+)?(?:input\s+|prompt\s+|context\s+)?tokens?\s*(?:allowed|supported|permitted)?\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: false },
-  { regex: /\bcontext(?:\s+tokens?)?\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: true, skipBeforeSum: true },
+  { regex: /\bcontext(?:\s+tokens?)?\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: true },
   { regex: /\b(?:(?:input|prompt)\s+)?tokens?\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: false },
   { regex: /\b(?:input|prompt)\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)\s*\)?\s*tokens?\b/gi, contextAnchored: false },
   { regex: /\b(?:context|prompt|input|window)\b[^.\n;]{0,40}\blimit\s*(?:is|of|:|=)\s*([\d,]+)\s*tokens?\b/gi, contextAnchored: false },
 ]
 
-const ANTHROPIC_COMBINED_SUM = /\b(?:input(?:\s+(?:length|tokens?))?|prompt(?:\s+(?:length|tokens?))?)\s+(?:and|\+|plus)\s+[`'"]?(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)[`'"]?[^.\n;]{0,50}\bcontext(?:\s+tokens?)?\s+limit\s*(?:is|of|:|=|\()?\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*([\d,]+)/gi
+const ANTHROPIC_COMBINED_SUM = /\b(?:input(?:\s+(?:length|tokens?))?|prompt(?:\s+(?:length|tokens?))?)\s+(?:and|\+|plus)\s+[`'"]?(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)[`'"]?[^.\n;]{0,50}\bcontext(?:\s+(?:length|window|size|tokens?))?(?:\s+limit)?\s*(?:is|of|:|=|\()?\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*([\d,]+)/gi
 const OPENAI_COMBINED_BREAKDOWN = /\(\s*([\d,]+)\s+(?:in\s+the\s+)?(?:messages?|prompt|input(?:\s+tokens?)?)\s*,\s*([\d,]+)\s+(?:in\s+the\s+)?(?:completion|output(?:\s+tokens?)?)\s*\)/gi
 const REQUEST_INPUT_COUNT = /\b(?:your\s+)?(?:request|messages?|prompt)\s+(?:has|have|had|contains?|uses?|used|resulted\s+in|consists?\s+of|sent|provided|received|counted)\s+([\d,]+)\s+(?:input|prompt)\s+tokens?\b/gi
 const REQUESTED_OUTPUT_TOKENS = /\b(?:asks?\s+for|requested|requesting)\s+([\d,]+)\s+(?:output|completion)\s+tokens?\b/gi
@@ -345,14 +345,14 @@ const clausePrefixBefore = (text, index) => {
 export function parseContextWindowLimit(message) {
   const text = String(message ?? '')
   if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
-  for (const { regex, contextAnchored, skipBeforeSum } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
+  for (const { regex, contextAnchored } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
     regex.lastIndex = 0
     for (const match of text.matchAll(regex)) {
       const parsed = parsePositiveInt(match[1], MIN_LEARNED_WINDOW)
       if (parsed === undefined) continue
       if (NON_TOKEN_UNIT_IN_MATCH.test(match[0])) continue
       const after = text.slice(match.index + match[0].length)
-      if (skipBeforeSum && /^\s*\+\s*[\d,]+\s*>/.test(after)) continue
+      if (/^\s*\+\s*[\d,]+\s*>/.test(after)) continue
       if (RATE_UNIT_AFTER.test(after) || NON_TOKEN_UNIT_AFTER.test(after)) continue
       const span = `${clausePrefixBefore(text, match.index)}${match[0]}`
       if (RATE_LIMIT_TEXT.test(span)) continue

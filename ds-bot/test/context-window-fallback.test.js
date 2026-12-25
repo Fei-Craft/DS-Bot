@@ -1644,6 +1644,19 @@ test('combined overflow parsers handle Anthropic, OpenAI/OpenRouter/DeepSeek, an
     parseContextWindowLimit('Combined input and output tokens at most 200000'),
     200_000,
   )
+  // Combined sum phrasing with "context window limit:" / "context length:" must capture RHS ceiling (200k), never LHS input (140k).
+  assert.equal(
+    parseContextWindowLimit('input length and max_tokens exceed context window limit: 140000 + 65536 > 200000'),
+    200_000,
+  )
+  assert.equal(
+    parseCombinedOutputReserve('input length and max_tokens exceed context window limit: 140000 + 65536 > 200000'),
+    65_536,
+  )
+  assert.equal(
+    parseContextWindowLimit('input length and max_tokens exceed context length: 140000 + 65536 > 200000'),
+    200_000,
+  )
 })
 
 test('combined overflow without explicit output-reserve number infers conservative inputCeiling below failed input size', async () => {
@@ -2016,6 +2029,11 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
                 defaultMaxTokens: 128_000,
                 models: [{ id: 'explicit-128k', contextWindow: 200_000, maxTokens: 128_000 }],
               },
+              openrouter: {
+                defaultContextWindow: 1_000_000,
+                defaultMaxTokens: 128_000,
+                models: [{ id: 'uncataloged-131k', contextWindow: 131_072 }],
+              },
             },
           },
           user: {
@@ -2030,12 +2048,16 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
                 baseURL: 'http://gw.example/v1',
                 models: [{ id: 'explicit-128k', contextWindow: 200_000, maxTokens: 128_000 }],
               },
+              openrouter: {
+                models: [{ id: 'uncataloged-131k', contextWindow: 131_072 }],
+              },
             },
           },
           base: {
             providers: {
               ollama: { defaultContextWindow: 1_000_000, defaultMaxTokens: 128_000 },
               explicitGw: { defaultContextWindow: 1_000_000, defaultMaxTokens: 128_000 },
+              openrouter: { defaultContextWindow: 1_000_000, defaultMaxTokens: 128_000 },
             },
           },
         },
@@ -2046,9 +2068,11 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
       listConfigurableProviders: () => [
         { provider: 'ollama', declared: true },
         { provider: 'explicitGw', declared: true },
+        { provider: 'openrouter', declared: false },
       ],
+      discoverModels: async () => [{ id: 'cataloged-model', contextWindow: 200_000 }],
       resolveModelInfo: async (provider) => (
-        provider === 'ollama'
+        provider === 'ollama' || provider === 'openrouter'
           ? { context: { contextWindow: 131_072 }, defaultMaxTokens: 128_000 }
           : { context: { contextWindow: 200_000 }, defaultMaxTokens: 128_000 }
       ),
@@ -2060,6 +2084,9 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
     assert.equal(ollamaWin.reserve, 0, 'synthetic pi-ai defaultMaxTokens=128000 must be stripped for undeclared custom model')
     const ollamaLines = await cr.linesForSession({ id: 's-ollama', requestHeader: () => ({ config: { provider: 'ollama', model: 'qwen3' } }) })
     assert.equal(ollamaLines.usable, 131_072)
+
+    const openrouterUncataloged = await cr.linesForSession({ id: 's-or', requestHeader: () => ({ config: { provider: 'openrouter', model: 'uncataloged-131k' } }) })
+    assert.equal(openrouterUncataloged.usable, 131_072, 'synthetic pi-ai defaultMaxTokens=128000 must also be stripped for uncataloged models on built-in providers')
 
     const explicitLines = await cr.linesForSession({ id: 's-explicit', requestHeader: () => ({ config: { provider: 'explicitGw', model: 'explicit-128k' } }) })
     assert.equal(explicitLines.usable, 72_000, 'explicit user maxTokens=128000 is still subtracted in full')

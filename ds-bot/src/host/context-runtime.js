@@ -302,10 +302,52 @@ export function install(rt) {
     return false
   }
 
+  // Shared check for whether `(provider, model)` on `llm-pi-ai` is either a
+  // custom declared route or an uncataloged model added onto a built-in
+  // provider (e.g. openrouter/openai/google) where DSH schema fills synthetic
+  // `defaultContextWindow: 1_000_000` and `defaultMaxTokens: 128_000`.
+  async function isCustomOrUncatalogedPiAiRoute(provider, model, userProfile, baseProfile) {
+    let cfgEntry
+    try {
+      cfgEntry = ctx?.llm?.listConfigurableProviders?.()?.find(entry => entry?.provider === provider)
+    } catch {}
+    const isCustomRoute = cfgEntry?.declared === true
+      || (cfgEntry === undefined && typeof (userProfile ?? baseProfile)?.api === 'string')
+    if (isCustomRoute) return true
+    if (cfgEntry?.declared === false && typeof ctx?.llm?.discoverModels === 'function') {
+      const now = Date.now()
+      let cached = catalogWindowCache.get(provider)
+      if (cached !== undefined && now - cached.at >= CATALOG_CACHE_TTL_MS) {
+        catalogWindowCache.delete(provider)
+        cached = undefined
+      }
+      if (cached === undefined) {
+        const byModel = new Map()
+        try {
+          const catalogModels = await ctx.llm.discoverModels('llm-pi-ai', { provider })
+          if (Array.isArray(catalogModels)) {
+            for (const entry of catalogModels) {
+              if (typeof entry?.id === 'string' && Number.isInteger(entry?.contextWindow) && entry.contextWindow > 0) {
+                byModel.set(entry.id, entry.contextWindow)
+              }
+            }
+          }
+        } catch {
+          return false
+        }
+        if (byModel.size === 0) return false
+        cached = { byModel, at: Date.now() }
+        catalogWindowCache.set(provider, cached)
+      }
+      return !hasCatalogModel(cached.byModel, provider, model)
+    }
+    return false
+  }
+
   // Symmetric guard for DSH's schema-filled `defaultMaxTokens: 128_000` on
-  // custom `llm-pi-ai` profiles so an undeclared 131,072-window model is never
-  // stripped of >95% of its usable budget by a synthetic 128k output reserve.
-  function isSyntheticPiAiDefaultMaxTokens(provider, model, declaredMaxTokens) {
+  // custom or uncataloged `llm-pi-ai` models so an undeclared 131,072-window
+  // model is never stripped of >95% of its usable budget by a synthetic 128k reserve.
+  async function isSyntheticPiAiDefaultMaxTokens(provider, model, declaredMaxTokens) {
     if (declaredMaxTokens !== DSH_SYNTHETIC_PI_AI_MAX_TOKENS) return false
     const section = piAiSectionOf()
     if (!section || (section.user === undefined && section.base === undefined)) return false
@@ -319,12 +361,7 @@ export function install(rt) {
     if (hasExplicitModelMaxTokens(baseProfile, model, { allowDefaultMaxTokens: allowBaseDefault })) return false
     const rawBaseProfile = rawInherited?.providers?.[provider]
     if (hasExplicitModelMaxTokens(rawBaseProfile, model)) return false
-    let cfgEntry
-    try {
-      cfgEntry = ctx?.llm?.listConfigurableProviders?.()?.find(entry => entry?.provider === provider)
-    } catch {}
-    return cfgEntry?.declared === true
-      || (cfgEntry === undefined && typeof (userProfile ?? baseProfile)?.api === 'string')
+    return isCustomOrUncatalogedPiAiRoute(provider, model, userProfile, baseProfile)
   }
 
   const stripProviderPrefix = (provider, id) => {
@@ -370,41 +407,7 @@ export function install(rt) {
     if (hasExplicitModelWindow(baseProfile, model, { allowDefaultWindow: allowBaseDefault })) return false
     const rawBaseProfile = rawInherited?.providers?.[provider]
     if (hasExplicitModelWindow(rawBaseProfile, model)) return false
-    let cfgEntry
-    try {
-      cfgEntry = ctx?.llm?.listConfigurableProviders?.()?.find(entry => entry?.provider === provider)
-    } catch {}
-    const isCustomRoute = cfgEntry?.declared === true
-      || (cfgEntry === undefined && typeof (userProfile ?? baseProfile)?.api === 'string')
-    if (isCustomRoute) return true
-    if (cfgEntry?.declared === false && typeof ctx?.llm?.discoverModels === 'function') {
-      const now = Date.now()
-      let cached = catalogWindowCache.get(provider)
-      if (cached !== undefined && now - cached.at >= CATALOG_CACHE_TTL_MS) {
-        catalogWindowCache.delete(provider)
-        cached = undefined
-      }
-      if (cached === undefined) {
-        const byModel = new Map()
-        try {
-          const catalogModels = await ctx.llm.discoverModels('llm-pi-ai', { provider })
-          if (Array.isArray(catalogModels)) {
-            for (const entry of catalogModels) {
-              if (typeof entry?.id === 'string' && Number.isInteger(entry?.contextWindow) && entry.contextWindow > 0) {
-                byModel.set(entry.id, entry.contextWindow)
-              }
-            }
-          }
-        } catch {
-          return false
-        }
-        if (byModel.size === 0) return false
-        cached = { byModel, at: Date.now() }
-        catalogWindowCache.set(provider, cached)
-      }
-      return !hasCatalogModel(cached.byModel, provider, model)
-    }
-    return false
+    return isCustomOrUncatalogedPiAiRoute(provider, model, userProfile, baseProfile)
   }
 
   const snapshotSettingsProviders = (described = describeSettingsSections(), rawInherited = rawPiAiInheritedOf()) => {
@@ -976,7 +979,7 @@ export function install(rt) {
       ? null
       : rawDeclared
     const rawDeclaredMaxTokens = Number.isInteger(info?.defaultMaxTokens) && info.defaultMaxTokens > 0 ? info.defaultMaxTokens : null
-    const declaredMaxTokens = rawDeclaredMaxTokens !== null && isSyntheticPiAiDefaultMaxTokens(route.provider, route.model, rawDeclaredMaxTokens)
+    const declaredMaxTokens = rawDeclaredMaxTokens !== null && await isSyntheticPiAiDefaultMaxTokens(route.provider, route.model, rawDeclaredMaxTokens)
       ? null
       : rawDeclaredMaxTokens
     const reserve = route.maxTokens ?? declaredMaxTokens
