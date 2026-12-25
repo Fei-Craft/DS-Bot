@@ -104952,7 +104952,7 @@ function Field2({ label, hint = "", error = "", children }) {
 }
 function KeyField({ info, env, value, disabled, autoFocus, required, removable = true, onChange, onEnter }) {
   const [shown, setShown] = (0, import_react105.useState)(false);
-  const outside = info !== null && info !== void 0 && info.configured && !info.writable;
+  const outside = info !== null && info !== void 0 && info.configured && !info.writable && info.source !== "file";
   const fromEnv = info?.configured === true && !outside && info.source !== void 0 && info.source !== "file";
   const saved = info?.configured === true && !outside && !fromEnv;
   const removing = value === null;

@@ -948,7 +948,7 @@ function Field({ label, hint = '', error = '', children }) {
 // until Save. A stored key shows only the store's masked preview, never the key.
 function KeyField({ info, env, value, disabled, autoFocus, required, removable = true, onChange, onEnter }) {
   const [shown, setShown] = useState(false)
-  const outside = info !== null && info !== undefined && info.configured && !info.writable
+  const outside = info !== null && info !== undefined && info.configured && !info.writable && info.source !== 'file'
   // A key DS Bot stored can be removed; one the environment supplies is only used, and
   // a typed key saves over it.
   const fromEnv = info?.configured === true && !outside && info.source !== undefined && info.source !== 'file'

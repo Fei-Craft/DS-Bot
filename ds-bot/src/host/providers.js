@@ -1277,7 +1277,8 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         if (signal.aborted && error?.code === 'ABORTED') {
           throw Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' })
         }
-        throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), typedKey)), {
+        const secret = typedKey ?? await resolveStoredKey(entry, profileOf(entry, map), credentials).catch(() => undefined)
+        throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), secret)), {
           ...(error?.code ? { code: error.code } : {}),
           ...(status !== undefined ? { status } : {}),
         })

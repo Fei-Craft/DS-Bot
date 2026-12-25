@@ -2423,11 +2423,25 @@ test('#3876: custom-namespace adapter providers keep API keys writable, save wit
   assert.equal(okProbe.count, 2)
   assert.deepEqual(discoveryCalls.at(-1), ['modelgo', { provider: 'modelgo', apiKey: 'mgk_probe_ok' }])
 
-  // Failed discovery sanitizes the typed key from the returned error message.
+  // Failed discovery sanitizes both typed and stored keys (even with custom prefixes) from errors.
   const badProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_bad_secret' })
   assert.equal(badProbe.ok, false)
   assert.equal(badProbe.status, 401)
   assert.doesNotMatch(badProbe.error, /mgk_bad_secret/)
+
+  store.MODELGO_API_KEY = 'custom_prefix_stored_key_xyz'
+  rt.ctx.get('credentials').resolve = async ref => (ref in store ? { value: store[ref] } : undefined)
+  const prevDiscover = rt.ctx.llm.discoverModels
+  rt.ctx.llm.discoverModels = async () => {
+    throw Object.assign(new Error('401 Unauthorized for custom_prefix_stored_key_xyz'), { status: 401 })
+  }
+  const storedBadProbe = await rt.testProvider({ provider: 'modelgo' })
+  assert.equal(storedBadProbe.ok, false)
+  assert.equal(storedBadProbe.status, 401)
+  assert.doesNotMatch(storedBadProbe.error, /custom_prefix_stored_key_xyz/)
+  rt.ctx.llm.discoverModels = prevDiscover
+  delete rt.ctx.get('credentials').resolve
+  delete store.MODELGO_API_KEY
 
   // Staging key removal must not fall back to the stored key during connection test.
   const countBeforeRemoved = discoveryCalls.length

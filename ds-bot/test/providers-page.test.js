@@ -1745,7 +1745,8 @@ test('#3876: custom-namespace provider keeps API key input editable, savable, an
   assert.equal(input('API key').props.disabled, true)
   assert.equal(byClass('bt-pv-key')[0].props['data-disabled'], '')
 
-  // On a new provider page with read-only settings, the key input stays disabled because adding writes settings.
+  // On a new provider page with read-only settings and a pre-existing file key, the input
+  // stays disabled without claiming the key came from outside DS Bot.
   await open('new:modelgo', {
     detail: {
       ...customAdapterDetail(),
@@ -1755,9 +1756,10 @@ test('#3876: custom-namespace provider keeps API key input editable, savable, an
       preset: true,
       writable: false,
       fields: ['displayName', 'baseURL', 'api', 'models', 'retryPolicy'],
-      key: { ref: 'MODELGO_API_KEY', configured: false, writable: true },
+      key: { ref: 'MODELGO_API_KEY', configured: true, writable: false, source: 'file', masked: 'mgk_••••1234' },
     },
   })
   assert.equal(input('API key').props.disabled, true)
   assert.equal(byClass('bt-pv-key')[0].props['data-disabled'], '')
+  assert.doesNotMatch(textOf(all()[0]), /outside DS Bot/)
 })
