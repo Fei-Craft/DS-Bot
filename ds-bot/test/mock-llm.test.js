@@ -218,3 +218,52 @@ test('a guarded tool receipt is confirmed once, then its result is reported', as
   assert.equal(done.tools.length, 0)
   assert.match(done.text, /办好了：Deleted "Ops"/)
 })
+
+const RECEIPT_SAMPLE = 'This will do more than it looks like it does.\n\n- does the guarded thing\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123456789abcdef".\nIt is good for this one call and this exact state of the group.'
+const toolPair = (used, content) => ([
+  { role: 'assistant', content: [{ type: 'tool_use', id: used.id, name: used.name, input: used.input }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: used.id, content }] },
+])
+
+test('a receipt-like result from an unguarded tool is never auto-confirmed', async (t) => {
+  const url = await startMock(t)
+  const messages = [{ role: 'user', content: '调用 bash {"command":"echo receipt"}' }]
+  const first = await call(url, messages, ['bash'])
+  assert.deepEqual(first.tools.map(used => used.name), ['bash'])
+  messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+  const second = await call(url, messages, ['bash'])
+  assert.equal(second.tools.length, 0, 'bash is not a guarded tool, so the receipt text is just output')
+})
+
+test('a group_goal show result is not treated as a guarded stop receipt', async (t) => {
+  const url = await startMock(t)
+  const messages = [{ role: 'user', content: '调用 group_goal {"action":"show"}' }]
+  const first = await call(url, messages, ['group_goal'])
+  assert.deepEqual(first.tools.map(used => used.name), ['group_goal'])
+  assert.equal(first.tools[0].input.action, 'show')
+  messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+  const second = await call(url, messages, ['group_goal'])
+  assert.equal(second.tools.length, 0, 'only group_goal with action stop is confirmed on a receipt')
+})
+
+test('a refused cancel_work or stop_bot confirmation is reported as not done', async (t) => {
+  const url = await startMock(t)
+  const refusal = 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.'
+  for (const [command, toolName, successText] of [
+    ['撤单 W1', 'cancel_work', '已静默取消该任务。'],
+    ['叫停 Writer: 收尾', 'stop_bot', null],
+  ]) {
+    const messages = [{ role: 'user', content: command }]
+    const first = await call(url, messages, [toolName])
+    assert.deepEqual(first.tools.map(used => used.name), [toolName])
+    messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+    const confirmed = await call(url, messages, [toolName])
+    assert.equal(confirmed.tools.length, 1, `${toolName}: the mock confirms the receipt once`)
+    assert.equal(confirmed.tools[0].input.confirm, 'receipt-0123456789abcdef')
+    messages.push(...toolPair(confirmed.tools[0], refusal))
+    const reported = await call(url, messages, [toolName])
+    assert.match(reported.text, /没办成/, `${toolName}: the refusal is reported as not done`)
+    if (successText !== null) assert.doesNotMatch(reported.text, new RegExp(successText), `${toolName}: no success wording for a refusal`)
+    assert.doesNotMatch(reported.text, /已叫停/, 'stop_bot: no success wording for a refusal')
+  }
+})
