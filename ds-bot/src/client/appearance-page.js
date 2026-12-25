@@ -15,6 +15,7 @@ import { Segmented, useLinger } from './motion.js'
 import { registerPopupOwner } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { measureSelectPlace } from './select-menu.js'
+import { Collapse } from './ui/collapse.js'
 import { Slider as UiSlider } from './ui/slider.js'
 import { AccentSwatches, isDark, THEME_CARD_CSS, ThemeCard, useDarkMode, useResting } from './theme-card.js'
 import { hostText, t } from './i18n.js'
@@ -259,7 +260,7 @@ export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readO
     field('accent', BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors, accent) => ({ ...colors, accent }), { accent: null }),
     field('bg', BASIC_LABELS.bg, colors.bg, basic('bg')),
     field('text', BASIC_LABELS.text, colors.text, basic('text')),
-    more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null,
+    h(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
     // A color under "More settings" that is hard to read shows its hint while they are folded.
     h('button', { type: 'button', className: 'bt-set-row bt-look-more', 'aria-expanded': more, onClick: () => setMore(open => !open) },
       h('span', { className: 'bt-look-more-copy' },

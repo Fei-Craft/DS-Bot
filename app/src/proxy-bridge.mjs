@@ -248,8 +248,9 @@ async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = f
     // Distinguish a DNS-only RFC 2544 fake-IP answer (198.18.0.0/15) on a direct/local-DNS
     // hop from literal/genuine/mixed private targets: direct hops never dial 198.18.0.0/15,
     // but `dialWithFallback` may advance to a subsequent hostname-forwarding proxy candidate
-    // (e.g. PAC `DIRECT; PROXY host:port`). If no later candidate succeeds, `PRIVATE_BLOCKED`
-    // still terminates the request with 403.
+    // (e.g. PAC `DIRECT; PROXY host:port`). When no later proxy exists, `PRIVATE_BLOCKED`
+    // terminates the request with 403; if a later proxy exists and fails, its transport error
+    // surfaces (502) and invalidates any stale PAC cache.
     if (!allowBenchmarkIp && valid.every(r => !isPrivateIp(r.address, { allowBenchmarkIp: true }))) {
       throw Object.assign(privateBlockedError(), { fakeIpDirectOnly: true })
     }
@@ -1219,7 +1220,6 @@ async function dialCandidate(candidate, targetHost, targetPort, timeoutMs, dnsLo
 
 async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, options = {}) {
   let lastError
-  let fakeIpBlockedError = null
   for (const candidate of candidates) {
     options.cancelToken?.throwIfCanceled()
     try {
@@ -1230,7 +1230,6 @@ async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, d
       }
       if (isSecurityBlockedError(error)) {
         if (error.fakeIpDirectOnly && !options.strictHttpProxy) {
-          fakeIpBlockedError ??= error
           lastError = error
           continue
         }
@@ -1240,7 +1239,7 @@ async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, d
     }
   }
   options.cancelToken?.throwIfCanceled()
-  throw lastError ?? fakeIpBlockedError ?? new Error('No proxy candidate succeeded')
+  throw lastError ?? new Error('No proxy candidate succeeded')
 }
 
 function collectDynamicHopByHop(headers) {
@@ -2049,7 +2048,20 @@ export async function createProxyBridge({
           destroyUpstream()
           return
         }
-        const statusCode = upRes.statusCode ?? 502
+        const statusCode = upRes.statusCode
+        if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) {
+          // Node's HTTP parser accepts malformed `HTTP/1.1 000`-`099` status lines while
+          // ServerResponse.writeHead rejects them; fail closed instead of throwing from this
+          // event callback (which is outside the async request chain).
+          upRes.on('error', () => {})
+          upRes.resume()
+          destroyUpstream()
+          if (!expectContinue && !req.complete) req.resume()
+          if (!res.headersSent && !res.destroyed) {
+            res.writeHead(502, { connection: 'close' }).end('Bad Gateway')
+          }
+          return
+        }
         const clientBodyIncomplete = !req.complete
         clientNeverSentBody = expectContinue && !uploadStarted && clientBodyIncomplete
         // Keep the upload stream independent of response status/completion so full-duplex
