@@ -12292,8 +12292,9 @@ var HostLink = class {
       this.wake();
       return;
     }
-    if (this.socket !== void 0) closeSocketWithHardDeadline(this.socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS);
+    const socket = this.socket;
     this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS);
   }
   start() {
     if (this.running) return;
@@ -12303,8 +12304,9 @@ var HostLink = class {
   async stop() {
     this.running = false;
     this.wake?.();
-    if (this.socket !== void 0) closeSocketWithHardDeadline(this.socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS);
+    const socket = this.socket;
     this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS);
     await this.loopDone;
     this.loopDone = void 0;
   }
@@ -12436,10 +12438,12 @@ var HostLink = class {
         if (this.endAttempt === end) this.endAttempt = void 0;
         resolve(accepted);
       };
+      let closing = false;
       this.endAttempt = end;
       const closeAndEnd = () => {
-        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS);
+        closing = true;
         end();
+        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS);
       };
       const probeServer = (now) => {
         if (this.socket !== socket || socket.readyState !== 1) {
@@ -12552,7 +12556,8 @@ var HostLink = class {
             if (frame.type === "error") {
               const payload = frame.payload;
               const code = typeof payload.code === "string" ? payload.code : "AUTH_INVALID";
-              const message = typeof payload.message === "string" && payload.message !== "" ? payload.message : code;
+              const sanitized = typeof payload.message === "string" ? sanitizeSocketDiagnosticText(payload.message) : "";
+              const message = sanitized !== "" ? sanitized : code;
               if (code === "ACCOUNT_AUTH_EXPIRED") {
                 this.forceRefreshNext = true;
                 this.lastAuthError = code;
@@ -12585,7 +12590,6 @@ var HostLink = class {
           closeAndEnd();
         }
       };
-      let closing = false;
       let pendingEmptyError = false;
       const finishEmptyError = (closeInfo) => {
         if (!pendingEmptyError) return;
@@ -12607,15 +12611,15 @@ var HostLink = class {
           accepted,
           url: sanitizedUrl
         });
-        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
         end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
       };
       socket.onerror = (event) => {
         if (!this.running || this.immediateReconnect) {
           end();
           return;
         }
-        if (closing) return;
+        if (closing || attemptReported) return;
         closing = true;
         const info = extractSocketErrorDetails(event);
         if (info.detail === void 0 && info.code === void 0) {
@@ -12636,8 +12640,8 @@ var HostLink = class {
           accepted,
           url: sanitizedUrl
         });
-        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
         end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
       };
       socket.onclose = (event) => {
         if (!this.running || this.immediateReconnect) {

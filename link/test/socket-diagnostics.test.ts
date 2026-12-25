@@ -445,6 +445,60 @@ test('HostLink preserves control error frame code and never falls back to raw co
   assert.equal(diagnostics.length, 1)
   assert.equal(diagnostics[0]!.kind, 'protocol')
   assert.equal(diagnostics[0]!.code, 'AUTH_INVALID')
-  assert.equal(diagnostics[0]!.message, 'The Server rejected the connection (AUTH_INVALID).')
-  assert.equal(host.error, 'The Server rejected the connection (AUTH_INVALID).')
+  assert.equal(diagnostics[0]!.message, 'AUTH_INVALID')
+  assert.equal(host.error, 'AUTH_INVALID')
+})
+
+test('HostLink detaches handlers before closeAndEnd and sanitizes ACCOUNT_AUTH_* messages before onAuthError', async (t) => {
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const authEvents: Array<{ code: string; message: string; errorDuringCallback: string | undefined }> = []
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    onError: diag => diagnostics.push(diag),
+    onAuthError: (code, message) => {
+      authEvents.push({ code, message, errorDuringCallback: host.error })
+    },
+    createSocket: () => {
+      const s = new MockSocket()
+      // Simulate ws/Node 22 firing a synchronous onerror inside socket.close()
+      s.onCloseAction = () => {
+        s.onerror?.({ error: new Error('WebSocket was closed before the connection was established') })
+      }
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+  const socket = sockets[0]!
+  socket.readyState = 1
+  socket.onopen?.()
+  socket.onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'ACCOUNT_AUTH_INVALID',
+      message: 'rejected\r\nAuthorization: Bearer fake-auth-tok',
+    })),
+  })
+
+  // 1. onAuthError and host.error received the sanitized message synchronously.
+  assert.equal(authEvents.length, 1)
+  assert.equal(authEvents[0]!.code, 'ACCOUNT_AUTH_INVALID')
+  assert.equal(authEvents[0]!.message, 'rejected Authorization: Bearer [hidden]')
+  assert.equal(authEvents[0]!.errorDuringCallback, 'rejected Authorization: Bearer [hidden]')
+
+  // 2. Synchronous close-induced onerror did NOT overwrite host.error/diagnostic or double-report.
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.kind, 'protocol')
+  assert.equal(diagnostics[0]!.code, 'ACCOUNT_AUTH_INVALID')
+  assert.equal(host.error, 'rejected Authorization: Bearer [hidden]')
+  assert.equal(host.diagnostic?.code, 'ACCOUNT_AUTH_INVALID')
 })

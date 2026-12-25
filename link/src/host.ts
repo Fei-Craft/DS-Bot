@@ -157,8 +157,9 @@ export class HostLink {
       this.wake()
       return
     }
-    if (this.socket !== undefined) closeSocketWithHardDeadline(this.socket, 1000, 'reconnect', SOCKET_CLOSE_DEADLINE_MS)
+    const socket = this.socket
     this.endAttempt?.()
+    if (socket !== undefined) closeSocketWithHardDeadline(socket, 1000, 'reconnect', SOCKET_CLOSE_DEADLINE_MS)
   }
 
   start(): void {
@@ -170,10 +171,12 @@ export class HostLink {
   async stop(): Promise<void> {
     this.running = false
     this.wake?.()
-    if (this.socket !== undefined) closeSocketWithHardDeadline(this.socket, 1000, 'stop', SOCKET_CLOSE_DEADLINE_MS)
+    const socket = this.socket
     // A socket closed while it is still connecting may never report its close, so
-    // the attempt is ended here too.
+    // the attempt is ended here too (before closing so synchronous close/error
+    // callbacks cannot fire on stale handlers).
     this.endAttempt?.()
+    if (socket !== undefined) closeSocketWithHardDeadline(socket, 1000, 'stop', SOCKET_CLOSE_DEADLINE_MS)
     await this.loopDone
     this.loopDone = undefined
   }
@@ -317,10 +320,12 @@ export class HostLink {
         if (this.endAttempt === end) this.endAttempt = undefined
         resolve(accepted)
       }
+      let closing = false
       this.endAttempt = end
       const closeAndEnd = (): void => {
-        closeSocketWithHardDeadline(socket, 1000, 'close', SOCKET_CLOSE_DEADLINE_MS)
+        closing = true
         end()
+        closeSocketWithHardDeadline(socket, 1000, 'close', SOCKET_CLOSE_DEADLINE_MS)
       }
       const probeServer = (now: number): void => {
         if (this.socket !== socket || socket.readyState !== 1) {
@@ -433,7 +438,8 @@ export class HostLink {
             if (frame.type === 'error') {
               const payload = frame.payload as { code?: unknown; message?: unknown }
               const code = typeof payload.code === 'string' ? payload.code : 'AUTH_INVALID'
-              const message = typeof payload.message === 'string' && payload.message !== '' ? payload.message : code
+              const sanitized = typeof payload.message === 'string' ? sanitizeSocketDiagnosticText(payload.message) : ''
+              const message = sanitized !== '' ? sanitized : code
               if (code === 'ACCOUNT_AUTH_EXPIRED') {
                 this.forceRefreshNext = true
                 this.lastAuthError = code
@@ -470,7 +476,6 @@ export class HostLink {
       // failed while connecting fires error again and no close, so it is called once.
       // When an ErrorEvent carries no detail/code (Node 24 undici), keep onclose attached
       // briefly so an immediate CloseEvent (e.g. code 1006) merges into one diagnostic.
-      let closing = false
       let pendingEmptyError = false
       const finishEmptyError = (closeInfo?: ReturnType<typeof extractSocketCloseDetails>): void => {
         if (!pendingEmptyError) return
@@ -492,15 +497,15 @@ export class HostLink {
           accepted,
           url: sanitizedUrl,
         })
-        closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
         end()
+        closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
       }
       socket.onerror = (event) => {
         if (!this.running || this.immediateReconnect) {
           end()
           return
         }
-        if (closing) return
+        if (closing || attemptReported) return
         closing = true
         const info = extractSocketErrorDetails(event)
         if (info.detail === undefined && info.code === undefined) {
@@ -521,8 +526,8 @@ export class HostLink {
           accepted,
           url: sanitizedUrl,
         })
-        closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
         end()
+        closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
       }
       socket.onclose = (event) => {
         if (!this.running || this.immediateReconnect) {
