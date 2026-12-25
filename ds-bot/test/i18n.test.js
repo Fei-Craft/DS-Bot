@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { DICTIONARY, LANGUAGES, dateLocale, ensureLocale, hostText, installLocale, isLocaleLoaded, language, loadAllLocales, localAgentHostText, t } from '../src/client/i18n.js'
 import * as i18nMod from '../src/client/i18n.js'
+import { HOST_ERRORS } from '../src/client/locales/zh.js'
 import { DSH_JA, HOST_ERRORS_JA } from '../src/client/locales/ja.js'
 import { DSH_KO, HOST_ERRORS_KO } from '../src/client/locales/ko.js'
 import { DSH_ES, HOST_ERRORS_ES } from '../src/client/locales/es.js'
@@ -265,6 +266,7 @@ test('copy follows the DSH language across all locales and stays English without
 
 test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   const hostTables = {
+    zh: HOST_ERRORS,
     ja: HOST_ERRORS_JA,
     ko: HOST_ERRORS_KO,
     es: HOST_ERRORS_ES,
@@ -273,12 +275,22 @@ test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   }
   const base = HOST_ERRORS_JA
   assert.ok(Array.isArray(base) && base.length > 0)
+  const keyOf = re => `${re.source}/${re.flags}`
+  const zhKeys = new Set(HOST_ERRORS.map(([re]) => keyOf(re)))
+  assert.equal(zhKeys.size, HOST_ERRORS.length, 'HOST_ERRORS (zh) must not contain duplicate regexes')
   const groupCount = re => new RegExp(`${re.source}|`).exec('').length - 1
   for (const [loc, table] of Object.entries(hostTables)) {
-    assert.equal(table.length, base.length, `HOST_ERRORS length mismatch for ${loc}`)
-    for (let i = 0; i < base.length; i++) {
-      assert.equal(table[i][0].source, base[i][0].source, `HOST_ERRORS[${i}] regex source mismatch for ${loc}`)
-      assert.equal(table[i][0].flags, base[i][0].flags, `HOST_ERRORS[${i}] regex flags mismatch for ${loc}`)
+    assert.equal(table.length, HOST_ERRORS.length, `HOST_ERRORS length mismatch for ${loc}`)
+    const tableKeys = new Set(table.map(([re]) => keyOf(re)))
+    const missing = [...zhKeys].filter(key => !tableKeys.has(key))
+    const extra = [...tableKeys].filter(key => !zhKeys.has(key))
+    assert.deepEqual(missing, [], `HOST_ERRORS missing zh patterns for ${loc}`)
+    assert.deepEqual(extra, [], `HOST_ERRORS extra patterns vs zh for ${loc}`)
+    for (let i = 0; i < table.length; i++) {
+      if (loc !== 'zh') {
+        assert.equal(table[i][0].source, base[i][0].source, `HOST_ERRORS[${i}] regex source mismatch for ${loc}`)
+        assert.equal(table[i][0].flags, base[i][0].flags, `HOST_ERRORS[${i}] regex flags mismatch for ${loc}`)
+      }
       const groups = groupCount(table[i][0])
       for (const m of table[i][1].matchAll(/\$(\d+)/g)) {
         assert.ok(Number(m[1]) >= 1 && Number(m[1]) <= groups, `HOST_ERRORS[${i}] bad $${m[1]} ref for ${loc}`)
@@ -452,6 +464,15 @@ test('user-facing host errors translate across all non-English locales', () => {
     'System permissions are not available here',
     'This host keeps no Bot data folder, so it has no avatar library.',
     'DS Bot is shutting down',
+    // Extra folders & DeepSeek services / voice / credential store
+    'A Bot or a group can have at most 5 extra folders',
+    'Writer runs on a local agent, which keeps its own file permissions, so it has no extra folders',
+    'Writer works in extra folders, and a private Bot works in its own folder only. Remove its extra folders first',
+    'The DeepSeek API key (DEEPSEEK_API_KEY) is not set',
+    'This DSH has no speech-to-text service (voice input is not mounted)',
+    'The speech provider is registering',
+    'This DSH has no credential store.',
+    "DS Bot cannot tell the DeepSeek key from another server's: custom base URL is set",
   ]
   const mock = fakeLocale('zh')
   const off = installLocale(mock)

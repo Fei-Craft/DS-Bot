@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { INTENT_TEXT_MAX, acceptValue, cleanSpecs, readPlan } from '../src/shared/settings-intent.js'
 import { INTENT_SYSTEM, planSettings } from '../src/host/settings-intent.js'
+import { redactor } from '../src/host/secrets.js'
 
 const SPECS = [
   { id: 'color-mode', kind: 'choice', name: 'Color mode', value: 'light', options: [['light', 'Light'], ['dark', 'Dark']] },
@@ -100,4 +101,65 @@ test('the host refuses what it cannot plan, before any model call where it can',
   await assert.rejects(planSettings(host({ finish: { kind: 'length' } }), body), /did not finish/)
   await assert.rejects(planSettings(host({ finish: { kind: 'error', failure: { message: 'Out of quota' } } }), body), /Out of quota/)
   await assert.rejects(planSettings(host({ answer: 'Done!' }), body), /cannot read/)
+})
+
+test('short saved secrets matching static catalog options or bounds do not lock out planSettings, while user text and values stay blocked', async () => {
+  const shortRedact = redactor([
+    { name: 'MODE_PIN', value: 'dark' },
+    { name: 'AUTO_KEY', value: 'auto' },
+    { name: 'CODE_KEY', value: 'code' },
+    { name: 'PIN_1000', value: '1000' },
+    { name: 'CHAT_KEY', value: 'chat' },
+    { name: 'PASS', value: 'hunter2' },
+  ])
+  const richSpecs = [
+    ...SPECS.map(spec => (spec.id === 'color-mode' ? { ...spec, value: 'dark' }
+      : spec.id === 'default-model' ? { ...spec, value: 'deepseek/chat' }
+        : spec)),
+    { id: 'auto-update', kind: 'switch', name: 'Updates: Automatic updates', value: true },
+    { id: 'code-font', kind: 'text', name: 'Appearance: Code font', value: null, nullable: true },
+    { id: 'memory-limit-team', kind: 'number', name: 'Memory: Team memory size', value: 4000, min: 1000, max: 200000, step: 1000 },
+    { id: 'network-proxy-address', kind: 'text', name: 'Network: Proxy address', value: 'http://127.0.0.1:7890', nullable: true },
+    { id: 'bot:chief:name', kind: 'text', name: 'Chief: Name', value: 'Chief' },
+    { id: 'go:bot:chief', kind: 'open', name: 'Bot: Chief, all settings' },
+  ]
+  const rt = host({
+    redactSecrets: shortRedact,
+    answer: '{"items":[{"id":"font-size","value":16}],"note":""}',
+  })
+  assert.deepEqual(
+    await planSettings(rt, { text: 'make font bigger', settings: richSpecs, models: MODELS }),
+    { items: [{ id: 'font-size', value: 16 }], note: '' },
+  )
+  assert.equal(rt.calls.length, 2)
+
+  // Saved secrets in user input, free-text setting values, or dynamic Bot/Group entity names are still refused.
+  for (const badBody of [
+    { text: 'set password to hunter2', settings: richSpecs, models: MODELS },
+    { text: 'switch to dark mode', settings: richSpecs, models: MODELS },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs.filter(s => s.id !== 'network-proxy-address'), { id: 'network-proxy-address', kind: 'text', name: 'Network: Proxy address', value: 'http://proxy.internal/hunter2', nullable: true }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:b2:role', kind: 'text', name: 'Ops: Label', value: 'uses hunter2', nullable: true }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:bot:b3', kind: 'open', name: 'Bot: hunter2, all settings' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:b4:model', kind: 'model', name: 'hunter2: Model', value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+  ]) {
+    const blocked = host({ redactSecrets: shortRedact })
+    await assert.rejects(planSettings(blocked, badBody), /saved secret/)
+    assert.equal(blocked.calls.length, 0)
+  }
 })

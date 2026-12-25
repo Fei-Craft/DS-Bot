@@ -39,6 +39,27 @@ const cleanModels = list => (Array.isArray(list) ? list : [])
   .filter(model => typeof model?.ref === 'string' && model.ref !== '' && model.ref.length <= 200)
   .map(model => ({ ref: model.ref, name: String(model.name ?? model.ref).slice(0, 120) }))
 
+const HEX_COLOR = /^#[0-9a-f]{6}$/i
+
+const userValueOf = (spec, models) => {
+  if (typeof spec.value !== 'string' || spec.value === '') return undefined
+  if (spec.kind === 'choice' && spec.options?.some(([id]) => id === spec.value)) return undefined
+  if (spec.kind === 'model' && models.some(model => model.ref === spec.value)) return undefined
+  if (spec.kind === 'color' && HEX_COLOR.test(spec.value)) return undefined
+  return spec.value
+}
+
+const dynamicEntityNameOf = (spec) => {
+  if (spec.kind === 'open' && (spec.id.startsWith('go:bot:') || spec.id.startsWith('go:room:'))) {
+    return /^(?:Bot|Group chat):\s*(.+),\s*all settings$/.exec(spec.name)?.[1]
+  }
+  if (spec.id.startsWith('bot:') || spec.id.startsWith('room:')) {
+    const sep = spec.name.lastIndexOf(': ')
+    return sep > 0 ? spec.name.slice(0, sep) : undefined
+  }
+  return undefined
+}
+
 /**
  * @param {any} rt
  * @param {{ text?: unknown, settings?: unknown, models?: unknown }} body
@@ -54,11 +75,16 @@ export async function planSettings(rt, body, signal) {
   const ref = await rt.defaultBotModel()
   const route = splitRef(ref)
   if (!route?.model || rt.isLocalAgentRef?.(ref)) throw refused('No model is available yet. Add one in Settings.')
-  const input = JSON.stringify({ settings: [...specs.values()], models, request })
+  const specList = [...specs.values()]
+  const input = JSON.stringify({ settings: specList, models, request })
   // A saved secret in the request stays on this computer, and so does one nobody saved yet.
+  // Scan only user input and user-mutable fields so short saved secrets matching static
+  // schema keywords or option ids (e.g. "dark", "auto", "code", "1000") never lock out Settings.
   await rt.loadSecrets?.()
-  if ([request, ...[...specs.values()].map(spec => spec.value)].some(text => typeof text === 'string' && detectSecrets(text).length > 0)) throw refused('The request contains a secret')
-  if (rt.redactSecrets && rt.redactSecrets(input) !== input) throw refused('The request contains a saved secret')
+  const entityNames = specList.map(dynamicEntityNameOf).filter(text => typeof text === 'string' && text !== '')
+  if ([request, ...specList.map(spec => spec.value), ...entityNames].some(text => typeof text === 'string' && detectSecrets(text).length > 0)) throw refused('The request contains a secret')
+  const userTexts = [request, ...specList.map(spec => userValueOf(spec, models)), ...entityNames]
+  if (rt.redactSecrets && userTexts.some(text => typeof text === 'string' && rt.redactSecrets(text) !== text)) throw refused('The request contains a saved secret')
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
   const messages = rt.tagUsage([createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } })], { sessionId: '', kind: 'settings' })
   const assembler = await rt.assembleLlm({

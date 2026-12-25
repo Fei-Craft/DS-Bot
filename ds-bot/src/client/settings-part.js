@@ -564,5 +564,9 @@ export function settingsRoutePage(route, env) {
   if (route.connector) return h(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster })
   if (bot) return h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }))
   if (room) return h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run }))
-  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, { ...env, diagnostics: route.diagnostics })
+  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...(route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}),
+  })
 }

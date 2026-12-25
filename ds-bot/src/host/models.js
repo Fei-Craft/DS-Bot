@@ -1134,11 +1134,11 @@ export function install(rt) {
   const defaultModel = async () => pickDefault(await catalog())
 
   // The model a create that names none starts on: the team's pick while the catalog
-  // still serves it, else the DSH default. A create fixes the ref then, so a later
-  // change of either default leaves the Bot alone.
+  // still serves a keyed, answerable route for it, else the DSH default. A create fixes
+  // the ref then, so a later change of either default leaves the Bot alone.
   const pickBotDefault = (entries) => {
     const preferred = state.prefs.defaultBotModel
-    return !isLocal(preferred) && entries.some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
+    return answerable(usableOf(entries)).some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
   }
   const defaultBotModel = async () => pickBotDefault(await catalog())
 
