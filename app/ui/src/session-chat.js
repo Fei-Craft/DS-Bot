@@ -1862,6 +1862,8 @@ const VIRTUAL_THRESHOLD = 48
 const VIRTUAL_OVERSCAN_PX = 1600
 const VIRTUAL_MIN_ROWS = 20
 const VIRTUAL_ROW_GAP_PX = 6
+const VIRTUAL_SYNC_TOP_TOL_PX = 16
+const VIRTUAL_SYNC_SIZE_TOL_PX = 16
 
 const IMAGE_FILE_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i
 const MD_IMAGE_RE = /!\[[^\]]*\]\(/g
@@ -2234,7 +2236,9 @@ export function SessionTranscript({
       prev.visit === sessionVisitRef.current
         && !force
         && prev.scrollTopSynced === nextSynced
-        && (following || Math.abs(prev.scrollTop - nextTop) < topTol)
+        // Use the live unfollowed flag (`nextSynced = !followingNow`) rather than the render-closure
+        // `following` prop so an unfollow transition before React re-renders never drops scrollTop.
+        && (!nextSynced || Math.abs(prev.scrollTop - nextTop) < topTol)
         && Math.abs(prev.height - nextHeight) < sizeTol
         && Math.abs(prev.flowTop - nextFlowTop) < sizeTol
         ? prev
@@ -2409,7 +2413,7 @@ export function SessionTranscript({
         && pendingPrependShiftRef.current.deltaPx !== 0
       if (hadPrependShift) pendingPrependShiftRef.current = emptyShift(sessionId)
       if (!followingNow) anchorRef.current = captureViewportAnchor(scroller, flow)
-      syncViewportMetrics(nextTop, nextHeight, nextFlowTop, nextSynced, hadPrependShift, 80, 16)
+      syncViewportMetrics(nextTop, nextHeight, nextFlowTop, nextSynced, hadPrependShift, VIRTUAL_SYNC_TOP_TOL_PX, VIRTUAL_SYNC_SIZE_TOL_PX)
       if (bumpHeights) setHeightTick(tick => tick + 1)
     }
     const schedule = () => {
@@ -2478,8 +2482,19 @@ export function SessionTranscript({
     }
     if (beforeBreakFollowRef) beforeBreakFollowRef.current = captureBreakAnchor
     if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.hidden) return
+      // Hold the slot while `sync` measures: with `rafId` at 0 a deferred image shrink would
+      // queue a frame whose handle `sync` then overwrites, leaving it running after cleanup.
+      if (rafId !== 0) cancelAnimationFrame(rafId)
+      rafId = -1
+      sync()
+    }
     if (!preparing) sync()
     scroller.addEventListener('scroll', onScrollerScroll, { passive: true })
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
     if (flow) {
       flow.addEventListener('load', onMediaSettled, { capture: true, passive: true })
       flow.addEventListener('error', onMediaSettled, { capture: true, passive: true })
@@ -2495,6 +2510,9 @@ export function SessionTranscript({
       if (beforeBreakFollowRef?.current === captureBreakAnchor) beforeBreakFollowRef.current = null
       if (reconcileAnchorRef?.current === reconcileAnchorDrift) reconcileAnchorRef.current = null
       scroller.removeEventListener('scroll', onScrollerScroll)
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       if (flow) {
         flow.removeEventListener('load', onMediaSettled, { capture: true })
         flow.removeEventListener('error', onMediaSettled, { capture: true })
@@ -2818,14 +2836,20 @@ export function SessionTranscript({
       if (!hidden) {
         if (!followingNow && scroller && flow) {
           anchorRef.current = captureViewportAnchor(scroller, flow)
+          const curTop = scroller.scrollTop || 0
+          const curHeight = scroller.clientHeight || 0
           const curOrigin = computeVirtualOriginTop(scroller, flow)
           const hasPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
             && pendingPrependShiftRef.current.deltaPx !== 0
-          if (hasPrependShift
-            || !activeMetrics.scrollTopSynced
-            || Math.abs((scroller.scrollTop || 0) - activeMetrics.scrollTop) >= 80
-            || Math.abs(curOrigin - activeMetrics.flowTop) >= 16) {
+          const metricsDrifted = !activeMetrics.scrollTopSynced
+            || Math.abs(curTop - activeMetrics.scrollTop) >= VIRTUAL_SYNC_TOP_TOL_PX
+            || Math.abs(curHeight - activeMetrics.height) >= VIRTUAL_SYNC_SIZE_TOL_PX
+            || Math.abs(curOrigin - activeMetrics.flowTop) >= VIRTUAL_SYNC_SIZE_TOL_PX
+          if (hasPrependShift) {
             scheduleSyncRef.current?.()
+          } else if (metricsDrifted && !(keepRestored && curTop === 0 && activeMetrics.scrollTop > 0)) {
+            // Sync immediately on commit instead of waiting for a background-throttled rAF.
+            syncViewportMetrics(curTop, curHeight, curOrigin, true, false, VIRTUAL_SYNC_TOP_TOL_PX, VIRTUAL_SYNC_SIZE_TOL_PX)
           }
         } else {
           anchorRef.current = null
@@ -2837,7 +2861,7 @@ export function SessionTranscript({
       anchorRef.current = null
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, classicDeferring, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState])
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classicDeferring, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, activeMetrics.scrollTop, activeMetrics.height, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
