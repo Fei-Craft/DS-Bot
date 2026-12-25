@@ -27,6 +27,7 @@ const PREFIX_WARN_RATIO = 0.4
 const DEFAULT_CACHE_MS = 0
 const CATALOG_CACHE_TTL_MS = 5 * 60_000
 const DSH_SYNTHETIC_PI_AI_WINDOW = 1_000_000
+const DSH_SYNTHETIC_PI_AI_MAX_TOKENS = 128_000
 
 const PROMPT_TOKEN_OVERFLOW = /\b(?:prompt|input)\s+(?:is\s+)?too\s+long\b|\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b|\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i
 const BYTE_PAYLOAD_OVERFLOW = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b|\b\d+(?:[.,]\d+)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb)\b/i
@@ -70,6 +71,10 @@ function hasRateOrOutputConfigRejection(errorOrFailure, fallbackMessage) {
       if (code === 'RATE_LIMIT' || code === 'QUOTA') return true
       const status = current?.status ?? current?.statusCode ?? current?.failure?.status ?? current?.failure?.statusCode
       if (status === 429) return true
+      const msg = typeof current === 'string'
+        ? current
+        : String(current?.message ?? current?.failure?.message ?? '')
+      if (httpStatusOfError(current, msg) === 429) return true
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
   }
@@ -264,6 +269,15 @@ export function install(rt) {
     return baseProfile.defaultContextWindow !== DSH_SYNTHETIC_PI_AI_WINDOW
   }
 
+  const allowExplicitBaseDefaultMaxTokens = (provider, baseProfile, rawInherited = rawPiAiInheritedOf()) => {
+    if (!baseProfile || typeof baseProfile !== 'object') return false
+    if (rawInherited !== undefined) {
+      const rawBaseProfile = rawInherited.providers?.[provider]
+      return rawBaseProfile !== null && typeof rawBaseProfile === 'object' && rawBaseProfile.defaultMaxTokens !== undefined
+    }
+    return baseProfile.defaultMaxTokens !== DSH_SYNTHETIC_PI_AI_MAX_TOKENS
+  }
+
   const hasExplicitModelWindow = (profile, model, { allowDefaultWindow = true } = {}) => {
     if (!profile || typeof profile !== 'object') return false
     if (allowDefaultWindow && Number.isInteger(profile.defaultContextWindow) && profile.defaultContextWindow > 0) return true
@@ -274,6 +288,43 @@ export function install(rt) {
       if (entry && typeof entry === 'object' && Number.isInteger(entry.contextWindow) && entry.contextWindow > 0) return true
     }
     return false
+  }
+
+  const hasExplicitModelMaxTokens = (profile, model, { allowDefaultMaxTokens = true } = {}) => {
+    if (!profile || typeof profile !== 'object') return false
+    if (allowDefaultMaxTokens && Number.isInteger(profile.defaultMaxTokens) && profile.defaultMaxTokens > 0) return true
+    const override = profile.modelOverrides && typeof profile.modelOverrides === 'object' ? profile.modelOverrides[model] : undefined
+    if (Number.isInteger(override?.maxTokens) && override.maxTokens > 0) return true
+    if (Array.isArray(profile.models)) {
+      const entry = profile.models.find(m => (typeof m === 'string' ? m : m?.id) === model)
+      if (entry && typeof entry === 'object' && Number.isInteger(entry.maxTokens) && entry.maxTokens > 0) return true
+    }
+    return false
+  }
+
+  // Symmetric guard for DSH's schema-filled `defaultMaxTokens: 128_000` on
+  // custom `llm-pi-ai` profiles so an undeclared 131,072-window model is never
+  // stripped of >95% of its usable budget by a synthetic 128k output reserve.
+  function isSyntheticPiAiDefaultMaxTokens(provider, model, declaredMaxTokens) {
+    if (declaredMaxTokens !== DSH_SYNTHETIC_PI_AI_MAX_TOKENS) return false
+    const section = piAiSectionOf()
+    if (!section || (section.user === undefined && section.base === undefined)) return false
+    const userProfile = section.user?.providers?.[provider]
+    const baseProfile = section.base?.providers?.[provider]
+    const valueProfile = section.value?.providers?.[provider]
+    if (userProfile === undefined && baseProfile === undefined && valueProfile === undefined) return false
+    if (hasExplicitModelMaxTokens(userProfile, model)) return false
+    const rawInherited = rawPiAiInheritedOf()
+    const allowBaseDefault = allowExplicitBaseDefaultMaxTokens(provider, baseProfile, rawInherited)
+    if (hasExplicitModelMaxTokens(baseProfile, model, { allowDefaultMaxTokens: allowBaseDefault })) return false
+    const rawBaseProfile = rawInherited?.providers?.[provider]
+    if (hasExplicitModelMaxTokens(rawBaseProfile, model)) return false
+    let cfgEntry
+    try {
+      cfgEntry = ctx?.llm?.listConfigurableProviders?.()?.find(entry => entry?.provider === provider)
+    } catch {}
+    return cfgEntry?.declared === true
+      || (cfgEntry === undefined && typeof (userProfile ?? baseProfile)?.api === 'string')
   }
 
   const stripProviderPrefix = (provider, id) => {
@@ -372,6 +423,7 @@ export function install(rt) {
           user: piAiSection.user?.providers?.[name] ?? null,
           base: piAiSection.base?.providers?.[name] ?? null,
           rawBaseDefaultWindow: rawInherited?.providers?.[name]?.defaultContextWindow ?? null,
+          rawBaseDefaultMaxTokens: rawInherited?.providers?.[name]?.defaultMaxTokens ?? null,
         }))
       }
     }
@@ -413,6 +465,9 @@ export function install(rt) {
         const explicitBaseDefaultWindow = allowExplicitBaseDefaultWindow(provider, piAiBase, inherited)
           ? (piAiBase?.defaultContextWindow ?? null)
           : null
+        const explicitBaseDefaultMaxTokens = allowExplicitBaseDefaultMaxTokens(provider, piAiBase, inherited)
+          ? (piAiBase?.defaultMaxTokens ?? null)
+          : null
         const entry = Array.isArray(piAi.models) ? piAi.models.find(m => (typeof m === 'string' ? m : m?.id) === model) : undefined
         const override = piAi.modelOverrides && typeof piAi.modelOverrides === 'object' ? piAi.modelOverrides[model] : undefined
         const userEntry = Array.isArray(piAiUser?.models) ? piAiUser.models.find(m => (typeof m === 'string' ? m : m?.id) === model) : undefined
@@ -422,7 +477,7 @@ export function install(rt) {
           defaultContextWindow: piAi.defaultContextWindow ?? null,
           userDefaultContextWindow: piAiUser?.defaultContextWindow ?? explicitBaseDefaultWindow ?? null,
           defaultMaxTokens: piAi.defaultMaxTokens ?? null,
-          userDefaultMaxTokens: piAiUser?.defaultMaxTokens ?? piAiBase?.defaultMaxTokens ?? null,
+          userDefaultMaxTokens: piAiUser?.defaultMaxTokens ?? explicitBaseDefaultMaxTokens ?? null,
           entry: entry ?? null,
           userEntry: userEntry ?? null,
           override: override ?? null,
@@ -920,8 +975,11 @@ export function install(rt) {
     const validDeclared = rawDeclared !== null && await isSyntheticPiAiDefaultWindow(route.provider, route.model, rawDeclared)
       ? null
       : rawDeclared
-    const declaredMaxTokens = Number.isInteger(info?.defaultMaxTokens) && info.defaultMaxTokens > 0 ? info.defaultMaxTokens : null
-    const reserve = route.maxTokens ?? info?.defaultMaxTokens
+    const rawDeclaredMaxTokens = Number.isInteger(info?.defaultMaxTokens) && info.defaultMaxTokens > 0 ? info.defaultMaxTokens : null
+    const declaredMaxTokens = rawDeclaredMaxTokens !== null && isSyntheticPiAiDefaultMaxTokens(route.provider, route.model, rawDeclaredMaxTokens)
+      ? null
+      : rawDeclaredMaxTokens
+    const reserve = route.maxTokens ?? declaredMaxTokens
     const validReserve = Number.isInteger(reserve) && reserve > 0 ? reserve : 0
     const baseResolved = validDeclared !== null
       ? { window: validDeclared, reserve: validReserve, source: 'model-declared', reported: false }

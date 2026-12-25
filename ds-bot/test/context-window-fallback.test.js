@@ -1692,6 +1692,8 @@ test('rate/quota/periodic limits, standalone output-config errors, and unrecover
     { code: 'INVALID_REQUEST', status: 400, message: 'Combined input and output tokens limit is 30000 / min' },
     { code: 'INVALID_REQUEST', status: 400, message: 'Combined input and output tokens limit is 30000 tokens/s' },
     { code: 'UNKNOWN', status: 429, message: 'Combined input and output tokens limit exceeded' },
+    { code: 'UNKNOWN', message: 'upstream failed', cause: { code: 'HTTP_429', message: 'Combined input and output tokens limit is 128000' } },
+    { code: 'UNKNOWN', message: 'upstream failed', cause: { message: '429 Combined input and output tokens limit is 128000' } },
   ]
 
   const outputConfigCases = [
@@ -1715,7 +1717,7 @@ test('rate/quota/periodic limits, standalone output-config errors, and unrecover
   for (const failure of rateAndQuotaCases) {
     assert.notEqual(normalizeFailureCode(failure), 'CONTEXT_WINDOW_EXCEEDED', `rate/quota must not become overflow: ${failure.message}`)
     assert.equal(isTokenContextOverflow(failure), false, `isTokenContextOverflow must be false: ${failure.message}`)
-    assert.equal(cr.learnWindowCeiling(route, { ...failure, lastInputTokens: 50_000 }), undefined, `must not learn window: ${failure.message}`)
+    assert.equal(cr.learnWindowCeiling(route, { error: failure, ...failure, lastInputTokens: 50_000 }), undefined, `must not learn window: ${failure.message}`)
   }
 
   for (const message of outputConfigCases) {
@@ -1988,5 +1990,78 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
     gwMaxTokens = 65_536
     assert.equal(cr.learnedCeilingOf('gw', 'm1'), undefined, 'changing defaultMaxTokens invalidates stale learned entry')
     assert.equal(cr.learnedCeilingOf('other', 'm2'), 32_768, 'sibling provider learned entry stays intact')
+  }
+
+  // 5) Synthetic DSH pi-ai schema-filled defaultMaxTokens (128,000) must not collapse a 131,072-window
+  //    custom model to 3,072 usable tokens, while explicit user maxTokens (128,000) is still subtracted in full.
+  {
+    const settings = {
+      describe: () => [
+        {
+          ns: 'llm-pi-ai',
+          revision: 1,
+          value: {
+            providers: {
+              ollama: {
+                api: 'openai-completions',
+                baseURL: 'http://127.0.0.1:11434/v1',
+                defaultContextWindow: 1_000_000,
+                defaultMaxTokens: 128_000,
+                models: [{ id: 'qwen3', contextWindow: 131_072 }],
+              },
+              explicitGw: {
+                api: 'openai-completions',
+                baseURL: 'http://gw.example/v1',
+                defaultContextWindow: 1_000_000,
+                defaultMaxTokens: 128_000,
+                models: [{ id: 'explicit-128k', contextWindow: 200_000, maxTokens: 128_000 }],
+              },
+            },
+          },
+          user: {
+            providers: {
+              ollama: {
+                api: 'openai-completions',
+                baseURL: 'http://127.0.0.1:11434/v1',
+                models: [{ id: 'qwen3', contextWindow: 131_072 }],
+              },
+              explicitGw: {
+                api: 'openai-completions',
+                baseURL: 'http://gw.example/v1',
+                models: [{ id: 'explicit-128k', contextWindow: 200_000, maxTokens: 128_000 }],
+              },
+            },
+          },
+          base: {
+            providers: {
+              ollama: { defaultContextWindow: 1_000_000, defaultMaxTokens: 128_000 },
+              explicitGw: { defaultContextWindow: 1_000_000, defaultMaxTokens: 128_000 },
+            },
+          },
+        },
+      ],
+    }
+    const ctx = fakeContext({ services: { settings } })
+    ctx.llm = {
+      listConfigurableProviders: () => [
+        { provider: 'ollama', declared: true },
+        { provider: 'explicitGw', declared: true },
+      ],
+      resolveModelInfo: async (provider) => (
+        provider === 'ollama'
+          ? { context: { contextWindow: 131_072 }, defaultMaxTokens: 128_000 }
+          : { context: { contextWindow: 200_000 }, defaultMaxTokens: 128_000 }
+      ),
+    }
+    const cr = installContextRuntime({ ctx, config: { checkRatio: 0.8 }, state: {} })
+
+    const ollamaWin = await cr.resolveWindow({ id: 's-ollama', requestHeader: () => ({ config: { provider: 'ollama', model: 'qwen3' } }) })
+    assert.equal(ollamaWin.window, 131_072)
+    assert.equal(ollamaWin.reserve, 0, 'synthetic pi-ai defaultMaxTokens=128000 must be stripped for undeclared custom model')
+    const ollamaLines = await cr.linesForSession({ id: 's-ollama', requestHeader: () => ({ config: { provider: 'ollama', model: 'qwen3' } }) })
+    assert.equal(ollamaLines.usable, 131_072)
+
+    const explicitLines = await cr.linesForSession({ id: 's-explicit', requestHeader: () => ({ config: { provider: 'explicitGw', model: 'explicit-128k' } }) })
+    assert.equal(explicitLines.usable, 72_000, 'explicit user maxTokens=128000 is still subtracted in full')
   }
 })
