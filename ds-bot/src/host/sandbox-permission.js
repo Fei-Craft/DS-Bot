@@ -212,17 +212,6 @@ function defaultProbeFiles() {
   }))]
 }
 
-export function hasUnsupportedPermissionPath(args) {
-  if (!Array.isArray(args)) return false
-  return args.some(arg => {
-    if (typeof arg !== 'string') return false
-    const value = arg.startsWith('--allow-fs-read=')
-      ? arg.slice('--allow-fs-read='.length)
-      : arg
-    return value.includes(',')
-  })
-}
-
 function summarizeProbeFailure(res) {
   if (res?.error?.message) return res.error.message
   const stderr = String(res?.stderr ?? '').trim()
@@ -252,14 +241,12 @@ export function probePermissionFlag(env = {}, options) {
     return result
   }
 
-  // Node splits `--allow-fs-read` on ASCII `,` (and warns even on Node 24),
-  // truncating paths such as `C:\Users\Smith, John\...` and causing worker
-  // launches to fail with ERR_ACCESS_DENIED even though `-e ''` exits 0.
-  if (hasUnsupportedPermissionPath(allowArgs) || hasUnsupportedPermissionPath(probeFiles)) {
-    warn('[sandbox-permission] Disabling Node --permission: allowlist path contains a comma (","); running QuickJS WASM sandbox without --permission.')
-    return record(false)
-  }
-
+  // Probe real file reads under `--permission` using the exact allowlist args
+  // we will pass to child workers (each path in its own `--allow-fs-read=`
+  // flag, which Node 20.7+ / Electron 44 treats literally even when paths
+  // contain commas like `C:\Users\Smith, John\...`). Any runtime where a path
+  // is unreadable (e.g., older Node splitting on `,` or broken package layout)
+  // fails the probe and falls back cleanly with a warning.
   const probeCode = probeFiles.length > 0
     ? `const fs = require('node:fs'); for (const p of ${JSON.stringify(probeFiles)}) fs.readFileSync(p)`
     : ''

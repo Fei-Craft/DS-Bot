@@ -6,7 +6,6 @@ import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   QUICKJS_PACKAGES,
-  hasUnsupportedPermissionPath,
   probePermissionFlag,
   unpackedAsarPath,
   workerReadAllowArgs,
@@ -190,43 +189,61 @@ describe('sandbox-permission', () => {
     )
   })
 
-  it('detects comma-containing allowlist paths and disables --permission safely with a warning', () => {
-    assert.equal(hasUnsupportedPermissionPath(['--allow-fs-read=/Users/alice/ds-bot']), false)
-    assert.equal(hasUnsupportedPermissionPath(['--allow-fs-read=/Users/Smith, John/ds-bot']), true)
-    assert.equal(hasUnsupportedPermissionPath(['--allow-fs-read=C:\\Users\\Smith, John\\AppData\\Local\\Programs\\DS Bot\\resources\\app.asar.unpacked\\node_modules\\ds-bot']), true)
-    assert.equal(hasUnsupportedPermissionPath(['/Users/Team, Dev/app']), true)
-    assert.equal(hasUnsupportedPermissionPath(null), false)
-
-    const warnings = []
+  it('keeps --permission enabled for comma-containing paths on Node 20.7+ while failing closed via the real read probe when unreadable', (t) => {
+    const probeEnv = process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}
+    // Simulated runtime where a comma path fails the real read probe still falls back with a warning.
+    const simWarnings = []
     let spawnCalled = false
-    const supported = probePermissionFlag({}, {
+    const simSupported = probePermissionFlag({}, {
       allowArgs: ['--allow-fs-read=C:\\Users\\Smith, John\\ds-bot'],
-      probeFiles: [],
+      probeFiles: ['C:\\Users\\Smith, John\\ds-bot\\package.json'],
       spawn: () => {
         spawnCalled = true
-        return { status: 0 }
+        return { status: 1, stderr: 'Error [ERR_ACCESS_DENIED]: Access to this API has been restricted' }
       },
-      warn: msg => warnings.push(msg),
+      warn: msg => simWarnings.push(msg),
     })
-    assert.equal(supported, false)
-    assert.equal(spawnCalled, false)
-    assert.equal(warnings.length, 1)
-    assert.match(warnings[0], /comma/i)
+    assert.equal(spawnCalled, true)
+    assert.equal(simSupported, false)
+    assert.equal(simWarnings.length, 1)
+    assert.match(simWarnings[0], /ERR_ACCESS_DENIED/)
 
-    // Also refuses when a probe file path itself contains a comma.
-    const fileWarnings = []
-    const supportedFile = probePermissionFlag({}, {
-      allowArgs: ['--allow-fs-read=/Users/clean/ds-bot'],
-      probeFiles: ['/Users/Team, Dev/ds-bot/package.json'],
-      spawn: () => {
-        spawnCalled = true
-        return { status: 0 }
-      },
-      warn: msg => fileWarnings.push(msg),
-    })
-    assert.equal(supportedFile, false)
-    assert.equal(spawnCalled, false)
-    assert.equal(fileWarnings.length, 1)
+    // On real Node 20.7+ / Electron 44, each `--allow-fs-read=<path>` value is treated
+    // as a single literal path even when it contains a comma, preserving isolation.
+    if (!probePermissionFlag(probeEnv)) return
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-perm-comma-')))
+    t.after(() => rmSync(work, { recursive: true, force: true }))
+    const commaDir = join(work, 'Smith, John', 'ds-bot')
+    const deniedDir = join(work, 'other')
+    mkdirSync(commaDir, { recursive: true })
+    mkdirSync(deniedDir, { recursive: true })
+    const commaFile = join(commaDir, 'package.json')
+    const deniedFile = join(deniedDir, 'secret.json')
+    writeFileSync(commaFile, '{"name":"ds-bot"}')
+    writeFileSync(deniedFile, '{"secret":true}')
+
+    const okWarnings = []
+    assert.equal(
+      probePermissionFlag(probeEnv, {
+        allowArgs: [`--allow-fs-read=${commaDir}`],
+        probeFiles: [commaFile],
+        warn: msg => okWarnings.push(msg),
+      }),
+      true,
+    )
+    assert.deepEqual(okWarnings, [])
+
+    const deniedWarnings = []
+    assert.equal(
+      probePermissionFlag(probeEnv, {
+        allowArgs: [`--allow-fs-read=${commaDir}`],
+        probeFiles: [deniedFile],
+        warn: msg => deniedWarnings.push(msg),
+      }),
+      false,
+    )
+    assert.equal(deniedWarnings.length, 1)
+    assert.match(deniedWarnings[0], /ERR_ACCESS_DENIED|Access to this API has been restricted/)
   })
 
   it('probePermissionFlag verifies real file reads under --permission and falls back with a warning when unreadable', (t) => {
