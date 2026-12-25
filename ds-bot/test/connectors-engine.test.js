@@ -3686,6 +3686,7 @@ test('retired catalog OAuth connections (including allowlisted Figma) migrate in
   await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_REFRESH', value: 'xoxe-legacy-slack', scope: [] })
   await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_CLIENT_SECRET', value: 'secret-legacy-slack', scope: [] })
   await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'fig-allowlisted-token', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_REFRESH', value: 'fig-allowlisted-refresh', scope: [] })
   await seedCtx.dispose()
 
   // Write legacy v0.4.x connector state (no `.custom`) and pending connectorRequests before upgrade.
@@ -3755,6 +3756,41 @@ test('retired catalog OAuth connections (including allowlisted Figma) migrate in
   assert.equal(rt.secretValue('CONNECTOR_FIGMA_TOKEN'), 'fig-allowlisted-token', 'working allowlisted Figma grant is preserved on upgrade')
   assert.equal(rt.state.connectors.asana, undefined, 'unconnected retired shell is removed to free its ID')
 
+  // Migrated allowlisted Figma grant (`via: 'catalog'`) can still refresh on 401
+  // using its saved public client ID while keeping issuer/origin pin checks intact.
+  const figmaRefreshCalls = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const u = String(url?.url ?? url)
+    if (u === 'https://api.figma.com/.well-known/oauth-authorization-server') {
+      return new Response(JSON.stringify({
+        issuer: 'https://api.figma.com',
+        authorization_endpoint: 'https://www.figma.com/oauth/mcp',
+        token_endpoint: 'https://api.figma.com/v1/oauth/token',
+        response_types_supported: ['code'],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (u === 'https://api.figma.com/v1/oauth/token') {
+      const form = new URLSearchParams(await new Request(url, init).text())
+      figmaRefreshCalls.push({ clientId: form.get('client_id'), refreshToken: form.get('refresh_token') })
+      return new Response(JSON.stringify({
+        access_token: 'fig-refreshed-token',
+        refresh_token: 'fig-refreshed-refresh',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return origFetch(url, init)
+  }
+  try {
+    const refreshed = await rt.connectorsInternals.refreshConnector('figma')
+    assert.equal(refreshed, true, 'migrated allowlisted Figma grant refreshes with its saved public client ID')
+    assert.deepEqual(figmaRefreshCalls, [{ clientId: 'allowlisted-figma-cid', refreshToken: 'fig-allowlisted-refresh' }])
+    assert.equal(rt.secretValue('CONNECTOR_FIGMA_TOKEN'), 'fig-refreshed-token')
+  } finally {
+    globalThis.fetch = origFetch
+  }
+
   // Dead-end pending request for retired unconnected Box is settled and its Bot notified; Notion stays pending.
   const boxReq = rt.state.connectorRequests.m1.find(r => r.id === 'req-box')
   const notionReq = rt.state.connectorRequests.m1.find(r => r.id === 'req-notion')
@@ -3794,11 +3830,18 @@ test('existing user Custom connector wins over a newly added built-in catalog en
       oauth: { authorizationServerUrl: 'https://gitlab.corp.internal', issuer: 'https://gitlab.corp.internal', tokenEndpointOrigin: 'https://gitlab.corp.internal' },
     },
   }
+  seededState.connectorRequests = {
+    m1: [
+      { id: 'req-corp-gitlab', connectorId: 'gitlab', name: 'GitLab', purpose: 'open corp MR', status: 'pending', askedAt: 1, callId: 'call-corp-gitlab' },
+    ],
+  }
   writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
 
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const delivered = []
+  rt.deliver = async (msg) => { delivered.push(msg) }
   await rt.load()
   await rt.loadSecrets()
 
@@ -3811,9 +3854,13 @@ test('existing user Custom connector wins over a newly added built-in catalog en
     headers: { Authorization: 'Bearer corp-private-gitlab-token' },
   }, 'private custom GitLab token must stay pinned to the custom server and never route to gitlab.com')
 
-  // Removing the custom server clears its secret and reveals the built-in GitLab catalog entry cleanly.
+  // Removing the custom server cancels its pending requests, clears its secret,
+  // and reveals the built-in GitLab catalog entry without fulfilling the old request.
   await rt.connectorEndpoint('connector-remove', { id: 'gitlab' })
   assert.equal(rt.secretValue('CONNECTOR_GITLAB_TOKEN'), undefined)
+  const corpReq = rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-gitlab')
+  assert.equal(corpReq?.status, 'canceled', 'removing custom GitLab cancels its pending request before built-in GitLab takes the ID')
+  assert.ok(delivered.some(m => m.toId === 'm1' && m.callId === 'call-corp-gitlab' && /removed/i.test(m.text)))
   const afterRemove = rt.connectorsView().connectors.filter(c => c.id === 'gitlab')
   assert.equal(afterRemove.length, 1)
   assert.equal(afterRemove[0].custom, undefined)

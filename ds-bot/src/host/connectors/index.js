@@ -391,6 +391,31 @@ export function install(rt) {
     }
   }
 
+  const cancelPendingRequests = async (predicate, textFor) => {
+    const settled = []
+    const now = Date.now()
+    for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
+      if (!Array.isArray(list)) continue
+      for (const request of list) {
+        if (request?.status !== 'pending' || !predicate(request)) continue
+        request.status = 'canceled'
+        request.settledAt = now
+        settled.push({ botId, request })
+      }
+    }
+    if (settled.length === 0) return
+    await rt.save()
+    for (const { botId, request } of settled) {
+      await rt.deliver({
+        toId: botId,
+        role: 'connector',
+        text: textFor(request),
+        ...(request.callId ? { callId: request.callId } : {}),
+        ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
+      }).catch(() => {})
+    }
+  }
+
   // Migrates legacy state left by retired catalog entries before mounting so
   // users with active Slack/Asana/Box/HubSpot/Figma connections keep working
   // under the same ID and tool prefix, unconnected shells are cleaned up to
@@ -423,11 +448,11 @@ export function install(rt) {
           if (current !== saved || current?.custom !== undefined) return
           const migrated = legacyCustomFor(id, current)
           if (migrated !== undefined) {
-            state.connectors = { ...(state.connectors ?? {}), [id]: { ...current, custom: migrated } }
+            state.connectors = { ...state.connectors, [id]: { ...current, custom: migrated } }
             CONNECTOR_IDS.add(id)
             await rt.save()
           } else if (!vaultUnavailable) {
-            const next = { ...(state.connectors ?? {}) }
+            const next = { ...state.connectors }
             delete next[id]
             state.connectors = next
             await rt.save()
@@ -437,34 +462,19 @@ export function install(rt) {
       if (stopped || rt.readOnly?.() !== undefined) return
       // Settle dead-end pending connectorRequests pointing at retired built-ins
       // that have no active or migrated connector entry, and notify their Bots.
-      const settled = []
-      const now = Date.now()
-      for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
-        if (!Array.isArray(list)) continue
-        for (const request of list) {
-          if (request?.status !== 'pending') continue
+      await cancelPendingRequests(
+        (request) => {
           const cid = request.connectorId
-          if (!Object.hasOwn(RETIRED_OAUTH_CATALOG, cid)) continue
-          if (entryFor(cid) !== undefined) continue
-          if (vaultUnavailable && state.connectors?.[cid] !== undefined) continue
-          request.status = 'canceled'
-          request.settledAt = now
-          settled.push({ botId, request })
-        }
-      }
-      if (settled.length > 0) {
-        await rt.save()
-        for (const { botId, request } of settled) {
+          if (!Object.hasOwn(RETIRED_OAUTH_CATALOG, cid)) return false
+          if (entryFor(cid) !== undefined) return false
+          if (vaultUnavailable && state.connectors?.[cid] !== undefined) return false
+          return true
+        },
+        (request) => {
           const label = request.name ?? RETIRED_OAUTH_CATALOG[request.connectorId]?.name ?? request.connectorId
-          await rt.deliver({
-            toId: botId,
-            role: 'connector',
-            text: `The ${label} built-in connector is no longer available. Carry on without it, or ask the user to add a custom MCP server if needed.`,
-            ...(request.callId ? { callId: request.callId } : {}),
-            ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
-          }).catch(() => {})
-        }
-      }
+          return `The ${label} built-in connector is no longer available. Carry on without it, or ask the user to add a custom MCP server if needed.`
+        },
+      )
     })().finally(() => {
       if (retiredMigration === run) retiredMigration = null
     })
@@ -1038,12 +1048,16 @@ export function install(rt) {
           rt.warn('ds-bot: connector %s token refresh discarded: the connection changed while it was in flight', id)
           return false
         }
-        // Refresh with the client that signed in: catalog → the current catalog id,
+        // Refresh with the client that signed in: catalog → the current catalog id
+        // (or the saved public client id for a migrated retired catalog grant),
         // CIMD → the published document id, DCR/manual → the stored id (+ secret).
         // Rows signed in before clients were persisted have no `client`: fall back to
         // CIMD when the AS supports it, otherwise ask the user to sign in again.
         const via = saved.client?.via
-        const clientId = via === 'catalog' ? entryFor(id)?.auth?.client?.id
+        const currentEntry = entryFor(id)
+        const migratedCatalogPublicClient = via === 'catalog' && currentEntry?.auth?.client?.id === undefined && currentEntry?.custom !== undefined
+        const clientId = via === 'catalog'
+          ? (currentEntry?.auth?.client?.id ?? (migratedCatalogPublicClient ? saved.client?.clientId : undefined))
           : via === 'cimd' ? oauth.CIMD_CLIENT_ID
           : saved.client?.clientId ?? (discovery.metadata?.client_id_metadata_document_supported === true ? oauth.CIMD_CLIENT_ID : undefined)
         const clientVia = via ?? (saved.client?.clientId ? 'manual' : 'cimd')
@@ -1057,7 +1071,7 @@ export function install(rt) {
         const storedClientForScope = saved.client !== undefined
           ? { ...saved.client, ...(secret !== undefined ? { clientSecret: secret } : {}) }
           : undefined
-        if (storedClientForScope !== undefined && clientVia !== 'cimd' && clientVia !== 'catalog' && !oauth.clientScopeMatches(storedClientForScope, discovery)) {
+        if (storedClientForScope !== undefined && clientVia !== 'cimd' && (clientVia !== 'catalog' || migratedCatalogPublicClient) && !oauth.clientScopeMatches(storedClientForScope, discovery)) {
           throw oauth.lockError()
         }
         const client = { client_id: clientId, ...(secret !== undefined ? { client_secret: secret } : {}) }
@@ -1717,6 +1731,12 @@ export function install(rt) {
       const entry = known(body.id)
       if (entry.custom === undefined) throw new Error('Only added connectors can be removed')
       await endpoints['connector-disconnect']({ id: entry.id })
+      // Cancel pending requests created for this removed custom server so they
+      // cannot be falsely settled if a built-in connector later uses the same ID.
+      await cancelPendingRequests(
+        request => request.connectorId === entry.id,
+        request => `The custom connector ${request.name ?? entry.name} was removed. Carry on without it, or ask the user to connect another service.`,
+      )
       return connectorsView()
     },
     async 'connector-import-scan'() {
