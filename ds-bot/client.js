@@ -3521,6 +3521,10 @@ var init_zh = __esm({
       "Context usage": "上下文占用",
       "Context": "上下文",
       "Free": "剩余",
+      "Automatic model refresh": "自动刷新模型列表",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "定期检查服务商的端点，把新模型加入列表并更新有变化的模型；Bot 使用的模型保持你的设置不变。",
+      "This provider changed while you were editing.": "你编辑期间，这个服务商发生了变化。",
+      "Saving replaces the models that changed in the meantime with your list.": "保存后，期间发生变化的模型会被你的列表替换。",
       "Reading session history timed out. Try again.": "读取会话历史超时，请重试。",
       "Items": "项目",
       "Previous": "上一项",
@@ -8324,6 +8328,10 @@ var init_ja = __esm({
       "Title": "タイトル",
       "Owner": "担当",
       "Plugin": "プラグイン",
+      "Automatic model refresh": "モデル一覧の自動更新",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "プロバイダーのエンドポイントを定期的に確認し、新しいモデルを追加、変更されたモデルを更新します。Bot が使用するモデルは設定したままです。",
+      "This provider changed while you were editing.": "編集中にこのプロバイダーが変更されました。",
+      "Saving replaces the models that changed in the meantime with your list.": "保存すると、その間に変更されたモデルがあなたのリストで置き換えられます。",
       "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
       "Items": "項目",
       "Previous": "前へ",
@@ -13089,6 +13097,10 @@ var init_ko = __esm({
       "Title": "제목",
       "Owner": "담당자",
       "Plugin": "플러그인",
+      "Automatic model refresh": "모델 자동 새로고침",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "제공자의 엔드포인트를 주기적으로 확인해 새 모델을 추가하고 변경된 모델을 업데이트합니다. Bot이 사용하는 모델은 설정한 그대로 유지됩니다.",
+      "This provider changed while you were editing.": "편집하는 동안 이 제공자가 변경되었습니다.",
+      "Saving replaces the models that changed in the meantime with your list.": "저장하면 그동안 변경된 모델이 내 목록으로 대체됩니다.",
       "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
       "Items": "항목",
       "Previous": "이전",
@@ -17855,6 +17867,10 @@ var init_es = __esm({
       "Title": "Título",
       "Owner": "Responsable",
       "Plugin": "Plugin",
+      "Automatic model refresh": "Actualización automática de modelos",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Comprueba periódicamente los endpoints de tus proveedores, añade los modelos nuevos a sus listas y actualiza los que han cambiado; los modelos que usan tus Bots se mantienen tal como los configuraste.",
+      "This provider changed while you were editing.": "Este proveedor cambió mientras editabas.",
+      "Saving replaces the models that changed in the meantime with your list.": "Al guardar, los modelos que cambiaron mientras tanto se reemplazan por tu lista.",
       "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
       "Items": "Elementos",
       "Previous": "Anterior",
@@ -22577,6 +22593,10 @@ var init_fr = __esm({
       "Title": "Titre",
       "Owner": "Responsable",
       "Plugin": "Plugin",
+      "Automatic model refresh": "Actualisation automatique des modèles",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Vérifie périodiquement les points de terminaison de vos fournisseurs, ajoute les nouveaux modèles à leurs listes et met à jour ceux qui ont changé ; les modèles utilisés par vos Bots restent tels que vous les avez configurés.",
+      "This provider changed while you were editing.": "Ce fournisseur a changé pendant que vous modifiiez.",
+      "Saving replaces the models that changed in the meantime with your list.": "L’enregistrement remplace les modèles qui ont changé entre-temps par votre liste.",
       "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
       "Items": "Éléments",
       "Previous": "Précédent",
@@ -27342,6 +27362,10 @@ var init_de = __esm({
       "Title": "Titel",
       "Owner": "Zuständig",
       "Plugin": "Plugin",
+      "Automatic model refresh": "Automatische Modellaktualisierung",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Prüft regelmäßig die Endpunkte deiner Anbieter, nimmt neue Modelle in ihre Listen auf und aktualisiert geänderte; die Modelle, die deine Bots nutzen, bleiben so, wie du sie eingestellt hast.",
+      "This provider changed while you were editing.": "Dieser Anbieter hat sich geändert, während du ihn bearbeitet hast.",
+      "Saving replaces the models that changed in the meantime with your list.": "Beim Speichern werden die zwischenzeitlich geänderten Modelle durch deine Liste ersetzt.",
       "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
       "Items": "Einträge",
       "Previous": "Zurück",
@@ -103506,7 +103530,8 @@ function ReasoningEditor({ value, inherited, isCatalog = false, savedValue, leve
 }
 function ModelPicker({ candidates, rows: rows2, catalogMode, keepUnlisted, error = "", onClearError, onCancel, onApply }) {
   const configured = (0, import_react103.useMemo)(() => new Set(rows2.map((row) => row.id)), [rows2]);
-  const [selected, setSelected] = (0, import_react103.useState)(() => new Set(candidates.filter((model) => catalogMode || configured.has(model.id) || configured.size === 0).map((model) => model.id)));
+  const [choices, setChoices] = (0, import_react103.useState)(() => /* @__PURE__ */ new Map());
+  const selected = new Set(candidates.filter(({ id }) => choices.get(id) ?? (catalogMode || configured.has(id) || configured.size === 0)).map((model) => model.id));
   const [query, setQuery] = (0, import_react103.useState)("");
   const needle = query.trim().toLowerCase();
   const visible = needle === "" ? candidates : candidates.filter((model) => model.id.toLowerCase().includes(needle) || (model.name ?? "").toLowerCase().includes(needle));
@@ -103516,29 +103541,25 @@ function ModelPicker({ candidates, rows: rows2, catalogMode, keepUnlisted, error
   const total = candidates.filter((model) => selected.has(model.id)).length + kept;
   const allVisible = visible.length > 0 && visible.every((model) => selected.has(model.id));
   const visibleIds = visible.map((model) => model.id);
-  const visibleSet = new Set(visibleIds);
   const pickerSwipe = useSwipeSelect({
     keys: visibleIds,
     isSelected: (id) => selected.has(id),
     touch: false,
-    onCommit: (nextVisible) => {
+    captureSnapshot: () => ({ choices, selected }),
+    onCommit: (nextVisible, snapshot) => {
       onClearError?.();
-      setSelected((current2) => {
-        const next = /* @__PURE__ */ new Set();
-        for (const id of current2) if (!visibleSet.has(id)) next.add(id);
-        for (const id of nextVisible) next.add(id);
-        return next;
-      });
+      const next = new Map(snapshot.choices);
+      for (const id of visibleIds) {
+        if (nextVisible.has(id) !== snapshot.selected.has(id)) next.set(id, nextVisible.has(id));
+      }
+      setChoices(next);
     }
   });
   const toggleVisible = () => {
     onClearError?.();
-    setSelected((current2) => {
-      const next = new Set(current2);
-      for (const model of visible) {
-        if (allVisible) next.delete(model.id);
-        else next.add(model.id);
-      }
+    setChoices((current2) => {
+      const next = new Map(current2);
+      for (const id of visibleIds) next.set(id, !allVisible);
       return next;
     });
   };
@@ -104063,7 +104084,9 @@ var toGemini = (models2, levels = GEMINI_LEVELS) => Array.isArray(models2) ? mod
 }) : models2;
 var MASK_BY_CSS2 = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("-webkit-text-security", "disc");
 var translated = (promise) => Promise.resolve(promise).catch((failure) => {
-  throw new Error(hostText(failure?.message ?? String(failure)));
+  const error = new Error(hostText(failure?.message ?? String(failure)));
+  if (failure?.code) error.code = failure.code;
+  throw error;
 });
 function draftSummary(draft) {
   const selected = draft.rows.filter((row) => row.selected);
@@ -104192,17 +104215,57 @@ function keyState(key) {
 function ProvidersPage({ actions, roster, Section: Section2 }) {
   const [view, setView] = (0, import_react105.useState)(null);
   const [error, setError] = (0, import_react105.useState)("");
-  (0, import_react105.useEffect)(() => {
-    let live2 = true;
-    void translated(actions.providers()).then((next) => {
-      if (live2) setView(next);
+  const [refreshError, setRefreshError] = (0, import_react105.useState)("");
+  const [prefError, setPrefError] = (0, import_react105.useState)("");
+  const [pendingAuto, setPendingAuto] = (0, import_react105.useState)(null);
+  const live2 = (0, import_react105.useRef)(true);
+  const reads = (0, import_react105.useRef)(0);
+  const writes = (0, import_react105.useRef)(0);
+  const landed = (0, import_react105.useRef)(false);
+  const read = (quiet2) => {
+    const ticket = ++reads.current;
+    return translated(actions.providers()).then((next) => {
+      if (!live2.current || ticket !== reads.current) return;
+      landed.current = true;
+      setView(next);
+      setError("");
+      setRefreshError("");
     }, (failure) => {
-      if (live2) setError(failure.message);
+      if (!live2.current || ticket !== reads.current) return;
+      if (quiet2 && landed.current) setRefreshError(failure.message);
+      else setError(failure.message);
     });
+  };
+  const catalogKey = roster?.modelsKey ?? "";
+  const seenKey = (0, import_react105.useRef)(catalogKey);
+  (0, import_react105.useEffect)(() => {
+    live2.current = true;
+    void read(false);
     return () => {
-      live2 = false;
+      live2.current = false;
     };
   }, []);
+  (0, import_react105.useEffect)(() => {
+    if (seenKey.current === catalogKey) return;
+    seenKey.current = catalogKey;
+    void read(true);
+  }, [catalogKey]);
+  const setAutoRefresh = (next) => {
+    const write = ++writes.current;
+    setPendingAuto(next);
+    setPrefError("");
+    void translated(actions.setPrefs({ autoRefreshModels: next })).then(
+      () => {
+        if (live2.current && write === writes.current) setPendingAuto(null);
+      },
+      (failure) => {
+        if (live2.current && write === writes.current) {
+          setPendingAuto(null);
+          setPrefError(failure.message);
+        }
+      }
+    );
+  };
   if (error) return (0, import_react105.createElement)("p", { className: "bt-set-hint", "data-error": "" }, error);
   if (view === null) return (0, import_react105.createElement)(Skeleton2, { rows: 3 });
   if (!view.available) return (0, import_react105.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot set up model providers."));
@@ -104211,6 +104274,16 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
   return (0, import_react105.createElement)(
     Section2,
     { title: t("Model providers · {count}", { count: view.providers.length }), action: addBtn, tour: "provider-list", className: "bt-pv-list" },
+    (0, import_react105.createElement)(SwitchRow, {
+      className: "bt-pv-auto",
+      settingId: "auto-refresh-models",
+      label: t("Automatic model refresh"),
+      hint: t("Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them."),
+      on: pendingAuto ?? roster?.prefs?.autoRefreshModels !== false,
+      disabled: Boolean(roster?.readOnly),
+      onChange: setAutoRefresh
+    }),
+    (0, import_react105.createElement)(StatusAlert, { error: prefError || refreshError }),
     view.providers.map((provider) => (0, import_react105.createElement)(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) }))
   );
 }
@@ -104410,6 +104483,7 @@ function initialDraft(detail, kind) {
   };
 }
 var same = (a, b2) => JSON.stringify(a ?? null) === JSON.stringify(b2 ?? null);
+var sameProvider = (a, b2) => same({ ...a, revision: void 0 }, { ...b2, revision: void 0 });
 function patchOf(detail, base, draft) {
   const patch = {};
   const fields = detail.fields ?? [];
@@ -104445,6 +104519,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const [saveError, setSaveError] = (0, import_react105.useState)("");
   const [notice, setNotice] = (0, import_react105.useState)("");
   const [confirmImpact, setConfirmImpact] = (0, import_react105.useState)(false);
+  const [stale, setStale] = (0, import_react105.useState)(false);
+  const [confirmStale, setConfirmStale] = (0, import_react105.useState)(false);
   const [confirmRemove, setConfirmRemove] = (0, import_react105.useState)(false);
   const [epoch, setEpoch] = (0, import_react105.useState)(0);
   const [connTest, setConnTest] = (0, import_react105.useState)(null);
@@ -104452,6 +104528,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const live2 = (0, import_react105.useRef)(true);
   const busy = (0, import_react105.useRef)(false);
   const loads = (0, import_react105.useRef)(0);
+  const edits = (0, import_react105.useRef)(0);
+  const dirtyRef = (0, import_react105.useRef)(false);
+  const seenKey = (0, import_react105.useRef)(roster?.modelsKey ?? "");
   const page = (0, import_react105.useRef)(null);
   const endpointInput = (0, import_react105.useRef)(null);
   const testEpoch = (0, import_react105.useRef)(0);
@@ -104475,19 +104554,52 @@ function ProviderEditor({ kind, id, actions, roster }) {
     const timer3 = setTimeout(() => setNotice(""), 1600);
     return () => clearTimeout(timer3);
   }, [notice]);
+  const detailRef = (0, import_react105.useRef)(null);
+  const baseRef = (0, import_react105.useRef)(null);
+  const baseKeyRef = (0, import_react105.useRef)(null);
+  const draftRef = (0, import_react105.useRef)(null);
+  if (detail !== null) detailRef.current = detail;
+  if (base !== null) baseRef.current = base;
+  const isDraftDirty = (det, b2, d) => {
+    if (!det || !b2 || !d) return false;
+    const plan = det.auth === "chatgpt" || det.auth === "xai-plan";
+    const keyChanged = d.key === null || typeof d.key === "string" && d.key.trim() !== "";
+    return creating && !plan || Object.keys(patchOf(det, b2, d)).length > 0 || keyChanged;
+  };
   const adopt2 = (next, keepDraft2) => {
     const start = initialDraft(next, kind);
     const remembered = lruGet(drafts, memoryKey);
+    const restored = keepDraft2 && remembered && remembered.base === JSON.stringify(start);
+    const nextDraft = restored ? { ...remembered.draft, key: "" } : start;
+    if (!restored) drafts.delete(memoryKey);
+    detailRef.current = next;
+    baseRef.current = start;
+    baseKeyRef.current = next?.key ?? null;
+    draftRef.current = nextDraft;
+    dirtyRef.current = isDraftDirty(next, start, nextDraft);
     setDetail(next);
     setBase(start);
-    if (keepDraft2 && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: "" });
-    else {
-      drafts.delete(memoryKey);
-      setDraftState(start);
+    setStale(false);
+    setConfirmStale(false);
+    setDraftState(nextDraft);
+  };
+  const merge = (next) => {
+    const changed = !sameProvider(detailRef.current, next);
+    detailRef.current = next;
+    setDetail(next);
+    if (changed) {
+      setStale(true);
+      setConfirmStale(false);
+      setConfirmImpact(false);
     }
   };
-  const load = (keepDraft2 = true) => {
+  (0, import_react105.useEffect)(() => {
+    if (dirtyRef.current || !stale || detail === null) return;
+    adopt2(detail, false);
+  });
+  const load = (keepDraft2 = true, background = false) => {
     const ticket = ++loads.current;
+    const editMark = edits.current;
     const current2 = () => live2.current && ticket === loads.current;
     return translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0)).then((next) => {
       if (!current2()) return;
@@ -104496,35 +104608,54 @@ function ProviderEditor({ kind, id, actions, roster }) {
         return;
       }
       setLoadError("");
-      adopt2(next, keepDraft2);
+      if (dirtyRef.current && (background || editMark !== edits.current)) merge(next);
+      else adopt2(next, keepDraft2);
     }, (failure) => {
-      if (current2()) setLoadError(failure.message);
+      if (current2() && !(background && detail !== null)) setLoadError(failure.message);
     });
   };
   (0, import_react105.useEffect)(() => {
     void load(true);
   }, []);
+  const catalogKey = roster?.modelsKey ?? "";
+  (0, import_react105.useEffect)(() => {
+    if (seenKey.current === catalogKey) return;
+    seenKey.current = catalogKey;
+    if (kind === "provider") void load(true, true);
+  }, [catalogKey]);
   const setDraft = (patch2) => {
+    edits.current += 1;
     setSaveError("");
     setConfirmImpact(false);
+    setConfirmStale(false);
     setNotice("");
     if ("key" in patch2 || "baseURL" in patch2 || "api" in patch2) clearTests();
-    setDraftState((current2) => {
+    const curDetail = detailRef.current;
+    const curBase = baseRef.current;
+    const applyPatch = (current2) => {
+      if (!current2) return current2;
       const next = { ...current2, ...patch2 };
-      if (patch2.api && patch2.api !== current2.api && detail?.baseURL?.byApi && Object.hasOwn(detail.baseURL.byApi, patch2.api)) {
-        const knownUrls = Object.values(detail.baseURL.byApi);
+      if (patch2.api && patch2.api !== current2.api && curDetail?.baseURL?.byApi && Object.hasOwn(curDetail.baseURL.byApi, patch2.api)) {
+        const knownUrls = Object.values(curDetail.baseURL.byApi);
         if (current2.baseURL.trim() === "" || knownUrls.includes(current2.baseURL.trim())) {
-          next.baseURL = detail.baseURL.byApi[patch2.api];
+          next.baseURL = curDetail.baseURL.byApi[patch2.api];
         }
       }
-      if (patch2.api === GEMINI && current2.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(detail));
-      if (detail) {
-        const { key: _key, ...kept } = next;
-        lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS);
-      }
+      if (patch2.api === GEMINI && current2.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(curDetail));
       return next;
-    });
+    };
+    const nextDraft = applyPatch(draftRef.current);
+    if (nextDraft) {
+      draftRef.current = nextDraft;
+      dirtyRef.current = isDraftDirty(curDetail, curBase, nextDraft);
+      if (curDetail && curBase) {
+        const { key: _key, ...kept } = nextDraft;
+        lruSet(drafts, memoryKey, { base: JSON.stringify(curBase), draft: kept }, MAX_PROVIDER_DRAFTS);
+      }
+    }
+    setDraftState((current2) => nextDraft ?? applyPatch(current2));
   };
+  dirtyRef.current = false;
   if (loadError) return (0, import_react105.createElement)("div", { className: "bt-pv-page" }, (0, import_react105.createElement)("p", { className: "bt-set-hint", "data-error": "", role: "alert" }, loadError));
   if (detail === null || draft === null) return (0, import_react105.createElement)("div", { className: "bt-pv-page" }, (0, import_react105.createElement)(Skeleton2, { rows: 4 }));
   const writable = detail.writable !== false;
@@ -104536,6 +104667,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const patch = patchOf(detail, base, draft);
   const keyChange = draft.key === null || typeof draft.key === "string" && draft.key.trim() !== "";
   const dirty = creating && !isPlan || Object.keys(patch).length > 0 || keyChange;
+  dirtyRef.current = dirty;
   const impact = !creating && (patch.models !== void 0 || patch.modelOverrides !== void 0) ? impactOf(detail, draft, roster) : { switching: [], failed: [], local: [] };
   const missing = [];
   const typedKeyNow = typeof draft.key === "string" && draft.key.trim() !== "";
@@ -104553,6 +104685,18 @@ function ProviderEditor({ kind, id, actions, roster }) {
   if (needsKey2 && !missing.includes(t("API key"))) missing.push(t("API key"));
   const badId = kind === "custom" && draft.id.trim() !== "" && !ROUTE_ID.test(draft.id.trim());
   const ready = missing.length === 0 && !badId && !saving;
+  const hasStaleConflict = () => {
+    if (!stale || !detail || !base) return false;
+    const latestStart = initialDraft(detail, kind);
+    if (patch.models !== void 0 && !same(base.models, latestStart.models)) return true;
+    if (Object.hasOwn(patch, "displayName") && !same(base.displayName, latestStart.displayName)) return true;
+    if (Object.hasOwn(patch, "baseURL") && !same(base.baseURL, latestStart.baseURL)) return true;
+    if (Object.hasOwn(patch, "api") && !same(base.api, latestStart.api)) return true;
+    if (Object.hasOwn(patch, "modelOverrides") && !same(base.overrides, latestStart.overrides)) return true;
+    if (Object.hasOwn(patch, "retryPolicy") && !same(base.retry, latestStart.retry)) return true;
+    if (keyChange && !same(baseKeyRef.current, detail.key)) return true;
+    return false;
+  };
   const save = async () => {
     if (!ready || busy.current) return;
     const bad = page.current?.querySelector?.('[aria-invalid="true"]');
@@ -104561,13 +104705,17 @@ function ProviderEditor({ kind, id, actions, roster }) {
       bad.focus?.();
       return;
     }
-    if ((impact.switching.length > 0 || impact.failed.length > 0) && !confirmImpact) {
-      setConfirmImpact(true);
+    setSaveError("");
+    const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0;
+    const warnsStale = hasStaleConflict();
+    if (warnsImpact && !confirmImpact || warnsStale && !confirmStale) {
+      if (warnsImpact) setConfirmImpact(true);
+      if (warnsStale) setConfirmStale(true);
       return;
     }
     busy.current = true;
+    loads.current += 1;
     setSaving(true);
-    setSaveError("");
     try {
       const typedKey = typeof draft.key === "string" && draft.key.trim() !== "" ? draft.key.trim() : void 0;
       if (kind === "custom") {
@@ -104613,12 +104761,14 @@ function ProviderEditor({ kind, id, actions, roster }) {
       }));
       drafts.delete(memoryKey);
       if (!live2.current) return;
+      loads.current += 1;
       adopt2(next, false);
       setConfirmImpact(false);
       setNotice(t("Saved"));
       void actions.refreshModels?.();
     } catch (failure) {
       if (live2.current) setSaveError(failure?.message ?? String(failure));
+      if (live2.current && kind === "provider" && failure?.code === "bot/stale") void load(true, true);
     } finally {
       busy.current = false;
       if (live2.current) setSaving(false);
@@ -104626,11 +104776,15 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const discard = () => {
     drafts.delete(memoryKey);
+    draftRef.current = baseRef.current;
+    dirtyRef.current = isDraftDirty(detailRef.current, baseRef.current, baseRef.current);
     setDraftState(base);
     setEpoch((value) => value + 1);
     setSaveError("");
     setConfirmImpact(false);
+    setConfirmStale(false);
     clearTests();
+    if (stale) void load(false, true);
   };
   const fields = detail.fields ?? [];
   const customFields = kind === "custom";
@@ -104933,6 +105087,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
       missing,
       impact,
       confirmImpact,
+      changed: stale,
+      confirmChanged: confirmStale ? patch.models !== void 0 ? "models" : "provider" : false,
       onSave: () => {
         void save();
       },
@@ -105047,7 +105203,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
     )
   );
 }
-function SaveBar({ shown, creating, saving, ready, notice, error, missing, impact, confirmImpact, onSave, onDiscard }) {
+function SaveBar({ shown, creating, saving, ready, notice, error, missing, impact, confirmImpact, changed = false, confirmChanged = false, onSave, onDiscard }) {
   const [present, setPresent] = (0, import_react105.useState)(shown);
   (0, import_react105.useEffect)(() => {
     if (shown) {
@@ -105063,11 +105219,14 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
   }, [shown]);
   const onlyNotice = notice !== "" && !error && !creating;
   if (!present && !shown) return null;
-  const warnings = confirmImpact ? [
-    ...impact.switching.map((bot) => t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
-    ...impact.failed.map((bot) => t("{name} has no model to fall back to; its next turn will fail.", { name: bot.name }))
-  ] : [];
-  const message = error || (warnings.length > 0 ? warnings.join(" ") : "") || (missing.length > 0 ? t("Please enter: {fields}", { fields: missing.join(t(", ")) }) : "") || (onlyNotice ? notice : creating ? "" : t("Unsaved changes"));
+  const warnings = [
+    ...confirmImpact ? [
+      ...impact.switching.map((bot) => t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
+      ...impact.failed.map((bot) => t("{name} has no model to fall back to; its next turn will fail.", { name: bot.name }))
+    ] : [],
+    ...confirmChanged === "models" || confirmChanged === true ? [t("Saving replaces the models that changed in the meantime with your list.")] : confirmChanged === "provider" ? [t("This provider changed while you were editing.")] : []
+  ];
+  const message = error || (warnings.length > 0 ? warnings.join(" ") : "") || (missing.length > 0 ? t("Please enter: {fields}", { fields: missing.join(t(", ")) }) : "") || (onlyNotice ? notice : creating ? "" : changed ? t("This provider changed while you were editing.") : t("Unsaved changes"));
   return (0, import_react105.createElement)(
     "div",
     { className: "bt-pv-savebar", "data-leaving": !shown ? "" : void 0, role: "region", "aria-label": t("Save changes") },
@@ -105109,7 +105268,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-logo-plus{background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent)}
 .bt-pv-list .bt-set-card{padding:0}
 .bt-pv-row{width:100%;gap:12px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease}
-.bt-pv-row+.bt-pv-row{border-top:1px solid var(--bt-line)}
+.bt-pv-row+.bt-pv-row,.bt-pv-auto~.bt-pv-row{border-top:1px solid var(--bt-line)}
 .bt-pv-row:hover{background:var(--bt-hover)}
 .bt-pv-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-pv-row .bt-set-copy{min-width:0;flex:1}
@@ -109407,10 +109566,11 @@ function settingsPage(page, id, env) {
     // A preset opens the page afresh each time search offers it.
     case "bot-models":
       return (0, import_react111.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id });
-    // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
+    // Keep the page mounted across unrelated catalog refreshes so a background gateway
+    // sync never discards edits on this page; reopening still reads the latest key.
     case "deepseek-services":
       return (0, import_react111.createElement)(DeepSeekServicesPage, {
-        key: roster.modelsKey ?? "",
+        key: "deepseek-services",
         actions,
         run: run2,
         ...parts,
@@ -111300,6 +111460,7 @@ var SEARCH_ENTRIES = [
   // Models
   { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
   { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
+  { id: "auto-refresh-models", label: "Automatic model refresh", group: "Models", section: "Providers", page: "models", icon: "models", settingId: "auto-refresh-models", keywords: "auto automatic refresh update sync models list provider endpoint 自动刷新 定时更新 同步 模型列表 服务商" },
   { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
   { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
   { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },

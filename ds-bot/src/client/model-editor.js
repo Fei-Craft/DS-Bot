@@ -1084,7 +1084,8 @@ function ReasoningEditor({ value, inherited, isCatalog = false, savedValue, leve
 // list adds the newly checked and drops the unchecked; rows it does not list stay.
 function ModelPicker({ candidates, rows, catalogMode, keepUnlisted, error = '', onClearError, onCancel, onApply }) {
   const configured = useMemo(() => new Set(rows.map(row => row.id)), [rows])
-  const [selected, setSelected] = useState(() => new Set(candidates.filter(model => catalogMode || configured.has(model.id) || configured.size === 0).map(model => model.id)))
+  const [choices, setChoices] = useState(() => new Map())
+  const selected = new Set(candidates.filter(({ id }) => choices.get(id) ?? (catalogMode || configured.has(id) || configured.size === 0)).map(model => model.id))
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
   const visible = needle === '' ? candidates : candidates.filter(model => model.id.toLowerCase().includes(needle) || (model.name ?? '').toLowerCase().includes(needle))
@@ -1094,29 +1095,25 @@ function ModelPicker({ candidates, rows, catalogMode, keepUnlisted, error = '', 
   const total = candidates.filter(model => selected.has(model.id)).length + kept
   const allVisible = visible.length > 0 && visible.every(model => selected.has(model.id))
   const visibleIds = visible.map(model => model.id)
-  const visibleSet = new Set(visibleIds)
   const pickerSwipe = useSwipeSelect({
     keys: visibleIds,
     isSelected: id => selected.has(id),
     touch: false,
-    onCommit: (nextVisible) => {
+    captureSnapshot: () => ({ choices, selected }),
+    onCommit: (nextVisible, snapshot) => {
       onClearError?.()
-      setSelected((current) => {
-        const next = new Set()
-        for (const id of current) if (!visibleSet.has(id)) next.add(id)
-        for (const id of nextVisible) next.add(id)
-        return next
-      })
+      const next = new Map(snapshot.choices)
+      for (const id of visibleIds) {
+        if (nextVisible.has(id) !== snapshot.selected.has(id)) next.set(id, nextVisible.has(id))
+      }
+      setChoices(next)
     },
   })
   const toggleVisible = () => {
     onClearError?.()
-    setSelected((current) => {
-      const next = new Set(current)
-      for (const model of visible) {
-        if (allVisible) next.delete(model.id)
-        else next.add(model.id)
-      }
+    setChoices((current) => {
+      const next = new Map(current)
+      for (const id of visibleIds) next.set(id, !allVisible)
       return next
     })
   }
