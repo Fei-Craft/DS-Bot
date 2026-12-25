@@ -13,9 +13,9 @@ const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-valu
 
 const stubs = {
   'cells.js': `
-    export const Bubbles = ({ texts, time }) => ({ type: 'bubbles', props: { texts, time, children: [
-      ...(texts ?? []),
-      ...(Number.isFinite(time) ? [{ type: 'div', props: { className: 'bt-utime', children: ['time:' + time] } }] : []),
+    export const Bubbles = ({ texts, time, tooltipTime }) => ({ type: 'bubbles', props: { texts, time, tooltipTime, children: [
+      ...(texts ?? []).map((text, index) => ({ type: 'div', key: index, props: { className: 'bt-bubble', title: Number.isFinite(tooltipTime) ? 'bubble:' + tooltipTime : undefined, children: [text] } })),
+      ...(Number.isFinite(time) ? [{ type: 'div', props: { className: 'bt-utime', title: 'strip:' + time, children: [] } }] : []),
     ] } })
     export const ThinkingRow = () => null
     export const AgentActivityRow = () => null
@@ -290,13 +290,22 @@ test('SessionTranscript folds consecutive events, attaches ChangesCard with unif
     assert.ok(groupList, 'clicking EventGroup pill must expand nested events')
     assert.equal(all(groupList, n => n.props?.className === 'bt-event').length, 3)
 
-    // 2. Assistant bubble has NO intermediate timestamp; unified timestamp renders once inside .dsb-changes-group
+    // 2. Assistant bubble keeps its exact time on the visible bubble and empty
+    // hover strip (preserving the toolbar corridor); the attached changes group
+    // carries the exact time as a title without adding another strip.
     const bubbles = all(expandedTree, n => n.type === 'bubbles')[0]
-    assert.equal(bubbles.props.time, undefined, 'assistant bubble suppresses intermediate time when followed by same-turn changes')
+    assert.equal(typeof bubbles.props.time, 'number', 'assistant bubble keeps the hover bridge strip when followed by same-turn changes')
+    assert.equal(typeof bubbles.props.tooltipTime, 'number', 'assistant bubble keeps hover time on the visible bubble')
+    const bubbleEl = all(bubbles, n => n.props?.className === 'bt-bubble')[0]
+    assert.equal(typeof bubbleEl.props.title, 'string', 'visible bubble carries the exact-time hover title')
+    const stripEl = all(bubbles, n => n.props?.className === 'bt-utime')[0]
+    assert.equal(stripEl.props.children.length, 0, 'hover strip stays empty with no visible per-message clock')
+    assert.equal(textOf(stripEl), '', 'hover strip carries no visible clock text')
     const changesGroup = all(expandedTree, n => n.props?.className === 'dsb-changes-group')[0]
     assert.ok(changesGroup, 'changes row renders inside .dsb-changes-group')
     assert.equal(all(changesGroup, n => n.type === 'button' && n.props?.['data-bt-changes'] === '').length, 1)
-    assert.equal(all(changesGroup, n => n.props?.className === 'bt-utime').length, 1)
+    assert.equal(typeof changesGroup.props.title, 'string', 'changes row keeps exact time as hover title')
+    assert.equal(all(changesGroup, n => n.props?.className === 'bt-utime').length, 0, 'changes row renders no trailing empty clock strip')
 
     // 3. Consecutive identical LOCAL_AGENT_SIGNIN errors merge into 1 .bt-fail with ×2 badge + .bt-sr text
     const fails = all(expandedTree, n => n.props?.className === 'bt-fail')
