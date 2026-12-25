@@ -2,7 +2,7 @@
 // fetching, and bounded response reading for native Pull Event Probes.
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { Readable, Transform } from 'node:stream'
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
@@ -631,10 +631,12 @@ function requestViaProxy(resolved, {
     let connectReq = null
     let activeTunnel = null
     let activeTls = null
+    let activeAgent = null
     let activeReq = null
 
     const destroyTransports = () => {
       try { activeReq?.destroy?.() } catch { /* ignore */ }
+      try { activeAgent?.destroy?.() } catch { /* ignore */ }
       try { activeTls?.destroy?.() } catch { /* ignore */ }
       try { activeTunnel?.destroy?.() } catch { /* ignore */ }
       try { connectReq?.destroy?.() } catch { /* ignore */ }
@@ -733,8 +735,11 @@ function requestViaProxy(resolved, {
         if (!settled) finishError(new Error('Event probe TLS connection over proxy closed before response'))
       })
 
-      // Omit `agent` (do NOT pass `agent: false`, which Node.js replaces with a new `https.Agent()`
-      // that ignores `createConnection` and would bypass the CONNECT tunnel).
+      // Use a dedicated non-keepAlive HttpsAgent so the tunneled request is isolated
+      // from Node's keepAlive https.globalAgent pool and strictly dials through tlsSocket.
+      const tunnelAgent = new HttpsAgent({ keepAlive: false })
+      tunnelAgent.createConnection = () => tlsSocket
+      activeAgent = tunnelAgent
       try {
         activeReq = httpsRequest({
           protocol: 'https:',
@@ -742,7 +747,7 @@ function requestViaProxy(resolved, {
           port: targetPort,
           path: `${parsed.pathname}${parsed.search}`,
           method,
-          createConnection: () => tlsSocket,
+          agent: tunnelAgent,
           headers: cleanHeaders,
           signal,
         })
