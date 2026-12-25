@@ -213,6 +213,7 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'stop_bot',
   'create_bot',
   'update_bot',
+  'delete_bot',
   'create_group',
   'update_group',
   'delete_group',
