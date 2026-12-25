@@ -47,8 +47,10 @@ export function install(rt) {
   const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
   const slowLogMs = () => positiveTimeoutMs(rt.deliverySlowLogMs, DELIVERY_SLOW_LOG_MS)
   let disposed = false
+  let offLegacyExchangeMigration
   ctx.effect?.(() => () => {
     disposed = true
+    offLegacyExchangeMigration?.()
   }, 'ds-bot: delivery')
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
@@ -1020,13 +1022,13 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
-  const offStorageMigration = rt.registerStorageMigration?.(migrateLegacyExchanges)
-  ctx.effect?.(() => () => { offStorageMigration?.() }, 'ds-bot: delivery storage migration')
+  offLegacyExchangeMigration = rt.registerStorageMigration?.('legacy-exchanges', migrateLegacyExchanges, {
+    preservesLegacyExchanges: true,
+  })
 
   Object.assign(rt, {
     deliver,
     dropBotLedgers,
-    migrateLegacyExchanges,
     exchangeText,
     attachLong,
     projectRoomOverflow,

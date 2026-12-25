@@ -238,6 +238,9 @@ export function install(rt) {
     if (listening()) publish('revision', { revision: state.revision })
     else if (lastLocalLeftAt > 0) invalidateReplay()
   })
+  const offLockTakeover = rt.onLockTakeover?.(({ locked }) => {
+    if (locked) publishLocal('team-lock-takeover', {})
+  })
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
     else if (lastLocalLeftAt > 0) invalidateReplay()
@@ -252,10 +255,6 @@ export function install(rt) {
   rt.publishLocalFeed = (event, data) => {
     publishLocal(event, data)
   }
-  const offLockTakeover = rt.onLockTakeover?.(({ locked }) => {
-    if (locked) publishLocal('team-lock-takeover', {})
-  })
-  ctx.effect?.(() => () => { offLockTakeover?.() }, 'ds-bot: feed lock takeover')
   rt.localFeedClientCount = () => clients.size
   rt.onLocalFeedClients = (listener) => {
     localListeners.add(listener)
@@ -487,6 +486,7 @@ export function install(rt) {
       localConnected = false
       offSaved()
       offAdopted?.()
+      offLockTakeover?.()
       for (const client of clients) leave(client)
       localConnectListeners.clear()
       localDisconnectListeners.clear()

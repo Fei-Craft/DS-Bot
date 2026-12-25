@@ -2172,11 +2172,13 @@ export function install(rt) {
     selectedSessions.delete(id)
   })
   rt.onSessionReleased?.(forgetSessionModelRuntime)
-  const offSessionCleanup = rt.onSessionCleanup?.(forgetSessionModel)
+  const offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    forgetSessionModel(sessionId)
+  })
 
   ctx.effect?.(() => () => {
-    offSessionCleanup?.()
     closing = true
+    offSessionForgotten?.()
     lifetime.abort()
     for (const replay of effortReplays.values()) finishEffortReplay(replay)
     effortReplayDiscards.clear()

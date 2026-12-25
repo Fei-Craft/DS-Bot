@@ -172,11 +172,10 @@ export function install(rt) {
     }
   }
 
-  const offStop = rt.onStop?.(() => stopRetiringTasks())
   ctx.effect?.(() => () => {
     disposed = true
     for (const finish of [...activeAdmissionWaiters]) finish()
-    const stopping = stopRetiringTasks()
+    stopRetiringTasks()
     admittedRpcIds.clear()
     admittedLogicalRpcIds.clear()
     sessionRpcDurability.clear()
@@ -187,9 +186,6 @@ export function install(rt) {
     durableSendIndexLoaded = false
     durableSendIndexHealthy = true
     archivedTaskSessions.clear()
-    return Promise.resolve(stopping).finally(() => {
-      offStop?.()
-    })
   }, 'ds-bot: retired bot-tasks cleanup')
 
   const isLocalCliBot = (bot, session) => {
@@ -2351,6 +2347,8 @@ export function install(rt) {
     return { retiredStateTasks, retiredCoordWorks }
   }
 
+  rt.onBeforeLockRelease?.(() => stopRetiringTasks())
+
   Object.assign(rt, {
     startTask: async () => { throw retiredError() },
     canMoveForeground: () => false,
@@ -2407,7 +2405,6 @@ export function install(rt) {
       }
     },
     retireTasks,
-    stopRetiringTasks,
     retireSettledTasksAfterIdle: () => {},
     onTaskEvent: () => () => {},
   })

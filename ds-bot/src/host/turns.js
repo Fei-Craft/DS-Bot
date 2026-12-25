@@ -6014,8 +6014,9 @@ export function install(rt) {
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionTurn(id)
   })
   rt.onSessionReleased?.(forgetSessionTurn)
-  const offSessionCleanup = rt.onSessionCleanup?.(forgetSessionTurn)
-  ctx.effect?.(() => () => { offSessionCleanup?.() }, 'ds-bot: turns session cleanup')
+  rt.onSessionForgotten?.((sessionId) => {
+    forgetSessionTurn(sessionId)
+  })
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 

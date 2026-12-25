@@ -2475,25 +2475,27 @@ export function install(rt) {
     cachedBooks: () => books.size,
     cachedBytes: () => totalBytes,
   }
+  rt.ledger = ledger
+  const LEDGER_PRELOAD_LIMIT = 32
   const activeLedgerBooks = () => {
-    const state = rt.state
+    const state = rt.state ?? {}
     const names = []
     const seen = new Set()
     const push = (book) => {
-      if (names.length >= MAX_BOOKS || seen.has(book)) return
+      if (names.length >= LEDGER_PRELOAD_LIMIT || seen.has(book)) return
       seen.add(book)
       names.push(book)
     }
     const now = new Date()
     const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
     push(`events-${ym}`)
-    const bots = Object.values(state?.bots ?? {}).filter(bot => bot && typeof bot.id === 'string' && bot.id !== '')
+    const bots = Object.values(state.bots ?? {}).filter(bot => bot && typeof bot.id === 'string' && bot.id !== '')
     for (const bot of bots) {
-      if (names.length >= MAX_BOOKS) break
+      if (names.length >= LEDGER_PRELOAD_LIMIT) break
       if (bot.private === true) push(`events-priv-${bot.id}-${ym}`)
     }
-    if (names.length < MAX_BOOKS) {
-      const rooms = Object.values(state?.rooms ?? {})
+    if (names.length < LEDGER_PRELOAD_LIMIT) {
+      const rooms = Object.values(state.rooms ?? {})
         .filter(room => room && typeof room.id === 'string' && room.id !== '')
         .sort((a, b) => {
           const aTime = a.log?.at(-1)?.time ?? a.updatedAt ?? a.createdAt ?? 0
@@ -2501,24 +2503,24 @@ export function install(rt) {
           return bTime - aTime
         })
       for (const room of rooms) {
-        if (names.length >= MAX_BOOKS) break
+        if (names.length >= LEDGER_PRELOAD_LIMIT) break
         push(`group-${room.id}`)
       }
     }
-    if (names.length < MAX_BOOKS) {
+    if (names.length < LEDGER_PRELOAD_LIMIT) {
       // Prioritize recently active bot pairs from exchanges before falling back to bot-id pairs,
-      // stopping as soon as the cache budget is filled (bounded by MAX_BOOKS, never O(N^2)).
+      // stopping as soon as the cache budget is filled (bounded by LEDGER_PRELOAD_LIMIT, never O(N^2)).
       const botIds = bots.map(bot => bot.id)
       const botSet = new Set(botIds)
-      const exchanges = Array.isArray(state?.exchanges) ? state.exchanges : []
-      for (let i = exchanges.length - 1; i >= 0 && names.length < MAX_BOOKS; i -= 1) {
+      const exchanges = Array.isArray(state.exchanges) ? state.exchanges : []
+      for (let i = exchanges.length - 1; i >= 0 && names.length < LEDGER_PRELOAD_LIMIT; i -= 1) {
         const ex = exchanges[i]
         if (typeof ex?.from === 'string' && typeof ex?.to === 'string' && ex.from !== ex.to && botSet.has(ex.from) && botSet.has(ex.to)) {
           push(`pair-${ex.from < ex.to ? `${ex.from}-${ex.to}` : `${ex.to}-${ex.from}`}`)
         }
       }
-      for (let i = 0; i < botIds.length && names.length < MAX_BOOKS; i += 1) {
-        for (let j = i + 1; j < botIds.length && names.length < MAX_BOOKS; j += 1) {
+      for (let i = 0; i < botIds.length && names.length < LEDGER_PRELOAD_LIMIT; i += 1) {
+        for (let j = i + 1; j < botIds.length && names.length < LEDGER_PRELOAD_LIMIT; j += 1) {
           const a = botIds[i]
           const b = botIds[j]
           if (a !== b) push(`pair-${a < b ? `${a}-${b}` : `${b}-${a}`}`)
@@ -2530,19 +2532,25 @@ export function install(rt) {
   const scheduleLedgerPreload = () => {
     if (disposed) return
     queueMicrotask(() => {
-      if (disposed || typeof rt.ledger?.preload !== 'function') return
-      void Promise.resolve(rt.ledger.preload(activeLedgerBooks())).catch(() => {})
+      if (disposed) return
+      void Promise.resolve(ledger.preload(activeLedgerBooks())).catch(() => {})
     })
   }
-  rt.ledger = ledger
   const offAdopted = rt.onAdopted?.(() => {
     ledger.invalidateReadOnlyFreshness()
+  })
+  const offStoreSync = rt.onStoreSync?.(({ warmup = true } = {}) => {
+    if (warmup) scheduleLedgerPreload()
+  })
+  const offStoreLoaded = rt.onStoreLoaded?.(() => {
     scheduleLedgerPreload()
   })
   // What is still on its way to disk lands before the plugin goes.
   rt.ctx?.effect?.(() => () => {
     disposed = true
     offAdopted?.()
+    offStoreSync?.()
+    offStoreLoaded?.()
     return Promise.allSettled([flush(), ...Array.from(opening.values(), state => state.job)]).finally(() => {
       books.clear()
       opening.clear()

@@ -2850,16 +2850,13 @@ export function install(rt) {
   const offStoreSync = rt.onStoreSync?.(() => {
     if (shouldReload()) void loadSecrets()
   })
-  const offGroupSessionDropped = rt.onGroupSessionDropped?.(({ phase, room, botId, allSessionIds }) => {
-    if (phase === 'before') {
-      cancelGroupSecretRequests(room.id, botId, allSessionIds, { membershipEnded: true })
-    } else if (phase === 'after') {
-      void purgeGroupTombstonesQueued(botId).catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
-    }
+  const offRoomMemberBeforeDrop = rt.onRoomMemberDropped?.(({ roomId, botId, sessionIds, reason }) => {
+    cancelGroupSecretRequests(roomId, botId, sessionIds, { membershipEnded: reason === 'drop' })
   })
-  const offGroupSessionRetired = rt.onGroupSessionRetired?.(({ room, botId, allSessionIds }) => {
-    cancelGroupSecretRequests(room.id, botId, allSessionIds)
-  })
+  const offRoomMemberAfterDrop = rt.onRoomMemberDropped?.(({ botId, reason }) => {
+    if (reason !== 'drop') return
+    void purgeGroupTombstonesQueued(botId).catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
+  }, { after: true })
 
   ctx.effect(() => {
     void loadSecrets().then(async () => {
@@ -2868,8 +2865,8 @@ export function install(rt) {
     })
     return () => {
       offStoreSync?.()
-      offGroupSessionDropped?.()
-      offGroupSessionRetired?.()
+      offRoomMemberBeforeDrop?.()
+      offRoomMemberAfterDrop?.()
       if (usedTimer !== null) clearTimeout(usedTimer)
       clearGroupSecretRefs()
       secretsChangedListeners.clear()

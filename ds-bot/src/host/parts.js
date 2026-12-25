@@ -1044,7 +1044,9 @@ export function install(rt) {
     }
     adoptedEngines.add(engine)
   }
+  let offSessionForgotten
   ctx.effect(() => () => {
+    offSessionForgotten?.()
     for (const engine of adoptedEngines) {
       for (const [key, method] of Object.entries(engine[ORIGINAL_COMPACT] ?? {})) {
         delete engine[key]
@@ -9966,6 +9968,9 @@ export function install(rt) {
     return cliClose
   }
   const forgetSessionParts = forgetSessionPartsPermanently
+  offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    forgetSessionParts(sessionId)
+  })
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionPartsPermanently(id)
@@ -10644,8 +10649,6 @@ export function install(rt) {
     }
   }
 
-  const offSessionCleanup = rt.onSessionCleanup?.(forgetSessionParts)
-  ctx.effect?.(() => () => { offSessionCleanup?.() }, 'ds-bot: parts session cleanup')
   Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 

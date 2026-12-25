@@ -2750,13 +2750,15 @@ export function install(rt) {
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
     ...(rt.prefixTracker !== undefined ? { prefixTracker: rt.prefixTracker } : {}),
   })
+  const offSessionsIndexed = rt.onSessionsIndexed?.(() => syncScopedTools())
   ctx.effect(() => {
     const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
       if (tookOver) syncScopedTools({ resetRetries: true })
     })
     return () => {
-      offRefresh?.()
       disposed = true
+      offRefresh?.()
+      offSessionsIndexed?.()
       reapplyScheduled = false
       externalToolsChanged = false
       systemPromptPinner.clear()
@@ -4841,8 +4843,6 @@ export function install(rt) {
     }
     return projected
   }
-  const offSessionsIndexed = rt.onSessionsIndexed?.(() => { syncScopedTools() })
-  ctx.effect?.(() => () => { offSessionsIndexed?.() }, 'ds-bot: tools sessions indexed')
   Object.assign(rt, {
     pickRoom,
     hideBotUnusedTools,

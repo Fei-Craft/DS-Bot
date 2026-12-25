@@ -1297,6 +1297,9 @@ export function install(rt) {
   /** @type {Map<string, Promise<unknown>>} */
   const snapshotOps = new Map()
   const pruneInBackground = () => pruneSnapshotsAsync().catch(error => rt.warn('ds-bot: memory snapshot cleanup failed: %s', error))
+  const offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    renewMemory(sessionId)
+  })
   ctx.effect(() => {
     void rt.load().then(async () => {
       if (snapshotPruneStopped) return
@@ -1310,6 +1313,7 @@ export function install(rt) {
       offSessionReleased?.()
       offSessionReleased = undefined
       snapshotPruneStopped = true
+      offSessionForgotten?.()
       clearInterval(timer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
       if (activePrunes.size > 0 || snapshotOps.size > 0) {
@@ -4338,8 +4342,6 @@ export function install(rt) {
     return [...ownFirst.taken, ...ownExtra.taken, ...teamFirst.taken]
   }
 
-  const offSessionCleanup = rt.onSessionCleanup?.(renewMemory)
-  ctx.effect?.(() => () => { offSessionCleanup?.() }, 'ds-bot: memory session cleanup')
   Object.assign(rt, {
     memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),

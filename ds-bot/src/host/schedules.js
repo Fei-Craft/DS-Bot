@@ -270,8 +270,13 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
+  const offPartRetirement = rt.registerPartRetirementHook?.({
+    isPending: () => rt.schedulesPending?.() === true,
+    prepare: (fromId, toId, opts) => rt.moveSchedules(fromId, toId, opts),
+  })
   ctx.effect?.(() => () => {
     disposed = true
+    offPartRetirement?.()
     clearGraceTimer()
     settleAttachWaiters(false)
   }, 'ds-bot: schedule attach grace')
@@ -1118,9 +1123,6 @@ export function install(rt) {
     }
     return blocked
   }
-
-  const offScheduleHooks = rt.registerScheduleHooks?.({ schedulesPending, moveSchedules })
-  ctx.effect?.(() => () => { offScheduleHooks?.() }, 'ds-bot: schedules store hooks')
 
   Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
     blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
