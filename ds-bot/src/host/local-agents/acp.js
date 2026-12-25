@@ -950,7 +950,7 @@ export class AcpEngine {
             }
           }
         }
-        if (call.status !== 'pending' && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+        if (call.status !== 'pending') this.invalidateCwd(session, call)
         const team = ownToolCall(call)
         const asyncSubagent = !team && isAsyncSubagentCall(call)
         if (!team && session.promptTurn !== undefined) {
@@ -1101,6 +1101,10 @@ export class AcpEngine {
     }
   }
 
+  invalidateCwd(session, call) {
+    if (this.engine?.fixedCommandCwd !== true && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+  }
+
   // Agent → client requests: permission prompts bridge to the approval tool;
   // the rest are refused — we hold no editor or terminal of our own.
   onRequest(method, params, peer = this.peer) {
@@ -1123,8 +1127,7 @@ export class AcpEngine {
         const reply = (optionId) => {
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
-            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
-              && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))) this.invalidateCwd(session, call)
             resolve({ outcome: { outcome: 'selected', optionId } })
           }
         }
