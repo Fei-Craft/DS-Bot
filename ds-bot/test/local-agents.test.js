@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
-import { AcpEngine } from '../src/host/local-agents/acp.js'
+import { AcpEngine, ownToolCall } from '../src/host/local-agents/acp.js'
 import { stdioBridgePath } from '../src/host/local-agents/mcp-bridge.js'
 import { CodexEngine, unwrapShellCommand } from '../src/host/local-agents/codex.js'
 import { JsonRpcPeer, wireProcess } from '../src/host/local-agents/jsonrpc.js'
@@ -3245,11 +3245,173 @@ test('AcpEngine.ensure deduplicates concurrent startups and cleans up after fail
   assert.equal(findCalls, 2)
 })
 
+test('Antigravity isolates per-session workers across idle MCP reconnect and auto-approves dsbot_<8hex> aliases (#2786)', async (t) => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-agy-2786-')))
+  const records = {}
+  const tools = {
+    admin: [{ name: 'group_goal', parameters: { type: 'object', properties: { action: { type: 'string' } } } }],
+    peer: [{ name: 'message_bot', parameters: { type: 'object', properties: { to: { type: 'string' }, message: { type: 'string' } } } }],
+  }
+  const adapter = makeAdapter({
+    records,
+    cwdFor: async () => cwd,
+    acpArgs: ['--agy-modes', '--keep-loaded-mcp'],
+    toolsFor: (_options, sessionId) => tools[sessionId] ?? [],
+  })
+  t.after(async () => {
+    await adapter.dispose()
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const histories = { admin: [], peer: [] }
+  async function runTool(sessionId, promptText, expectedTool) {
+    const history = histories[sessionId]
+    const send = () => collect(adapter.stream(options(sessionId, history, { provider: 'local-antigravity', model: 'fake-large', tools: tools[sessionId] })))
+    history.push(user(`u${history.length}`, promptText))
+    const requested = await send()
+    assert.deepEqual(requested.calls.map(call => call.name), [expectedTool], JSON.stringify(requested))
+    history.push(toolResult(`r${history.length}`, requested.calls[0].id, `${sessionId}:${expectedTool}`))
+    const finished = await send()
+    assert.equal(finished.text, `tool said: ${sessionId}:${expectedTool}`)
+  }
+
+  await runTool('peer', 'call-tool', 'message_bot')
+  await runTool('admin', 'call-tool-goal', 'group_goal')
+  const peerLive = adapter.live.get('peer')
+  const adminLive = adapter.live.get('admin')
+  const engine = adminLive.engine
+  const peerWorker = engine.workerOf(peerLive.engineSession)
+  const adminWorker = engine.workerOf(adminLive.engineSession)
+  assert.notEqual(adminWorker.child.pid, peerWorker.child.pid)
+  assert.equal(engine.workers.size, 2)
+  assert.equal(engine.activeWorker(), undefined, 'sessionPerProcess engines must never expose a shared activeWorker')
+
+  const savedAdminId = records.admin.cliSessionId
+  const oldAdminMcpUrl = adminLive.mcp.url
+  const oldAdminChild = adminWorker.child
+  await adapter.closeLive(adminLive, { idle: true })
+  if (oldAdminChild.exitCode === null && oldAdminChild.signalCode === null) {
+    await once(oldAdminChild, 'exit', { signal: AbortSignal.timeout(5_000) })
+  }
+  assert.equal(engine.workers.size, 1)
+  assert.equal(engine.workerOf(peerLive.engineSession), peerWorker)
+
+  // On reconnect after idle close, agy runs session/load in a fresh dedicated process
+  // and may fingerprint the re-attached loopback MCP server as dsbot_<8hex>.
+  await runTool('admin', 'call-tool-goal-alias', 'group_goal')
+  const resumedAdmin = adapter.live.get('admin')
+  const resumedWorker = engine.workerOf(resumedAdmin.engineSession)
+  assert.equal(resumedAdmin.engineSession.resumed, true)
+  assert.equal(records.admin.cliSessionId, savedAdminId)
+  assert.notEqual(resumedAdmin.mcp.url, oldAdminMcpUrl)
+  assert.notEqual(resumedWorker.child.pid, oldAdminChild.pid)
+  assert.notEqual(resumedWorker.child.pid, peerWorker.child.pid)
+  assert.equal(engine.activeWorker(), undefined)
+
+  // Peer stays uninterrupted in its original worker.
+  await runTool('peer', 'call-tool', 'message_bot')
+  assert.equal(engine.workerOf(adapter.live.get('peer').engineSession), peerWorker)
+
+  const resumedChild = resumedWorker.child
+  const peerChild = peerWorker.child
+  await adapter.closeLive(resumedAdmin, { idle: true })
+  await adapter.closeLive(peerLive, { idle: true })
+  for (const child of [resumedChild, peerChild]) {
+    if (child.exitCode === null && child.signalCode === null) {
+      await once(child, 'exit', { signal: AbortSignal.timeout(5_000) })
+    }
+  }
+  assert.equal(engine.workers.size, 0)
+})
+
+test('ownToolCall matches exact dsbot and dsbot_<8hex> aliases while rejecting forged or malformed names (#2786)', () => {
+  const allowed = [
+    { rawInput: { providerIdentifier: 'dsbot' } },
+    { rawInput: { providerIdentifier: 'dsbot_0d3ebc7a' } },
+    { rawInput: { providerIdentifier: 'dsbot_0D3EBC7A' } },
+    { rawInput: { serverName: 'dsbot_0d3ebc7a' } },
+    { rawInput: { mcpServer: 'dsbot_0d3ebc7a' } },
+    { _meta: { mcpServer: 'dsbot_0d3ebc7a' } },
+    { _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { _meta: { 'cognition.ai/toolName': 'mcp__dsbot__group_goal' } },
+    { _meta: { 'cognition.ai/toolName': 'mcp__dsbot_0d3ebc7a__group_goal' } },
+    { _meta: { 'cognition.ai/permissionRule': 'mcp__dsbot_0d3ebc7a__group_goal' } },
+    { name: 'mcp__dsbot__group_goal' },
+    { name: 'mcp__dsbot_0d3ebc7a__group_goal' },
+    { name: 'mcp_dsbot_group_goal' },
+    { name: 'mcp_dsbot_0d3ebc7a_group_goal' },
+    { name: 'dsbot__group_goal' },
+    { name: 'dsbot_0d3ebc7a__group_goal' },
+    { name: 'dsbot:group_goal' },
+    { name: 'dsbot_0d3ebc7a:group_goal' },
+    { name: 'dsbot/group_goal' },
+    { name: 'dsbot_0d3ebc7a/group_goal' },
+    { toolName: 'dsbot_deadbeef:message_bot' },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a' } },
+    { name: 'call_mcp_tool', args: { ServerName: 'dsbot_0d3ebc7a' } },
+  ]
+  for (const call of allowed) {
+    assert.equal(ownToolCall(call), true, `expected allow for ${JSON.stringify(call)}`)
+  }
+
+  const rejected = [
+    { rawInput: { providerIdentifier: 'dsbot_evil' } },
+    { rawInput: { providerIdentifier: 'dsbot_nothex00' } },
+    { rawInput: { providerIdentifier: 'dsbot_0d3ebc7' } },
+    { rawInput: { providerIdentifier: 'dsbot_0d3ebc7ab' } },
+    { rawInput: { providerIdentifier: 'dsbot_0d3ebc7a_extra' } },
+    { rawInput: { providerIdentifier: 'dsbot-0d3ebc7a' } },
+    { rawInput: { providerIdentifier: 'DSBOT' } },
+    { rawInput: { providerIdentifier: 'DSBOT_0d3ebc7a' } },
+    { rawInput: { serverName: 'dsbot_evil' } },
+    { rawInput: { mcpServer: 'dsbot_0d3ebc7a\n' } },
+    { _meta: { mcpServer: 'dsbot_evil' } },
+    { _meta: { serverName: 'my_dsbot_0d3ebc7a' } },
+    { _meta: { 'cognition.ai/toolName': 'dsbot_0d3ebc7a:group_goal' } },
+    { _meta: { 'cognition.ai/toolName': 'mcp__dsbot_evil__group_goal' } },
+    { _meta: { 'cognition.ai/toolName': 'mcp__dsbot_0d3ebc7a__' } },
+    { _meta: { 'cognition.ai/permissionRule': 'dsbot_0d3ebc7a:group_goal' } },
+    { _meta: { 'cognition.ai/permissionRule': 'mcp__dsbot_0d3ebc7__group_goal' } },
+    { name: 'dsbot_evil:group_goal' },
+    { name: 'dsbot_evil/group_goal' },
+    { name: 'dsbot_evil__group_goal' },
+    { name: 'mcp__dsbot_evil__group_goal' },
+    { name: 'dsbot_nothex00:group_goal' },
+    { name: 'dsbot_0d3ebc7:group_goal' },
+    { name: 'dsbot_0d3ebc7ab:group_goal' },
+    { name: 'dsbot_0d3ebc7a_extra:group_goal' },
+    { name: 'DSBOT_0d3ebc7a:group_goal' },
+    { name: 'dsbot:' },
+    { name: 'dsbot_0d3ebc7a:' },
+    { name: 'dsbot_0d3ebc7a/' },
+    { name: 'dsbot_0d3ebc7a__' },
+    { name: 'mcp__dsbot_0d3ebc7a__' },
+    { name: 'dsbot_0d3ebc7a:group_goal\nrm -rf /' },
+    { name: 'dsbot-unrelated' },
+    { name: 'mcp__github__issue' },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_evil' } },
+    { name: 'call_mcp_tool', args: { ServerName: 'dsbot_0d3ebc7ab' } },
+    { name: 'other_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a' } },
+  ]
+  for (const call of rejected) {
+    assert.equal(ownToolCall(call), false, `expected reject for ${JSON.stringify(call)}`)
+  }
+})
+
 test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without leaking to unrelated names', async (t) => {
   const adapter = makeAdapter()
   t.after(() => adapter.dispose())
 
-  for (const trigger of ['generic-mcp-team', 'generic-mcp-team-colon']) {
+  for (const trigger of [
+    'generic-mcp-team',
+    'generic-mcp-team-colon',
+    'generic-mcp-team-colon-alias',
+    'generic-mcp-team-slash-alias',
+    'generic-mcp-team-dunder-alias',
+    'generic-mcp-team-mcp-dunder-alias',
+    'generic-mcp-team-call-alias',
+    'generic-mcp-team-meta-alias',
+  ]) {
     const step1 = await collect(adapter.stream(options(`team-${trigger}`, [user('m1', trigger)])))
     assert.equal(step1.calls[0]?.name, 'message_bot', JSON.stringify(step1))
     const step2 = await collect(adapter.stream(options(`team-${trigger}`, [
@@ -3259,7 +3421,15 @@ test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without le
     assert.match(step2.text, /allowed via allow_once; tool said: delivered/)
   }
 
-  for (const trigger of ['generic-mcp-other-github', 'generic-mcp-other-prefix']) {
+  for (const trigger of [
+    'generic-mcp-other-github',
+    'generic-mcp-other-prefix',
+    'generic-mcp-other-evil-alias',
+    'generic-mcp-other-bad-alias',
+    'generic-mcp-other-short-alias',
+    'generic-mcp-other-long-alias',
+    'generic-mcp-other-call-evil-alias',
+  ]) {
     const asked = await collect(adapter.stream(options(`other-${trigger}`, [user('m1', trigger)])))
     assert.equal(asked.calls[0]?.name, 'approve_agent_action', JSON.stringify(asked))
   }

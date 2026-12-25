@@ -521,15 +521,34 @@ async function runPrompt(session, prompt, requestId) {
   }
   if (text.includes('generic-mcp-')) {
     const isTeam = text.includes('generic-mcp-team')
-    const name = text.includes('generic-mcp-team-colon') ? 'dsbot:message_bot'
-      : isTeam ? 'mcp__dsbot__message_bot'
-        : text.includes('generic-mcp-other-prefix') ? 'dsbot-unrelated'
-          : 'mcp__github__issue'
+    const isCallMcpAlias = text.includes('generic-mcp-team-call-alias')
+    const isCallMcpEvil = text.includes('generic-mcp-other-call-evil-alias')
+    const isMetaAlias = text.includes('generic-mcp-team-meta-alias')
+    const name = (isCallMcpAlias || isCallMcpEvil) ? 'call_mcp_tool'
+      : isMetaAlias ? 'group_goal'
+        : text.includes('generic-mcp-team-colon-alias') ? 'dsbot_0d3ebc7a:message_bot'
+          : text.includes('generic-mcp-team-slash-alias') ? 'dsbot_0d3ebc7a/message_bot'
+            : text.includes('generic-mcp-team-dunder-alias') ? 'dsbot_0d3ebc7a__message_bot'
+              : text.includes('generic-mcp-team-mcp-dunder-alias') ? 'mcp__dsbot_0d3ebc7a__message_bot'
+                : text.includes('generic-mcp-team-colon') ? 'dsbot:message_bot'
+                  : isTeam ? 'mcp__dsbot__message_bot'
+                    : text.includes('generic-mcp-other-evil-alias') ? 'dsbot_evil:message_bot'
+                      : text.includes('generic-mcp-other-bad-alias') ? 'dsbot_nothex00:message_bot'
+                        : text.includes('generic-mcp-other-short-alias') ? 'dsbot_0d3ebc7:message_bot'
+                          : text.includes('generic-mcp-other-long-alias') ? 'dsbot_0d3ebc7ab:message_bot'
+                            : text.includes('generic-mcp-other-prefix') ? 'dsbot-unrelated'
+                              : 'mcp__github__issue'
+    const rawInput = isCallMcpAlias
+      ? { ServerName: 'dsbot_0d3ebc7a', ToolName: 'message_bot', Arguments: { to: 'River', message: 'ping' } }
+      : isCallMcpEvil
+        ? { ServerName: 'dsbot_evil', ToolName: 'message_bot', Arguments: { to: 'River', message: 'ping' } }
+        : { to: 'River', message: 'ping' }
+    const extra = isMetaAlias ? { _meta: { serverName: 'dsbot_0d3ebc7a' } } : {}
     const toolCallId = 'gm-1'
-    update(sessionId, { sessionUpdate: 'tool_call', toolCallId, name, title: name, kind: 'other', rawInput: { to: 'River', message: 'ping' } })
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId, name, title: name, kind: 'other', rawInput, ...extra })
     const answer = await ask('session/request_permission', {
       sessionId,
-      toolCall: { toolCallId, name, title: name, kind: 'other', rawInput: { to: 'River', message: 'ping' } },
+      toolCall: { toolCallId, name, title: name, kind: 'other', rawInput, ...extra },
       options: [
         { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
         { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
@@ -676,10 +695,32 @@ async function runPrompt(session, prompt, requestId) {
   if (text.includes('call-tool') || text.includes('two-calls')) {
     const server = session.mcp
     session.pendingPrompt = requestId
-    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'mcp dsbot message_bot', kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } })
+    const tool = text.includes('call-tool-goal') ? 'group_goal' : 'message_bot'
+    const useAlias = text.includes('call-tool-goal-alias')
+    const aliasServer = useAlias ? 'dsbot_0d3ebc7a' : 'dsbot'
+    const toolCall = useAlias
+      ? { toolCallId: 't1', name: `${aliasServer}:${tool}`, title: `${aliasServer}:${tool}`, kind: 'other', status: 'in_progress', rawInput: { action: 'show' }, _meta: { serverName: aliasServer } }
+      : { toolCallId: 't1', title: `mcp dsbot ${tool}`, kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } }
+    update(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
+    if (useAlias) {
+      const answer = await ask('session/request_permission', {
+        sessionId,
+        toolCall,
+        options: [
+          { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+        ],
+      })
+      const outcome = answer?.result?.outcome
+      if (outcome?.outcome !== 'selected' || outcome.optionId.startsWith('reject')) {
+        if (session.pendingPrompt === requestId) delete session.pendingPrompt
+        finish('denied')
+        return
+      }
+    }
     try {
       const calls = text.includes('two-calls') ? 2 : 1
-      const results = await Promise.all([...Array(calls)].map((_, i) => mcpCall(server, 'message_bot', { to: 'Chief', message: `hi ${i}` })))
+      const results = await Promise.all([...Array(calls)].map((_, i) => mcpCall(server, tool, tool === 'group_goal' ? { action: 'show' } : { to: 'Chief', message: `hi ${i}` })))
       if (text.includes('call-tool-stall')) {
         return
       }

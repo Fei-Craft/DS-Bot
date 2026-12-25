@@ -184,6 +184,7 @@ export class AcpEngine {
   }
 
   activeWorker() {
+    if (this.engine.sessionPerProcess) return undefined
     let fallback
     for (const worker of this.workers.values()) {
       if (worker.retired || worker.secretIsolated || worker.peer === undefined) continue
@@ -3411,23 +3412,26 @@ function serversFor(mcp, mode = 'http') {
 
 // ACP has no standard field for the MCP server of a call, so each CLI marks it
 // differently: provider/server fields in input/_meta, permissionRule, or name prefixes.
-const ownToolCall = (call) => {
+// Antigravity suffixes duplicate `dsbot` server configs with an 8-hex fingerprint
+// (`dsbot_<8hex>`), so match both the bare server name and its fingerprinted alias.
+const OWN_SERVER_PATTERN = `${MCP_SERVER}(?:_[0-9a-fA-F]{8})?`
+const OWN_SERVER_RE = new RegExp(`^${OWN_SERVER_PATTERN}$`)
+const OWN_COGNITION_PREFIX_RE = new RegExp(`^mcp__${OWN_SERVER_PATTERN}__[^\\r\\n]+$`)
+const OWN_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__${OWN_SERVER_PATTERN}__|mcp_${OWN_SERVER_PATTERN}_|${OWN_SERVER_PATTERN}(?:__|:|/))[^\\r\\n]+$`)
+const isOwnServer = value => typeof value === 'string' && OWN_SERVER_RE.test(value)
+export const ownToolCall = (call) => {
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
   const name = String(call?.name ?? call?.toolName ?? '')
-  return input.providerIdentifier === MCP_SERVER
-    || input.serverName === MCP_SERVER
-    || input.mcpServer === MCP_SERVER
-    || call?._meta?.mcpServer === MCP_SERVER
-    || call?._meta?.serverName === MCP_SERVER
-    || String(call?._meta?.['cognition.ai/toolName'] ?? '').startsWith(`mcp__${MCP_SERVER}__`)
-    || String(call?._meta?.['cognition.ai/permissionRule'] ?? '').startsWith(`mcp__${MCP_SERVER}__`)
-    || name.startsWith(`mcp__${MCP_SERVER}__`)
-    || name.startsWith(`mcp_${MCP_SERVER}_`)
-    || name.startsWith(`${MCP_SERVER}__`)
-    || name.startsWith(`${MCP_SERVER}:`)
-    || name.startsWith(`${MCP_SERVER}/`)
-    || (name === 'call_mcp_tool' && (input.ServerName === MCP_SERVER || args.ServerName === MCP_SERVER))
+  return isOwnServer(input.providerIdentifier)
+    || isOwnServer(input.serverName)
+    || isOwnServer(input.mcpServer)
+    || isOwnServer(call?._meta?.mcpServer)
+    || isOwnServer(call?._meta?.serverName)
+    || OWN_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/toolName'] ?? ''))
+    || OWN_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/permissionRule'] ?? ''))
+    || OWN_TOOL_PREFIX_RE.test(name)
+    || (name === 'call_mcp_tool' && (isOwnServer(input.ServerName) || isOwnServer(args.ServerName)))
 }
 const ANONYMOUS_MCP_TITLE = /^mcp(?:\s*:\s*tool)?$/i
 // Cursor opens an MCP call as an empty placeholder (`MCP: tool`) and names the
