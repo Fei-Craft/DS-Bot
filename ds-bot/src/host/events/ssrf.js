@@ -676,7 +676,13 @@ function requestViaProxy(resolved, {
           ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
         },
         signal,
-        ...(proxyUrl.protocol === 'https:' && isIP(proxyHost) === 0 ? { servername: proxyHost } : {}),
+        // For an IP-literal HTTPS proxy, pass servername: '' and verify against proxyHost;
+        // otherwise Node derives servername from the CONNECT Host header (the watch target).
+        ...(proxyUrl.protocol === 'https:'
+          ? (isIP(proxyHost) === 0
+            ? { servername: proxyHost }
+            : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(proxyHost, cert) })
+          : {}),
         ...(proxyUrl.protocol === 'https:' ? caOption : {}),
       })
     } catch (error) {

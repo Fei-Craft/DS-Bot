@@ -1474,4 +1474,53 @@ test('fetchSafeProbe tunnels HTTPS over explicit CONNECT proxy with TLS verifica
     }),
     err => /refused CONNECT tunnel \(HTTP 407\)/.test(err.message) && !err.message.includes('super#secret') && !err.message.includes('super%23secret'),
   )
+
+  // 5) IP-addressed HTTPS proxy (`https://127.0.0.1:<port>`) verifies the proxy's IP SAN cert
+  //    rather than mistakenly deriving TLS servername from the CONNECT Host header (origin-a.example).
+  const ipProxyCert = selfSigned('127.0.0.1')
+  const tlsProxySockets = new Set()
+  const tlsProxyConnects = []
+  const tlsProxy = createHttpsServer({ key: ipProxyCert.key, cert: ipProxyCert.cert }, (_req, res) => {
+    res.writeHead(405)
+    res.end()
+  })
+  tlsProxy.on('connect', (req, clientSocket, head) => {
+    tlsProxyConnects.push(req.url)
+    tlsProxySockets.add(clientSocket)
+    clientSocket.once('close', () => tlsProxySockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    const targetPort = routes.get(req.url)
+    if (!targetPort) {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+      return
+    }
+    const upstream = connectTcp({ host: '127.0.0.1', port: targetPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) upstream.write(head)
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    tlsProxySockets.add(upstream)
+    upstream.once('close', () => tlsProxySockets.delete(upstream))
+    upstream.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => upstream.destroy())
+  })
+  const tlsProxyPort = await new Promise((resolve, reject) => {
+    tlsProxy.once('error', reject)
+    tlsProxy.listen(0, '127.0.0.1', () => resolve(tlsProxy.address().port))
+  })
+  t.after(() => {
+    for (const sock of tlsProxySockets) sock.destroy()
+    tlsProxy.closeAllConnections?.()
+    return new Promise(done => tlsProxy.close(() => done()))
+  })
+
+  const tlsProxyRes = await fetchSafeProbe(`https://origin-a.example:${portA}/ok`, {
+    lookup: fakeIpLookup,
+    env: { HTTPS_PROXY: `https://127.0.0.1:${tlsProxyPort}` },
+    tlsOptions: { ca: [originACert.cert, ipProxyCert.cert] },
+  })
+  assert.equal(tlsProxyRes.response.status, 200)
+  assert.equal(await readBoundedText(tlsProxyRes.response), 'proxied-ok')
+  assert.deepEqual(tlsProxyConnects, [`origin-a.example:${portA}`])
 })

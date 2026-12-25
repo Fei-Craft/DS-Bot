@@ -265,7 +265,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   const fetchImpl = () => eventsCfg().fetch
   const requestImpl = () => eventsCfg().request
   const lookupImpl = () => eventsCfg().lookup
-  const proxyEnv = () => eventsCfg().env
+  const proxyEnv = () => (eventsCfg().env !== undefined ? eventsCfg().env : (requestImpl() !== undefined ? null : undefined))
   const allowLoopbackHttp = () => eventsCfg().allowLoopbackHttp === true
   const fetchTimeoutMs = () => {
     const raw = Number(eventsCfg().fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
