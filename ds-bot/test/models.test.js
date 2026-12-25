@@ -2291,3 +2291,130 @@ test('concurrent selectRoomSession calls for the same room serialize without dup
   ])
   assert.deepEqual(selected, ['r1:workbuddy-global/deepseek-v4.1-flash-sg'])
 })
+
+test('transient cloud or local listing failures preserve retry/force state and avoid cross-provider drift, and queued calls bail on deleted rooms (#4542)', async () => {
+  const selected = []
+  let failGlobal = false
+  let failLocalProbe = false
+  const providers = {
+    workbuddy: [{ id: 'hy4flash-free', inputModalities: ['text', 'image'] }],
+    'workbuddy-global': [{ id: 'deepseek-v4.1-flash-sg', inputModalities: ['text', 'image'] }],
+    'local-opencode': [{ id: 'room-vision', inputModalities: ['text', 'image'] }],
+  }
+  let releaseFirstSelect
+  let blockFirstSelect = false
+  const ctx = {
+    llm: {
+      listProviders: () => Object.keys(providers).map(id => ({ id })),
+      listModels: async (id) => {
+        if (id === 'workbuddy-global' && failGlobal) throw new Error('transient workbuddy-global failure')
+        return providers[id]
+      },
+    },
+    get: () => undefined,
+    sessionController: {
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (blockFirstSelect) {
+          blockFirstSelect = false
+          await new Promise(resolve => { releaseFirstSelect = resolve })
+        }
+        selected.push(`${sessionId}:${provider}/${model}`)
+        return { selected: { provider, model } }
+      },
+    },
+  }
+  const rt = {
+    ctx,
+    state: {
+      prefs: { defaultBotModel: 'workbuddy/hy4flash-free' },
+      bots: {
+        sg1: { id: 'sg1', name: 'SG1', model: 'workbuddy-global/deepseek-v4.1-flash-sg', appliedModel: 'workbuddy-global/deepseek-v4.1-flash-sg' },
+        sg2: { id: 'sg2', name: 'SG2', model: 'workbuddy-global/deepseek-v4.1-flash-sg', appliedModel: 'workbuddy-global/deepseek-v4.1-flash-sg' },
+        oc1: { id: 'oc1', name: 'OC1', model: 'local-opencode/room-vision', appliedModel: 'local-opencode/room-vision' },
+        oc2: { id: 'oc2', name: 'OC2', model: 'local-opencode/room-vision', appliedModel: 'local-opencode/room-vision' },
+      },
+      rooms: {
+        rCloud: { id: 'rCloud', members: ['sg1', 'sg2'] },
+        rLocal: { id: 'rLocal', workDir: '/team/room', members: ['oc1', 'oc2'] },
+      },
+    },
+    save: async () => {},
+    warn() {},
+    groupSessionsOf: () => [],
+    sessionOfRoom: room => room.sessionId ?? room.id,
+    roomOf: id => Object.values(rt.state.rooms).find(room => room.id === id || room.sessionId === id),
+    isLocalAgentRef: ref => typeof ref === 'string' && ref.startsWith('local-'),
+    localAgentWorkspaceModels: (provider) => {
+      if (provider !== 'local-opencode') return undefined
+      if (failLocalProbe) return Promise.reject(new Error('transient CLI probe failure'))
+      return Promise.resolve([{ id: 'room-vision' }])
+    },
+    withLocalAgentWorkspaceModels: (_provider, _scoped, fn) => fn(),
+  }
+  install(rt)
+
+  // 1. Healthy startup records syncedKey with failed=[].
+  await rt.catalog()
+  await rt.syncModels()
+  assert.deepEqual(selected.filter(entry => entry.startsWith('r')), [
+    'rCloud:workbuddy-global/deepseek-v4.1-flash-sg',
+    'rLocal:local-opencode/room-vision',
+  ])
+
+  // 2. Without calling syncModels during the outage, both a forced repair on rCloud and
+  // a newly created rFresh hit a transient workbuddy-global listing failure.
+  selected.length = 0
+  failGlobal = true
+  rt.dropCatalog()
+  await rt.selectRoomSession('rCloud', rt.state.rooms.rCloud, { force: true })
+  assert.deepEqual(selected, [])
+
+  rt.state.rooms.rFresh = { id: 'rFresh', members: ['sg1', 'sg2'] }
+  await rt.selectRoomSession('rFresh', rt.state.rooms.rFresh)
+  assert.deepEqual(selected, ['rFresh:workbuddy/hy4flash-free'])
+
+  // 3. Provider heals back to the exact same healthy catalog key (key === syncedKey):
+  // retained roomRetry still replays rCloud with force: true and realigns rFresh to workbuddy-global.
+  selected.length = 0
+  failGlobal = false
+  rt.dropCatalog()
+  await rt.catalog()
+  await rt.syncModels()
+  assert.deepEqual(selected, [
+    'rCloud:workbuddy-global/deepseek-v4.1-flash-sg',
+    'rFresh:workbuddy-global/deepseek-v4.1-flash-sg',
+  ])
+
+  // 4. Transient localAgentWorkspaceModels rejection preserves rLocal on local-opencode
+  // instead of overwriting it onto cloud fallback, while a fresh local room falls back and retries.
+  selected.length = 0
+  failLocalProbe = true
+  await rt.selectRoomSession('rLocal', rt.state.rooms.rLocal, { force: true })
+  assert.deepEqual(selected, [])
+
+  rt.state.rooms.rLocalFresh = { id: 'rLocalFresh', workDir: '/team/room', members: ['oc1', 'oc2'] }
+  await rt.selectRoomSession('rLocalFresh', rt.state.rooms.rLocalFresh)
+  assert.deepEqual(selected, ['rLocalFresh:workbuddy/hy4flash-free'])
+
+  selected.length = 0
+  failLocalProbe = false
+  await rt.syncModels()
+  assert.deepEqual(selected, [
+    'rLocal:local-opencode/room-vision',
+    'rLocalFresh:local-opencode/room-vision',
+  ])
+
+  // 5. A queued selectRoomSession bails cleanly when its room is deleted mid-flight.
+  selected.length = 0
+  const doomed = { id: 'rDoomed', members: ['sg1', 'sg2'] }
+  rt.state.rooms.rDoomed = doomed
+  blockFirstSelect = true
+  const first = rt.selectRoomSession('rDoomed', doomed)
+  const second = rt.selectRoomSession('rDoomed', doomed, { force: true })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  delete rt.state.rooms.rDoomed
+  releaseFirstSelect()
+  await Promise.all([first, second])
+  // Only the already in-flight first call ran; the queued forced second call bailed out.
+  assert.deepEqual(selected, ['rDoomed:workbuddy-global/deepseek-v4.1-flash-sg'])
+})

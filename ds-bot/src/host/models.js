@@ -1710,25 +1710,28 @@ export function install(rt) {
   }
 
   async function acceptsRoomEntry(entry, sessionId, room, { requireImage = true, scopes = new Map() } = {}) {
-    if (entry === undefined) return false
-    if (requireImage && !await acceptsImages(entry)) return false
-    if (!isLocal(entry.ref)) return true
+    if (entry === undefined) return 'no'
+    if (requireImage && !await acceptsImages(entry)) return 'no'
+    if (!isLocal(entry.ref)) return 'ok'
     const modelScope = await roomLocalScope(scopes, sessionId, room, entry.ref)
     const scoped = workspaceModels(entry.ref, modelScope)
-    if (scoped === undefined) return true
+    if (scoped === undefined) return 'ok'
     try {
       const models = await scoped
-      return Array.isArray(models) && models.some(item => item.id === entry.id)
+      return Array.isArray(models) && models.some(item => item.id === entry.id) ? 'ok' : 'no'
     } catch {
-      return false
+      return 'unknown'
     }
   }
 
   async function firstRoomModel(entries, sessionId, room, options) {
+    let unknown = false
     for (const entry of entries) {
-      if (await acceptsRoomEntry(entry, sessionId, room, options)) return entry.ref
+      const verdict = await acceptsRoomEntry(entry, sessionId, room, options)
+      if (verdict === 'ok') return { ref: entry.ref, unknown: false }
+      if (verdict === 'unknown') unknown = true
     }
-    return undefined
+    return { ref: undefined, unknown }
   }
 
   function rankRoomEntries(items) {
@@ -1792,39 +1795,50 @@ export function install(rt) {
       : undefined
 
     const probeOptions = { scopes }
+    let deferred = false
     if (sharedProvider !== undefined) {
       // Preserve an existing room Session already aligned to the shared provider while
-      // its catalog listing is transiently unavailable; fresh Sessions still fall back
-      // to a healthy image-capable route so they never stay on an unusable DSH default.
+      // its catalog or workspace listing is transiently unavailable; fresh Sessions still
+      // fall back to a healthy image-capable route and keep a retry so they realign once
+      // the provider recovers.
       if (failed.has(sharedProvider)) {
-        if (await isSessionOnProvider(sessionId, sharedProvider)) return undefined
+        deferred = true
+        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
       } else {
         const rankedShared = rankRoomEntries(memberRoutes)
         const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room, probeOptions)
-        if (sharedMemberImage !== undefined) return sharedMemberImage
+        if (sharedMemberImage.ref !== undefined) return { ref: sharedMemberImage.ref, retry: false }
         // All members use text-only models on this provider: stay on the same provider
         // via another image-capable route if it serves one, preserving region isolation.
         const sameProviderUsable = await firstRoomModel(usable.filter(entry => entry.provider === sharedProvider), sessionId, room, probeOptions)
-        if (sameProviderUsable !== undefined) return sameProviderUsable
+        if (sameProviderUsable.ref !== undefined) return { ref: sameProviderUsable.ref, retry: false }
         const sameProviderLocal = await firstRoomModel(local.filter(entry => entry.provider === sharedProvider), sessionId, room, probeOptions)
-        if (sameProviderLocal !== undefined) return sameProviderLocal
+        if (sameProviderLocal.ref !== undefined) return { ref: sameProviderLocal.ref, retry: false }
+        if (sharedMemberImage.unknown || sameProviderLocal.unknown) {
+          deferred = true
+          if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+        }
       }
     }
 
-    if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
+    if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return { ref: fallback, retry: deferred }
     const memberUsable = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && !isLocal(item.entry.ref))), sessionId, room, probeOptions)
-    if (memberUsable !== undefined) return memberUsable
+    if (memberUsable.ref !== undefined) return { ref: memberUsable.ref, retry: deferred }
     const anyUsable = await firstRoomModel(usable, sessionId, room, probeOptions)
-    if (anyUsable !== undefined) return anyUsable
+    if (anyUsable.ref !== undefined) return { ref: anyUsable.ref, retry: deferred }
     const memberLocal = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && isLocal(item.entry.ref))), sessionId, room, probeOptions)
-    if (memberLocal !== undefined) return memberLocal
+    if (memberLocal.ref !== undefined) return { ref: memberLocal.ref, retry: deferred }
     const anyLocal = await firstRoomModel(local, sessionId, room, probeOptions)
-    if (anyLocal !== undefined) return anyLocal
-    if (sharedProvider !== undefined && !failed.has(sharedProvider)) {
+    if (anyLocal.ref !== undefined) return { ref: anyLocal.ref, retry: deferred }
+    if (sharedProvider !== undefined && !deferred) {
       const sharedText = await firstRoomModel(rankRoomEntries(memberRoutes), sessionId, room, { requireImage: false, scopes })
-      if (sharedText !== undefined) return sharedText
+      if (sharedText.ref !== undefined) return { ref: sharedText.ref, retry: false }
+      if (sharedText.unknown) {
+        deferred = true
+        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+      }
     }
-    return fallback
+    return { ref: fallback, retry: deferred }
   }
 
   // The Sessions whose selection failed. The models may not change again, so the next
@@ -1839,9 +1853,15 @@ export function install(rt) {
   const goneParts = new Set()
   async function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
     if (readOnly()) return
+    const roomGone = () => room !== undefined
+      && (rt.deletingRooms?.has(room.id) === true || (rt.roomOf !== undefined && rt.roomOf(room.id) !== room))
     const prior = roomSelecting.get(sessionId)
     const run = (prior ?? Promise.resolve()).then(async () => {
       if (readOnly() || llm() === undefined) return
+      if (roomGone()) {
+        roomRetry.delete(sessionId)
+        return
+      }
       if (missingRoomSessions.has(sessionId)) {
         if (!force) {
           roomRetry.delete(sessionId)
@@ -1852,17 +1872,34 @@ export function install(rt) {
       const forced = force === true || roomRetry.get(sessionId) === true
       try {
         const scopes = new Map()
-        const ref = await roomModel(sessionId, room, { scopes })
-        if (ref === undefined) return
+        const { ref, retry } = await roomModel(sessionId, room, { scopes })
+        if (readOnly() || llm() === undefined) return
+        if (roomGone()) {
+          roomRetry.delete(sessionId)
+          return
+        }
+        if (ref === undefined) {
+          if (retry || forced) roomRetry.set(sessionId, forced)
+          return
+        }
         const route = splitRef(ref)
         const applied = sessionSelections.get(sessionId)
-        if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
+        if (!forced && applied !== undefined && sameSelection(applied, route)) {
+          if (retry) roomRetry.set(sessionId, false)
+          else roomRetry.delete(sessionId)
+          return
+        }
         const modelScope = isLocal(ref)
           ? await roomLocalScope(scopes, sessionId, room, ref)
           : { cwd: room?.workDir }
         await selectSessionModel(sessionId, route, { force: forced, modelScope })
         if (llm() === undefined || readOnly()) return
-        roomRetry.delete(sessionId)
+        if (roomGone()) {
+          roomRetry.delete(sessionId)
+          return
+        }
+        if (retry) roomRetry.set(sessionId, forced)
+        else roomRetry.delete(sessionId)
       } catch (error) {
         if (isMissingSessionError(error)) {
           roomRetry.delete(sessionId)
