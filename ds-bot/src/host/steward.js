@@ -14,13 +14,22 @@ export const DEFAULT_CHECK_RATIO = 0.8
 // Context sizes between requests are estimates, so the hard line stays a little
 // below what the model can actually take.
 const HARD_SHARE = 0.95
+const MIN_USABLE_WINDOW = 1_024
 const STEWARD_TOKENS = 6_000
 const STEWARD_LINE_MAX = 1_500
 
-export function linesFor({ window, reserve, checkRatio, checkTokens }) {
+export function linesFor({ window, reserve, checkRatio, checkTokens, inputCeiling }) {
   const declared = Number.isInteger(window) && window > 0 ? window : DEFAULT_WINDOW
   const room = Number.isInteger(reserve) && reserve > 0 ? reserve : 0
-  const usable = Math.max(declared - room, Math.floor(declared / 2))
+  const remaining = declared - room
+  // Subtract the full output reserve whenever it still leaves a usable input
+  // budget (>= MIN_USABLE_WINDOW) so large reserves (> window / 2) do not lift
+  // check/hard above the real input cliff into a 400 deadlock (#3491). Only an
+  // out-of-bounds reserve that would consume the whole window falls back to half.
+  let usable = room === 0 || remaining >= MIN_USABLE_WINDOW ? remaining : Math.floor(declared / 2)
+  if (Number.isInteger(inputCeiling) && inputCeiling >= MIN_USABLE_WINDOW && inputCeiling < usable) {
+    usable = inputCeiling
+  }
   const hard = Math.floor(usable * HARD_SHARE)
   const ratio = typeof checkRatio === 'number' && checkRatio > 0 && checkRatio < 1 ? checkRatio : DEFAULT_CHECK_RATIO
   const check = Math.min(Math.floor(usable * ratio), hard)
