@@ -224,6 +224,22 @@ test('a saved document reopened from workspace restores the workspace panel when
   assert.equal(ui.getSnapshot().rightPanel, rightPanel)
 })
 
+for (const view of ['details', 'browser']) {
+  test(`reactivating a document from ${view} replaces its previous workspace origin`, async () => {
+    const rightPanel = { tabs: ['files'], tab: 'files' }
+    const { actions, ui } = sideAppBench(async () => ({}),
+      { details: 'bot1', view: 'workspace', rightPanel }, { hasOpenBrowserTabs: () => true })
+    const reader = await actions.openSideApp('bot1', card)
+    if (view === 'details') actions.showDetails('bot1', 'permissions')
+    else actions.setPanelView(view)
+
+    actions.activateSideApp('bot1', reader.key)
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().view, view)
+    assert.equal(ui.getSnapshot().tab, view === 'details' ? 'permissions' : null)
+  })
+}
+
 test('closing an identically keyed document in another conversation preserves the active file', async () => {
   const { actions, ui } = sideAppBench(async () => ({}))
   const reader = await actions.openSideApp('bot1', card)

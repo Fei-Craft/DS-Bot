@@ -40760,7 +40760,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     const temporary = fileView && origins.get(priorSubject)?.closed;
     const prior = origins.get(subject);
     const snapshot = { view, side: side2, tab: state.tab, task: state.task, panelYield };
-    if (!details || !prior) {
+    if (!details || !prior || restore && !prior.closed) {
       origins.set(subject, restore ? snapshot : {
         closed: !details || temporary,
         view: "details",

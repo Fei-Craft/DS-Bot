@@ -66,7 +66,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     const prior = origins.get(subject)
     const snapshot = { view, side, tab: state.tab, task: state.task, panelYield }
     // Surface switches can close the panel outside the shared actions.
-    if (!details || !prior) {
+    // A non-temporary panel returns to the view used for the latest activation.
+    if (!details || !prior || (restore && !prior.closed)) {
       origins.set(subject, restore ? snapshot : {
         closed: !details || temporary, view: 'details', panelYield: temporary ? false : panelYield,
       })
