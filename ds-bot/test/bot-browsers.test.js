@@ -839,7 +839,7 @@ function fakeAppViewDesktop() {
           .filter(item => item.botId === botId)
           .map(item => ({ botId, tabId: item.tabId, url: item.url, title: item.title ?? '', live: true, loading: item.loading ?? false }))
       },
-      async create(botId, tabId, url) { calls.push({ type: 'create', botId, tabId, url }); return tabId },
+      async create(botId, tabId, url, options) { calls.push({ type: 'create', botId, tabId, url, options }); return tabId },
       async place(tabId, rect, visible) { calls.push({ type: 'place', tabId, rect, visible }) },
       async navigate(botId, tabId, url) { calls.push({ type: 'navigate', botId, tabId, url }); return true },
       async command() {}, async focus() {}, async read() {},
@@ -1077,5 +1077,128 @@ test('create rejection after closed IPC does not republish pages error, while li
   await tick(); await tick(); await tick()
   assert.match(String(browsers.pages.getSnapshot()['live-fail']?.error), /main create failed late/)
   assert.ok(browsers.tabs.getSnapshot().a.ids.includes('live-fail'))
+  browsers.dispose()
+})
+
+test('popup adoption passes adopt:true while local openTab uses normal create, and adopt null never registers a view', async () => {
+  const env = fakeAppViewDesktop()
+  const baseCreate = env.bridge.views.create
+  env.bridge.views.create = async (botId, tabId, url, options) => {
+    if (options?.adopt === true && !env.liveNative.has(tabId)) {
+      env.calls.push({ type: 'create', botId, tabId, url, options, nullAdopt: true })
+      return null
+    }
+    return baseCreate(botId, tabId, url, options)
+  }
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+
+  const localTab = browsers.openTab('a', 'https://one.example/')
+  await tick(); await tick()
+  const localCreate = env.calls.find(c => c.type === 'create' && c.tabId === localTab)
+  assert.ok(localCreate, 'local openTab still creates a native view')
+  assert.equal(localCreate.options, undefined, 'local openTab does not use adopt-only IPC')
+
+  env.seedMain('opener', 'a', 'https://one.example/')
+  env.seedMain('popup-adopt', 'a', 'about:blank', true)
+  env.emit({ type: 'created', botId: 'a', tabId: 'popup-adopt', url: 'about:blank', loading: true, live: true })
+  await tick(); await tick()
+  const popupCreate = env.calls.find(c => c.type === 'create' && c.tabId === 'popup-adopt')
+  assert.deepEqual(popupCreate.options, { adopt: true }, 'created popup adopts with adopt:true')
+
+  // Fast self-close before main handles views.create: adopt IPC returns null and creates nothing.
+  env.seedMain('popup-fast', 'a', 'about:blank', true)
+  env.emit({ type: 'created', botId: 'a', tabId: 'popup-fast', url: 'about:blank', loading: true, live: true })
+  env.liveNative.delete('popup-fast')
+  env.emit({ type: 'closed', botId: 'a', tabId: 'popup-fast', activeTabId: 'popup-adopt', openerId: 'popup-adopt' })
+  await tick(); await tick(); await tick()
+  assert.equal(env.liveNative.has('popup-fast'), false)
+  assert.equal(browsers.tabs.getSnapshot().a.ids.includes('popup-fast'), false)
+  assert.equal(browsers.pages.getSnapshot()['popup-fast'], undefined)
+  assert.equal(env.calls.some(c => c.type === 'close' && c.tabId === 'popup-fast'), false, 'adopt returning null created nothing to close')
+  browsers.dispose()
+})
+
+test('legacy resurrecting views.create emitting real created before resolve cannot revive a closed popup (Margo scenario)', async () => {
+  const env = fakeAppViewDesktop()
+  const gate = deferred()
+  const reached = deferred()
+  env.bridge.views.create = async (botId, tabId, url) => {
+    reached.resolve()
+    await gate.promise
+    // Buggy/misbehaving bridge ignores adopt and synchronously emits created before resolving.
+    env.seedMain(tabId, botId, 'about:blank', true)
+    env.emit({ type: 'created', botId, tabId, url: 'about:blank', loading: true, live: true })
+    return tabId
+  }
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  env.seedMain('opener', 'a', 'https://one.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'opener', url: 'https://one.example/', loading: false, live: true })
+  await tick()
+
+  env.seedMain('popup-z', 'a', 'about:blank', true)
+  env.emit({ type: 'created', botId: 'a', tabId: 'popup-z', url: 'about:blank', loading: true, live: true })
+  await reached.promise
+  env.liveNative.delete('popup-z')
+  env.emit({ type: 'closed', botId: 'a', tabId: 'popup-z', activeTabId: 'opener' })
+  gate.resolve()
+  await tick(); await tick(); await tick()
+
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['opener'], active: 'opener' })
+  assert.equal(browsers.pages.getSnapshot()['popup-z'], undefined)
+  assert.equal(env.liveNative.has('popup-z'), false, 'resurrected native view is closed again')
+  browsers.dispose()
+})
+
+test('closing active popup prefers main activeTabId/openerId over rightmost strip tab in closed and closeTab paths', async () => {
+  const env = fakeAppViewDesktop()
+  const baseClose = env.bridge.views.close
+  env.bridge.views.close = async (botId, tabId) => {
+    const result = await baseClose(botId, tabId)
+    env.emit({ type: 'closed', botId, tabId, activeTabId: 'O', openerId: 'O' })
+    return result
+  }
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  for (const [tabId, url] of [['O', 'https://o.example/'], ['C', 'https://c.example/']]) {
+    env.seedMain(tabId, 'a', url)
+    env.emit({ type: 'created', botId: 'a', tabId, url, loading: false, live: true })
+  }
+  await tick(); await tick()
+  browsers.activate('a', 'O')
+  env.seedMain('P', 'a', 'https://pop.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'P', url: 'https://pop.example/', loading: false, live: true })
+  await tick(); await tick()
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['O', 'C', 'P'], active: 'P' })
+
+  // External self-close event carrying only activeTabId (P2-a field) still returns to O.
+  env.liveNative.delete('P')
+  env.emit({ type: 'closed', botId: 'a', tabId: 'P', activeTabId: 'O' })
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['O', 'C'], active: 'O' })
+
+  // Explicit closeTab path also lands on O, not neighbor C.
+  env.seedMain('P2', 'a', 'https://pop2.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'P2', url: 'https://pop2.example/', loading: false, live: true })
+  await tick(); await tick()
+  await browsers.closeTab('a', 'P2')
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['O', 'C'], active: 'O' })
+  browsers.dispose()
+})
+
+test('navigate and closed tombstone refuse unowned or already-closed tabIds without views.create', async () => {
+  const env = fakeAppViewDesktop()
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  assert.equal(await browsers.navigate(null, 'https://example.com'), false)
+  assert.equal(await browsers.navigate(undefined, 'https://example.com'), false)
+  assert.equal(await browsers.navigate('never-seen', 'https://example.com'), false)
+  assert.equal(env.calls.some(c => c.type === 'create' || c.type === 'navigate'), false)
+
+  env.seedMain('O', 'a', 'https://o.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'O', url: 'https://o.example/', loading: false, live: true })
+  env.emit({ type: 'closed', botId: 'a', tabId: 'dead-1' })
+  env.emit({ type: 'created', botId: 'a', tabId: 'dead-1', url: 'https://zombie.example/', loading: false, live: true })
+  env.emit({ type: 'changed', botId: 'a', tabId: 'dead-1', url: 'https://zombie.example/', loading: false, live: true })
+  await tick(); await tick()
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['O'], active: 'O' })
+  assert.equal(browsers.pages.getSnapshot()['dead-1'], undefined)
+  assert.equal(env.calls.some(c => c.tabId === 'dead-1'), false)
   browsers.dispose()
 })

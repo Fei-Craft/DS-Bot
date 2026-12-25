@@ -39956,6 +39956,7 @@ function browserAddress(input) {
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
+  const closedIds = /* @__PURE__ */ new Set();
   const previewing = /* @__PURE__ */ new Set();
   const tabs = createSource2({});
   const pages = createSource2({});
@@ -39973,8 +39974,9 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
   const appViewEvents = bridge3.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {};
-    if (!botId || !tabId) return;
+    if (typeof botId !== "string" || botId === "" || typeof tabId !== "string" || tabId === "") return;
     if (change.type === "closed") {
+      closedIds.add(tabId);
       const entry2 = views.get(tabId);
       entry2?.stop();
       views.delete(tabId);
@@ -39989,7 +39991,9 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
           delete next[botId];
           return next;
         }
-        return { ...snapshot, [botId]: { ids, active: current2.active === tabId ? ids.at(-1) : current2.active } };
+        const restored = (typeof change.activeTabId === "string" && ids.includes(change.activeTabId) ? change.activeTabId : null) ?? (typeof change.openerId === "string" && ids.includes(change.openerId) ? change.openerId : null);
+        const active = restored ?? (current2.active === tabId ? ids.at(-1) : current2.active);
+        return { ...snapshot, [botId]: { ids, active } };
       });
       pages.set((snapshot) => {
         const { [tabId]: _, ...rest } = snapshot;
@@ -40009,6 +40013,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       }
       return;
     }
+    if (closedIds.has(tabId)) return;
     if (!owner.has(tabId)) owner.set(tabId, botId);
     if (change.type === "created") {
       ensureTabs(botId);
@@ -40019,7 +40024,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
       publish2(tabId, { url: normalizeGuestUrl(change.url), title: change.title ?? "", live: true });
       persist(botId);
-      void open(tabId);
+      void open(tabId, { adopt: true });
     }
     const cleanChange = normalizeViewChange(change);
     const entry = views.get(tabId);
@@ -40150,12 +40155,14 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true });
     persist(entry.botId);
   };
-  async function create(tabId) {
+  async function create(tabId, { adopt: adopt2 = false } = {}) {
     const botId = owner.get(tabId);
+    if (disposed || typeof tabId !== "string" || tabId === "" || typeof botId !== "string" || botId === "") return void 0;
     const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
     const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
+    if (disposed || owner.get(tabId) !== botId) return void 0;
     const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
-    if (disposed) {
+    if (disposed || owner.get(tabId) !== botId) {
       if (reservation) await bridge3.release(reservation.lease).catch(() => {
       });
       else await bridge3.views.close(botId, tabId).catch(() => {
@@ -40163,9 +40170,10 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       return void 0;
     }
     if (guest.appView) {
-      await bridge3.views.create(botId, tabId, pending ?? "");
-      if (disposed || owner.get(tabId) !== botId) {
-        await bridge3.views.close(botId, tabId).catch(() => {
+      if (owner.get(tabId) !== botId) return void 0;
+      const result = await bridge3.views.create(botId, tabId, pending ?? "", adopt2 ? { adopt: true } : void 0);
+      if (disposed || botId === void 0 || owner.get(tabId) !== botId || adopt2 && result === null) {
+        if (!adopt2 || result !== null) await bridge3.views.close(botId, tabId).catch(() => {
         });
         return void 0;
       }
@@ -40238,7 +40246,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     publish2(tabId, { live: true, loading: Boolean(entry.pending) });
     if (guest.appView) {
       const synced = await bridge3.views.sync(botId);
-      if (disposed || owner.get(tabId) !== botId || views.get(tabId) !== entry) return void 0;
+      if (disposed || botId === void 0 || owner.get(tabId) !== botId || views.get(tabId) !== entry) return void 0;
       const state = synced.find((view) => view.tabId === tabId);
       if (state) {
         const cleanState = normalizeViewChange(state);
@@ -40262,13 +40270,13 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     return entry;
   }
   const opening = /* @__PURE__ */ new Map();
-  function open(tabId) {
+  function open(tabId, { adopt: adopt2 = false } = {}) {
     const entry = views.get(tabId);
     if (entry) return Promise.resolve(entry);
     let job = opening.get(tabId);
     if (job === void 0) {
       const botId = owner.get(tabId);
-      job = create(tabId).catch((error) => {
+      job = create(tabId, { adopt: adopt2 }).catch((error) => {
         if (disposed || botId === void 0 || owner.get(tabId) !== botId) return void 0;
         console.warn("[ds-bot] browser acquire", error);
         publish2(tabId, { loading: false, error: String(error?.message ?? error) });
@@ -40299,6 +40307,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   function openTab(botId, url) {
     ensureTabs(botId);
     const tabId = `t${Date.now().toString(36)}-${++serial2}`;
+    closedIds.delete(tabId);
     owner.set(tabId, botId);
     tabs.set((state) => {
       const own = state[botId] ?? { ids: [], active: null };
@@ -40386,6 +40395,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
   async function navigate(tabId, input) {
+    const navBotId = typeof tabId === "string" ? owner.get(tabId) : void 0;
+    if (typeof tabId !== "string" || tabId === "" || typeof navBotId !== "string" || navBotId === "") return false;
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });

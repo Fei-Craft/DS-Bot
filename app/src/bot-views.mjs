@@ -194,8 +194,10 @@ export class BotViews {
     }
   }
 
-  create(botId, { url = 'about:blank', createdByBot = false, openerId, tabId: requestedTabId, activate = true } = {}) {
+  create(botId, { url = 'about:blank', createdByBot = false, openerId, tabId: requestedTabId, activate = true, adopt = false } = {}) {
+    if (typeof botId !== 'string' || botId === '' || botId === 'undefined' || botId === 'null') throw new Error('Browser tab needs a Bot id')
     const tabId = requestedTabId ?? randomUUID()
+    if (typeof tabId !== 'string' || tabId === '' || tabId === 'undefined' || tabId === 'null') throw new Error('Browser tab needs a tab id')
     const existing = this.#views.get(tabId)
     if (existing) {
       if (existing.botId !== botId) throw new Error('Browser tab belongs to another Bot')
@@ -204,14 +206,17 @@ export class BotViews {
     }
     const dormant = this.#dormant.get(tabId)
     const wasDormant = dormant !== undefined
-    if (dormant) {
-      if (dormant.botId !== botId) throw new Error('Browser tab belongs to another Bot')
-      this.#dormant.delete(tabId)
-    }
+    if (dormant && dormant.botId !== botId) throw new Error('Browser tab belongs to another Bot')
+    // Adoption of an existing native view (e.g. a popup) must never recreate a tab
+    // that already closed while the renderer's IPC was in flight.
+    if (adopt && !dormant) return null
+    if (dormant) this.#dormant.delete(tabId)
     const view = new this.#WebContentsView({ webPreferences: this.#webPreferences(botId) })
     return this.#attachEntry(view, {
-      botId, tabId, url: url || dormant?.url || 'about:blank', createdByBot, openerId, activate,
-      dormant, wasDormant, loadUrl: true,
+      botId, tabId, url: url || dormant?.url || 'about:blank', createdByBot,
+      openerId: openerId ?? dormant?.openerId,
+      cdpOpenerId: dormant?.cdpOpenerId, canAccessOpener: dormant?.canAccessOpener ?? true,
+      activate, dormant, wasDormant, loadUrl: true,
     })
   }
 
@@ -225,10 +230,12 @@ export class BotViews {
   }
 
   #attachEntry(view, {
-    botId, tabId, url, createdByBot, openerId, activate = true, dormant, wasDormant = false, loadUrl = true, initialLoading = false,
+    botId, tabId, url, createdByBot, openerId, activate = true, dormant, wasDormant = false, loadUrl = true, loadOptions = null, initialLoading = false,
+    cdpOpenerId = openerId ?? null, canAccessOpener = true,
   }) {
     const entry = {
-      tabId, botId, view, createdByBot, openerId, shown: false, visibleNow: false,
+      tabId, botId, view, createdByBot, openerId, cdpOpenerId, canAccessOpener, shown: false, visibleNow: false,
+      blankHasContent: false, blankCheckGen: 0, waitingSurvivor: false,
       bounds: rectOf(null),
       favicon: dormant?.favicon ?? null,
       fallbackUrl: url || dormant?.url || 'about:blank',
@@ -277,13 +284,14 @@ export class BotViews {
       if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
       if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
       this.#publish(entry)
+      this.#checkBlankContent(entry)
     })
     contents.on('did-navigate-in-page', () => {
       const navigated = contents.getURL()
       if (navigated) entry.lastNavigatedUrl = navigated
       this.#publish(entry)
     })
-    contents.on('page-title-updated', () => this.#publish(entry))
+    contents.on('page-title-updated', () => { this.#publish(entry); this.#checkBlankContent(entry) })
     contents.on('page-favicon-updated', (_event, favicons) => { entry.favicon = favicons?.[0] ?? null; this.#publish(entry) })
     contents.on('console-message', (event, levelArg, messageArg, lineArg, sourceArg) => {
       const rawLevel = levelArg !== undefined ? levelArg : event?.level
@@ -321,7 +329,8 @@ export class BotViews {
       }
     })
     contents.on('did-start-loading', () => this.#publish(entry))
-    contents.on('did-stop-loading', () => { entry.initialLoading = false; this.#publish(entry) })
+    contents.on('did-stop-loading', () => { entry.initialLoading = false; this.#publish(entry); this.#checkBlankContent(entry) })
+    contents.on('dom-ready', () => this.#checkBlankContent(entry))
     contents.on('did-start-navigation', event => {
       if (event.isMainFrame && typeof event.url === 'string' && event.url) {
         entry.lastNavigatedUrl = event.url
@@ -377,9 +386,15 @@ export class BotViews {
       else callback()
     })
     contents.on('destroyed', () => {
+      if (this.#disposed || this.#views.get(tabId) !== entry) return
       // While the host window itself is going away, release()/attach() owns survival.
-      const ownerWindow = this.#window()
-      if (this.#disposed || !ownerWindow || ownerWindow.isDestroyed?.() || this.#waiting.has(tabId)) return
+      // Once release() has handed a live survivor to #waiting (waitingSurvivor), that
+      // window teardown is over and a later destroyed is a real self-close that must
+      // run full teardown instead of leaking in #waiting.
+      if (!entry.waitingSurvivor) {
+        const ownerWindow = this.#window()
+        if (!ownerWindow || ownerWindow.isDestroyed?.()) return
+      }
       this.#teardownEntry(entry, { closeContents: false, fromDestroyed: true })
     })
     this.#guests.setDownloadHandler(`bot:${botId}`, (event, item, source) => {
@@ -391,7 +406,7 @@ export class BotViews {
     if (loadUrl) {
       entry.initialLoading = wasDormant && url !== 'about:blank'
       let rawLoad
-      try { rawLoad = Promise.resolve(contents.loadURL(url)) } catch (error) { rawLoad = Promise.reject(error) }
+      try { rawLoad = loadOptions ? Promise.resolve(contents.loadURL(url, loadOptions)) : Promise.resolve(contents.loadURL(url)) } catch (error) { rawLoad = Promise.reject(error) }
       entry.rawInitialLoad = rawLoad
       entry.initialLoad = rawLoad.then(
         () => {
@@ -428,11 +443,36 @@ export class BotViews {
     }
   }
 
+  // Build LoadURLOptions for a self-created fallback view so a POST popup or its
+  // referrer never silently degrades into a plain GET. Returns null if unrepresentable.
+  #popupLoadOptions(details) {
+    const loadOptions = {}
+    const referrer = details?.referrer
+    if (typeof referrer === 'string' && referrer !== '') loadOptions.httpReferrer = referrer
+    else if (referrer && typeof referrer === 'object' && typeof referrer.url === 'string' && referrer.url !== '') loadOptions.httpReferrer = referrer
+    const postBody = details?.postBody
+    if (postBody != null) {
+      const rawData = postBody.data
+      if (Array.isArray(rawData)) loadOptions.postData = rawData
+      else if (Buffer.isBuffer(rawData)) loadOptions.postData = [{ type: 'rawData', bytes: rawData }]
+      else if (rawData === undefined || rawData === null) loadOptions.postData = []
+      else return null
+      const baseType = typeof postBody.contentType === 'string' && postBody.contentType !== '' ? postBody.contentType : 'application/x-www-form-urlencoded'
+      const contentType = typeof postBody.boundary === 'string' && postBody.boundary !== '' && !/boundary=/i.test(baseType)
+        ? `${baseType}; boundary=${postBody.boundary}`
+        : baseType
+      loadOptions.extraHeaders = `Content-Type: ${contentType}\n`
+    } else if (String(details?.method ?? '').toUpperCase() === 'POST') {
+      loadOptions.postData = []
+    }
+    return loadOptions
+  }
+
   #createPopupWindow(openerTabId, details, options) {
     const precreated = options?.webContents ?? null
     // Electron's guest-window-manager requires returning the exact precreated webContents.
-    const fail = (view = null) => {
-      const wc = view?.webContents ?? precreated
+    const fail = () => {
+      const wc = precreated
       try { if (wc && !wc.isDestroyed?.()) wc.close?.({ waitForBeforeUnload: false }) } catch {}
       try { if (wc && !wc.isDestroyed?.()) wc.destroy?.() } catch {}
       return precreated ?? null
@@ -448,6 +488,8 @@ export class BotViews {
       return fail()
     }
     const tabId = randomUUID()
+    const loadOptions = precreated ? null : this.#popupLoadOptions(details)
+    if (!precreated && loadOptions === null) return fail()
     try {
       const view = precreated
         ? new this.#WebContentsView({ webContents: precreated })
@@ -460,6 +502,7 @@ export class BotViews {
         openerId: openerTabId,
         activate: true,
         loadUrl: !precreated,
+        loadOptions,
         initialLoading: precreated !== null && target !== 'about:blank',
       })
       return entry.view.webContents
@@ -575,6 +618,10 @@ export class BotViews {
   }
 
   async operate(botId, action, payload = {}) {
+    if (typeof botId !== 'string' || botId === '' || botId === 'undefined' || botId === 'null'
+      || typeof payload.tabId !== 'string' || payload.tabId === '' || payload.tabId === 'undefined' || payload.tabId === 'null') {
+      throw new Error('Browser view operation needs a valid Bot id and tab id')
+    }
     if (action === 'close') return this.close(botId, payload.tabId)
     let entry = this.#views.get(payload.tabId)
     let resurrected = false
@@ -698,11 +745,21 @@ export class BotViews {
     this.#waiting.delete(tabId)
     this.#dormant.delete(tabId)
     this.#dropSaved(botId, tabId)
-    const openerEntry = entry.openerId ? this.#views.get(entry.openerId) : undefined
-    if (wasActive && openerEntry && openerEntry.botId === botId && this.#liveContents(openerEntry)) {
-      this.#active.set(botId, openerEntry.tabId)
-      if (this.#saved[botId]) this.#saved[botId] = { ...this.#saved[botId], active: openerEntry.tabId }
+    let restoredOpenerId = null
+    if (wasActive && entry.openerId) {
+      const candidate = entry.openerId
+      const liveOpener = this.#views.get(candidate)
+      const dormantOpener = this.#dormant.get(candidate)
+      if (liveOpener && liveOpener.botId !== botId) {
+        // An opener owned by another Bot is never a return target.
+      } else if ((liveOpener || (dormantOpener && dormantOpener.botId === botId))
+        || this.#saved[botId]?.tabs?.some(tab => tab.tabId === candidate)) {
+        restoredOpenerId = candidate
+        this.#active.set(botId, candidate)
+        if (this.#saved[botId]) this.#saved[botId] = { ...this.#saved[botId], active: candidate }
+      }
     }
+    const nextActiveId = this.#active.get(botId) ?? null
     // The view leaves the window too: only closing its contents would keep the child view.
     try { this.#window()?.contentView.removeChildView(entry.view) } catch {}
     if (entry.consolePublishTimer !== null) {
@@ -716,7 +773,11 @@ export class BotViews {
     this.#releaseDebugger(entry)
     if (closeContents) this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
     if ((wasVisible && wasFocused) || (fromDestroyed && wasVisible)) this.#returnFocusToWindow()
-    this.#onChange({ type: 'closed', botId, tabId })
+    this.#onChange({
+      type: 'closed', botId, tabId,
+      ...(nextActiveId && nextActiveId !== tabId ? { activeTabId: nextActiveId } : {}),
+      ...(restoredOpenerId ? { openerId: restoredOpenerId } : {}),
+    })
     this.#persist()
     return true
   }
@@ -807,6 +868,7 @@ export class BotViews {
     for (const [tabId, entry] of [...this.#views]) {
       if (this.#liveContents(entry)) {
         entry.visibleNow = false
+        entry.waitingSurvivor = true
         this.#waiting.add(tabId)
         continue
       }
@@ -826,13 +888,22 @@ export class BotViews {
     for (const [tabId, entry] of [...this.#views]) {
       if (!this.#waiting.has(tabId)) continue
       if (!this.#liveContents(entry)) {
-        this.#views.delete(tabId)
-        this.#waiting.delete(tabId)
-        if (this.#active.get(entry.botId) === tabId) this.#active.delete(entry.botId)
+        if (entry.waitingSurvivor) {
+          this.#teardownEntry(entry, { closeContents: false, fromDestroyed: true })
+        } else {
+          for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
+          entry.downloads.clear()
+          entry.sessions.clear()
+          entry.sessionMaps.clear()
+          this.#views.delete(tabId)
+          this.#waiting.delete(tabId)
+          if (this.#active.get(entry.botId) === tabId) this.#active.delete(entry.botId)
+        }
         continue
       }
       window.contentView.addChildView(entry.view)
       this.#waiting.delete(tabId)
+      entry.waitingSurvivor = false
       this.#applyVisibility(entry)
     }
   }
@@ -1127,6 +1198,7 @@ export class BotViews {
       url: this.#urlOf(entry), title: this.#titleOf(entry), loading: (contents?.isLoading() ?? false) || entry.initialLoading === true,
       canGoBack: contents?.canGoBack() ?? false, canGoForward: contents?.canGoForward() ?? false,
       favicon: entry.favicon ?? null, error: entry.error ?? null, live: contents !== null,
+      blankHasContent: entry.blankHasContent === true,
       botAttached: entry.sessions.size > 0,
       consoleErrors: entry.consoleErrors.map(item => ({ ...item })),
       previewAppearance: entry.previewAppearance,
@@ -1143,6 +1215,35 @@ export class BotViews {
   #publishTransient(entry) {
     if (this.#views.get(entry.tabId) !== entry || !this.#liveContents(entry)) return
     this.#onChange({ type: 'changed', ...this.#state(entry) })
+  }
+
+  // An about:blank popup written by document.write()/javascript: keeps URL about:blank;
+  // once its DOM or title is non-empty the UI must not hide it behind the blank landing card.
+  #checkBlankContent(entry) {
+    const contents = this.#liveContents(entry)
+    if (!contents || this.#views.get(entry.tabId) !== entry) return
+    const url = contents.getURL?.() || ''
+    if (url !== 'about:blank' && !url.startsWith('about:blank#')) {
+      if (entry.blankHasContent) {
+        entry.blankHasContent = false
+        this.#publish(entry)
+      }
+      return
+    }
+    if (typeof contents.executeJavaScript !== 'function') return
+    const gen = ++entry.blankCheckGen
+    Promise.resolve()
+      .then(() => (this.#views.get(entry.tabId) === entry && this.#liveContents(entry) === contents && entry.blankCheckGen === gen
+        ? contents.executeJavaScript('Boolean(document.title && document.title.trim()) || Boolean(document.body && document.body.childElementCount > 0)')
+        : false))
+      .then((hasContent) => {
+        if (gen !== entry.blankCheckGen || this.#views.get(entry.tabId) !== entry || this.#liveContents(entry) !== contents) return
+        const next = hasContent === true
+        if (next !== entry.blankHasContent) {
+          entry.blankHasContent = next
+          this.#publish(entry)
+        }
+      }, () => {})
   }
 
   #scheduleConsolePublish(entry) {

@@ -20,6 +20,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
       super()
       this.url = 'about:blank'
       this.loadedUrls = []
+      this.loadedOptions = []
       this.reloadCount = 0
       this.zoomFactor = 1
       this.zoomMode = null
@@ -53,7 +54,7 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     setZoomFactor(factor) { this.zoomFactor = factor }
     setZoomMode(mode) { this.zoomMode = mode }
     setAudioMuted(muted) { this.audioMuted = muted }
-    async loadURL(url) { this.url = url; this.loadedUrls.push(url) }
+    async loadURL(url, options) { this.url = url; this.loadedUrls.push(url); this.loadedOptions.push(options); return undefined }
     reload() { this.reloadCount += 1 }
     async executeJavaScript(script) { return script }
     setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
@@ -712,7 +713,7 @@ test('BotViews enforces maxLiveViews LRU eviction safely with real createBotBrow
   const bridge = {
     views: {
       subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
-      async create(botId, tabId, url) { manager.create(botId, { tabId, url: url || 'about:blank' }) },
+      async create(botId, tabId, url, options) { return manager.create(botId, { tabId, url: url || 'about:blank', ...(options?.adopt ? { adopt: true } : {}) })?.tabId ?? null },
       async place(tabId, rect, visible) { return manager.place(tabId, rect, visible) },
       async navigate(botId, tabId, url) { return manager.operate(botId, 'navigate', { tabId, url }) },
       async command(botId, tabId, command) { return manager.operate(botId, 'command', { tabId, command }) },
@@ -2077,7 +2078,7 @@ function expectedPopupWebPreferences(botId = 'a') {
 
 const POPUP_CREATED_KEYS = [
   'type', 'botId', 'tabId', 'createdByBot', 'url', 'title', 'loading', 'canGoBack', 'canGoForward',
-  'favicon', 'error', 'live', 'botAttached', 'consoleErrors', 'previewAppearance', 'previewZoom',
+  'favicon', 'error', 'live', 'blankHasContent', 'botAttached', 'consoleErrors', 'previewAppearance', 'previewZoom',
 ].sort()
 
 function recordSocketMessages(socket) {
@@ -2231,7 +2232,7 @@ test('popup destroyed synchronously and idempotently tears down views, CDP targe
   pre.emit('destroyed')
   // Synchronous cleanup even though mock isDestroyed() still returns false.
   assert.deepEqual(manager.sync('a').map(s => s.tabId), ['T1'])
-  assert.deepEqual(changes.filter(c => c.type === 'closed'), [{ type: 'closed', botId: 'a', tabId: popupTabId }])
+  assert.deepEqual(changes.filter(c => c.type === 'closed'), [{ type: 'closed', botId: 'a', tabId: popupTabId, activeTabId: 'T1', openerId: 'T1' }])
   assert.equal(removed.filter(v => v === popupView).length, 1)
   assert.equal(children.has(popupView), false)
   assert.equal(pre.closedCount, 0, 'destroyed teardown must not call contents.close() again')
@@ -2474,18 +2475,20 @@ test('popup destroyed is ignored during window release, missing/destroyed window
   assert.equal(manager.sync('a').length, 2, 'destroyed host window skips teardown')
   winDestroyed = false
 
-  // In #waiting after release(): skip, then attach() clears #waiting and destroyed works again.
+  // After release() a still-live survivor in #waiting is past host teardown: a later
+  // self-close runs full teardown, while other survivors still join the next window.
+  const popup1TabId = manager.sync('a').find(s => s.tabId !== 'T1').tabId
   changes.length = 0
   manager.release()
   popup1.emit('destroyed')
-  assert.equal(manager.sync('a').length, 2, 'waiting tab skips destroyed teardown')
-  assert.equal(changes.some(c => c.type === 'closed'), false)
+  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['T1'], 'survivor self-close during waiting removes only that tab')
+  assert.equal(changes.filter(c => c.type === 'closed' && c.tabId === popup1TabId).length, 1, 'survivor self-close broadcasts closed')
+  popup1.emit('destroyed')
+  assert.equal(changes.filter(c => c.type === 'closed').length, 1, 'repeated destroyed stays idempotent')
   const addedBeforeAttach = localAdded.length
   manager.attach(win)
-  assert.ok(localAdded.length > addedBeforeAttach, 'attach() re-attaches waiting popup view')
-  popup1.emit('destroyed')
-  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['T1'])
-  assert.equal(changes.filter(c => c.type === 'closed').length, 1)
+  assert.ok(localAdded.length > addedBeforeAttach, 'attach() still re-attaches remaining waiting survivor T1')
+  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['T1'], 'closed survivor is not resurrected by attach()')
 
   // dispose() closes views without emitting closed and ignores subsequent destroyed events.
   const popup2 = mkPopup()
@@ -2495,4 +2498,143 @@ test('popup destroyed is ignored during window release, missing/destroyed window
   popup2.emit('destroyed')
   assert.equal(changes.some(c => c.type === 'closed'), false, 'dispose and post-dispose destroyed emit no closed events')
   assert.deepEqual(manager.sync('a'), [])
+})
+
+test('create with adopt returns null for a self-closed popup without recreating, loadURL or created broadcast', t => {
+  const { manager, views, changes, WebContents } = fixture({ maxLiveViews: 20 })
+  t.after(() => manager.dispose())
+  const opener = manager.create('a', { tabId: 'O' })
+  opener.view.webContents.windowOpenHandler({ url: 'https://sso.example/start' }).createWindow({ webContents: new WebContents() })
+  const popupTabId = manager.sync('a').find(s => s.tabId !== 'O').tabId
+
+  // Popup self-closes before the renderer's adoption create IPC arrives.
+  const popupView = views.at(-1)
+  popupView.webContents.emit('destroyed')
+  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['O'])
+  const viewCountBefore = views.length
+  changes.length = 0
+
+  assert.equal(manager.create('a', { tabId: popupTabId, adopt: true, url: 'https://sso.example/start' }), null)
+  assert.equal(manager.create('a', { adopt: true }), null, 'adopt without existing tab never creates a new view')
+  assert.equal(views.length, viewCountBefore, 'no WebContentsView constructed for dead adoption')
+  assert.equal(changes.length, 0, 'no resurrected created broadcast')
+  assert.equal(popupView.webContents.closedCount, 0)
+
+  // A normal (non-adopt) local tab id still creates a fresh native view.
+  const local = manager.create('a', { tabId: 't-local-1', url: 'https://example.com/local' })
+  assert.equal(local.tabId, 't-local-1')
+  assert.deepEqual(views.at(-1).webContents.loadedUrls, ['https://example.com/local'])
+
+  assert.throws(() => manager.create(undefined, { tabId: 'x' }), /Bot id/)
+  assert.throws(() => manager.create('', { tabId: 'x' }), /Bot id/)
+  assert.throws(() => manager.create('a', { tabId: '' }), /tab id/)
+  assert.throws(() => manager.create('a', { tabId: 123 }), /tab id/)
+})
+
+test('createWindow fallback forwards POST postData, Content-Type boundary and referrer without silent GET', t => {
+  const { manager, views } = fixture({ maxLiveViews: 20 })
+  t.after(() => manager.dispose())
+  const opener = manager.create('a', { tabId: 'O' })
+  const details = {
+    url: 'https://accounts.example.com/oauth/callback',
+    method: 'POST',
+    postBody: { data: [{ type: 'rawData', bytes: Buffer.from('state=xyz&code=123') }], contentType: 'multipart/form-data', boundary: '----botBoundary' },
+    referrer: { url: 'https://accounts.example.com/login', policy: 'default' },
+    features: 'popup',
+  }
+  const res = opener.view.webContents.windowOpenHandler(details)
+  assert.equal(res.action, 'allow')
+  const wc = res.createWindow()
+  assert.ok(wc, 'fallback returns the new view webContents')
+  assert.equal(wc.loadedUrls.length, 1)
+  assert.deepEqual(wc.loadedOptions[0], {
+    httpReferrer: { url: 'https://accounts.example.com/login', policy: 'default' },
+    postData: details.postBody.data,
+    extraHeaders: 'Content-Type: multipart/form-data; boundary=----botBoundary\n',
+  })
+
+  // Unrepresentable POST data never silently downgrades to GET in fallback.
+  const bad = opener.view.webContents.windowOpenHandler({ url: 'https://accounts.example.com/bad', method: 'POST', postBody: { data: 42 } })
+  assert.equal(bad.action, 'allow')
+  assert.equal(bad.createWindow(), null, 'fallback returns null rather than issuing a GET')
+  assert.equal(manager.sync('a').length, 2, 'only the valid POST fallback view was added')
+  void views
+})
+
+test('active popup close restores a dormant opener in main saved active and emits activeTabId/openerId', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-views-dormant-opener-'))
+  const statePath = join(dir, 'state.json')
+  const { manager, views, changes, WebContents } = fixture({ statePath, persistDebounceMs: 20, maxLiveViews: 1 })
+  t.after(() => {
+    manager.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  manager.create('a', { tabId: 'O', url: 'https://opener.example/' })
+  manager.place('O', { left: 0, top: 0, width: 800, height: 600 }, true)
+  const openerContents = views[0].webContents
+  manager.place('O', null, false)
+  openerContents.windowOpenHandler({ url: 'https://pop.example/' }).createWindow({ webContents: new WebContents() })
+  const liveBeforeClose = manager.sync('a').map(s => s.tabId)
+  assert.deepEqual(liveBeforeClose.length, 1)
+  assert.notEqual(liveBeforeClose[0], 'O', 'overflow with maxLiveViews=1 evicted hidden opener O to dormant, keeping popup live')
+
+  const popupTabId = liveBeforeClose[0]
+  changes.length = 0
+  await manager.close('a', popupTabId)
+  const closed = changes.find(c => c.type === 'closed' && c.tabId === popupTabId)
+  assert.ok(closed)
+  assert.equal(closed.activeTabId, 'O')
+  assert.equal(closed.openerId, 'O')
+  await waitUntil(() => {
+    if (!existsSync(statePath)) return false
+    try { return JSON.parse(readFileSync(statePath, 'utf8')).bots?.a?.active === 'O' } catch { return false }
+  }, 'persisted active restores dormant opener O')
+  assert.equal(manager.place('O', { left: 0, top: 0, width: 800, height: 600 }, true), true, 'dormant opener O revives on show')
+  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['O'])
+})
+
+test('popup survivor self-closing after release() performs full CDP/session/saved teardown', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-views-waiting-survivor-'))
+  const statePath = join(dir, 'state.json')
+  const { manager, views, changes, WebContents } = fixture({ statePath, persistDebounceMs: 20, maxLiveViews: 20 })
+  t.after(() => {
+    manager.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  manager.create('a', { tabId: 'O' })
+  const pre = new WebContents()
+  views[0].webContents.windowOpenHandler({ url: 'https://pop.example/' }).createWindow({ webContents: pre })
+  const popupTabId = manager.sync('a').find(s => s.tabId !== 'O').tabId
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const messages = recordSocketMessages(socket)
+  await request(socket, 1, 'Target.setDiscoverTargets', { discover: true })
+  const attached = await request(socket, 2, 'Target.attachToTarget', { targetId: popupTabId, flatten: true })
+  const sessionId = attached.result.sessionId
+
+  // Host window is destroyed; release() keeps the live popup as a waiting survivor.
+  manager.release()
+  assert.equal(manager.sync('a').length, 2)
+  changes.length = 0
+  pre.destroyed = true
+  pre.emit('destroyed')
+
+  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['O'], 'self-closed survivor removed from live views')
+  const closedEvents = changes.filter(c => c.type === 'closed')
+  assert.equal(closedEvents.length, 1)
+  assert.equal(closedEvents[0].tabId, popupTabId)
+  assert.equal(closedEvents[0].activeTabId, 'O')
+  await waitUntil(() => messages.some(m => m.method === 'Target.detachedFromTarget' && m.params?.sessionId === sessionId), 'detachedFromTarget sent for waiting survivor self-close')
+  await waitUntil(() => messages.some(m => m.method === 'Target.targetDestroyed' && m.params?.targetId === popupTabId), 'targetDestroyed sent for waiting survivor self-close')
+  await waitUntil(() => {
+    if (!existsSync(statePath)) return false
+    try {
+      const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+      return saved.bots?.a?.tabs?.length === 1 && saved.bots.a.tabs[0].tabId === 'O'
+    } catch { return false }
+  }, 'persisted state drops self-closed survivor')
+  const beforeAttachChanges = changes.length
+  manager.attach({ contentView: { addChildView() {}, removeChildView() {} } })
+  assert.equal(changes.length, beforeAttachChanges, 'later attach() does not emit or resurrect dead survivor')
 })
