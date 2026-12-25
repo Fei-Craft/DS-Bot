@@ -4954,6 +4954,36 @@ test('shell brace-embedded traversals and slash-shifted sibling branches stay fe
   assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/}sec*s.json` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
 })
 
+test('wildcard traversals with dot segments, dot globs, or trailing /.. stay fenced', async (t) => {
+  const { run, rt, home, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  mkdirSync(join(home, 'connectors'), { recursive: true })
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+  const deepSub = join(project, 'nested', 'sub')
+  mkdirSync(join(deepSub, 'child'), { recursive: true })
+  agent.session.header.cwd = deepSub
+  const diaryFromRoot = relative(root, diary).replace(/\\/g, '/')
+  const homeFromRoot = relative(root, home).replace(/\\/g, '/')
+
+  // P0: literal `.`, `[.]`, and `.?` segments after `..` must not bypass private-bot or host guards.
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../../[.]/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.?/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+  rt.state.bots[P].private = false
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat */../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../../[.]/${homeFromRoot}/api-tokens.json` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secret-*/*` }, 'b', agent)).error, /secret reference files/)
+
+  // P1: trailing `/..` after a protected dir or container must not clear tailSegs or bypass non-search checks.
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/sub/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/ok/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+})
+
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
   const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
   t.after(stop)

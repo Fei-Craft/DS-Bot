@@ -717,8 +717,60 @@ const findLastDotDotIndex = (segs) => {
   return -1
 }
 
+const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
+const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+
+function extractTraversalTailVariants(allSegs) {
+  const clean = allSegs.filter(seg => seg !== '.')
+  const variants = []
+  const seen = new Set()
+  const add = (segs) => {
+    const trimmed = segs.filter(seg => seg !== '.')
+    if (trimmed.length === 0) return
+    const key = trimmed.join('\0')
+    if (seen.has(key)) return
+    seen.add(key)
+    variants.push(trimmed)
+  }
+  const collapse = (segs) => {
+    const stack = []
+    for (const seg of segs) {
+      if (isDotDotSegment(seg)) {
+        if (stack.length > 0 && !isDotDotSegment(stack.at(-1)) && !segCanMatchDot(stack.at(-1)) && !segCanMatchDotDot(stack.at(-1))) {
+          stack.pop()
+        } else if (stack.length > 0 && segCanMatchDot(stack.at(-1))) {
+          stack.push(seg)
+        }
+      } else {
+        stack.push(seg)
+      }
+    }
+    return stack
+  }
+  // Evaluate segments after every `..` (or glob matching `..`):
+  // 1) contiguous non-`..` run before any following `..` (catches `*/../../../.ds-bot/connectors/..`)
+  // 2) collapsed suffix through end (catches `*/../private-bot/sub/../secret.txt` and `*/../../../.ds-bot/ok/..`)
+  for (let i = 0; i < clean.length; i += 1) {
+    if (!segCanMatchDotDot(clean[i])) continue
+    const run = []
+    for (let j = i + 1; j < clean.length && !isDotDotSegment(clean[j]); j += 1) {
+      run.push(clean[j])
+    }
+    if (run.length > 0) add(run)
+    const rest = clean.slice(i + 1)
+    if (rest.length > 0 && rest.some(isDotDotSegment)) {
+      const collapsed = collapse(rest)
+      if (collapsed.length > 0 && !collapsed.some(isDotDotSegment)) add(collapsed)
+    }
+  }
+  const lastDotDot = findLastDotDotIndex(clean)
+  const dotDotCount = Math.max(1, clean.filter(isDotDotSegment).length)
+  const hasEmptyTail = lastDotDot === clean.length - 1 || variants.length === 0
+  return { variants, dotDotCount, hasEmptyTail }
+}
+
 // Iterative DP glob path matcher with an explicit cell cap (fails closed if exceeded).
-function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFileSuffix = false, allowFilePrefix = false, matchAncestor = false } = {}) {
+function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFileSuffix = false, allowFilePrefix = false, matchAncestor = false, optionalDot = false } = {}) {
   const gLen = globSegs.length
   const tLen = targetSegs.length
   if ((gLen + 1) * (tLen + 1) > MAX_GLOB_CELLS) return true
@@ -735,7 +787,8 @@ function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFile
   for (let gi = gLen - 1; gi >= 0; gi -= 1) {
     const g = globSegs[gi]
     const isDoubleStar = g === '**'
-    if (isDoubleStar && dp[(gi + 1) * stride + tLen] === 1) {
+    const canSkipDot = optionalDot && !isDoubleStar && segCanMatchDot(g)
+    if ((isDoubleStar || canSkipDot) && dp[(gi + 1) * stride + tLen] === 1) {
       dp[gi * stride + tLen] = 1
     }
     for (let ti = tLen - 1; ti >= 0; ti -= 1) {
@@ -747,11 +800,24 @@ function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFile
           allowFileSuffix: allowFileSuffix && isLastTarget && !prefixDir,
           allowFilePrefix: allowFilePrefix && isLastTarget && !prefixDir,
         })
-        dp[gi * stride + ti] = (segOk && dp[(gi + 1) * stride + (ti + 1)] === 1) ? 1 : 0
+        dp[gi * stride + ti] = ((segOk && dp[(gi + 1) * stride + (ti + 1)] === 1) || (canSkipDot && dp[(gi + 1) * stride + ti] === 1)) ? 1 : 0
       }
     }
   }
   return dp[0] === 1
+}
+
+function wideGlobMatchesDir(tailSegs, targetSegs, { search = false } = {}) {
+  if (targetSegs.length === 0) return false
+  const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+  const wideGlob = ['**', ...tailSegs]
+  if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true, optionalDot })) return true
+  for (let k = 0; k < tailSegs.length; k += 1) {
+    const prefixSegs = tailSegs.slice(0, k + 1)
+    if (prefixSegs.every(segCanMatchDot)) continue
+    if (globPathCouldMatch(['**', ...prefixSegs], targetSegs, { prefixDir: false, optionalDot: true })) return true
+  }
+  return false
 }
 
 function lookupShellVar(name, vars, pwd) {
@@ -5938,41 +6004,38 @@ export function install(rt) {
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
-      const lastDotDot = findLastDotDotIndex(allSegs)
-      const tailSegs = lastDotDot !== -1 ? allSegs.slice(lastDotDot + 1) : []
-      if (tailSegs.length === 0) {
-        const dotDotCount = Math.max(1, allSegs.filter(isDotDotSegment).length)
+      const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
+      if (hasEmptyTail) {
         for (let depth = 1; depth <= dotDotCount; depth += 1) {
           const parentBot = await ownerOfPath(Array(depth).fill('..').join('/'), { self, search: true, base, memo })
           if (parentBot) return parentBot
         }
-      } else {
-        const wideGlob = ['**', ...tailSegs]
-        for (const bot of bots) {
-          if (bot.id === self) continue
-          const regions = await regionsOf(bot, memo)
-          for (const region of regions) {
-            const targetSegs = normalizeSlashes(region).split('/').filter(Boolean)
-            if (targetSegs.length === 0) continue
-            if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true })) return bot
-            for (let k = 0; k < tailSegs.length; k += 1) {
-              if (globPathCouldMatch(['**', ...tailSegs.slice(0, k + 1)], targetSegs, { prefixDir: false })) return bot
+      }
+      if (variants.length > 0) {
+        const otherBot = bots.find(bot => bot.id !== self)
+        const shared = otherBot !== undefined
+          ? await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
+          : undefined
+        for (const tailSegs of variants) {
+          const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+          const wideGlob = ['**', ...tailSegs]
+          for (const bot of bots) {
+            if (bot.id === self) continue
+            const regions = await regionsOf(bot, memo)
+            for (const region of regions) {
+              const targetSegs = normalizeSlashes(region).split('/').filter(Boolean)
+              if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return bot
             }
           }
-        }
-        const otherBot = bots.find(bot => bot.id !== self)
-        if (otherBot !== undefined) {
-          const [files, dirs, roots] = await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
-          for (const file of files) {
-            const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return otherBot
-          }
-          for (const dir of [...dirs, ...roots]) {
-            const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
-            if (targetSegs.length === 0) continue
-            if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true })) return otherBot
-            for (let k = 0; k < tailSegs.length; k += 1) {
-              if (globPathCouldMatch(['**', ...tailSegs.slice(0, k + 1)], targetSegs, { prefixDir: false })) return otherBot
+          if (shared !== undefined) {
+            const [files, dirs, roots] = shared
+            for (const file of files) {
+              const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+              if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return otherBot
+            }
+            for (const dir of [...dirs, ...roots]) {
+              const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+              if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return otherBot
             }
           }
         }
@@ -6652,32 +6715,32 @@ export function install(rt) {
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
-      const lastDotDot = findLastDotDotIndex(allSegs)
-      const tailSegs = lastDotDot !== -1 ? allSegs.slice(lastDotDot + 1) : []
-      if (tailSegs.length === 0) {
-        const dotDotCount = Math.max(1, allSegs.filter(isDotDotSegment).length)
+      const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
+      for (const tailSegs of variants) {
+        const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+        const wideGlob = ['**', ...tailSegs]
+        for (const file of protectedSet.files ?? []) {
+          const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return true
+        }
+        for (const filePrefix of protectedSet.filePrefixes ?? []) {
+          const targetSegs = normalizeSlashes(filePrefix).split('/').filter(Boolean)
+          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFilePrefix: true, matchAncestor: search, optionalDot })) return true
+        }
+        for (const dir of protectedSet.dirs ?? []) {
+          const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+          if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return true
+        }
+        for (const container of protectedSet.containers ?? []) {
+          const targetSegs = normalizeSlashes(container).split('/').filter(Boolean)
+          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, optionalDot })) return true
+        }
+      }
+      if (hasEmptyTail) {
         for (let depth = 1; depth <= dotDotCount; depth += 1) {
           const parentKeys = await spellings(Array(depth).fill('..').join('/'), memo, baseDir)
           if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
           if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
-        }
-      } else {
-        const wideGlob = ['**', ...tailSegs]
-        for (const file of protectedSet.files ?? []) {
-          const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
-          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return true
-        }
-        for (const filePrefix of protectedSet.filePrefixes ?? []) {
-          const targetSegs = normalizeSlashes(filePrefix).split('/').filter(Boolean)
-          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFilePrefix: true, matchAncestor: search })) return true
-        }
-        for (const dir of protectedSet.dirs ?? []) {
-          const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
-          if (targetSegs.length === 0) continue
-          if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true })) return true
-          for (let k = 0; k < tailSegs.length; k += 1) {
-            if (globPathCouldMatch(['**', ...tailSegs.slice(0, k + 1)], targetSegs, { prefixDir: false })) return true
-          }
         }
       }
     }
