@@ -5248,9 +5248,26 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
   await delay(10)
   assert.equal(roReason2, undefined)
   assert.ok(disableCalls >= 1)
-  // Because enforceBundleGateAlignment marked a read-only abort, lastSyncSignature stayed
-  // 'readonly' and the next onPluginsStoreSync() must run instead of short-circuiting.
+  // Because enforceBundleGateAlignment marked a read-only abort, lastSyncSignature was
+  // cleared (not committed as writable), so the next onPluginsStoreSync() must run.
   const retryRun = host2.rt.onPluginsStoreSync()
   assert.ok(retryRun, 'transient readOnly inside enforceBundleGateAlignment must not commit writable lastSyncSignature')
   await retryRun
+
+  // 3. Partial read-only abort in reconcileSlot must NOT pre-commit 'readonly' and skip
+  // unmountAll() for active non-slot plugins when onPluginsStoreSync() runs in read-only mode.
+  assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin is mounted before read-only')
+  roReason2 = 'locked by another dsh'
+  await host2.rt.plugins.reconcileSlot('browser')
+  assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'reconcileSlot only touched slot:browser')
+  const roSync = host2.rt.onPluginsStoreSync()
+  assert.ok(roSync, 'partial reconcileSlot read-only abort must not short-circuit read-only onPluginsStoreSync')
+  await roSync
+  assert.equal(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), null, 'read-only onPluginsStoreSync ran unmountAll and tore down general plugins')
+  assert.equal(host2.rt.onPluginsStoreSync(), undefined, 'subsequent read-only sync dedupes once unmountAll converged')
+  roReason2 = undefined
+  const recoverSync = host2.rt.onPluginsStoreSync()
+  assert.ok(recoverSync, 'returning to writable schedules recovery reconcileAll')
+  await recoverSync
+  assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin remounts after write access returns')
 })

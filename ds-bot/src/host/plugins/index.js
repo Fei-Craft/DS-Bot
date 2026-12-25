@@ -712,7 +712,7 @@ export function install(rt) {
   const isReadOnly = () => rt.readOnly?.() !== undefined
   const markReadOnlyAbort = () => {
     readOnlyAbortEpoch += 1
-    lastSyncSignature = 'readonly'
+    lastSyncSignature = null
   }
   const checkStoppedOrReadOnly = () => {
     if (stopped) return true
@@ -3094,7 +3094,8 @@ function oversizedConsentMessage(hashError) {
         const maskStateCleared = clearLiveEnableMaskState(backing.pkgName)
         const discoveredChanged = recordDiscoveredBundleTools(backing.pkgName, beforeTools)
         if (maskStateCleared || discoveredChanged) {
-          await rt.save()
+          syncSignatureAfterStoreWrite(pluginStore())
+          if (!isReadOnly()) await rt.save()
           if (await abortSlotIfStoppedOrReadOnly()) return
         }
       }
@@ -3398,6 +3399,7 @@ function oversizedConsentMessage(hashError) {
         const maskStateCleared = clearLiveEnableMaskState(actualPkg)
         const discoveredChanged = recordDiscoveredBundleTools(actualPkg, beforeTools)
         if (maskStateCleared || discoveredChanged) {
+          syncSignatureAfterStoreWrite(pluginStore())
           if (!isReadOnly()) await rt.save()
           if (await abortSlotIfStoppedOrReadOnly()) return
         }
@@ -5008,6 +5010,7 @@ function oversizedConsentMessage(hashError) {
       const handleReadOnly = async () => {
         markReadOnlyAbort()
         await unmountAll()
+        if (!stopped && isReadOnly()) lastSyncSignature = 'readonly'
       }
       const abortPassIfReadOnly = async () => {
         if (stopped) return true
@@ -5016,7 +5019,7 @@ function oversizedConsentMessage(hashError) {
           return true
         }
         if (readOnlyAbortEpoch !== abortEpochAtStart) {
-          lastSyncSignature = 'readonly'
+          lastSyncSignature = null
           return true
         }
         return false
