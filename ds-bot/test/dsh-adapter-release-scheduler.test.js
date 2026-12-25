@@ -2538,4 +2538,459 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(invariantsOnLeaseLoss, 0)
     assert.equal(warnings.length, 0)
   })
+
+  it('P1 pre-wake: permanent release during ensureCapabilities/resolveAgent on idle live agent releases claims, finalizes deferred release, pauses work, wakes parent, and recovers on unarchive', async () => {
+    const capGates = new Map()
+    const resolveGates = new Map()
+    const agents = new Map()
+
+    const makeGate = () => {
+      let resolve
+      let reject
+      let enteredResolve
+      const entered = new Promise(r => { enteredResolve = r })
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return {
+        entered,
+        enter() {
+          enteredResolve()
+          return promise
+        },
+        resolve,
+        reject,
+      }
+    }
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async ensureCapabilities(sid) {
+          const gate = capGates.get(sid)
+          if (gate) {
+            capGates.delete(sid)
+            await gate.enter()
+          }
+        },
+        async resolveAgent(sid) {
+          const gate = resolveGates.get(sid)
+          if (gate) {
+            resolveGates.delete(sid)
+            await gate.enter()
+          }
+          return agents.get(sid)
+        },
+      },
+    })
+
+    const waitUntil = async (predicate, timeoutMs = 1000) => {
+      const deadline = Date.now() + timeoutMs
+      while (!predicate() && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+
+    const setupWaitingParent = (suffix) => {
+      const parentSid = `sess-parent-${suffix}`
+      const parentAgent = makeFakeAgent(parentSid, { status: 'idle', queueInInbox: true })
+      agents.set(parentSid, parentAgent)
+      const parent = rt.coordDb.createWork({
+        botId: `bot-parent-${suffix}`,
+        kind: 'task',
+        sessionId: parentSid,
+        logicalAddress: `task:parent-${suffix}`,
+        status: 'waiting',
+      }).work
+      const sibling = rt.coordDb.createWork({
+        botId: `bot-sib-${suffix}`,
+        kind: 'task',
+        sessionId: `sess-sib-${suffix}`,
+        logicalAddress: `task:sib-${suffix}`,
+        parentWorkId: parent.workId,
+      }).work
+      rt.coordDb.createCall({
+        callId: `call-sib-${suffix}`,
+        parentWorkId: parent.workId,
+        childWorkId: sibling.workId,
+        callerBotId: parent.botId,
+        calleeBotId: sibling.botId,
+        returnAddress: parent.logicalAddress,
+      })
+      return { parent, parentAgent, sibling }
+    }
+
+    const assertDeferredFinalized = (sid, turn) => {
+      assert.equal(rt.hasActiveSessionClaim(sid), false, `${sid}: activeClaims must be empty`)
+      assert.equal(rt.wasFallbackYielded(sid, turn), false, `${sid}: deferred release must clear fallbackYieldedSessions`)
+      const probeLive = { turn: -1 }
+      rt.live = new Map([[sid, probeLive]])
+      rt.seedAdoptedLiveTurnEvidence(sid, `dk-probe-${sid}`, { status: 'running', consumed: true, turn: 2 })
+      assert.equal(probeLive.turn, 2, `${sid}: deferred release must clear latestObservedTurn`)
+      rt.live = undefined
+    }
+
+    const cases = [
+      { name: 'createdClaim-cap-resolve', reuseClaim: false, gateKind: 'cap', rejectAwait: false },
+      { name: 'createdClaim-resolve-reject', reuseClaim: false, gateKind: 'resolve', rejectAwait: true },
+      { name: 'reusedClaim-resolve-resolve', reuseClaim: true, gateKind: 'resolve', rejectAwait: false },
+      { name: 'reusedClaim-resolve-reject', reuseClaim: true, gateKind: 'resolve', rejectAwait: true },
+    ]
+
+    for (const tc of cases) {
+      const sid = `sess-prewake-${tc.name}`
+      const agent = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+      agents.set(sid, agent)
+      const { parent, parentAgent, sibling } = setupWaitingParent(tc.name)
+
+      let childWork
+      if (tc.reuseClaim) {
+        // Real contract for an existing occupying claim on an idle live Agent with parked inbox entry:
+        // kickScheduler enqueues into the idle mock agent's inbox and keeps activeClaims populated.
+        childWork = rt.coordDb.createWork({
+          botId: `bot-child-${tc.name}`,
+          kind: 'task',
+          sessionId: sid,
+          logicalAddress: `task:child-${tc.name}`,
+          parentWorkId: parent.workId,
+          priority: 'interactive',
+        }).work
+        rt.coordDb.createCall({
+          callId: `call-child-${tc.name}`,
+          parentWorkId: parent.workId,
+          childWorkId: childWork.workId,
+          callerBotId: parent.botId,
+          calleeBotId: childWork.botId,
+          returnAddress: parent.logicalAddress,
+        })
+        rt.coordDb.receiveMessage({
+          workId: childWork.workId,
+          kind: 'request',
+          bodyPreview: `work for ${tc.name}`,
+          payload: { text: `work for ${tc.name}` },
+          wake: true,
+        })
+        await rt.kickScheduler({ workId: childWork.workId })
+        childWork = rt.coordDb.getWork(childWork.workId)
+        assert.equal(childWork.status, 'running')
+        assert.equal(agent.status, 'idle')
+        assert.equal(agent.inbox.nextTurn.length, 1)
+        assert.equal(rt.hasActiveSessionClaim(sid), true, `${tc.name}: occupying claim must exist before adopt`)
+      } else {
+        childWork = rt.coordDb.createWork({
+          botId: `bot-child-${tc.name}`,
+          kind: 'task',
+          sessionId: sid,
+          logicalAddress: `task:child-${tc.name}`,
+          parentWorkId: parent.workId,
+          priority: 'interactive',
+        }).work
+        rt.coordDb.createCall({
+          callId: `call-child-${tc.name}`,
+          parentWorkId: parent.workId,
+          childWorkId: childWork.workId,
+          callerBotId: parent.botId,
+          calleeBotId: childWork.botId,
+          returnAddress: parent.logicalAddress,
+        })
+        rt.coordDb.receiveMessage({
+          workId: childWork.workId,
+          kind: 'request',
+          bodyPreview: `work for ${tc.name}`,
+          payload: { text: `work for ${tc.name}` },
+          wake: true,
+        })
+        const claim = rt.coordDb.claimReady({ workId: childWork.workId })
+        const deliveryKey = `dk-${tc.name}`
+        rt.coordDb.beginDeliveryAttempt({
+          workId: childWork.workId,
+          claimToken: claim.claimToken,
+          idempotencyKey: deliveryKey,
+          sessionId: sid,
+        })
+        childWork = rt.coordDb.getWork(childWork.workId)
+        agent.inbox.nextTurn.push({
+          id: `parked-${tc.name}`,
+          content: [{ type: 'text', text: `parked ${tc.name}` }],
+          source: {
+            kind: SOURCE_KIND,
+            coordWorkId: childWork.workId,
+            idempotencyKey: deliveryKey,
+            coordClaimToken: childWork.claimToken,
+            coordDeliveryKey: deliveryKey,
+          },
+        })
+      }
+
+      // Sibling finishes while childWork is still live -> parent waits on childWork holding sibling result.
+      const sibSettle = rt.coordDb.settleWork({ workId: sibling.workId, outcome: 'done', force: true, summary: `sib-${tc.name} done` })
+      assert.deepEqual(sibSettle.wokenParents, [])
+      assert.equal(rt.coordDb.getWork(parent.workId).status, 'waiting')
+
+      // Seed live-turn auxiliary maps (turn 9 + fallback yield) to prove deferredReleaseSessions actually finalizes.
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 9 })
+      rt.yieldToolTurn({ sessionId: sid }, 'ask_back')
+
+      const followupsBeforeAdopt = agent.followups.length
+      const gate = makeGate()
+      if (tc.gateKind === 'cap') capGates.set(sid, gate)
+      else resolveGates.set(sid, gate)
+
+      const adoptPromise = rt.adoptActiveDelivery(childWork, sid, { status: 'queued', consumed: false })
+      await gate.entered
+
+      // Fire permanent release while awaiting ensureCapabilities / resolveAgent.
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      // Confirm releaseSessionState took the deferred-release retention path (activeClaim.admitted && parked in live inbox).
+      assert.equal(rt.hasActiveSessionClaim(sid), true, `${tc.name}: permanent release should initially retain queued claim`)
+      assert.equal(rt.hasActiveWorkClaim(childWork.workId), true)
+
+      if (tc.rejectAwait) gate.reject(new Error(`pre-wake aborted (${tc.name})`))
+      else gate.resolve()
+
+      const res = await adoptPromise
+      assert.equal(res.adopted, false, `${tc.name}: pre-wake release must not report adopted`)
+      assert.equal(res.woken, false, `${tc.name}: pre-wake release must not wake archived idle agent`)
+      assert.equal(agent.followups.length, followupsBeforeAdopt, `${tc.name}: archived idle agent must not receive a new wake followup`)
+
+      // Zero leaks across activeClaims, activeWorkClaims, deferredReleaseSessions, and auxiliary maps.
+      assert.equal(rt.hasActiveWorkClaim(childWork.workId), false, `${tc.name}: activeWorkClaims must be cleared`)
+      assertDeferredFinalized(sid, 9)
+
+      // Child work is paused cleanly out of `running`, and waiting parent is woken and dispatched!
+      const pausedRow = rt.coordDb.getWork(childWork.workId)
+      assert.equal(pausedRow.status, 'needs_verification', `${tc.name}: child work must pause out of running`)
+      assert.equal(pausedRow.pauseReason, 'session_released_while_held')
+      assert.equal(pausedRow.pauseDetail?.sessionId, sid)
+      assert.equal(pausedRow.pauseDetail?.deliveryKey, childWork.activeDeliveryKey)
+
+      await waitUntil(() => parentAgent.followups.length === 1)
+      assert.equal(parentAgent.followups.length, 1, `${tc.name}: parent holding sibling result must be woken and dispatched`)
+      assert.equal(rt.coordDb.getWork(parent.workId).status, 'running')
+
+      // Subsequent unarchive removes stale parked inbox entry, resumes childWork, and dispatches cleanly without duplicates!
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+      await waitUntil(() => agent.followups.length === followupsBeforeAdopt + 1)
+
+      assert.equal(agent.followups.length, followupsBeforeAdopt + 1, `${tc.name}: unarchive must resume and dispatch childWork once`)
+      assert.equal(agent.inbox.nextTurn.length, 1, `${tc.name}: stale parked copy must be removed so inbox has zero duplicates`)
+      assert.equal(rt.coordDb.getWork(childWork.workId).status, 'running')
+      const dispatchedSource = agent.followups.at(-1).msg.source
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 10 })
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 10, source: dispatchedSource })
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 10, reasonKind: 'completed', text: `${tc.name} done` })
+      assert.equal(rt.coordDb.getWork(childWork.workId).status, 'done', `${tc.name}: recovered childWork must settle done`)
+    }
+
+    // Rapid unarchive firing DURING pre-wake await (after archive, before resolveAgent settles)
+    // must re-adopt cleanly instead of leaving the work paused on an already-unarchived session.
+    const rapidSid = 'sess-prewake-rapid-unarch'
+    const rapidAgent = makeFakeAgent(rapidSid, { status: 'idle', queueInInbox: true })
+    agents.set(rapidSid, rapidAgent)
+    const { work: rapidWork } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-rapid',
+      sessionId: rapidSid,
+      deliveryKey: 'dk-rapid',
+      withUnreadFollowUp: false,
+    })
+    rapidAgent.inbox.nextTurn.push({
+      id: 'parked-rapid',
+      content: [{ type: 'text', text: 'rapid unarchive work' }],
+      source: {
+        kind: SOURCE_KIND,
+        coordWorkId: rapidWork.workId,
+        idempotencyKey: 'dk-rapid',
+        coordClaimToken: rapidWork.claimToken,
+        coordDeliveryKey: 'dk-rapid',
+      },
+    })
+    const rapidGate = makeGate()
+    resolveGates.set(rapidSid, rapidGate)
+    const rapidPromise = rt.adoptActiveDelivery(rapidWork, rapidSid, { status: 'queued', consumed: false })
+    await rapidGate.entered
+    ctx.emit('workspace/session-archived', { sessionId: rapidSid })
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: rapidSid })
+    rapidGate.resolve()
+    await rapidPromise
+    await waitUntil(() => rapidAgent.followups.length === 1)
+    assert.equal(rapidAgent.followups.length, 1, 'rapid unarchive during pre-wake await must re-adopt and wake the unarchived agent')
+    assert.equal(rt.coordDb.getWork(rapidWork.workId).status, 'running')
+    assert.equal(rt.hasActiveWorkClaim(rapidWork.workId), true)
+  })
+
+  it('P1 pre-wake symmetric guard: preserves live claim and deferred release when live agent is genuinely running during adoptActiveDeliveryInner', async () => {
+    const resolveGates = new Map()
+    const makeGate = () => {
+      let resolve
+      let reject
+      let enteredResolve
+      const entered = new Promise(r => { enteredResolve = r })
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { entered, enter() { enteredResolve(); return promise }, resolve, reject }
+    }
+
+    const agentCreatedLive = makeFakeAgent('sess-prewake-live-created', { status: 'idle', queueInInbox: true })
+    const agentReusedLive = makeFakeAgent('sess-prewake-live-reused', { status: 'running' })
+    const agentRtLiveTurn = makeFakeAgent('sess-prewake-live-rtturn', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-prewake-live-created', agentCreatedLive],
+      ['sess-prewake-live-reused', agentReusedLive],
+      ['sess-prewake-live-rtturn', agentRtLiveTurn],
+    ])
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async resolveAgent(sid) {
+          const gate = resolveGates.get(sid)
+          if (gate) {
+            resolveGates.delete(sid)
+            await gate.enter()
+          }
+          return agents.get(sid)
+        },
+      },
+    })
+
+    // 1. createdClaim === true, idle agent transitions to genuinely `running` while awaiting resolveAgent,
+    //    and permanent release fires: claim & deferredReleaseSessions must stay intact until turn/ended.
+    const { work: wCreated } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-live-created',
+      sessionId: 'sess-prewake-live-created',
+      deliveryKey: 'dk-live-created',
+      withUnreadFollowUp: false,
+    })
+    agentCreatedLive.inbox.nextTurn.push({
+      id: 'parked-live-created',
+      content: [{ type: 'text', text: 'starts running mid-await' }],
+      source: {
+        kind: SOURCE_KIND,
+        coordWorkId: wCreated.workId,
+        idempotencyKey: 'dk-live-created',
+        coordClaimToken: wCreated.claimToken,
+        coordDeliveryKey: 'dk-live-created',
+      },
+    })
+    const gateCreated = makeGate()
+    resolveGates.set('sess-prewake-live-created', gateCreated)
+    const pCreated = rt.adoptActiveDelivery(wCreated, 'sess-prewake-live-created', { status: 'queued', consumed: false })
+    await gateCreated.entered
+
+    // Live turn starts executing before permanent release fires.
+    agentCreatedLive.status = 'running'
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-prewake-live-created', turn: 5 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-prewake-live-created',
+      turn: 5,
+      source: { idempotencyKey: 'dk-live-created' },
+    })
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-prewake-live-created' })
+    gateCreated.resolve()
+    const resCreated = await pCreated
+    assert.equal(resCreated.adopted, false)
+    assert.equal(rt.coordDb.getWork(wCreated.workId).status, 'running', 'genuinely running work must NOT be paused by pre-wake release')
+    assert.equal(rt.hasActiveSessionClaim('sess-prewake-live-created'), true, 'live running claim must be preserved')
+    assert.equal(rt.hasActiveWorkClaim(wCreated.workId), true)
+
+    // Turn completion settles work cleanly and finalizes deferred release maps.
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-prewake-live-created',
+      turn: 5,
+      reasonKind: 'completed',
+      text: 'live turn finished',
+    })
+    assert.equal(rt.coordDb.getWork(wCreated.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-prewake-live-created'), false)
+    assert.equal(rt.hasActiveWorkClaim(wCreated.workId), false)
+
+    // 2. Reused occupying claim on an already-running Agent with normal resolve after permanent release:
+    //    claim & cancel authority must stay intact until abortWorkExecution.
+    const { work: wReused } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-live-reused',
+      sessionId: 'sess-prewake-live-reused',
+      deliveryKey: 'dk-live-reused',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wReused, 'sess-prewake-live-reused', { status: 'running', consumed: true, turn: 6 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-prewake-live-reused', turn: 6 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-prewake-live-reused',
+      turn: 6,
+      source: { idempotencyKey: 'dk-live-reused' },
+    })
+    const gateReused = makeGate()
+    resolveGates.set('sess-prewake-live-reused', gateReused)
+    const pReused = rt.adoptActiveDelivery(rt.coordDb.getWork(wReused.workId), 'sess-prewake-live-reused', { status: 'queued', consumed: false })
+    await gateReused.entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-prewake-live-reused' })
+    gateReused.resolve()
+    const resReused = await pReused
+    assert.equal(resReused.adopted, false)
+    assert.equal(rt.coordDb.getWork(wReused.workId).status, 'running', 'running occupying work must stay running')
+    assert.equal(rt.hasActiveSessionClaim('sess-prewake-live-reused'), true)
+    assert.equal(rt.hasActiveWorkClaim(wReused.workId), true)
+
+    await rt.abortWorkExecution(wReused.workId, { reason: 'cancel retained running turn' })
+    assert.equal(agentReusedLive.cancelled.length, 1, 'abortWorkExecution must retain cancel authority on live running turn')
+    assert.equal(rt.coordDb.getWork(wReused.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-prewake-live-reused'), false)
+    assert.equal(rt.hasActiveWorkClaim(wReused.workId), false)
+
+    // 3. Live turn indicated via rt.live.get(sid).turn !== undefined (even while agent.status is still 'idle'):
+    //    isSessionTurnLive must protect the live turn until turn/ended.
+    const { work: wRtTurn } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-live-rtturn',
+      sessionId: 'sess-prewake-live-rtturn',
+      deliveryKey: 'dk-live-rtturn',
+      withUnreadFollowUp: false,
+    })
+    agentRtLiveTurn.inbox.nextTurn.push({
+      id: 'parked-live-rtturn',
+      content: [{ type: 'text', text: 'rt.live turn active' }],
+      source: {
+        kind: SOURCE_KIND,
+        coordWorkId: wRtTurn.workId,
+        idempotencyKey: 'dk-live-rtturn',
+        coordClaimToken: wRtTurn.claimToken,
+        coordDeliveryKey: 'dk-live-rtturn',
+      },
+    })
+    const gateRtTurn = makeGate()
+    resolveGates.set('sess-prewake-live-rtturn', gateRtTurn)
+    const pRtTurn = rt.adoptActiveDelivery(wRtTurn, 'sess-prewake-live-rtturn', { status: 'queued', consumed: false })
+    await gateRtTurn.entered
+    rt.live = new Map([['sess-prewake-live-rtturn', { turn: 4 }]])
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-prewake-live-rtturn', turn: 4 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-prewake-live-rtturn',
+      turn: 4,
+      source: { idempotencyKey: 'dk-live-rtturn' },
+    })
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-prewake-live-rtturn' })
+    gateRtTurn.resolve()
+    await pRtTurn
+    assert.equal(rt.coordDb.getWork(wRtTurn.workId).status, 'running', 'active rt.live turn must protect work from pre-wake pause')
+    assert.equal(rt.hasActiveSessionClaim('sess-prewake-live-rtturn'), true)
+    assert.equal(rt.hasActiveWorkClaim(wRtTurn.workId), true)
+
+    rt.live = undefined
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-prewake-live-rtturn',
+      turn: 4,
+      reasonKind: 'completed',
+      text: 'rt.live turn done',
+    })
+    assert.equal(rt.coordDb.getWork(wRtTurn.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-prewake-live-rtturn'), false)
+    assert.equal(rt.hasActiveWorkClaim(wRtTurn.workId), false)
+  })
 })

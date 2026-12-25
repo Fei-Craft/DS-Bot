@@ -451,6 +451,8 @@ export function install(rt) {
   const deferredEvictedHeldAdoptions = new Map()
   /** @type {Map<string, Set<{cancelled:boolean}>>} in-flight release-eviction reconciliations cancelled if the session unarchives */
   const pendingReleaseReconciles = new Map()
+  /** @type {Map<string, Set<{released:boolean, releaseReason:string|undefined, unarchivedAfterRelease:boolean}>>} pre-wake queued adoptions awaiting capabilities or hydration */
+  const inFlightPreWakeAdoptions = new Map()
 
   const isSessionKnownArchived = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
@@ -1705,6 +1707,14 @@ export function install(rt) {
     if (reason === 'idle-unload') return
 
     invalidateSessionGeneration(sessionId)
+    const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
+    if (preWakeEntries !== undefined) {
+      for (const entry of preWakeEntries) {
+        entry.released = true
+        entry.releaseReason = reason ?? 'released'
+        entry.unarchivedAfterRelease = false
+      }
+    }
 
     const liveAgent = agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId)
     const liveTurnActive = liveAgent !== undefined
@@ -1926,10 +1936,21 @@ export function install(rt) {
       if (isStopped(coordDb) || coordDb.readonly) return
       let works = []
       try {
-        works = typeof coordDb.listWorksBySessionId === 'function'
-          ? coordDb.listWorksBySessionId(sessionId, { activeOnly: true, limit: null })
-          : coordDb.listWorks({ statuses: ['running', 'needs_verification', 'queued'], limit: null })
-              .filter(w => w.sessionId === sessionId || w.pauseDetail?.sessionId === sessionId)
+        if (typeof coordDb.listWorksBySessionId === 'function') {
+          const bySession = coordDb.listWorksBySessionId(sessionId, { activeOnly: true, limit: null })
+          const byId = new Map(bySession.map(w => [w.workId, w]))
+          if (typeof coordDb.listWorks === 'function') {
+            for (const w of coordDb.listWorks({ statuses: ['needs_verification'], limit: null })) {
+              if (!byId.has(w.workId) && w.pauseDetail?.sessionId === sessionId) {
+                byId.set(w.workId, w)
+              }
+            }
+          }
+          works = [...byId.values()]
+        } else {
+          works = coordDb.listWorks({ statuses: ['running', 'needs_verification', 'queued'], limit: null })
+            .filter(w => w.sessionId === sessionId || w.pauseDetail?.sessionId === sessionId)
+        }
       } catch (error) {
         if (!isWriteLeaseLossError(error)) {
           warnPersistenceError(rt, `listing works for unarchived session ${sessionId}`, error, { disposed })
@@ -1982,6 +2003,12 @@ export function install(rt) {
     deferredReleaseSessions.delete(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
     cancelPendingReleaseReconciles(sessionId)
+    const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
+    if (preWakeEntries !== undefined) {
+      for (const entry of preWakeEntries) {
+        if (entry.released) entry.unarchivedAfterRelease = true
+      }
+    }
     const unarchiveGuard = acquireSessionGeneration(sessionId)
     queueMicrotask(() => {
       recoverSessionAfterUnarchive(sessionId, unarchiveGuard)
@@ -4006,7 +4033,7 @@ export function install(rt) {
   }
 
   const isSessionTurnLive = (sessionId) => {
-    const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+    const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
     if (liveAgent?.status === 'running') return true
     if (rt.live?.get?.(sessionId)?.turn !== undefined) return true
     return false
@@ -8375,6 +8402,90 @@ export function install(rt) {
 
     let wakeEnqueued = false
     let sendAttempted = false
+    let preWakePhase = true
+    const preWakeRelease = { released: false, releaseReason: undefined, unarchivedAfterRelease: false }
+    let preWakeSet = inFlightPreWakeAdoptions.get(sessionId)
+    if (preWakeSet === undefined) inFlightPreWakeAdoptions.set(sessionId, preWakeSet = new Set())
+    preWakeSet.add(preWakeRelease)
+
+    // Pre-wake permanent release while awaiting capabilities/hydration: if no live turn is
+    // actually executing on `sessionId`, release the unwoken claim (finalizing deferred
+    // release maps) and fail closed to `needs_verification` so running work never deadlocks.
+    const handlePreWakeSessionRelease = () => {
+      if (disposed) return { adopted: false, woken: false }
+      const currentClaimSession = activeWorkClaims.get(work.workId)
+      if (currentClaimSession !== undefined && currentClaimSession !== sessionId) {
+        return { adopted: false, woken: false }
+      }
+      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      if (isSessionTurnLive(sessionId) || (claimRecord.pendingDispatchedTurnBind === true && liveAgent !== undefined)) {
+        return { adopted: false, woken: false }
+      }
+      if (activeClaims.get(sessionId) === claimRecord) {
+        claimRecord.admitted = false
+        releaseClaimRecord(sessionId, claimRecord)
+      } else if (createdClaim) {
+        claimRecord.admitted = false
+      }
+      if (deferredReleaseSessions.has(sessionId)
+        && activeClaims.get(sessionId) === undefined
+        && !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, undefined, { ignoreDeliveryKey: claimRecord.deliveryKey })) {
+        finalizeDeferredSessionRelease(sessionId)
+      }
+      if (preWakeRelease.unarchivedAfterRelease) {
+        if (!isStopped(coordDb) && hasDispatchLease(coordDb, dispatchLease)) {
+          queueMicrotask(() => {
+            try {
+              if (disposed || isStopped(coordDb) || !hasDispatchLease(coordDb, dispatchLease) || !snapshotStillMatches()) return
+              const latest = coordDb.getWork(work.workId)
+              if (!latest) return
+              void adoptActiveDelivery(latest, sessionId, deliveryStatus).catch((adoptError) => {
+                if (!disposed && !isWriteLeaseLossError(adoptError)) {
+                  warnPersistenceError(rt, `re-adopting work ${work.workId} on unarchived ${sessionId}`, adoptError, { disposed })
+                }
+              })
+            } catch (readError) {
+              if (!disposed && !isWriteLeaseLossError(readError) && !isSqliteBusyError(readError)) {
+                warnPersistenceError(rt, `re-reading work ${work.workId} on unarchived ${sessionId}`, readError, { disposed })
+              }
+            }
+          })
+        }
+        return { adopted: false, woken: false }
+      }
+      if (isStopped(coordDb) || !hasDispatchLease(coordDb, dispatchLease)) {
+        return { adopted: false, woken: false }
+      }
+      let paused
+      try {
+        paused = coordDb.transaction(() => {
+          if (!snapshotStillMatches()) return undefined
+          return coordDb.pauseWork(work.workId, {
+            status: 'needs_verification',
+            reason: 'session_released_while_held',
+            detail: {
+              sessionId,
+              deliveryKey: key,
+              releaseReason: preWakeRelease.releaseReason ?? 'released',
+              deliveryStatus: deliveryStatus?.status ?? 'queued',
+            },
+          })
+        })
+      } catch (pauseError) {
+        if (isStopped(coordDb) || isWriteLeaseLossError(pauseError) || isSqliteBusyError(pauseError)) {
+          return { adopted: false, woken: false }
+        }
+        warnPersistenceError(rt, `pausing released pre-wake work ${work.workId} on ${sessionId}`, pauseError, { disposed })
+        return { adopted: false, woken: false }
+      }
+      if (paused !== undefined) {
+        clearAdoptionRecovery(work.workId)
+        if (paused.wokenParents?.length > 0) kickSchedulerSafe()
+        return { adopted: false, woken: false, paused }
+      }
+      return { adopted: false, woken: false }
+    }
+
     beginWorkDispatch(work.workId)
     try {
       await boundedDispatchStage(
@@ -8383,7 +8494,7 @@ export function install(rt) {
         sessionId,
         capabilityCheckTimeoutMs(),
       )
-      if (!sessionGuard.isValid()) return { adopted: false, woken: false }
+      if (!sessionGuard.isValid()) return handlePreWakeSessionRelease()
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
@@ -8394,7 +8505,7 @@ export function install(rt) {
         sessionId,
         activationTimeoutMs(),
       )
-      if (!sessionGuard.isValid()) return { adopted: false, woken: false }
+      if (!sessionGuard.isValid()) return handlePreWakeSessionRelease()
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
@@ -8415,7 +8526,7 @@ export function install(rt) {
       const target = nextStepHit ? 'next-step' : 'next-turn'
 
       if (parked !== undefined) {
-        if (!sessionGuard.isValid()) return { adopted: false, woken: false }
+        if (!sessionGuard.isValid()) return handlePreWakeSessionRelease()
         if (!snapshotStillMatches() || activeClaims.get(sessionId) !== claimRecord) {
           if (createdClaim) releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
@@ -8426,6 +8537,7 @@ export function install(rt) {
         }
         const msg = createUserMessage({ content: parked.content, source: parked.source })
         const caps = dshCapabilities(agent)
+        preWakePhase = false
         sendAttempted = true
         claimRecord.admitted = true
         claimRecord.verifyingSend = true
@@ -8457,6 +8569,7 @@ export function install(rt) {
       }
 
       // Message already left the inbox between cold read and hydration: re-query D2 and reconcile.
+      preWakePhase = false
       releaseClaimRecord(sessionId, claimRecord)
       if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
       const rechecked = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: key }, activationTimeoutMs())
@@ -8680,10 +8793,7 @@ export function install(rt) {
         return { adopted: false, woken: false, reconciled }
       }
       if (!sessionGuard.isValid()) {
-        if (createdClaim) {
-          claimRecord.admitted = false
-          releaseClaimRecord(sessionId, claimRecord)
-        }
+        if (preWakePhase) return handlePreWakeSessionRelease()
         return { adopted: false, woken: false }
       }
       if (!createdClaim && claimRecord.admitted === true && (isSessionTurnLive(sessionId) || isDeliveryQueuedInLiveInbox(sessionId, claimRecord))) {
@@ -8738,6 +8848,10 @@ export function install(rt) {
       }
       return { adopted: false, woken: false }
     } finally {
+      preWakeSet.delete(preWakeRelease)
+      if (preWakeSet.size === 0 && inFlightPreWakeAdoptions.get(sessionId) === preWakeSet) {
+        inFlightPreWakeAdoptions.delete(sessionId)
+      }
       claimRecord.verifyingSend = false
       endWorkDispatch(work.workId)
     }
@@ -8986,6 +9100,7 @@ export function install(rt) {
     sessionNoteCacheById.clear()
     deferredReleaseSessions.clear()
     deferredEvictedHeldAdoptions.clear()
+    inFlightPreWakeAdoptions.clear()
     for (const tokens of pendingReleaseReconciles.values()) {
       for (const token of tokens) token.cancelled = true
     }
