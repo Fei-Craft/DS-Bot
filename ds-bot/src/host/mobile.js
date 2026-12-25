@@ -1466,6 +1466,110 @@ export function install(rt) {
     return { name: nameOf(ref.name), mime: mediaOf(ref) ?? mimeOf(ref.name), ...encodePayloadBytes('bytes', Buffer.concat(chunks), wantBinary), size, version: ref.attachmentId, nextOffset, done: nextOffset >= size }
   }
 
+  const fileVersionOf = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+
+  // Presented files keep their own part's sessionId, because seq is local to one Session.
+  // Only that Session's visible history and exact `deliverables/presented` event may
+  // name the file — never another part, and never a caller-supplied path or attachmentId.
+  async function findPresentedFileTarget(sessionIdInput, presentedSeq, presentedIndex) {
+    const sessionId = String(sessionIdInput ?? '')
+    const taskOwner = rt.taskOwners?.get(sessionId)
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    const pastOwner = rt.pastOwners.get(sessionId)
+    const memberBotId = groupOwner?.botId ?? taskOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
+    const room = rt.roomOf(sessionId) ?? rt.roomOf(groupOwner?.roomId ?? taskOwner?.roomId ?? pastOwner?.roomId)
+    // Background task Sessions never become `rt.chatOf(botId)` and their parts live on
+    // `task` rather than `bot.segments` / `room.segments`. Resolve them from the Bot's
+    // task records (indexed for active tasks in chatOwners/taskOwners, settled in pastOwners).
+    const taskBotId = Object.values(rt.state?.bots ?? {}).find(bot =>
+      (bot?.tasks ?? []).some(task => task?.sessionId === sessionId || (task?.segments ?? []).some(seg => seg?.sessionId === sessionId)))?.id
+    const botId = memberBotId ?? (room === undefined
+      ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? taskBotId ?? rt.botOf(sessionId)?.id
+      : undefined)
+    const dshAgent = botId === undefined && room === undefined ? rt.agentOf?.(sessionId) : undefined
+    if (botId === undefined && room === undefined && dshAgent === undefined) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
+    const taskSessionIds = (rt.botOf(botId)?.tasks ?? []).flatMap(task => {
+      if (task?.sessionId !== sessionId && !(task?.segments ?? []).some(seg => seg?.sessionId === sessionId)) return []
+      const indexed = typeof rt.partsOfTask === 'function' ? rt.partsOfTask(botId, task.id).map(part => part.sessionId) : []
+      return [...indexed, task.sessionId, ...(task.segments ?? []).map(seg => seg?.sessionId)]
+    })
+    const owned = new Set([
+      ...(dshAgent !== undefined ? [sessionId] : []),
+      ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom(room)] : []),
+      ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
+      ...(room === undefined && botId !== undefined ? [rt.chatOf(botId)] : []),
+      ...rt.partsOf(botId, room?.id).map(part => part.sessionId),
+      ...taskSessionIds,
+    ].filter(Boolean))
+    if (!owned.has(sessionId)) throw unavailable()
+    const throughSeq = await throughSeqOf(sessionId)
+    if (throughSeq !== undefined && throughSeq < 0) throw unavailable()
+    let beforeSeq
+    for (;;) {
+      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      let page
+      try {
+        page = await ctx.sessionController.page({
+          address: { kind: 'session', sessionId },
+          ...(throughSeq !== undefined ? { throughSeq } : {}),
+          ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+          maxMessages: 500,
+        }, signal)
+      } catch (error) {
+        if (isUnreadableHistoryPartError(error, signal, sessionId)) {
+          rt.warn?.('ds-bot: skipping unreadable history part %s while scanning for file: %s', sessionId, error?.message ?? error)
+          break
+        }
+        throw error
+      }
+      for (const record of page.records) {
+        const event = record.event
+        if (event?.type !== 'deliverables/presented' || Number(event.seq) !== presentedSeq) continue
+        const file = Array.isArray(event.data?.files) ? event.data.files[presentedIndex] : undefined
+        if (typeof file?.path !== 'string') continue
+        // Fail closed if canonical path resolution fails or returns nothing: never fall back
+        // to checking `inData` or opening an unverified caller-visible path string.
+        const realPath = typeof rt.real === 'function' ? await rt.real(file.path).catch(() => undefined) : undefined
+        if (typeof realPath !== 'string' || realPath === '') throw unavailable()
+        if (await rt.inData?.(realPath)) throw unavailable()
+        // Match markdownImage privacy: in group context no private Bot's folder (not
+        // even the presenter's own workDir) is exposed; in DM only other private Bots'
+        // folders are closed to the session's Bot.
+        const privateSelf = room !== undefined ? undefined : (memberBotId ?? botId)
+        if (await rt.isPrivatePathBlocked?.(realPath, privateSelf)) throw unavailable()
+        const path = realPath
+        const info = await stat(path).catch(() => undefined)
+        if (info?.isFile() !== true) throw unavailable()
+        const name = typeof file.name === 'string' && file.name !== '' ? file.name : nameOf(path)
+        return { path, name, size: info.size, version: fileVersionOf(info), info, file, room }
+      }
+      if (page.hasMore !== true) break
+      beforeSeq = page.records[0]?.event?.seq
+      if (beforeSeq === undefined) break
+    }
+    throw unavailable()
+  }
+
+  async function resolvePresentedFile(body = {}) {
+    await rt.load()
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (sessionId === '' || !Number.isSafeInteger(body.seq) || body.seq < 0 || !Number.isSafeInteger(body.index) || body.index < 0) {
+      throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
+    }
+    const found = await findPresentedFileTarget(sessionId, body.seq, body.index)
+    return {
+      sessionId,
+      seq: body.seq,
+      index: body.index,
+      path: found.path,
+      name: found.room !== undefined && typeof rt.redactGroupVault === 'function'
+        ? rt.redactGroupVault(rt.sessionOfRoom(found.room), found.name)
+        : found.name,
+      size: found.size,
+      version: found.version,
+    }
+  }
+
   async function fileDownload(body, options = {}) {
     await rt.load()
     const wantBinary = options?.supportsBinary === true && body.binary === true
@@ -1476,8 +1580,30 @@ export function install(rt) {
     if (attachments === undefined) throw Object.assign(new Error('Attachments unavailable'), { code: 'bot/refused' })
     const attachmentId = typeof body.attachmentId === 'string' ? body.attachmentId : undefined
     const presentedSeq = Number.isInteger(body.seq) ? body.seq : undefined
-    const presentedIndex = Number.isInteger(body.index) ? body.index : 0
     if (attachmentId === undefined && presentedSeq === undefined) throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
+    if (presentedSeq !== undefined) {
+      const found = await findPresentedFileTarget(body.sessionId, presentedSeq, Number.isInteger(body.index) ? body.index : 0)
+      const project = result => found.room === undefined ? result : { ...result, name: rt.redactGroupVault(rt.sessionOfRoom(found.room), result.name) }
+      const mime = mimeOf(found.file.path)
+      if (chunked) {
+        const { version, size } = found
+        if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
+          return project({ unchanged: true, name: found.file.name || nameOf(found.file.path), mime, size, version })
+        }
+        if (body.version !== undefined && body.version !== version) throw unavailable()
+        if (offset > size) throw unavailable()
+        const handle = await open(found.path, 'r')
+        try {
+          const bytes = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, size - offset))
+          const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
+          if (bytesRead !== bytes.length) throw unavailable()
+          return project({ name: found.file.name || nameOf(found.file.path), mime, ...encodePayloadBytes('bytes', bytes, wantBinary), size, version, nextOffset: offset + bytesRead, done: offset + bytesRead === size })
+        } finally { await handle.close() }
+      }
+      if (found.size > FILE_DOWNLOAD_MAX) throw tooLarge()
+      const bytes = await readFile(found.path)
+      return project({ name: typeof found.file.name === 'string' && found.file.name !== '' ? found.file.name : nameOf(found.file.path), mime, ...encodePayloadBytes('bytes', bytes, wantBinary), size: bytes.length })
+    }
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
@@ -1500,9 +1626,7 @@ export function install(rt) {
       ...(room === undefined && botId !== undefined ? [rt.chatOf(botId)] : []),
       ...rt.partsOf(botId, room?.id).map(part => part.sessionId),
     ].filter(Boolean))
-    // Presented files keep their own part's sessionId, because seq is local to one Session.
-    if (presentedSeq !== undefined && !owned.has(sessionId)) throw unavailable()
-    const sessions = presentedSeq !== undefined ? [sessionId] : [...owned].reverse()
+    const sessions = [...owned].reverse()
     const overflowDownload = async ref => {
       const file = await rt.projectRoomOverflow(ref, FILE_DOWNLOAD_MAX).catch(() => undefined)
       if (file === undefined) throw unavailable()
@@ -1514,11 +1638,11 @@ export function install(rt) {
       const nextOffset = Math.min(bytes.length, offset + FILE_CHUNK_BYTES)
       return { ...result, version, nextOffset, done: nextOffset === bytes.length, ...encodePayloadBytes('bytes', bytes.subarray(offset, nextOffset), wantBinary) }
     }
-    if (room !== undefined && attachmentId !== undefined && presentedSeq === undefined) {
+    if (room !== undefined) {
       const overflow = rt.roomOverflow(room, attachmentId)
       if (overflow !== undefined) return overflowDownload(overflow)
     }
-    const locatorKey = chunked && attachmentId !== undefined && presentedSeq === undefined ? `${sessionId}\n${attachmentId}` : undefined
+    const locatorKey = chunked ? `${sessionId}\n${attachmentId}` : undefined
     const locator = fileLocators.get(locatorKey)
     if (locator !== undefined && locator.expires > Date.now() && sessions.includes(locator.targetId)) {
       return projectDownload(attachmentChunk(attachments, locator.ref, offset, wantBinary))
@@ -1546,34 +1670,6 @@ export function install(rt) {
         }
         for (const record of page.records) {
           const event = record.event
-          if (presentedSeq !== undefined && event?.type === 'deliverables/presented' && Number(event.seq) === presentedSeq) {
-            const file = Array.isArray(event.data?.files) ? event.data.files[presentedIndex] : undefined
-            if (typeof file?.path !== 'string') continue
-            const realPath = await rt.real?.(file.path)
-            if (realPath && await rt.inData?.(realPath)) throw unavailable()
-            if (await rt.isPrivatePathBlocked?.(realPath ?? file.path, memberBotId ?? botId)) throw unavailable()
-            const info = await stat(realPath ?? file.path).catch(() => undefined)
-            if (info?.isFile() !== true) throw unavailable()
-            if (chunked) {
-              const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
-              if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
-                return projectDownload({ unchanged: true, name: file.name || nameOf(file.path), mime: mimeOf(file.path), size: info.size, version })
-              }
-              if (body.version !== undefined && body.version !== version) throw unavailable()
-              if (offset > info.size) throw unavailable()
-              const handle = await open(realPath ?? file.path, 'r')
-              try {
-                const bytes = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, info.size - offset))
-                const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
-                if (bytesRead !== bytes.length) throw unavailable()
-                return projectDownload({ name: file.name || nameOf(file.path), mime: mimeOf(file.path), ...encodePayloadBytes('bytes', bytes, wantBinary), size: info.size, version, nextOffset: offset + bytesRead, done: offset + bytesRead === info.size })
-              } finally { await handle.close() }
-            }
-            if (info.size > FILE_DOWNLOAD_MAX) throw tooLarge()
-            const bytes = await readFile(realPath ?? file.path)
-            return projectDownload({ name: typeof file.name === 'string' && file.name !== '' ? file.name : nameOf(file.path), mime: mimeOf(file.path), ...encodePayloadBytes('bytes', bytes, wantBinary), size: bytes.length })
-          }
-          if (attachmentId === undefined) continue
           const content = Array.isArray(event?.data?.content) ? event.data.content : []
           for (const block of content) {
             if (block?.type !== 'file' || String(block.attachment?.attachmentId) !== attachmentId) continue
@@ -2152,5 +2248,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { addNotice, mobileEndpoint })
+  Object.assign(rt, { addNotice, mobileEndpoint, resolvePresentedFile })
 }

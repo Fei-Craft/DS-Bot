@@ -107,6 +107,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Live Realtime voice mints short-lived tokens for local computer audio sessions.
   'live-realtime-status',
   'live-realtime-session',
+  // One-time same-origin HTTP download tickets bind to this browser window's
+  // session cookie and authority; paired phones/browsers stay on `file-download`.
+  'presented-download-ticket',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

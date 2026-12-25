@@ -1542,6 +1542,8 @@ export interface HostRuntime {
   resolveModel: any
   /** @owner src/host/roster.js */
   resolveOwnedPreset: any
+  /** @owner src/host/mobile.js */
+  resolvePresentedFile: any
   /** @owner src/host/channel.js */
   resolveUserQuestionWait: any
   /** @owner src/host/handoffs.js */

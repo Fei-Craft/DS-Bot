@@ -1,12 +1,11 @@
 // Save for the cards DSH delivers in a Bot chat (the files a turn presented). The
-// card's action slot hands over the present route it would open; the host reads that
-// exact file back as bytes, and the browser hands them to the device through a
-// download — the same path a phone browser uses for any download.
+// card's action slot hands over the present route it would open; the shared helper
+// trades exact file coordinates for a short-lived ticket and starts a real HTTP
+// attachment download (or legacy chunks + Blob on hosts/channels without it).
 import { createElement as h, useState } from 'react'
-import { fileChunks } from '../shared/file-chunks.js'
-import { call } from './api.js'
 import { t } from './i18n.js'
 import { presentedFileTarget } from './file-target.js'
+import { downloadPresentedFile } from './file-download.js'
 
 // The slot's action area on one delivered-file card. DSH's `available` prop reports
 // Host desktop availability for native open/reveal actions, not browser download
@@ -20,17 +19,8 @@ export function SaveFileAction({ actionUrl, pending = false }) {
   const save = () => {
     setBusy(true)
     setError(null)
-    void (async () => {
-      const parts = []
-      let saved
-      for await (const part of fileChunks(call, target)) { parts.push(part.data); saved = part }
-      const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }))
-      const link = Object.assign(document.createElement('a'), { href: url, download: saved.name })
-      document.body.append(link)
-      link.click()
-      link.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 10_000)
-    })().catch(failure => setError(failure?.message ?? t('Could not save this file'))).finally(() => setBusy(false))
+    void downloadPresentedFile(target)
+      .catch(failure => setError(failure?.message ?? t('Could not save this file'))).finally(() => setBusy(false))
   }
   return h('span', { className: 'bt-file-save' },
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || pending, onClick: save },

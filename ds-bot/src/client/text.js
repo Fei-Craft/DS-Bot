@@ -122,14 +122,69 @@ function skipOptionalTitleAndClose(text, from) {
 // titles, UNC paths (`\\server`), and already-forward-slash destinations (`C:/...`
 // that may contain valid Markdown escapes like `\[`) untouched.
 const WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/
+// Local `file://` destinations go through the same Markdown scanner below so code
+// blocks, code spans, and link titles are excluded identically.
+const FILE_SCHEME_LINK_RE = /file:\/\//i
+const FILE_SCHEME_PREFIX_RE = /^file:\/\//i
+const FILE_URL_DRIVE_PREFIX_RE = /^\/([A-Za-z])(?::|%3a)(?=\/)/i
+const hasControlChars = (value, maxCode = 31) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= maxCode || code === 127) return true
+  }
+  return false
+}
+
+// `file:///…` / `file://localhost/…` destinations render as inert web links in DSH's
+// Markdown (globe icon, no action). Rewrite local ones to explicit local paths
+// (`/…` or `C:/…`) so `parseFileLink` / `parseLocalFileHref` treat them as file
+// references. Keep percent escapes encoded (`%20`, `%23`, `%3F`) so spaces, literal
+// `#`/`?`, and non-ASCII names survive Markdown parsing and `parseFileLink`'s
+// fragment/query checks; only the drive colon (`/C%3A/` → `C:/`) is unescaped.
+// Returns null for remote authorities/UNC, malformed escapes, control characters,
+// query strings, or empty paths — those stay untouched and gain no new link target.
+function normalizeFileUrlPath(dest) {
+  if (!FILE_SCHEME_PREFIX_RE.test(dest) || dest.includes('\\')) return null
+  const rest = dest.slice(7)
+  let pathStart = rest.length
+  for (let k = 0; k < rest.length; k += 1) {
+    const c = rest[k]
+    if (c === '/' || c === '#' || c === '?') { pathStart = k; break }
+  }
+  const authority = rest.slice(0, pathStart).toLowerCase()
+  if (authority !== '' && authority !== 'localhost') return null
+
+  const target = rest.slice(pathStart)
+  const hashIndex = target.indexOf('#')
+  const rawPath = hashIndex === -1 ? target : target.slice(0, hashIndex)
+  const fragment = hashIndex === -1 ? '' : target.slice(hashIndex)
+  if (rawPath === '' || rawPath.startsWith('//') || target.includes('?')) return null
+  if (hasControlChars(fragment, 32) || /%(?![0-9a-fA-F]{2})/.test(fragment)) return null
+  if (/%(?![0-9a-fA-F]{2})/.test(rawPath)) return null
+  let decodedPath
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    return null
+  }
+  if (hasControlChars(decodedPath) || decodedPath.startsWith('//') || decodedPath.startsWith('\\\\')) return null
+
+  return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, '$1:') + fragment
+}
+
 export function normalizeFileLinks(text) {
-  if (typeof text !== 'string' || !text.includes('](') || !WINDOWS_DRIVE_LINK_RE.test(text)) return text
+  if (typeof text !== 'string' || !text.includes('](')) return text
+  if (!WINDOWS_DRIVE_LINK_RE.test(text) && !text.includes('file://') && !FILE_SCHEME_LINK_RE.test(text)) return text
   let out = ''
   let cursor = 0
   let i = 0
   let atLineStart = true
   let canIndentCode = true
   let fence = null
+  // Open `[` labels on this paragraph, valued by whether each began as `![`. The main
+  // scan already skips code spans, code blocks and link titles, so brackets inside a
+  // code span never become candidates for closing `](`.
+  const openLabels = []
 
   while (i < text.length) {
     if (atLineStart) {
@@ -142,18 +197,21 @@ export function normalizeFileLinks(text) {
         continue
       }
       if (isBlankLine(text, i, end)) {
+        openLabels.length = 0
         i = end
         canIndentCode = true
         continue
       }
       const opened = fenceOpen(line)
       if (opened !== null) {
+        openLabels.length = 0
         fence = opened
         i = end
         canIndentCode = false
         continue
       }
       if (canIndentCode && /^(?: {4}|\t)/.test(line)) {
+        openLabels.length = 0
         i = end
         continue
       }
@@ -181,58 +239,71 @@ export function normalizeFileLinks(text) {
       continue
     }
 
-    if (ch === ']' && text[i + 1] === '(' && !isEscaped(text, i)) {
-      const destStart = skipLinkWs(text, i + 2)
-      let destInnerStart = destStart
-      let destInnerEnd = -1
-      let afterDest = -1
+    if (ch === '[' && !isEscaped(text, i)) {
+      openLabels.push(text[i - 1] === '!' && !isEscaped(text, i - 1))
+    }
 
-      if (text[destStart] === '<') {
-        destInnerStart = destStart + 1
-        let j = destInnerStart
-        while (j < text.length && text[j] !== '>' && text[j] !== '\n' && text[j] !== '\r') {
-          if (text[j] === '\\' && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
-            j += 2
+    if (ch === ']' && !isEscaped(text, i)) {
+      const isImage = openLabels.pop() === true
+      if (text[i + 1] === '(') {
+        const destStart = skipLinkWs(text, i + 2)
+        let destInnerStart = destStart
+        let destInnerEnd = -1
+        let afterDest = -1
+
+        if (text[destStart] === '<') {
+          destInnerStart = destStart + 1
+          let j = destInnerStart
+          while (j < text.length && text[j] !== '>' && text[j] !== '\n' && text[j] !== '\r') {
+            if (text[j] === '\\' && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
+              j += 2
+              continue
+            }
+            j += 1
+          }
+          if (text[j] === '>') {
+            destInnerEnd = j
+            afterDest = j + 1
+          }
+        } else {
+          const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3))
+          let j = destStart
+          let depth = 0
+          while (j < text.length) {
+            const c = text[j]
+            if (c === ' ' || c === '\t' || c === '\n' || c === '\r') break
+            if (!isWinDrive && c === '\\' && j + 1 < text.length) { j += 2; continue }
+            if (c === '(') depth += 1
+            else if (c === ')') {
+              if (depth === 0) break
+              depth -= 1
+            }
+            j += 1
+          }
+          if (j > destStart && depth === 0) {
+            destInnerEnd = j
+            afterDest = j
+          }
+        }
+
+        if (afterDest !== -1) {
+          const linkEnd = skipOptionalTitleAndClose(text, afterDest)
+          if (linkEnd !== -1) {
+            const dest = text.slice(destInnerStart, destInnerEnd)
+            // Markdown images keep `file://` for the host's native image loader; only
+            // `[...]` links rewrite `file://` to a local path. Windows `C:\` still
+            // normalizes for both so image paths do not lose backslashes.
+            const normalized = DRIVE_BACKSLASH_PATH.test(dest)
+              ? dest.replace(/\\/g, '/')
+              : isImage ? null : normalizeFileUrlPath(dest)
+            if (normalized !== null) {
+              out += text.slice(cursor, destInnerStart) + normalized
+              cursor = destInnerEnd
+            }
+            i = linkEnd
+            atLineStart = text[i - 1] === '\n'
             continue
           }
-          j += 1
-        }
-        if (text[j] === '>') {
-          destInnerEnd = j
-          afterDest = j + 1
-        }
-      } else {
-        const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3))
-        let j = destStart
-        let depth = 0
-        while (j < text.length) {
-          const c = text[j]
-          if (c === ' ' || c === '\t' || c === '\n' || c === '\r') break
-          if (!isWinDrive && c === '\\' && j + 1 < text.length) { j += 2; continue }
-          if (c === '(') depth += 1
-          else if (c === ')') {
-            if (depth === 0) break
-            depth -= 1
-          }
-          j += 1
-        }
-        if (j > destStart && depth === 0) {
-          destInnerEnd = j
-          afterDest = j
-        }
-      }
-
-      if (afterDest !== -1) {
-        const linkEnd = skipOptionalTitleAndClose(text, afterDest)
-        if (linkEnd !== -1) {
-          const dest = text.slice(destInnerStart, destInnerEnd)
-          if (DRIVE_BACKSLASH_PATH.test(dest)) {
-            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, '/')
-            cursor = destInnerEnd
-          }
-          i = linkEnd
-          atLineStart = text[i - 1] === '\n'
-          continue
         }
       }
     }

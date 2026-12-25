@@ -16,6 +16,7 @@ import { listClassicSubagents, readClassicTrace } from './classic-session.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
 import { windowError } from './session-follow.js'
 import { createStagedUploads } from './staged-uploads.js'
+import { createPresentedDownloadRoute, createPresentedDownloads } from './presented-download.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
 import { diagnosticsRoutes } from './diagnostics.js'
@@ -313,6 +314,7 @@ export function install(rt) {
     pruneStaged,
     sweepStaged,
   })
+  const presentedDownloads = createPresentedDownloads(rt)
   const ok = value => ({ ok: true, value })
   const fail = (message, code = 'bot/error', details = {}) => ({ ok: false, error: { code, message, details } })
   // Models come from DSH, not state.json, so a provider added on the Models pages of Settings
@@ -820,6 +822,17 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('presented-download', {
+    'presented-download-ticket': {
+      readOnly: true,
+      handler: async ({ body, remote, meta }) => {
+        if (remote || meta?.remote === true) {
+          throw Object.assign(new Error('This action is available in the window on the computer'), { code: 'bot/refused' })
+        }
+        return presentedDownloads.issueTicket(body, meta)
+      },
+    },
+  })
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
@@ -3610,6 +3623,7 @@ export function install(rt) {
         fetch: rt.workspaceMediaRequest,
       })
       : null
+    const stopPresentedDownloadRoute = ctx.connection.fetch.register(createPresentedDownloadRoute(presentedDownloads))
     const stopRoute = ctx.connection.fetch.register({
       path: ROUTE,
       methods: ['POST'],
@@ -3618,10 +3632,11 @@ export function install(rt) {
         let body
         try { body = await request.json() } catch { body = {} }
         const requestHost = request.headers?.get?.('host') ?? undefined
+        const requestCookie = request.headers?.get?.('cookie') ?? undefined
         let requestOrigin
         try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
         const endpoint = String(body?.endpoint ?? '')
-        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost })
+        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost, requestCookie })
         const headers = { 'content-type': 'application/json' }
         if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
@@ -3630,9 +3645,11 @@ export function install(rt) {
     return () => {
       clearInterval(timer)
       void stagedUploads.dispose()
+      presentedDownloads.dispose()
       staged.clear()
       stagedFiles.clear()
       stopRoute?.()
+      stopPresentedDownloadRoute?.()
       stopMediaRoute?.()
       stopUploadRoute?.()
       return rt.terminalDispose?.()

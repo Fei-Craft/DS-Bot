@@ -126,11 +126,35 @@ function findChild(node, predicate) {
   return null
 }
 
-async function flushMicrotasks(turns = 12) {
+async function flushMicrotasks(turns = 40) {
   for (let i = 0; i < turns; i++) await Promise.resolve()
 }
 
-test('Save stays enabled when DSH reports host.available === false (headless Linux) and downloads via file-download', async () => {
+const TICKET = 'A'.repeat(43)
+
+function chunkReply() {
+  const payload = Buffer.from('hello headless').toString('base64')
+  return {
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        value: {
+          name: 'report.txt',
+          mime: 'text/plain',
+          bytes: payload,
+          size: 14,
+          version: 'v1',
+          nextOffset: 14,
+          done: true,
+        },
+      }
+    },
+  }
+}
+
+test('Save stays enabled when DSH reports host.available === false and downloads via HTTP ticket without Blob', async () => {
   const requests = []
   let releaseDownload
   const downloadGate = new Promise((resolve) => { releaseDownload = resolve })
@@ -139,25 +163,7 @@ test('Save stays enabled when DSH reports host.available === false (headless Lin
     const body = JSON.parse(init.body)
     requests.push({ route, body })
     await downloadGate
-    const payload = Buffer.from('hello headless').toString('base64')
-    return {
-      ok: true,
-      status: 200,
-      async json() {
-        return {
-          ok: true,
-          value: {
-            name: 'report.txt',
-            mime: 'text/plain',
-            bytes: payload,
-            size: 14,
-            version: 'v1',
-            nextOffset: 14,
-            done: true,
-          },
-        }
-      },
-    }
+    return { ok: true, status: 200, async json() { return { ok: true, value: { ticket: TICKET } } } }
   })
 
   const props = {
@@ -183,25 +189,76 @@ test('Save stays enabled when DSH reports host.available === false (headless Lin
 
   assert.equal(requests.length, 1)
   assert.equal(requests[0].route, 'api/bot')
-  assert.equal(requests[0].body.endpoint, 'file-download')
-  assert.deepEqual(requests[0].body.payload, { sessionId: 's1', seq: 7, index: 2, offset: 0 })
+  assert.equal(requests[0].body.endpoint, 'presented-download-ticket')
+  assert.deepEqual(requests[0].body.payload, { sessionId: 's1', seq: 7, index: 2 })
 
-  assert.equal(harness.blobs.length, 1)
-  assert.equal(harness.blobs[0].type, 'text/plain')
-  assert.equal(Buffer.concat(harness.blobs[0].parts).toString('utf8'), 'hello headless')
+  assert.equal(harness.blobs.length, 0, 'HTTP download must not assemble a Blob')
   assert.equal(harness.appended.length, 1)
-  assert.deepEqual(harness.clicked, [{ href: 'blob:mock/0', download: 'report.txt' }])
+  assert.deepEqual(harness.clicked, [{ href: `api/bot/presented-download?ticket=${TICKET}`, download: '' }])
   assert.equal(harness.removed.length, 1)
-  assert.equal(harness.scheduled.length, 1)
-  assert.equal(harness.scheduled[0].delay, 10_000)
-  harness.scheduled[0].fn()
-  assert.deepEqual(harness.revoked, ['blob:mock/0'])
+  assert.deepEqual(harness.revoked, [])
 
   const afterDone = harness.render(props)
   const doneButton = findChild(afterDone, n => n.type === 'button')
-  assert.equal(doneButton.props.disabled, false, 'Save button must re-enable after download completes')
+  assert.equal(doneButton.props.disabled, false, 'Save button must re-enable after download starts')
   assert.equal(doneButton.children[0], 'Save')
   assert.equal(findChild(afterDone, n => n.props?.role === 'alert'), null)
+})
+
+test('Save falls back to fileChunks + Blob on an older host without presented-download-ticket', async () => {
+  const endpoints = []
+  const harness = createHarness(async (_route, init) => {
+    const body = JSON.parse(init.body)
+    endpoints.push(body.endpoint)
+    if (body.endpoint === 'presented-download-ticket') {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: false, error: { code: 'bot/not-found', message: 'Unknown endpoint presented-download-ticket' } }
+        },
+      }
+    }
+    assert.equal(body.endpoint, 'file-download')
+    assert.deepEqual(body.payload, { sessionId: 's1', seq: 7, index: 2, offset: 0 })
+    return chunkReply()
+  })
+
+  const props = { actionUrl: 'api/present.open?sessionId=s1&seq=7&index=2', available: false, pending: false }
+  findChild(harness.render(props), n => n.type === 'button').props.onClick()
+  await flushMicrotasks()
+
+  assert.deepEqual(endpoints, ['presented-download-ticket', 'file-download'])
+  assert.equal(harness.blobs.length, 1)
+  assert.equal(harness.blobs[0].type, 'text/plain')
+  assert.equal(Buffer.concat(harness.blobs[0].parts).toString('utf8'), 'hello headless')
+  assert.deepEqual(harness.clicked, [{ href: 'blob:mock/0', download: 'report.txt' }])
+  assert.equal(harness.scheduled[0].delay, 10_000)
+  harness.scheduled[0].fn()
+  assert.deepEqual(harness.revoked, ['blob:mock/0'])
+})
+
+test('Save never falls back to file-download on authorization or file-unavailable refusals', async () => {
+  for (const error of [
+    { code: 'bot/refused', message: 'This endpoint has not been approved for paired devices' },
+    { code: 'bot/forbidden', message: 'Forbidden' },
+    { code: 'bot/not-found', message: 'This file is no longer available' },
+  ]) {
+    const endpoints = []
+    const harness = createHarness(async (_route, init) => {
+      const body = JSON.parse(init.body)
+      endpoints.push(body.endpoint)
+      return { ok: true, status: 200, async json() { return { ok: false, error } } }
+    })
+    const props = { actionUrl: 'api/present.open?sessionId=s1&seq=9&index=0', available: false, pending: false }
+    findChild(harness.render(props), n => n.type === 'button').props.onClick()
+    await flushMicrotasks()
+
+    assert.deepEqual(endpoints, ['presented-download-ticket'], `${error.code} must not fall back`)
+    assert.equal(harness.blobs.length, 0)
+    assert.deepEqual(harness.clicked, [])
+    assert.equal(findChild(harness.render(props), n => n.props?.role === 'alert').children[0], error.message)
+  }
 })
 
 test('Save disables when DSH reports pending === true regardless of host desktop availability', () => {
@@ -217,17 +274,19 @@ test('Save disables when DSH reports pending === true regardless of host desktop
   }
 })
 
-test('Save surfaces file-download errors and re-enables on headless hosts', async () => {
-  const harness = createHarness(async () => ({
-    ok: true,
-    status: 200,
-    async json() {
-      return {
-        ok: false,
-        error: { code: 'bot/not-found', message: 'This file is no longer available' },
-      }
-    },
-  }))
+test('Save surfaces file-download errors after legacy fallback and re-enables on headless hosts', async () => {
+  const harness = createHarness(async (_route, init) => {
+    const body = JSON.parse(init.body)
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return body.endpoint === 'presented-download-ticket'
+          ? { ok: false, error: { code: 'bot/not-found', message: 'Unknown endpoint presented-download-ticket' } }
+          : { ok: false, error: { code: 'bot/not-found', message: 'This file is no longer available' } }
+      },
+    }
+  })
 
   const props = {
     actionUrl: 'api/present.open?sessionId=s1&seq=9&index=0',
