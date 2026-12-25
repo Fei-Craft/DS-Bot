@@ -427,11 +427,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ...(sessionId ? { sessionId } : {}),
       ...(options?.manual ? { manual: true } : {}),
       ...(options?.clean ? { clean: true } : {}),
+      ...(options?.force === true ? { force: true } : {}),
     })),
     // Manual `/new-part` in a group chat: clean-rotates idle target Bots (or all idle members).
     groupNewPart: (roomId, options) => after(call('group-new-part', {
       roomId,
       ...(Array.isArray(options?.botIds) && options.botIds.length > 0 ? { botIds: options.botIds } : {}),
+      ...(options?.force === true ? { force: true } : {}),
     })),
     folders: () => call('folders'),
     folderPick: () => call('folder-pick'),

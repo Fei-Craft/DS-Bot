@@ -1276,6 +1276,28 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
+  // Shared refusal retirement for stream() and maintenance (compact/note). A
+  // `session/prompt` JSON-RPC refusal tombstones the ACP session in the engine;
+  // the persisted `cliSessionId` is cleared only while it still names that
+  // refused id, so an isolated maintenance prompt cannot erase a replacement.
+  async retireRefusedCliBinding(live, refusedCliSessionId) {
+    if (live === undefined || live.closeFailure !== undefined) return
+    const refusedId = typeof refusedCliSessionId === 'string' && refusedCliSessionId !== ''
+      ? refusedCliSessionId
+      : undefined
+    if (refusedId === undefined) return
+    const liveMatches = live.cliSessionId === refusedId
+    if (liveMatches) {
+      live.cliSessionId = undefined
+      live.handed = undefined
+      live.promptHash = undefined
+    }
+    if (this.deps.record?.(live.sessionId)?.cliSessionId === refusedId) {
+      this.deps.saveRecord?.(live.sessionId, this.recordOf(live))
+    }
+    if (liveMatches) await this.closeLive(live, { releaseMcp: true }).catch(() => {})
+  }
+
   // The CLI's own word on its context. A size it reports replaces the default
   // window; a compaction makes the last figure stale until the CLI reports again,
   // except where it reported during the compaction itself (Codex).
@@ -2726,6 +2748,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
+      if (llmError?.sessionRefused === true && live !== undefined && live.closeFailure === undefined) {
+        await this.retireRefusedCliBinding(live, live.cliSessionId ?? live.engineSession?.acpSessionId)
+      }
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
@@ -4832,6 +4857,9 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.state = 'idle'
             live.scheduleIdle?.()
             const llmError = toLlmError(event.error, live)
+            if (llmError.sessionRefused === true && live.closeFailure === undefined) {
+              await this.retireRefusedCliBinding(live, live.cliSessionId ?? live.engineSession?.acpSessionId)
+            }
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true
               this.deps.onQuotaExhausted?.(live.route, { error: llmError })
@@ -5279,6 +5307,7 @@ function toLlmError(error, live) {
   if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
     llmError.providerRetryAfterMs = retryAfterMs
   }
+  if (error?.sessionRefused === true) llmError.sessionRefused = true
   if (error?.secretsStaleRetry === true) llmError.secretsStaleRetry = true
   return llmError
 }
