@@ -4328,17 +4328,20 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   assert.equal(seenConnects.length, 1, 'private-IP DNS target must never reach proxy CONNECT')
   assert.ok(privateSnap.errors.some(e => /private IP/i.test(e.message)))
 
-  // RFC 2544 (198.18.0.0/15) alignment: literal URL and direct DNS reject 198.18.0.0/15,
-  // while explicit HTTPS_PROXY tolerates TUN fake-IP local DNS and routes via CONNECT.
+  // RFC 2544 (198.18.0.0/15) & IPv6 transition-address alignment: literal URL and direct DNS
+  // reject 198.18.0.0/15 (including NAT64/SIIT/6to4 encodings), while explicit HTTPS_PROXY
+  // tolerates TUN fake-IP local DNS and routes via CONNECT.
   assert.throws(() => validateRegistryUrl('https://198.18.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[::ffff:0:198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[2002:c612:0001::1]/registry.json'), /private IP/i)
   const directFakeIpMgr = createCatalogManager({
     cachePath: join(home, 'cache-direct-fakeip.json'),
-    fetchImpl: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
     env: { DS_BOT_PLUGIN_REGISTRY: 'https://fakeip-direct.example.com/registry.json' },
   })
   const directFakeIpSnap = await directFakeIpMgr.load({ force: true })
-  assert.ok(directFakeIpSnap.errors.some(e => /private IP/i.test(e.message)), 'direct catalog DNS must reject RFC 2544 198.18.0.0/15')
+  assert.ok(directFakeIpSnap.errors.some(e => /private IP/i.test(e.message)), 'direct catalog DNS via httpsGetPinned must reject RFC 2544 198.18.0.0/15')
 
   const proxiedFakeIpMgr = createCatalogManager({
     cachePath: join(home, 'cache-proxy-fakeip.json'),

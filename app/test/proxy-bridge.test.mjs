@@ -5131,3 +5131,164 @@ test('readExact and readHeaderBlock reject promptly on truncated or abruptly clo
     ])
   }
 })
+
+test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & IP pinning on direct hops while tolerating TUN fake-IP over active upstream proxies', async () => {
+  const origin = net.createServer((socket) => {
+    socket.on('error', () => {})
+    socket.end('pong')
+  })
+  const originPort = await listen(origin)
+
+  // Mock upstream HTTP CONNECT proxy that routes any *.example CONNECT to our local echo origin.
+  const upstreamConnects = []
+  const upstreamProxySockets = new Set()
+  const upstreamProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  upstreamProxy.on('connect', (req, clientSocket, head) => {
+    upstreamConnects.push(req.url)
+    upstreamProxySockets.add(clientSocket)
+    clientSocket.once('close', () => upstreamProxySockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    const up = net.connect({ host: '127.0.0.1', port: originPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      clientSocket.pipe(up)
+      up.pipe(clientSocket)
+    })
+    upstreamProxySockets.add(up)
+    up.once('close', () => upstreamProxySockets.delete(up))
+    up.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => up.destroy())
+  })
+  const upstreamProxyPort = await listen(upstreamProxy)
+
+  const dnsMap = new Map([
+    ['lan-10.example', [{ address: '10.0.0.5', family: 4 }]],
+    ['lan-192.example', [{ address: '192.168.1.10', family: 4 }]],
+    ['cgnat.example', [{ address: '100.64.0.10', family: 4 }]],
+    ['ula.example', [{ address: 'fd00::1', family: 6 }]],
+    ['fakeip.example', [{ address: '198.18.7.6', family: 4 }]],
+    ['meta.example', [{ address: '169.254.169.254', family: 4 }]],
+    ['public-ok.example', [{ address: '93.184.216.34', family: 4 }]],
+  ])
+  const dnsLookup = async (host) => {
+    const bare = String(host).replace(/\.$/, '')
+    if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
+    const rec = dnsMap.get(bare)
+    if (rec) return rec
+    throw Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' })
+  }
+
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  const dialedDirectHosts = []
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    dnsLookup,
+    dialDirect: (opts) => {
+      dialedDirectHosts.push(opts.host)
+      return net.connect({ host: '127.0.0.1', port: originPort })
+    },
+    allowLoopbackTargets: true,
+    timeoutMs: 3000,
+  })
+
+  const hostEnv = bridge.applyHostEnv({ ds_bot_public_https_proxy: 'http://stale.example:9999' })
+  assert.equal(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY, bridge.publicProxyUrl)
+  assert.equal(hostEnv.ds_bot_public_https_proxy, undefined)
+  const parsedPub = new URL(bridge.publicProxyUrl)
+  assert.equal(parsedPub.username, 'dsbot-public')
+  assert.equal(parsedPub.port, String(bridge.port))
+
+  const publicAuth = `Basic ${Buffer.from(`${parsedPub.username}:${parsedPub.password}`).toString('base64')}`
+  const normalParsed = new URL(bridge.proxyUrl)
+  const normalAuth = `Basic ${Buffer.from(`${normalParsed.username}:${normalParsed.password}`).toString('base64')}`
+
+  const sendConnect = (auth, authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendHttp = (auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, (res) => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Plain HTTP requests with dsbot-public credentials are rejected with 407 (CONNECT-only identity).
+    assert.equal(await sendHttp(publicAuth, `http://public-ok.example:${String(originPort)}/`, `public-ok.example:${String(originPort)}`), 407)
+
+    // 2. In mode: 'direct', dsbot-public blocks literal AND DNS-resolved RFC 1918, CGNAT, ULA, loopback,
+    //    local/internal, and RFC 2544 fake-IP with 403 and 0 direct dials (even when allowLoopbackTargets: true).
+    for (const authority of [
+      `10.0.0.1:${String(originPort)}`,
+      `192.168.1.1:${String(originPort)}`,
+      `100.64.0.1:${String(originPort)}`,
+      `198.18.0.1:${String(originPort)}`,
+      `127.0.0.1:${String(originPort)}`,
+      `[fd00::1]:${String(originPort)}`,
+      `[64:ff9b::10.0.0.1]:${String(originPort)}`,
+      `printer.local:${String(originPort)}`,
+      `api.internal:${String(originPort)}`,
+      `lan-10.example:${String(originPort)}`,
+      `lan-192.example:${String(originPort)}`,
+      `cgnat.example:${String(originPort)}`,
+      `ula.example:${String(originPort)}`,
+      `fakeip.example:${String(originPort)}`,
+      `meta.example:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendConnect(publicAuth, authority), 403, `direct dsbot-public CONNECT to ${authority} must return 403`)
+    }
+    assert.deepEqual(dialedDirectHosts, [], 'blocked direct dsbot-public targets must never dial')
+
+    // 3. Normal dsbot identity still permits private/LAN targets in direct mode (no regression for user LAN endpoints).
+    assert.equal(await sendConnect(normalAuth, `lan-10.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, ['10.0.0.5'])
+
+    // 4. Positive control: public target via dsbot-public in direct mode succeeds with pinned public IP.
+    assert.equal(await sendConnect(publicAuth, `public-ok.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, ['10.0.0.5', '93.184.216.34'])
+
+    // 5. With an active upstream HTTP CONNECT proxy, dsbot-public tolerates TUN fake-IP DNS (198.18.7.6)
+    //    and forwards the hostname to the upstream proxy, while STILL blocking literal 198.18.0.1 and
+    //    real private/metadata DNS rebinds with 403 and 0 upstream proxy connects.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
+    assert.equal(await sendConnect(publicAuth, `fakeip.example:${String(originPort)}`), 200)
+    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
+
+    for (const blocked of [
+      `198.18.0.1:${String(originPort)}`,
+      `10.0.0.1:${String(originPort)}`,
+      `lan-10.example:${String(originPort)}`,
+      `meta.example:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendConnect(publicAuth, blocked), 403, `proxied dsbot-public CONNECT to ${blocked} must return 403`)
+    }
+    assert.equal(upstreamConnects.length, 1, 'blocked private/literal targets must never reach upstream proxy')
+  } finally {
+    await bridge.close()
+    for (const sock of upstreamProxySockets) sock.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
+  }
+})

@@ -83,18 +83,67 @@ function isPrivateIpv4(host, { allowBenchmark = false } = {}) {
   return false
 }
 
+function expandIpv6Hextets(raw) {
+  let text = raw
+  const lastColon = text.lastIndexOf(':')
+  if (lastColon !== -1 && text.slice(lastColon + 1).includes('.')) {
+    const v4 = text.slice(lastColon + 1)
+    if (isIP(v4) !== 4) return null
+    const octets = v4.split('.').map(Number)
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = text.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  for (const part of left) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+  }
+  for (const part of right) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+  }
+  const missing = 8 - (left.length + right.length)
+  if ((halves.length === 1 && missing !== 0) || missing < 0) return null
+  const groups = [...left, ...Array.from({ length: missing }, () => '0'), ...right]
+  if (groups.length !== 8) return null
+  const nums = groups.map(g => Number.parseInt(g, 16))
+  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null
+  return nums
+}
+
+function groupsToIpv4String(hi, lo) {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+}
+
 function isPrivateIpv6(raw, { allowBenchmark = false } = {}) {
   const host = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
-  if (host === '::' || host === '::1') return true
-  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb') || host.startsWith('ff')) return true
-  const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-  if (mapped) return isPrivateIpv4(mapped[1], { allowBenchmark })
-  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16)
-    const lo = parseInt(mappedHex[2], 16)
-    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`, { allowBenchmark })
+  const h = expandIpv6Hextets(host)
+  if (!h) return true
+  const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
+  if (allZero5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true
+  if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
+    return isPrivateIpv4(groupsToIpv4String(h[6], h[7]), { allowBenchmark })
   }
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateIpv4(groupsToIpv4String(h[6], h[7]), { allowBenchmark })
+  }
+  if (h[0] === 0x0064 && h[1] === 0xff9b) {
+    if (h[2] === 0x0001) return true
+    if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      return isPrivateIpv4(groupsToIpv4String(h[6], h[7]), { allowBenchmark })
+    }
+  }
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true
+  if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0db8 || (h[1] === 0x0002 && h[2] === 0))) return true
+  if (h[0] === 0x2002) {
+    return isPrivateIpv4(groupsToIpv4String(h[1], h[2]), { allowBenchmark })
+  }
+  if ((h[0] & 0xfe00) === 0xfc00) return true
+  if ((h[0] & 0xffc0) === 0xfe80) return true
+  if ((h[0] & 0xffc0) === 0xfec0) return true
+  if ((h[0] & 0xff00) === 0xff00) return true
   return false
 }
 

@@ -9,12 +9,14 @@ import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+export const PROXY_LOCAL_DNS_TIMEOUT_MS = 1_000
 export const DEFAULT_MAX_REDIRECTS = 5
 export const DEFAULT_MAX_BODY_BYTES = 512 * 1024
 export const MAX_ALLOWED_BODY_BYTES = 2 * 1024 * 1024
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const NULL_BODY_STATUSES = new Set([204, 205, 304])
+const PROXY_DNS_FALLBACK_CODES = new Set(['ENOTFOUND', 'EAI_NONAME', 'ENODATA', 'ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'])
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
@@ -261,9 +263,15 @@ function safeDecodeUriComponent(value) {
   }
 }
 
+function isNonProxyLocalHost(host) {
+  return isLoopbackHost(host) || host.endsWith('.localhost') || host === '0.0.0.0' || host === '::'
+}
+
 /**
  * Resolve an explicit HTTP(S) CONNECT proxy URL for an `https://` probe target.
- * Follows Node 24 / undici / dsh-http-proxy precedence: lowercase shadows uppercase
+ * Prefers `DS_BOT_PUBLIC_HTTPS_PROXY` (the desktop proxy bridge's strict public-only
+ * CONNECT identity, which enforces full RFC 1918/private IP pinning on direct hops),
+ * then follows Node 24 / undici / dsh-http-proxy precedence: lowercase shadows uppercase
  * (even when blank), `https_proxy` falls back to `http_proxy` only when absent/blank,
  * non-HTTP(S) schemes (e.g. SOCKS) do not fall back, and loopback/non-HTTPS targets
  * never route through an external proxy.
@@ -278,23 +286,35 @@ export function resolveProbeProxyUrl(rawOrUrl, env = process.env) {
   }
   if (parsed.protocol !== 'https:') return null
   const host = normalizeHost(parsed.hostname)
-  if (!host || isLoopbackHost(host)) return null
+  if (!host || isNonProxyLocalHost(host)) return null
   const targetPort = parsed.port !== '' ? Number(parsed.port) : 443
   const noProxy = env.no_proxy ?? env.NO_PROXY
   if (isProxyBypassed(noProxy, host, targetPort)) return null
 
-  const own = envSlot(env, 'https_proxy')
-  const selected = own.present ? own : envSlot(env, 'http_proxy')
-  if (!selected.present) return null
-  let proxyUrl
-  try {
-    proxyUrl = new URL(selected.raw.includes('://') ? selected.raw : `http://${selected.raw}`)
-  } catch {
-    return null
+  const parseHttpProxyUrl = (raw) => {
+    let proxyUrl
+    try {
+      proxyUrl = new URL(raw.includes('://') ? raw : `http://${raw}`)
+    } catch {
+      return null
+    }
+    if (proxyUrl.protocol !== 'http:' && proxyUrl.protocol !== 'https:') return null
+    if (!proxyUrl.hostname) return null
+    return proxyUrl
   }
-  if (proxyUrl.protocol !== 'http:' && proxyUrl.protocol !== 'https:') return null
-  if (!proxyUrl.hostname) return null
-  return proxyUrl
+
+  const publicBridge = envSlot(env, 'ds_bot_public_https_proxy')
+  const hasExplicitHttpsProxy = env.https_proxy !== undefined || env.HTTPS_PROXY !== undefined
+  const own = envSlot(env, 'https_proxy')
+  const publicUrl = publicBridge.present ? parseHttpProxyUrl(publicBridge.raw) : null
+  if (own.present) {
+    const ownUrl = parseHttpProxyUrl(own.raw)
+    if (ownUrl && publicUrl && ownUrl.host === publicUrl.host) return publicUrl
+    return ownUrl
+  }
+  if (!hasExplicitHttpsProxy && publicUrl) return publicUrl
+  const fallbackHttp = envSlot(env, 'http_proxy')
+  return fallbackHttp.present ? parseHttpProxyUrl(fallbackHttp.raw) : null
 }
 
 function raceWithSignal(promise, signal) {
@@ -404,15 +424,28 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
   }
 
   if (proxyUrl !== null) {
-    // Explicit HTTPS proxy path: pre-check local DNS when available so real internal/loopback/
-    // metadata rebinds still fail closed before dialing the proxy, while tolerating RFC 2544
-    // TUN fake-IP placeholders (198.18.0.0/15) and proxy-only corporate DNS (ENOTFOUND).
+    // Explicit HTTPS proxy path: run a bounded local DNS pre-check (1s cap) so real internal/
+    // loopback/metadata rebinds still fail closed before dialing the proxy, while tolerating
+    // RFC 2544 TUN fake-IP placeholders (198.18.0.0/15) and proxy-only/firewalled DNS without
+    // starving the outer request deadline.
     let rawRecords = null
+    const localDnsCtrl = new AbortController()
+    const localDnsTimer = setTimeout(() => {
+      localDnsCtrl.abort(Object.assign(new Error('Local DNS pre-check timed out'), { code: 'ETIMEDOUT' }))
+    }, PROXY_LOCAL_DNS_TIMEOUT_MS)
+    localDnsTimer.unref?.()
+    const precheckSignal = signal ? AbortSignal.any([signal, localDnsCtrl.signal]) : localDnsCtrl.signal
     try {
-      rawRecords = await raceWithSignal(lookup(host, { all: true, verbatim: true }), signal)
+      rawRecords = await raceWithSignal(lookup(host, { all: true, verbatim: true }), precheckSignal)
     } catch (error) {
       if (signal?.aborted) throw error
-      rawRecords = null
+      if (localDnsCtrl.signal.aborted || PROXY_DNS_FALLBACK_CODES.has(error?.code)) {
+        rawRecords = null
+      } else {
+        throw error
+      }
+    } finally {
+      clearTimeout(localDnsTimer)
     }
     const records = rawRecords
       ? normalizeResolvedRecords(rawRecords, { loopbackAllowed: false, allowBenchmarkIp: true, isHostname: true })
@@ -567,6 +600,8 @@ function handleProbeIncoming(incoming, { method, signal, maxRawBodyBytes, resolv
   }
   if (signal) {
     if (signal.aborted) {
+      bodyStream.on?.('error', () => {})
+      if (bodyStream !== incoming) incoming.on?.('error', () => {})
       onAbort()
       finishError(signal.reason ?? new Error('Event probe timed out'))
       return
@@ -678,14 +713,19 @@ function requestViaProxy(resolved, {
           ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
         },
         signal,
-        // For an IP-literal HTTPS proxy, pass servername: '' and verify against proxyHost;
-        // otherwise Node derives servername from the CONNECT Host header (the watch target).
+        // Enforce TLS cert verification on HTTPS proxies even if NODE_TLS_REJECT_UNAUTHORIZED=0.
+        // For IP-literal HTTPS proxies, pass servername: '' and verify against proxyHost so Node
+        // does not derive servername from the CONNECT Host header (the watch target); for hostnames
+        // strip any trailing FQDN dot per RFC 6066.
         ...(proxyUrl.protocol === 'https:'
-          ? (isIP(proxyHost) === 0
-            ? { servername: proxyHost }
-            : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(proxyHost, cert) })
+          ? {
+            rejectUnauthorized: true,
+            ...(isIP(proxyHost) === 0
+              ? { servername: normalizeHost(proxyHost) }
+              : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(proxyHost, cert) }),
+            ...caOption,
+          }
           : {}),
-        ...(proxyUrl.protocol === 'https:' ? caOption : {}),
       })
     } catch (error) {
       finishError(error)
@@ -735,50 +775,67 @@ function requestViaProxy(resolved, {
         if (!settled) finishError(new Error('Event probe TLS connection over proxy closed before response'))
       })
 
-      // Use a dedicated non-keepAlive HttpsAgent so the tunneled request is isolated
-      // from Node's keepAlive https.globalAgent pool and strictly dials through tlsSocket.
-      const tunnelAgent = new HttpsAgent({ keepAlive: false })
-      tunnelAgent.createConnection = () => tlsSocket
-      activeAgent = tunnelAgent
-      try {
-        activeReq = httpsRequest({
-          protocol: 'https:',
-          hostname: bareHost,
-          port: targetPort,
-          path: `${parsed.pathname}${parsed.search}`,
-          method,
-          agent: tunnelAgent,
-          headers: cleanHeaders,
-          signal,
-        })
-      } catch (error) {
-        finishError(error)
-        return
-      }
+      // Wait for `secureConnect` before handing `tlsSocket` to `httpsRequest` so:
+      // 1) TLS certificate and hostname verification finishes before any HTTP headers
+      //    (including Authorization) are queued, and
+      // 2) Node 24.24+'s `Agent.hasPendingRead` check on freshly assigned sockets never
+      //    sees an in-flight ServerHello and resets the request with ECONNRESET.
+      tlsSocket.once('secureConnect', () => {
+        if (settled || signal?.aborted) {
+          finishError(signal?.reason ?? new Error('Event probe timed out'))
+          return
+        }
+        if (!tlsSocket.authorized) {
+          finishError(tlsSocket.authorizationError instanceof Error
+            ? tlsSocket.authorizationError
+            : new Error(`TLS verification failed: ${String(tlsSocket.authorizationError ?? 'unauthorized')}`))
+          return
+        }
+        // Use a dedicated non-keepAlive HttpsAgent so the tunneled request is isolated
+        // from Node's keepAlive https.globalAgent pool and strictly dials through tlsSocket.
+        const tunnelAgent = new HttpsAgent({ keepAlive: false })
+        tunnelAgent.createConnection = () => tlsSocket
+        activeAgent = tunnelAgent
+        try {
+          activeReq = httpsRequest({
+            protocol: 'https:',
+            hostname: bareHost,
+            port: targetPort,
+            path: `${parsed.pathname}${parsed.search}`,
+            method,
+            agent: tunnelAgent,
+            headers: cleanHeaders,
+            signal,
+          })
+        } catch (error) {
+          finishError(error)
+          return
+        }
 
-      activeReq.on('error', err => finishError(err))
-      activeReq.on('response', (incoming) => {
-        if (settled) {
-          incoming.destroy?.()
-          destroyTransports()
-          return
-        }
-        if ((incoming.socket ?? activeReq.socket) !== tlsSocket) {
-          incoming.destroy?.()
-          finishError(invalid('Event probe refused connection because proxy tunnel was bypassed'))
-          return
-        }
-        handleProbeIncoming(incoming, {
-          method,
-          signal,
-          maxRawBodyBytes,
-          resolve: finishResolve,
-          finishError,
-          onImmediateDone: destroyTransports,
-          onStreamDone: destroyTransports,
+        activeReq.on('error', err => finishError(err))
+        activeReq.on('response', (incoming) => {
+          if (settled) {
+            incoming.destroy?.()
+            destroyTransports()
+            return
+          }
+          if ((incoming.socket ?? activeReq.socket) !== tlsSocket) {
+            incoming.destroy?.()
+            finishError(invalid('Event probe refused connection because proxy tunnel was bypassed'))
+            return
+          }
+          handleProbeIncoming(incoming, {
+            method,
+            signal,
+            maxRawBodyBytes,
+            resolve: finishResolve,
+            finishError,
+            onImmediateDone: destroyTransports,
+            onStreamDone: destroyTransports,
+          })
         })
+        activeReq.end()
       })
-      activeReq.end()
     })
 
     connectReq.on('error', err => finishError(err))
@@ -831,7 +888,7 @@ function requestWithPinnedIp(resolved, {
     agent: false,
     lookup: pinnedLookup,
     signal,
-    ...(isHttps && !isLiteralIp ? { servername: host } : {}),
+    ...(isHttps ? { rejectUnauthorized: true, ...(!isLiteralIp ? { servername: host } : {}) } : {}),
   }
 
   return new Promise((resolve, reject) => {
@@ -949,8 +1006,9 @@ export async function fetchSafeProbe(initialUrl, {
   const initialSyntaxErr = checkProbeUrlSyntax(initialUrl, { allowLoopbackHttp })
   if (initialSyntaxErr) throw invalid(initialSyntaxErr)
 
-  // Keep custom `requestImpl` unit tests isolated from host proxy env vars unless `env` is explicitly passed.
-  const effectiveEnv = env !== undefined ? env : (requestImpl !== undefined ? null : process.env)
+  // Custom `requestImpl` cannot drive `requestViaProxy`; force direct pinned resolution so
+  // validation and transport always agree regardless of ambient or explicit proxy env vars.
+  const effectiveEnv = requestImpl !== undefined ? null : (env !== undefined ? env : process.env)
 
   let current = initialUrl
   let currentMethod = String(method || 'GET').toUpperCase()

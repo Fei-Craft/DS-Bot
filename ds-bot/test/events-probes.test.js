@@ -1217,10 +1217,42 @@ test('resolveProbeProxyUrl follows undici/dsh proxy precedence and never routes 
     })?.href,
     'http://127.0.0.1:7890/',
   )
-  // Plain http:// and loopback targets never route through an external proxy
+  // Plain http:// and loopback / non-proxy local targets never route through an external proxy
   assert.equal(resolveProbeProxyUrl('http://127.0.0.1:8080/health', { HTTPS_PROXY: 'http://127.0.0.1:7890', HTTP_PROXY: 'http://127.0.0.1:7890' }), null)
   assert.equal(resolveProbeProxyUrl('https://127.0.0.1:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
   assert.equal(resolveProbeProxyUrl('https://localhost:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
+  assert.equal(resolveProbeProxyUrl('https://app.localhost:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
+  assert.equal(resolveProbeProxyUrl('https://0.0.0.0:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
+  assert.equal(resolveProbeProxyUrl('https://[::]:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
+  // Desktop proxy bridge public-only identity upgrades matching HTTPS_PROXY host:port,
+  // while respecting an explicit user override to a different proxy or blank HTTPS_PROXY.
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      HTTPS_PROXY: 'http://dsbot:mainsecret@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pubsecret@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      HTTPS_PROXY: 'http://corp-proxy.example:3128',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
+    })?.href,
+    'http://corp-proxy.example:3128/',
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      HTTPS_PROXY: '',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
+    }),
+    null,
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pubsecret@127.0.0.1:43210/',
+  )
 })
 
 test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnostics while tolerating TUN fake-IP over explicit HTTPS_PROXY', async (t) => {
@@ -1523,4 +1555,262 @@ test('fetchSafeProbe tunnels HTTPS over explicit CONNECT proxy with TLS verifica
   assert.equal(tlsProxyRes.response.status, 200)
   assert.equal(await readBoundedText(tlsProxyRes.response), 'proxied-ok')
   assert.deepEqual(tlsProxyConnects, [`origin-a.example:${portA}`])
+})
+
+test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds hanging DNS, cleans up streams/HEAD/gzip, and never crashes on pre-aborted signals', async (t) => {
+  const wrongHostCert = selfSigned('wrong-host.example')
+  const validCert = selfSigned('good-target.example')
+  const seenAuthOnWrongHost = []
+  const seenTargetReqs = []
+  let activeSlowRes = null
+
+  const wrongHostServer = createHttpsServer({ key: wrongHostCert.key, cert: wrongHostCert.cert }, (req, res) => {
+    seenAuthOnWrongHost.push(req.headers.authorization ?? null)
+    res.writeHead(200)
+    res.end('should-never-reach')
+  })
+  const wrongPort = await new Promise((resolve, reject) => {
+    wrongHostServer.once('error', reject)
+    wrongHostServer.listen(0, '127.0.0.1', () => resolve(wrongHostServer.address().port))
+  })
+  t.after(() => { wrongHostServer.closeAllConnections?.(); return new Promise(done => wrongHostServer.close(() => done())) })
+
+  const validServer = createHttpsServer({ key: validCert.key, cert: validCert.cert }, (req, res) => {
+    seenTargetReqs.push({ method: req.method, url: req.url })
+    if (req.url === '/gzip') {
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Encoding': 'gzip' })
+      res.end(gzipSync(Buffer.from('compressed-over-proxy')))
+      return
+    }
+    if (req.url === '/head') {
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'X-Head-Ok': '1' })
+      res.end()
+      return
+    }
+    if (req.url === '/no-content') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (req.url === '/slow') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.write('chunk-1-')
+      activeSlowRes = res
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end('ok-via-proxy')
+  })
+  const validPort = await new Promise((resolve, reject) => {
+    validServer.once('error', reject)
+    validServer.listen(0, '127.0.0.1', () => resolve(validServer.address().port))
+  })
+  t.after(() => {
+    try { activeSlowRes?.destroy?.() } catch { /* ignore */ }
+    validServer.closeAllConnections?.()
+    return new Promise(done => validServer.close(() => done()))
+  })
+
+  const routes = new Map([
+    [`good-target.example:${wrongPort}`, wrongPort],
+    [`good-target.example:${validPort}`, validPort],
+  ])
+  const openProxySockets = new Set()
+  const proxy = createServer((_req, res) => { res.writeHead(405); res.end() })
+  proxy.on('connect', (req, clientSocket, head) => {
+    openProxySockets.add(clientSocket)
+    clientSocket.once('close', () => openProxySockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    const targetPort = routes.get(req.url)
+    if (!targetPort) {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+      return
+    }
+    const upstream = connectTcp({ host: '127.0.0.1', port: targetPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) upstream.write(head)
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    openProxySockets.add(upstream)
+    upstream.once('close', () => openProxySockets.delete(upstream))
+    upstream.on('error', () => clientSocket.destroy())
+    upstream.on('close', () => clientSocket.destroy())
+    clientSocket.on('close', () => upstream.destroy())
+  })
+  const proxyPort = await new Promise((resolve, reject) => {
+    proxy.once('error', reject)
+    proxy.listen(0, '127.0.0.1', () => resolve(proxy.address().port))
+  })
+  t.after(() => {
+    for (const sock of openProxySockets) sock.destroy()
+    proxy.closeAllConnections?.()
+    return new Promise(done => proxy.close(() => done()))
+  })
+
+  const untrustedProxyCert = selfSigned('127.0.0.1')
+  let untrustedProxyConnects = 0
+  const untrustedHttpsProxy = createHttpsServer({ key: untrustedProxyCert.key, cert: untrustedProxyCert.cert }, (_req, res) => {
+    res.writeHead(405); res.end()
+  })
+  untrustedHttpsProxy.on('connect', (_req, clientSocket) => {
+    untrustedProxyConnects += 1
+    clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+  })
+  const untrustedHttpsProxyPort = await new Promise((resolve, reject) => {
+    untrustedHttpsProxy.once('error', reject)
+    untrustedHttpsProxy.listen(0, '127.0.0.1', () => resolve(untrustedHttpsProxy.address().port))
+  })
+  t.after(() => {
+    untrustedHttpsProxy.closeAllConnections?.()
+    return new Promise(done => untrustedHttpsProxy.close(() => done()))
+  })
+
+  const proxyEnv = { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}` }
+  const fakeIpLookup = async () => [{ address: '198.18.7.6', family: 4 }]
+
+  // 1) Wrong-hostname target cert rejects during TLS handshake BEFORE Authorization ever reaches the target server
+  await assert.rejects(
+    () => fetchSafeProbe(`https://good-target.example:${wrongPort}/secret`, {
+      headers: { Authorization: 'Bearer must-not-leak' },
+      lookup: fakeIpLookup,
+      env: proxyEnv,
+      tlsOptions: { ca: [wrongHostCert.cert] },
+    }),
+    err => /ERR_TLS_CERT_ALTNAME_INVALID|Hostname\/IP does not match/i.test(`${err?.code ?? ''} ${err?.message ?? ''}`),
+  )
+  assert.deepEqual(seenAuthOnWrongHost, [], 'Authorization must never be sent before TLS cert verification completes')
+
+  // 2) Untrusted HTTPS proxy cert fails closed before any CONNECT request reaches the proxy
+  await assert.rejects(
+    () => fetchSafeProbe(`https://good-target.example:${validPort}/ok`, {
+      lookup: fakeIpLookup,
+      env: { HTTPS_PROXY: `https://user:pass@127.0.0.1:${untrustedHttpsProxyPort}` },
+      tlsOptions: { ca: [validCert.cert] },
+    }),
+    err => /SELF_SIGNED|UNABLE_TO_VERIFY|CERT/i.test(`${err?.code ?? ''} ${err?.message ?? ''}`),
+  )
+  assert.equal(untrustedProxyConnects, 0, 'untrusted HTTPS proxy must fail TLS verification before CONNECT is sent')
+
+  // 3) Gzip, HEAD, and 204 over proxy all decode and tear down tunnel sockets cleanly
+  const gzRes = await fetchSafeProbe(`https://good-target.example:${validPort}/gzip`, {
+    lookup: fakeIpLookup,
+    env: proxyEnv,
+    tlsOptions: { ca: [validCert.cert] },
+  })
+  assert.equal(await readBoundedText(gzRes.response), 'compressed-over-proxy')
+
+  const headRes = await fetchSafeProbe(`https://good-target.example:${validPort}/head`, {
+    method: 'HEAD',
+    lookup: fakeIpLookup,
+    env: proxyEnv,
+    tlsOptions: { ca: [validCert.cert] },
+  })
+  assert.equal(headRes.response.status, 200)
+  assert.equal(headRes.response.headers.get('x-head-ok'), '1')
+  assert.equal(headRes.response.body, null)
+
+  const noContentRes = await fetchSafeProbe(`https://good-target.example:${validPort}/no-content`, {
+    lookup: fakeIpLookup,
+    env: proxyEnv,
+    tlsOptions: { ca: [validCert.cert] },
+  })
+  assert.equal(noContentRes.response.status, 204)
+  assert.equal(noContentRes.response.body, null)
+
+  // 4) Canceling a slow streaming body over proxy tears down proxy tunnel sockets promptly
+  const slowRes = await fetchSafeProbe(`https://good-target.example:${validPort}/slow`, {
+    lookup: fakeIpLookup,
+    env: proxyEnv,
+    tlsOptions: { ca: [validCert.cert] },
+  })
+  const reader = slowRes.response.body.getReader()
+  const firstChunk = await reader.read()
+  assert.equal(Buffer.from(firstChunk.value).toString('utf8'), 'chunk-1-')
+  await reader.cancel()
+  reader.releaseLock()
+  for (let i = 0; i < 20 && openProxySockets.size > 0; i += 1) await delay(25)
+  assert.equal(openProxySockets.size, 0, 'canceling proxied response stream must destroy tunnel sockets')
+
+  // 5) Hanging/firewalled local DNS on explicit proxy path is bounded (~1s) and still succeeds through proxy,
+  //    while unexpected non-fallback DNS errors (e.g. SERVFAIL) fail closed.
+  const hangingLookup = () => new Promise(() => {})
+  const startedAt = Date.now()
+  const boundedRes = await fetchSafeProbe(`https://good-target.example:${validPort}/ok`, {
+    lookup: hangingLookup,
+    env: proxyEnv,
+    timeoutMs: 5_000,
+    tlsOptions: { ca: [validCert.cert] },
+  })
+  assert.equal(await readBoundedText(boundedRes.response), 'ok-via-proxy')
+  assert.ok(Date.now() - startedAt < 3_500, 'bounded local DNS pre-check must not starve proxy dial')
+
+  await assert.rejects(
+    () => resolveAndAssertSafeProbeUrl(`https://good-target.example:${validPort}/ok`, {
+      lookup: async () => { throw Object.assign(new Error('unexpected dns failure'), { code: 'SERVFAIL' }) },
+      env: proxyEnv,
+    }),
+    err => err?.code === 'SERVFAIL',
+  )
+
+  // 6) Custom requestImpl with explicit proxy env forces direct pinned resolution consistently
+  let customReqCalled = false
+  const directOverrideRes = await fetchSafeProbe('https://good-target.example/direct', {
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    env: proxyEnv,
+    requestImpl: (opts) => {
+      customReqCalled = true
+      const req = new EventEmitter()
+      req.destroy = () => {}
+      req.end = () => {
+        opts.lookup(opts.hostname, {}, (err, addr) => {
+          if (err) { req.emit('error', err); return }
+          const incoming = Readable.from([Buffer.from('pinned-direct-ok')])
+          incoming.statusCode = 200
+          incoming.statusMessage = 'OK'
+          incoming.headers = { 'content-type': 'text/plain' }
+          incoming.socket = { remoteAddress: addr }
+          req.emit('response', incoming)
+        })
+      }
+      return req
+    },
+  })
+  assert.equal(customReqCalled, true)
+  assert.equal(await readBoundedText(directOverrideRes.response), 'pinned-direct-ok')
+
+  // 7) Pre-aborted signal firing response in handleProbeIncoming must reject cleanly with zero uncaughtException
+  const uncaught = []
+  const onUncaught = (err) => { uncaught.push(err) }
+  process.on('uncaughtException', onUncaught)
+  try {
+    await assert.rejects(
+      () => fetchSafeProbe('https://good-target.example/pre-aborted', {
+        lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        env: {},
+        timeoutMs: 20,
+        requestImpl: (opts) => {
+          const req = new EventEmitter()
+          req.destroy = () => {}
+          req.end = () => {
+            opts.lookup(opts.hostname, {}, (_err, addr) => {
+              setTimeout(() => {
+                const incoming = new Readable({ read() {} })
+                incoming.statusCode = 200
+                incoming.statusMessage = 'OK'
+                incoming.headers = { 'content-type': 'text/plain' }
+                incoming.socket = { remoteAddress: addr }
+                req.emit('response', incoming)
+              }, 45)
+            })
+          }
+          return req
+        },
+      }),
+    )
+    await delay(30)
+    assert.deepEqual(uncaught, [], 'pre-aborted response must never trigger uncaughtException')
+  } finally {
+    process.off('uncaughtException', onUncaught)
+  }
 })

@@ -39,6 +39,78 @@ function isMetadataIpv4(a, b, c, d) {
     || (a === 100 && b === 100 && c === 100 && d === 200)
 }
 
+function isPrivateIpv4Parts(a, b, c, d, { allowBenchmarkIp = false } = {}) {
+  if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return true // link-local / cloud metadata 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true // RFC 1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true // IETF protocol / TEST-NET-1
+  if (a === 192 && b === 168) return true // RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return !allowBenchmarkIp // RFC 2544 benchmarking / TUN fake-IP
+  if (a === 198 && b === 51 && c === 100) return true // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true // TEST-NET-3
+  if (a >= 224) return true // multicast / reserved
+  return false
+}
+
+function isPrivateIp(rawIp, { allowBenchmarkIp = false } = {}) {
+  const raw = String(rawIp ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!raw || raw.includes('%')) return true
+  const kind = isIP(raw)
+  if (kind === 4) {
+    const [a, b, c, d] = raw.split('.').map(Number)
+    return isPrivateIpv4Parts(a, b, c, d, { allowBenchmarkIp })
+  }
+  const v6 = parseIpv6Bytes(raw)
+  if (!v6) return true
+  const h = [
+    (v6[0] << 8) | v6[1],
+    (v6[2] << 8) | v6[3],
+    (v6[4] << 8) | v6[5],
+    (v6[6] << 8) | v6[7],
+    (v6[8] << 8) | v6[9],
+    (v6[10] << 8) | v6[11],
+    (v6[12] << 8) | v6[13],
+    (v6[14] << 8) | v6[15],
+  ]
+  const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
+  if (allZero5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true
+  if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
+    return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp })
+  }
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp })
+  }
+  if (h[0] === 0x0064 && h[1] === 0xff9b) {
+    if (h[2] === 0x0001) return true
+    if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp })
+    }
+  }
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true
+  if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0db8 || (h[1] === 0x0002 && h[2] === 0))) return true
+  if (h[0] === 0x2002) return isPrivateIpv4Parts(v6[2], v6[3], v6[4], v6[5], { allowBenchmarkIp })
+  if ((h[0] & 0xfe00) === 0xfc00) return true // ULA fc00::/7
+  if ((h[0] & 0xffc0) === 0xfe80) return true // link-local fe80::/10
+  if ((h[0] & 0xffc0) === 0xfec0) return true // deprecated site-local fec0::/10
+  if ((h[0] & 0xff00) === 0xff00) return true // multicast ff00::/8
+  return false
+}
+
+function isPrivateHostOrIp(hostname, { allowBenchmarkIp = false } = {}) {
+  const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
+  if (!host || host.includes('%')) return true
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true
+  }
+  if (isMetadataHost(host)) return true
+  if (isIP(host) !== 0 || parseIpv6Bytes(host)) {
+    return isPrivateIp(host, { allowBenchmarkIp })
+  }
+  return false
+}
+
 function isMetadataHost(hostname) {
   const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/u, '')
   if (!host) return false
@@ -83,8 +155,12 @@ function loopbackBlockedError() {
   return Object.assign(new Error('Loopback target refused'), { code: 'LOOPBACK_BLOCKED', status: 403 })
 }
 
+function privateBlockedError() {
+  return Object.assign(new Error('Private target refused'), { code: 'PRIVATE_BLOCKED', status: 403 })
+}
+
 function isSecurityBlockedError(error) {
-  return error?.code === 'METADATA_BLOCKED' || error?.code === 'LOOPBACK_BLOCKED'
+  return error?.code === 'METADATA_BLOCKED' || error?.code === 'LOOPBACK_BLOCKED' || error?.code === 'PRIVATE_BLOCKED'
 }
 
 function requestCanceledError() {
@@ -153,11 +229,12 @@ function createCancelToken(onTrackSocket) {
   }
 }
 
-async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = false } = {}) {
+async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = false, blockPrivate = false, allowBenchmarkIp = false } = {}) {
   const lookupHost = String(host ?? '').trim().replace(/^\[|\]$/g, '')
-  const bare = lookupHost.toLowerCase().replace(/\.$/u, '')
+  const bare = lookupHost.toLowerCase().replace(/\.+$/u, '')
   if (!bare || isMetadataHost(bare)) throw metadataBlockedError()
   if (blockLoopback && isLoopbackHost(bare)) throw loopbackBlockedError()
+  if (blockPrivate && isPrivateHostOrIp(bare, { allowBenchmarkIp: false })) throw privateBlockedError()
   const family = isIP(bare)
   if (family !== 0) return [{ address: bare, family }]
   // Pass `lookupHost` with any trailing dot intact so absolute FQDNs skip OS DNS search domains.
@@ -166,6 +243,7 @@ async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = f
   if (valid.length === 0) throw Object.assign(new Error(`DNS lookup returned no records for ${bare}`), { code: 'ENOTFOUND' })
   if (valid.some(r => isMetadataHost(r.address))) throw metadataBlockedError()
   if (blockLoopback && valid.some(r => isLoopbackHost(r.address))) throw loopbackBlockedError()
+  if (blockPrivate && valid.some(r => isPrivateIp(r.address, { allowBenchmarkIp }))) throw privateBlockedError()
   const seen = new Set()
   const out = []
   for (const r of valid) {
@@ -321,10 +399,15 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
   })
 }
 
-async function connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, { blockLoopback = false, cancelToken = null } = {}) {
+async function connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, { blockLoopback = false, blockPrivate = false, cancelToken = null } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const addresses = await resolvePinnedAddressesWithTimeout(targetHost, dnsLookup, timeoutMs, { blockLoopback, cancelToken })
+  const addresses = await resolvePinnedAddressesWithTimeout(targetHost, dnsLookup, timeoutMs, {
+    blockLoopback,
+    blockPrivate,
+    allowBenchmarkIp: false,
+    cancelToken,
+  })
   cancelToken?.throwIfCanceled()
   return connectPinnedAddresses(addresses, targetPort, deadline - Date.now(), dial, cancelToken)
 }
@@ -465,6 +548,8 @@ const DNS_TIMEOUT_FALLBACK_CODES = new Set(['ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'
 //   spuriously 502 (matches `ds-bot/src/host/browser/proxy.js`).
 async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   blockLoopback = false,
+  blockPrivate = false,
+  allowBenchmarkIp = false,
   allowTimeoutFallback = false,
   allowNotFoundFallback = false,
   cancelToken = null,
@@ -473,6 +558,7 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   const bare = stripBrackets(rawTargetHost)
   if (!bare || isMetadataHost(bare)) throw metadataBlockedError()
   if (blockLoopback && isLoopbackHost(bare)) throw loopbackBlockedError()
+  if (blockPrivate && isPrivateHostOrIp(bare, { allowBenchmarkIp: false })) throw privateBlockedError()
   const family = isIP(bare)
   if (family !== 0) {
     return { pinnedAddresses: [{ address: bare, family }], pinnedHost: bare, isLiteralIp: true }
@@ -481,7 +567,12 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
     ? Math.min(Math.max(1, Math.floor(timeoutMs / 2)), PROXY_LOCAL_DNS_TIMEOUT_MS)
     : Math.max(1, timeoutMs)
   try {
-    const addresses = await resolvePinnedAddressesWithTimeout(rawTargetHost, dnsLookup, dnsBudgetMs, { blockLoopback, cancelToken })
+    const addresses = await resolvePinnedAddressesWithTimeout(rawTargetHost, dnsLookup, dnsBudgetMs, {
+      blockLoopback,
+      blockPrivate,
+      allowBenchmarkIp,
+      cancelToken,
+    })
     return { pinnedAddresses: addresses, pinnedHost: addresses[0].address, isLiteralIp: false }
   } catch (error) {
     if (isSecurityBlockedError(error) || isCanceledError(error) || cancelToken?.isCanceled()) {
@@ -804,6 +895,7 @@ function ipv6ToBuffer(address) {
 
 async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
   blockLoopback = false,
+  blockPrivate = false,
   bridgePort = 0,
   bridgePorts = null,
   strictHttpProxy = false,
@@ -815,6 +907,8 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
   const deadline = Date.now() + timeoutMs
   const targetInfo = resolvedTarget ?? await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
+    blockPrivate,
+    allowBenchmarkIp: blockPrivate && !strictHttpProxy,
     allowTimeoutFallback: !strictHttpProxy,
     allowNotFoundFallback: !strictHttpProxy,
     cancelToken,
@@ -896,6 +990,7 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
 
 async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
   blockLoopback = false,
+  blockPrivate = false,
   bridgePort = 0,
   bridgePorts = null,
   strictHttpProxy = false,
@@ -906,6 +1001,8 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   const preferRemoteDns = !strictHttpProxy && (candidate.protocol === 'socks5h:' || candidate.protocol === 'socks:' || !candidate.protocol)
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
+    blockPrivate,
+    allowBenchmarkIp: blockPrivate && preferRemoteDns,
     allowTimeoutFallback: preferRemoteDns,
     allowNotFoundFallback: preferRemoteDns,
     cancelToken,
@@ -1019,6 +1116,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
 
 async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
   blockLoopback = false,
+  blockPrivate = false,
   bridgePort = 0,
   bridgePorts = null,
   strictHttpProxy = false,
@@ -1029,6 +1127,8 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   const allowRemoteDns = !strictHttpProxy && (candidate.protocol === 'socks4a:' || !candidate.protocol)
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
+    blockPrivate,
+    allowBenchmarkIp: blockPrivate && allowRemoteDns,
     allowTimeoutFallback: allowRemoteDns,
     allowNotFoundFallback: allowRemoteDns,
     cancelToken,
@@ -1307,6 +1407,8 @@ export async function createProxyBridge({
     : 0
   const secret = randomBytes(24).toString('hex')
   const expectedAuth = `Basic ${Buffer.from(`dsbot:${secret}`).toString('base64')}`
+  const publicSecret = randomBytes(24).toString('hex')
+  const expectedPublicAuth = `Basic ${Buffer.from(`dsbot-public:${publicSecret}`).toString('base64')}`
   const guestSecret = randomBytes(24).toString('hex')
   const expectedGuestAuth = `Basic ${Buffer.from(`dsbot:${guestSecret}`).toString('base64')}`
   const activeSockets = new Set()
@@ -2038,7 +2140,9 @@ export async function createProxyBridge({
       if (isCanceledError(error) || closed || aborted || res.destroyed) return
       if (isSecurityBlockedError(error)) {
         if (!responseReceived && !res.headersSent && !res.destroyed) {
-          const reason = error.code === 'LOOPBACK_BLOCKED' ? 'Loopback target refused' : 'Metadata target refused'
+          const reason = error.code === 'LOOPBACK_BLOCKED'
+            ? 'Loopback target refused'
+            : (error.code === 'PRIVATE_BLOCKED' ? 'Private target refused' : 'Metadata target refused')
           res.writeHead(403, { connection: 'close' }).end(reason)
         } else if (!responseFinished && !res.destroyed) {
           res.destroy()
@@ -2076,7 +2180,8 @@ export async function createProxyBridge({
       endConnectWithError(clientSocket, 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
-    if (!isAuthorized(req, strictHttpProxy ? expectedGuestAuth : expectedAuth)) {
+    const isPublicOnly = !strictHttpProxy && isAuthorized(req, expectedPublicAuth)
+    if (!isPublicOnly && !isAuthorized(req, strictHttpProxy ? expectedGuestAuth : expectedAuth)) {
       endConnectWithError(clientSocket, 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="DS Bot"\r\nConnection: close\r\n\r\n')
       return
     }
@@ -2092,12 +2197,16 @@ export async function createProxyBridge({
     const connectTargetHost = (isIP(authority.host) === 0 && rawConnectMatch)
       ? rawConnectMatch[1].replace(/^\[|\]$/g, '')
       : authority.host
-    const allowLoopback = strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets
+    const allowLoopback = isPublicOnly ? false : (strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets)
     if (isMetadataHost(authority.host)) {
       endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
     if (isLoopbackHost(authority.host) && (isSelfBridgePort(authority.port) || !allowLoopback)) {
+      endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return
+    }
+    if (isPublicOnly && isPrivateHostOrIp(authority.host, { allowBenchmarkIp: false })) {
       endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
@@ -2174,7 +2283,7 @@ export async function createProxyBridge({
             timeoutMs,
             dnsLookup,
             dialDirect,
-            { blockLoopback, bridgePort, bridgePorts, strictHttpProxy, cancelToken },
+            { blockLoopback, blockPrivate: isPublicOnly, bridgePort, bridgePorts, strictHttpProxy, cancelToken },
           ))
         } catch (error) {
           if (!isSecurityBlockedError(error) && !isCanceledError(error) && !cancelToken.isCanceled()) {
@@ -2272,6 +2381,7 @@ export async function createProxyBridge({
   bridgePorts.add(bridgePort)
   bridgePorts.add(guestPort)
   const proxyUrl = `http://dsbot:${secret}@127.0.0.1:${String(bridgePort)}`
+  const publicProxyUrl = `http://dsbot-public:${publicSecret}@127.0.0.1:${String(bridgePort)}`
 
   const applyHostEnv = (baseEnv = {}) => {
     const next = { ...baseEnv }
@@ -2283,6 +2393,8 @@ export async function createProxyBridge({
     next.HTTPS_PROXY = proxyUrl
     next.http_proxy = proxyUrl
     next.https_proxy = proxyUrl
+    delete next.ds_bot_public_https_proxy
+    next.DS_BOT_PUBLIC_HTTPS_PROXY = publicProxyUrl
     next.NO_PROXY = LOOPBACK_NO_PROXY
     next.no_proxy = LOOPBACK_NO_PROXY
     return next
@@ -2396,5 +2508,5 @@ export async function createProxyBridge({
     ])
   }
 
-  return { port: bridgePort, guestPort, proxyUrl, applyHostEnv, createFetch, sessionProxy, guestSessionProxy, answerLogin, close }
+  return { port: bridgePort, guestPort, proxyUrl, publicProxyUrl, applyHostEnv, createFetch, sessionProxy, guestSessionProxy, answerLogin, close }
 }
