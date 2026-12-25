@@ -15,12 +15,14 @@
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { GONE, REVIEW_MEMORY_MAX, ROUTED, TEAM_SHARED, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, isEmptyTopic, isPinned, parseReview, reviewEntries, topicAbout } from './memory-entries.js'
+import { GONE, REVIEW_MEMORY_MAX, ROUTED, TEAM_SHARED, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, isEmptyTopic, isPinned, parseReview, reviewEntries, teamRepoNoiseProblem, topicAbout } from './memory-entries.js'
+import { resolveBotAgentsContext } from './agents-context.js'
 import { REVIEW_CHANGES_MAX, reviewRequest, reviewSystem, writtenIn } from './memory-copy.js'
 import { speakerOf } from '../shared/mentions.js'
 import { HANDOFF_ACK, HISTORY_PAGE } from './constants.js'
 import { INPUT_CONTENT_BLOCKED, normalizeFailureCode } from './overload.js'
 import { fenceQuotedText, inlineUntrusted } from '../shared/quoted-text-fence.js'
+import { redactSecretsForLog } from '../shared/secret-mask.js'
 
 // The memory review reads at most this much of what is new, newest kept first.
 const REVIEW_DELAY_MS = 2_000
@@ -526,6 +528,9 @@ export function installReview(rt, memory) {
       // not repeated into the log.
       const badTopic = op === 'add' && rawTopic !== '' && topic === undefined
       const problem = op === 'add' || op === 'edit' ? entryProblem(text) : undefined
+      const teamNoise = scope.kind === 'team' && (op === 'add' || (op === 'edit' && target !== undefined))
+        ? teamRepoNoiseProblem(text, op === 'edit' ? [target.text] : [])
+        : undefined
       const leftOut =
         op !== 'add' && target === undefined ? `it names entry ${change?.entry}, which is not listed` :
         op !== 'add' && isPinned(target) ? 'it changes an entry the user pinned' :
@@ -534,6 +539,7 @@ export function installReview(rt, memory) {
         scope.kind === 'team' && !team ? 'it is for the team memory, which the review may not write' :
         badTopic ? `it names the topic "${clip(String(change.topic), 60)}", which cannot be a topic name` :
         op === 'add' && scope.kind === 'team' && topic === undefined ? 'it writes to what every Bot always reads, which only the user does' :
+        teamNoise !== undefined ? `it holds single-project repo details (${teamNoise}), which belong in AGENTS.md rather than global team memory` :
         problem !== undefined ? (secretEntry(text) ? 'the entry looks like a key, token, password, or ID number, which memory never keeps' : `the entry "${clip(text, 160)}": ${problem}`) :
         undefined
       if (leftOut !== undefined) {
@@ -892,11 +898,52 @@ export function installReview(rt, memory) {
       const existingTopics = homeFiles.slice(1)
         .filter(file => file.topic !== undefined && !isEmptyTopic(file.lines))
         .map(file => ({ name: file.topic, about: topicAbout(file) }))
-      const request = reviewRequest({ who, tag: tagged, teamWrites: teamWrites(), numbered, left, topics: existingTopics, sizes, today: today(), where: batch.where, earlier: fencedEarlier, fresh: fencedFresh, more, language })
+      let instructions
+      let agentsMd
+      if (!group) {
+        await rt.loadSecrets?.()
+        if (interrupted() || !alive()) return
+        const vaultUnavailable = rt.groupVaultUnavailable?.() === true
+        const scrubReference = (text) => {
+          if (typeof text !== 'string' || text === '') return ''
+          return redactSecretsForLog(rt.redactSecrets?.(text) ?? text)
+        }
+        if (!vaultUnavailable) {
+          // Redact full unclipped reference sources BEFORE any character/byte slicing
+          // so saved secrets straddling a clip boundary are never split past the matcher.
+          const rawInstructions = typeof keeper.instructions === 'string' ? keeper.instructions.trim() : ''
+          const scrubbedInstructions = scrubReference(rawInstructions).trim()
+          if (scrubbedInstructions !== '') instructions = clip(scrubbedInstructions, 2_000)
+          const sid = retrySeen?.sessionId
+          const liveSession = typeof sid === 'string' && sid !== ''
+            ? (rt.ctx?.get?.('sessions')?.get?.(sid) ?? rt.ctx?.get?.('agents')?.get?.(sid)?.session)
+            : undefined
+          const isColdArchivedSession = typeof sid === 'string' && sid !== ''
+            && liveSession === undefined
+            && (sid !== rt.chatOf?.(keeper.id) || rt.pastOwners?.has?.(sid) === true)
+          const extraDirCount = rt.extraDirsOf?.({ botId: keeper.id })?.length ?? (Array.isArray(keeper.extraDirs) ? keeper.extraDirs.length : 0)
+          const isColdAmbiguousExtraDir = liveSession === undefined && extraDirCount > 0
+          if (!isColdArchivedSession && !isColdAmbiguousExtraDir) {
+            const agentsCtx = await resolveBotAgentsContext(rt, keeper, {
+              sessionId: sid,
+              maxChars: 8_000,
+              scrub: scrubReference,
+            })
+            if (interrupted() || !alive()) return
+            agentsMd = agentsCtx?.text
+          }
+        }
+      }
+      const baseRequestArgs = { who, tag: tagged, teamWrites: teamWrites(), numbered, left, topics: existingTopics, sizes, today: today(), where: batch.where, earlier: fencedEarlier, fresh: fencedFresh, more, language }
+      const request = reviewRequest({ ...baseRequestArgs, instructions, agentsMd })
+      // Omit newly-added profile/workspace reference blocks whenever review runs on
+      // a different provider than the Bot's own configured provider.
+      const crossProviderRequest = instructions === undefined && agentsMd === undefined ? undefined : reviewRequest(baseRequestArgs)
       if (group) await rt.loadSecrets?.()
       if (group && rt.groupVaultUnavailable?.()) return
       const mask = group ? memory.groupMemoryMask(home.roomId) : undefined
-      reply = await reviewShot(keeper, reviewSystem({ teamWrites: teamWrites(), group, routes: !group && rt.isMain(keeper.id), rooms: group || !teamWrites() ? [] : writableRoomsOf(keeper).map(room => inlineUntrusted(room.name, 60)) }), mask?.(request) ?? request, tag, signal)
+      const shotOptions = crossProviderRequest === undefined ? undefined : { crossProviderText: mask?.(crossProviderRequest) ?? crossProviderRequest }
+      reply = await reviewShot(keeper, reviewSystem({ teamWrites: teamWrites(), group, routes: !group && rt.isMain(keeper.id), rooms: group || !teamWrites() ? [] : writableRoomsOf(keeper).map(room => inlineUntrusted(room.name, 60)) }), mask?.(request) ?? request, tag, signal, shotOptions)
       if (interrupted() || !alive()) return
       const parsed = parseReview(reply)
       // An unparseable answer must not advance reviewed.json and silently discard the

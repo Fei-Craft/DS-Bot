@@ -368,8 +368,8 @@ test('PluginsPage preserves AddCustomSection form on error and handles !managerA
   await flush()
   assert.equal(copied[0], 'dsh plugin add dsh-ego-browser')
 
-  // Add plugin subview: failed save shows error and preserves input value instead of clearing.
-  findAll(tree, n => n.type === 'button' && textOf(n) === 'Add plugin')[0].props.onClick()
+  // Custom plugin subview: failed save shows error and preserves input value instead of clearing.
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
   tree = draw()
   const pkgInput = findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0]
   pkgInput.props.onChange({ target: { value: 'my-dsh-plugin' } })
@@ -587,7 +587,7 @@ test('PluginsPage allows disabling failed MCP plugins via desired state and disa
     actions: { pluginsList: () => new Promise(r => { resolveList = r }) },
   })
   let pendingTree = pending.draw()
-  findAll(pendingTree, n => n.type === 'button' && textOf(n) === 'Add plugin')[0].props.onClick()
+  findAll(pendingTree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
   pendingTree = pending.draw()
   const submitBtn = findAll(pendingTree, n => n.type === 'button' && n.props?.type === 'submit')[0]
   assert.equal(submitBtn.props.disabled, true)
@@ -639,7 +639,7 @@ test('PluginsPage hides uninstalled engine bundles and internal DSH profile/suba
   const emptyTree = emptyMount.draw()
   const emptyText = textOf(emptyTree)
   assert.doesNotMatch(emptyText, /ACP Profile|Agent Team|Subagent Core|Developer Tools|Headless Profile|DS Bot Engine/)
-  assert.match(emptyText, /Add plugin/)
+  assert.match(emptyText, /Custom/)
   // With only the browser plugins left, a filter would show the same list either way; none of
   // the hidden engine bundles brings an "Other" back.
   assert.equal(findAll(emptyTree, n => n.props?.className === 'bt-plg-cats').length, 0)
@@ -662,7 +662,7 @@ test('PluginsPage hides uninstalled engine bundles and internal DSH profile/suba
   await flush()
   const catalogTree = catalogMount.draw()
   const catalogText = textOf(catalogTree)
-  assert.match(catalogText, /Discover/)
+  assert.match(catalogText, /Community plugins/)
   assert.match(catalogText, /DS Bot Notes/)
   const notesDiscoverTile = findAll(catalogTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('DS Bot Notes'))[0]
   assert.ok(notesDiscoverTile)
@@ -1196,4 +1196,244 @@ test('PluginsPage omits redundant category chips when only Browser exists and ke
   assert.equal(findAll(ucTree, n => n.type === 'button' && textOf(n) === 'Approve').length, 0, 'no misleading Approve button for unsupported disabled plugin')
   assert.match(textOf(ucTree), /Not supported on this platform\./, 'detail hero error prioritizes unsupported-platform reason')
   assert.doesNotMatch(textOf(ucTree), /changed since it was approved/)
+})
+
+test('PluginsPage supports search, multi-source filtering, >6 direct display with pagination, quoted &path: copy commands, and custom registry form', async () => {
+  const discoverEntries = Array.from({ length: 26 }, (_, i) => ({
+    id: `dsh:bot-plugin-${i + 1}`,
+    name: i === 0 ? 'Thread Map' : `Bot Plugin ${i + 1}`,
+    description: i === 0 ? 'Branching timeline sidebar app' : `Helpful bot utility ${i + 1}`,
+    author: i === 0 ? 'Fei-Craft' : (i % 2 === 0 ? 'example-dev' : 'community-dev'),
+    version: '1.0.0',
+    category: i % 2 === 0 ? 'productivity' : 'dev',
+    slot: null,
+    kind: 'dsh',
+    installed: false,
+    enabled: false,
+    active: false,
+    status: 'inactive',
+    sourceId: i < 14 ? 'official' : 'src-custom',
+    sourceName: i < 14 ? 'DS Bot Official Registry' : 'Example Community Index',
+    packageName: `bot-plugin-${i + 1}`,
+    installSpec: i === 0
+      ? `github:Fei-Craft/ds-bot-plugins#${'a'.repeat(40)}&path:plugins/thread-map`
+      : (i === 25 ? 'pkg&calc&' : `bot-plugin-${i + 1}@1.0.0`),
+    tags: i === 0 ? ['ds-bot', 'sidebar', 'timeline'] : ['ds-bot'],
+  }))
+
+  const multiView = {
+    managerAvailable: false,
+    officialRegistryUrl: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [] },
+    sources: [{ id: 'src-custom', name: 'Example Community Index', url: 'https://plugins.example.org/index.json', enabled: true }],
+    slots: { browser: { active: 'builtin:bot-browser', desired: 'builtin:bot-browser', status: 'ready', error: null } },
+    plugins: [
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', description: 'Built-in browser',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: true, active: true, desired: true, status: 'ready', builtin: true,
+      },
+      ...discoverEntries,
+    ],
+  }
+
+  const { draw, calls, copied } = mountPluginsPage({ view: multiView })
+  draw()
+  await flush()
+  let tree = draw()
+
+  // 1. Renders first 24 discover entries directly (not truncated to 6) with Show more (2).
+  let discoverTiles = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile')
+  assert.equal(discoverTiles.length, 24, 'shows up to 24 discover plugins immediately instead of truncating at 6')
+  const showMoreBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Show more (2)')[0]
+  assert.ok(showMoreBtn, 'pagination reveals remaining plugins cleanly')
+  showMoreBtn.props.onClick()
+  tree = draw()
+  discoverTiles = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile')
+  assert.equal(discoverTiles.length, 26, 'clicking Show more loads remaining plugins')
+
+  // 2. Double-quoted cross-shell CLI command copy works for pinned github:...&path:... specs,
+  // while unrestricted `&` or leading-flag `-` specs expose no copy button; tiles stay clean
+  // (no noisy Sidebar tags, descriptions, or author walls in the catalog grid).
+  const threadTile = discoverTiles.find(t => textOf(t).includes('Thread Map'))
+  assert.ok(threadTile)
+  assert.equal(findAll(threadTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Sidebar').length, 0)
+  assert.doesNotMatch(textOf(threadTile), /Branching timeline sidebar app|Fei-Craft/)
+  const copyBtn = findAll(threadTile, n => n.type === 'button' && textOf(n).includes('Copy install command'))[0]
+  assert.ok(copyBtn, '&path: pinned GitHub plugin exposes double-quoted copy install command')
+  copyBtn.props.onClick()
+  await flush()
+  assert.equal(copied[0], `dsh plugin add "github:Fei-Craft/ds-bot-plugins#${'a'.repeat(40)}&path:plugins/thread-map"`)
+  const unsafeAmpTile = discoverTiles.find(t => textOf(t).includes('Bot Plugin 26'))
+  assert.ok(unsafeAmpTile)
+  assert.equal(findAll(unsafeAmpTile, n => n.type === 'button' && textOf(n).includes('Copy install command')).length, 0, 'arbitrary & specs must not expose a copyable CLI command')
+
+  // 3. Source filter pills switch between All sources, Official, and Open Plugin Market.
+  const sourceGroup = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-sources')[0]
+  assert.ok(sourceGroup, 'multi-source catalog displays source filter pills')
+  const officialBtn = findAll(sourceGroup, n => n.type === 'button' && textOf(n) === 'Official')[0]
+  assert.ok(officialBtn)
+  officialBtn.props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile').length, 14)
+
+  // 4. Inline search filters across name/tags/author and Clear search restores results.
+  const searchInput = findAll(tree, n => n.type === 'input' && n.props?.className?.includes('bt-plg-search-input'))[0]
+  assert.ok(searchInput)
+  searchInput.props.onChange({ target: { value: 'timeline' } })
+  tree = draw()
+  const matched = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile')
+  assert.equal(matched.length, 1)
+  assert.match(textOf(matched[0]), /Thread Map/)
+  const clearBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-search-clear')[0]
+  assert.ok(clearBtn)
+  clearBtn.props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile').length, 14)
+
+  // 5. Custom plugin subview defaults to a single clean package input (Advanced options collapsed)
+  // and shows generic Plugin registries without hardcoded third-party presets or raw built-in URLs.
+  const addBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('Custom'))[0]
+  addBtn.props.onClick()
+  tree = draw()
+  const addText = textOf(tree)
+  assert.match(addText, /Custom plugin/)
+  assert.match(addText, /Plugin registries/)
+  assert.match(addText, /Example Community Index/)
+  assert.doesNotMatch(addText, /Community registries|Official registry|Tool prefixes|Browser slot/)
+  // Expanding Advanced reveals Type / Slot / Tool prefixes without dropping capabilities;
+  // switching to MCP, filling MCP metadata, and collapsing Advanced resets back to the DSH
+  // quick-install input without leaking hidden name/slot/toolPrefixes into the next install.
+  const advToggle = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-adv-toggle')[0]
+  assert.ok(advToggle)
+  advToggle.props.onClick()
+  tree = draw()
+  assert.match(textOf(tree), /Tool prefixes/)
+  assert.match(textOf(tree), /Browser slot/)
+  const mcpBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'MCP server')[0]
+  assert.ok(mcpBtn)
+  mcpBtn.props.onClick()
+  tree = draw()
+  assert.match(textOf(tree), /Local command/)
+  findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0].props.onChange({ target: { value: 'Hidden MCP' } })
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Browser slot')[0].props.onClick()
+  findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Tool prefixes')[0].props.onChange({ target: { value: 'browser_' } })
+  tree = draw()
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-adv-toggle')[0].props.onClick()
+  tree = draw()
+  const quickSpec = findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Package or repository')[0]
+  assert.ok(quickSpec)
+  quickSpec.props.onChange({ target: { value: 'clean-dsh-pkg@1.0.0' } })
+  tree = draw()
+  const quickForm = findAll(tree, n => n.type === 'form' && n.props?.className === 'bt-plg-form')[0]
+  await quickForm.props.onSubmit({ preventDefault() {} })
+  await flush()
+  const savedCustom = calls.find(c => c[0] === 'custom')
+  assert.ok(savedCustom)
+  assert.equal(savedCustom[1].name, 'clean-dsh-pkg@1.0.0')
+  assert.equal(savedCustom[1].slot, null)
+  assert.equal(savedCustom[1].toolPrefixes, '')
+  const sourceForm = findAll(tree, n => n.type === 'form' && n.props?.className === 'bt-plg-source-form')[0]
+  assert.ok(sourceForm)
+  const inputs = findAll(sourceForm, n => n.type === 'input')
+  inputs[0].props.onChange({ target: { value: 'My Team Index' } })
+  inputs[1].props.onChange({ target: { value: 'https://team.example.org/index.json' } })
+  tree = draw()
+  const updatedForm = findAll(tree, n => n.type === 'form' && n.props?.className === 'bt-plg-source-form')[0]
+  updatedForm.props.onSubmit({ preventDefault() {} })
+  await flush()
+  assert.deepEqual(calls.find(c => c[0] === 'source'), ['source', {
+    name: 'My Team Index',
+    url: 'https://team.example.org/index.json',
+  }])
+})
+
+test('PluginsPage splits official Recommended plugins from Community plugins and blocks third-party featured spoofing', async () => {
+  const splitView = {
+    ...SAMPLE_VIEW,
+    managerAvailable: false,
+    plugins: [
+      SAMPLE_VIEW.plugins[0], // builtin:bot-browser
+      {
+        id: 'dsh:ds-bot-plugin-pomodoro-timer', name: 'Pomodoro Sit Timer', description: 'Official sidebar timer',
+        author: 'Fei-Craft',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, featured: true, sourceId: 'official', sourceName: 'DS Bot Official Registry',
+        packageName: 'ds-bot-plugin-pomodoro-timer',
+      },
+      {
+        id: 'dsh:ds-bot-plugin-timezone-guard', name: 'Timezone Guard', description: 'Official timezone helper',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, featured: true, sourceId: 'bundled', sourceName: 'Built-in catalog',
+        packageName: 'ds-bot-plugin-timezone-guard',
+      },
+      {
+        id: 'dsh:dsbot-starboard', name: 'Starboard', description: 'Community collaboration board',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, featured: false, sourceId: 'official', sourceName: 'DS Bot Official Registry',
+        packageName: 'dsbot-starboard',
+      },
+      {
+        id: 'dsh:ds-headbot', name: 'DS Headbot', description: 'Community multi-team manager',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, featured: false, sourceId: 'official', sourceName: 'DS Bot Official Registry',
+        packageName: 'ds-headbot',
+      },
+      {
+        id: 'dsh:spoofed-third-party', name: 'Spoofed Market Plugin', description: 'Third-party trying to look featured',
+        category: 'tools', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, featured: true, sourceId: 'src-community', sourceName: 'Third Party Market',
+        packageName: 'spoofed-third-party',
+        installSpec: '--registry=https://evil.example.org',
+      },
+    ],
+  }
+  const { draw } = mountPluginsPage({ view: splitView })
+  draw()
+  await flush()
+  let tree = draw()
+
+  // Small catalog (<=12) omits the redundant inline search input (top Settings ⌘K handles search).
+  assert.equal(findAll(tree, n => n.type === 'input' && n.props?.className?.includes('bt-plg-search-input')).length, 0)
+
+  const recSection = findAll(tree, n => n.type === 'section' && n.props?.['data-section'] === 'recommended')[0]
+  const comSection = findAll(tree, n => n.type === 'section' && n.props?.['data-section'] === 'community')[0]
+  assert.ok(recSection, 'Recommended section renders for official featured plugins')
+  assert.ok(comSection, 'Community plugins section renders for non-featured and third-party plugins')
+
+  const recText = textOf(recSection)
+  const comText = textOf(comSection)
+  assert.match(recText, /Recommended/)
+  assert.match(recText, /Pomodoro Sit Timer/)
+  assert.match(recText, /Timezone Guard/)
+  assert.doesNotMatch(recText, /Official sidebar timer|Fei-Craft/, 'catalog tiles omit description/author text walls')
+  assert.doesNotMatch(recText, /Starboard|DS Headbot|Spoofed Market Plugin/)
+
+  assert.match(comText, /Community plugins/)
+  assert.match(comText, /Starboard/)
+  assert.match(comText, /DS Headbot/)
+  assert.match(comText, /Spoofed Market Plugin/, 'third-party featured:true must be demoted into Community plugins')
+  assert.doesNotMatch(comText, /Pomodoro Sit Timer|Timezone Guard/)
+
+  // Leading-dash spec exposes no Copy install command (matches host CLI flag-injection guard).
+  const spoofTile = findAll(comSection, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Spoofed Market Plugin'))[0]
+  assert.ok(spoofTile)
+  assert.equal(findAll(spoofTile, n => n.type === 'button' && textOf(n).includes('Copy install command')).length, 0)
+
+  // Clicking a tile still displays full description and author cleanly in the Detail subview.
+  const pomBtn = findAll(recSection, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Pomodoro Sit Timer'))[0]
+  pomBtn.props.onClick()
+  tree = draw()
+  assert.match(textOf(tree), /Official sidebar timer/)
+  assert.match(textOf(tree), /Fei-Craft/)
+  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  tree = draw()
+
+  // Filtering to the third-party source hides the empty Recommended section cleanly.
+  const sourceGroup = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-sources')[0]
+  const thirdPartyBtn = findAll(sourceGroup, n => n.type === 'button' && textOf(n) === 'Third Party Market')[0]
+  assert.ok(thirdPartyBtn)
+  thirdPartyBtn.props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'section' && n.props?.['data-section'] === 'recommended').length, 0)
+  assert.equal(findAll(tree, n => n.type === 'section' && n.props?.['data-section'] === 'community').length, 1)
 })

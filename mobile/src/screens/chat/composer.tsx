@@ -87,6 +87,7 @@ export function Composer({
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   sends,
   onSend,
+  onCommand,
   onSlashAction,
   onStop,
   p,
@@ -112,6 +113,8 @@ export function Composer({
   maxFileBytes?: number
   sends: boolean
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<void>
+  // A command the chat runs itself: 'kept' leaves the draft as typed; a promise clears it once it resolves true.
+  onCommand?: (text: string, attachments: number) => 'none' | 'kept' | Promise<boolean>
   onSlashAction?: (action: Exclude<LocalSlashAction, { kind: 'error' }>) => Promise<void> | void
   onStop: () => void
   p: Palette
@@ -499,6 +502,19 @@ export function Composer({
     const currentDraft = currentText.trim()
     const sending = attachmentsRef.current
     if ((currentDraft === '' && sending.length === 0) || preparing) return
+    const command = onCommand?.(currentDraft, sending.length) ?? 'none'
+    if (command === 'kept') return
+    if (command !== 'none') {
+      // The draft stays until the host accepts the command, and only if it was not edited meanwhile.
+      setMenuOpen(false)
+      const typed = textRef.current
+      void command.then(done => {
+        if (!done) return
+        if (mountedRef.current) { if (textRef.current === typed) changeText('', 0) }
+        else if (draftTextOf(chatKey) === typed) keepDraftText(chatKey, '')
+      })
+      return
+    }
     if (onSlashAction !== undefined) {
       const slash = parseLocalSlashSubmit(currentDraft, {
         chatKind,
