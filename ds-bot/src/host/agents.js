@@ -12,7 +12,7 @@ export function install(rt) {
   const sessionIndex = new Map()
   /** @type {Map<string, string>} DSH Agent record id -> display name. */
   const agentNames = new Map()
-  // store.js calls this from indexSessions after every adopt and save.
+  // Re-indexes DSH Agent sessions whenever store.js re-indexes team ownership.
   rt.indexAgents = () => {
     let changed = false
     const nextSessions = new Map()
@@ -36,6 +36,7 @@ export function install(rt) {
       rt.bumpOwnershipRevision?.()
     }
   }
+  rt.onSessionsIndexed?.(() => rt.indexAgents())
   // The DSH Agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
   // A DSH Agent by id, for the windows that page its Sessions.
