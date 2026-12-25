@@ -69,6 +69,17 @@ test('short sidebars scroll to other conversations while normal-height sidebars 
         await group.click({ timeout: 3000 })
         assert.equal(await group.getAttribute('data-opened'), 'true', `${layout}@${height}`)
       }
+      if (layout === 'rail') {
+        // Regression for the 501px-537px band where 56px tall-rail buttons used to
+        // activate above the whole-column scroll fallback and crush .bt-list to 0.
+        for (const height of [501, 520, 537, 540, 541, 639, 640]) {
+          await page.setViewportSize({ width: 560, height })
+          await page.setContent(fixture(layout, { updateButton: true }))
+          const box = await list.boundingBox()
+          assert.ok(box && box.height >= 50, `rail@${height} keeps a usable Bot list (${box?.height}px)`)
+          await page.getByRole('button', { name: 'Group', exact: true }).click({ timeout: 3000 })
+        }
+      }
     }
   } finally {
     await browser.close()

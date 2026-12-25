@@ -132,7 +132,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px;--bt-q-top:1px}
 .bt-rail-top{display:flex;flex:none;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
-@media (max-width:600px) and (min-height:501px){
+@media (max-width:600px) and (min-height:640px){
 .bt-rail-top .bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account),.bt-leftcol-foot-rail .bt-you{width:56px;height:56px;flex:none}
 .bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account) svg{width:22px;height:22px}
 }
@@ -153,14 +153,14 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-leftcol-foot-rail .bt-you{background:transparent;box-shadow:none}
-/* Below 480px (500px on the rail, matching the 501px tall-rail threshold above),
-   fixed header/tile/footer chrome leaves too little room for an inner list box,
-   so let the sidebar column scroll as a whole instead of crushing .bt-list to 0px. */
+/* Short sidebars scroll as a whole below 480px (540px on the rail). The 56px
+   tall-rail buttons only turn on at 640px, well past the point where fixed chrome
+   plus 56px buttons would exceed the viewport and crush .bt-list to 0px. */
 @media (max-height:480px){
 .bt-leftcol>.bt-side{overflow-y:auto;overscroll-behavior:contain}
 .bt-leftcol>.bt-side>.bt-list{flex:none;overflow:visible}
 }
-@media (max-height:500px){
+@media (max-height:540px){
 .bt-leftcol[data-left=rail]>.bt-side{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
 .bt-leftcol[data-left=rail]>.bt-side::-webkit-scrollbar{display:none}
 .bt-leftcol[data-left=rail]>.bt-side>.bt-list{flex:none;overflow:visible}
