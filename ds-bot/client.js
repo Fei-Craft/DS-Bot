@@ -83249,15 +83249,17 @@ function hostContent(content, { referenceLabels, skillNames, time, mentionRefs }
     else if (block?.type === "file" && block.attachment !== void 0) attachments.push({ type: "file", file: block.attachment });
     else extraBlocks.push(block);
   }
+  const raw = texts2.join("");
+  const text = stripLiveVoiceHeader(raw);
   return {
-    text: stripLiveVoiceHeader(texts2.join("")),
+    text,
     attachments,
     extraBlocks,
     facts: {
       ...referenceLabels === void 0 ? {} : { sessionLabels: referenceLabels },
       ...skillNames === void 0 ? {} : { skillNames },
       ...Number.isFinite(time) ? { botMentionTime: time } : {},
-      ...mentionRefs === void 0 ? {} : { botMentionRefs: mentionRefs }
+      ...mentionRefs === void 0 || text !== raw ? {} : { botMentionRefs: mentionRefs }
     }
   };
 }
@@ -83650,7 +83652,9 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const apiName = projects ? roster.apiVia?.[sessionId]?.[data.seq] : void 0;
   const prepared = projects ? void 0 : hostContent(data.content, data);
   const text = prepared?.text ?? contentParts(data.content).text;
-  const hasLiveHeader = Array.isArray(data.content) && data.content.some((block) => block?.type === "text" && typeof block.text === "string" && LIVE_VOICE_HEADER_RE.test(block.text));
+  const hasLiveHeader = Array.isArray(data.content) && LIVE_VOICE_HEADER_RE.test(
+    data.content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => block.text).join(projects ? "\n" : "")
+  );
   const mentionRefs = useSessionMentions(sessionId, !hasLiveHeader && text.includes("@") ? data.seq : void 0);
   const steering = node.kind === "steering";
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
@@ -117879,7 +117883,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         }
       }
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
-      const ownerId = ui.details ? resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
+      const ownerId = detailsId ? resolveRosterBot(roster, detailsId)?.id ?? roster?.roomsById?.[detailsId]?.id ?? detailsId : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
       const ownerMatches = !sessionId || ownerId !== null && matchesLiveTarget(roster, sessionId, ownerId);
       const list = ownerMatches && ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
       const activeFile = list.find((item) => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view));
@@ -119592,7 +119596,7 @@ function createRealtimeLiveSession({
         })) {
           safeDcSend(dc, { type: "response.create" });
         }
-      } else if (ws?.readyState === "open") {
+      } else if (ws?.readyState === WebSocket.OPEN) {
         if (safeWsSend(ws, {
           clientContent: {
             turns: [{ role: "user", parts: [{ text: `[Background work update] ${summary}. Briefly report this to the user aloud.` }] }],

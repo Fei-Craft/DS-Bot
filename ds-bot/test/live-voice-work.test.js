@@ -2800,7 +2800,7 @@ test('P1-07: collectWorkspaceContext enforces Bot and Private Bot isolation acro
   })
   assert.equal(leakedFileTab, null)
 
-  // Same Bot's own fileTab (via part rollover id) still works.
+  // Same Bot's own fileTab (via part rollover id) still works, including when ui.details is boolean true.
   const ownFileTab = collectWorkspaceContext({
     sessionId: 'bot-a:part2',
     roster,
@@ -2815,6 +2815,21 @@ test('P1-07: collectWorkspaceContext enforces Bot and Private Bot isolation acro
     panelVisible: true,
   })
   assert.equal(ownFileTab?.filePath, '/work/public/readme.md')
+
+  const boolDetailsFileTab = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: true,
+      view: 'files',
+      fileTab: 'k1',
+      fileTabs: {
+        'bot-a': [{ key: 'k1', app: 'files', path: '/work/public/a.js' }],
+      },
+    },
+  })
+  assert.equal(boolDetailsFileTab?.filePath, '/work/public/a.js')
+  assert.equal(boolDetailsFileTab?.tab, 'files')
 
   // 2. Desktop rightPanel: entry.botId / entry.sessionId belonging to another Bot is rejected.
   const foreignBotEntry = collectWorkspaceContext({
@@ -3336,14 +3351,17 @@ test('P1-25: Realtime session enforces connect/setupComplete timeouts, tears dow
     assert.equal(stoppedTracks.length, tracksBeforeGem2 + 1, 'mic released on Gemini setupComplete timeout')
     gemSetupTimeout.stop()
 
-    // 4. Gemini ws.send throwing in notifyWorkEvent & toolCall is safely caught.
+    // 4. Gemini notifyWorkEvent sends over numeric WebSocket.OPEN (1), resets silencedGeminiTurn,
+    //    and safely catches ws.send errors in notifyWorkEvent & toolCall.
     const gemSendPhases = []
+    const gemCaptions = []
     const gemSend = createRealtimeLiveSession({
       provider: 'gemini',
       sessionId: 'b-rt',
       connectTimeoutMs: 500,
       actions: { createRealtimeSession: async () => ({ provider: 'gemini', token: 'tok', instructions: 'Hi' }) },
       onState: p => gemSendPhases.push(p),
+      onCaption: c => gemCaptions.push(c),
     })
     const gemStartP = gemSend.start()
     await tick()
@@ -3353,10 +3371,40 @@ test('P1-25: Realtime session enforces connect/setupComplete timeouts, tears dow
     lastWs.onmessage({ data: JSON.stringify({ setupComplete: {} }) })
     await tick()
     assert.equal(gemSendPhases.at(-1), 'listening')
-    lastWs.send = () => { throw new Error('WebSocket is already in CLOSING or CLOSED state') }
+
+    // Interrupt an in-flight Gemini turn (sets silencedGeminiTurn=true), verify captions are suppressed,
+    // then send notifyWorkEvent over numeric readyState=1 and verify it transmits AND clears silencedGeminiTurn.
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Part 1' }] } } }) })
+    await tick()
+    assert.equal(gemCaptions.length, 1)
+    gemSend.interrupt()
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Suppressed part' }] } } }) })
+    await tick()
+    assert.equal(gemCaptions.length, 1, 'interrupted Gemini turn stays silenced before notifyWorkEvent')
+
+    const sentBeforeNotify = lastWs.sent.length
+    gemSend.notifyWorkEvent('Build succeeded')
+    assert.equal(lastWs.sent.length, sentBeforeNotify + 1, 'notifyWorkEvent must send when ws.readyState === WebSocket.OPEN (1)')
+    const notifyPayload = lastWs.sent.at(-1)
+    assert.match(notifyPayload?.clientContent?.turns?.[0]?.parts?.[0]?.text ?? '', /Build succeeded/)
+    assert.equal(notifyPayload?.clientContent?.turnComplete, true)
+
+    // Subsequent modelTurn after notifyWorkEvent is no longer silenced because silencedGeminiTurn was reset to false.
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Build is green!' }] } } }) })
+    await tick()
+    assert.equal(gemCaptions.at(-1)?.text, 'Build is green!')
+
+    // Throwing ws.send when readyState === WebSocket.OPEN (1) is actually attempted and safely caught.
+    let wsSendAttempts = 0
+    lastWs.send = () => {
+      wsSendAttempts += 1
+      throw new Error('WebSocket is already in CLOSING or CLOSED state')
+    }
     assert.doesNotThrow(() => gemSend.notifyWorkEvent('Tests finished'))
+    assert.equal(wsSendAttempts, 1, 'notifyWorkEvent must invoke ws.send under numeric WebSocket.OPEN')
     lastWs.onmessage({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'f1', name: 'read_work_status', args: {} }] } }) })
     await tick()
+    assert.equal(wsSendAttempts, 2, 'toolResponse must invoke ws.send under numeric WebSocket.OPEN')
     assert.equal(gemSendPhases.at(-1), 'listening')
     gemSend.stop()
   } finally {

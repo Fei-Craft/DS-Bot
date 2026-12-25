@@ -667,7 +667,7 @@ export function createRealtimeLiveSession({
         })) {
           safeDcSend(dc, { type: 'response.create' })
         }
-      } else if (ws?.readyState === 'open') {
+      } else if (ws?.readyState === WebSocket.OPEN) {
         if (safeWsSend(ws, {
           clientContent: {
             turns: [{ role: 'user', parts: [{ text: `[Background work update] ${summary}. Briefly report this to the user aloud.` }] }],

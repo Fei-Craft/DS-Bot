@@ -371,15 +371,26 @@ test('plugin user-message Copy masks tokens, URL passwords, and PEM keys by defa
   assert.equal(clipboardWrites[1].includes(pemBody), false, 'Copy keeps unrevealed PEM masked')
 })
 
-test('P1-23: UserMessageCell strips Live voice headers in both DSH modes without exposing workspace metadata', () => {
+test('P1-23: UserMessageCell and hostContent strip Live voice headers and drop shifted mentionRefs', () => {
   const header = '[Live voice · Live voice mode: reply short. Visible workspace: file=/secret/app.js:12]\n'
   const full = `${header}Check @Writer please`
+  const shiftedRefs = [{ start: header.length + 6, end: header.length + 13, botId: 'b' }]
+  const plainRefs = [{ start: 6, end: 13, botId: 'b' }]
+
+  // hostContent drops stale botMentionRefs when Live voice header is stripped, and preserves them when untouched.
+  const strippedHost = current.hostContent([{ type: 'text', text: full }], { mentionRefs: shiftedRefs })
+  assert.equal(strippedHost.text, 'Check @Writer please')
+  assert.equal(strippedHost.facts.botMentionRefs, undefined)
+  const plainHost = current.hostContent([{ type: 'text', text: 'Check @Writer please' }], { mentionRefs: plainRefs })
+  assert.equal(plainHost.text, 'Check @Writer please')
+  assert.deepEqual(JSON.parse(JSON.stringify(plainHost.facts.botMentionRefs)), plainRefs)
 
   // Current DSH (HostContent)
   fresh()
-  const { props: curProps, drawn } = hostProps([{ type: 'text', text: full }])
+  const { props: curProps, drawn } = hostProps([{ type: 'text', text: full }], { data: { mentionRefs: shiftedRefs } })
   const curTree = render(current, curProps)
   assert.equal(drawn[0].input.content.text, 'Check @Writer please')
+  assert.equal(drawn[0].input.facts.botMentionRefs, undefined)
   const [copyCur] = find(curTree, node => node.type?.name === 'CopyButton')
   assert.equal(copyCur.props.text, 'Check @Writer please')
 

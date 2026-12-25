@@ -187,8 +187,8 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       // DSH Web plugin side-app file tabs (stored on ui.fileTabs[subject]).
       // Mirror BotPanel: only attach a file tab when its owner matches the active live
       // target Bot and its app matches the current ui.view.
-      const ownerId = ui.details
-        ? (resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details)
+      const ownerId = detailsId
+        ? (resolveRosterBot(roster, detailsId)?.id ?? roster?.roomsById?.[detailsId]?.id ?? detailsId)
         : (sessionId ? (resolveRosterBot(roster, sessionId)?.id ?? sessionId) : null)
       const ownerMatches = !sessionId || (ownerId !== null && matchesLiveTarget(roster, sessionId, ownerId))
       const list = ownerMatches && ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : []

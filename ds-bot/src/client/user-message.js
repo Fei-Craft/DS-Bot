@@ -90,15 +90,17 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
     else if (block?.type === 'file' && block.attachment !== undefined) attachments.push({ type: 'file', file: block.attachment })
     else extraBlocks.push(block)
   }
+  const raw = texts.join('')
+  const text = stripLiveVoiceHeader(raw)
   return {
-    text: stripLiveVoiceHeader(texts.join('')),
+    text,
     attachments,
     extraBlocks,
     facts: {
       ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
       ...(skillNames === undefined ? {} : { skillNames }),
       ...(Number.isFinite(time) ? { botMentionTime: time } : {}),
-      ...(mentionRefs === undefined ? {} : { botMentionRefs: mentionRefs }),
+      ...(mentionRefs === undefined || text !== raw ? {} : { botMentionRefs: mentionRefs }),
     },
   }
 }
@@ -490,7 +492,9 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const apiName = projects ? roster.apiVia?.[sessionId]?.[data.seq] : undefined
   const prepared = projects ? undefined : hostContent(data.content, data)
   const text = prepared?.text ?? contentParts(data.content).text
-  const hasLiveHeader = Array.isArray(data.content) && data.content.some(block => block?.type === 'text' && typeof block.text === 'string' && LIVE_VOICE_HEADER_RE.test(block.text))
+  const hasLiveHeader = Array.isArray(data.content) && LIVE_VOICE_HEADER_RE.test(
+    data.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join(projects ? '\n' : ''),
+  )
   const mentionRefs = useSessionMentions(sessionId, !hasLiveHeader && text.includes('@') ? data.seq : undefined)
   const steering = node.kind === 'steering'
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : undefined
