@@ -931,7 +931,9 @@ export function createTeam({ onPluginsChange } = {}) {
               sessionId: fileSessionId ?? prevEntry?.sessionId ?? null,
               botId: fileBotId ?? prevEntry?.botId ?? null,
               root: fileRoot ?? (matchedExisting ? (prevEntry?.root ?? null) : null),
-              fallback: fileFallback ?? prevEntry?.fallback ?? null,
+              // A reused tab belongs to the open that just happened: an older open's fallback
+              // (a change card's notice, a presented file's download) must not run for it.
+              fallback: fileFallback ?? null,
             },
           }
           return syncActivePreviewFields({ ...prev, previews: nextPreviews })

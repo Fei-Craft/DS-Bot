@@ -42452,6 +42452,25 @@ var SETTINGS_PANEL_IDS = /* @__PURE__ */ new Set([
   "privacy",
   "feedback"
 ]);
+function changedFileTargets(changes) {
+  const files = Array.isArray(changes?.files) ? changes.files.filter((file) => file !== null && typeof file === "object") : [];
+  const targetOf = (file) => typeof file.rawPath === "string" && file.rawPath !== "" ? file.rawPath : file.path;
+  const targets = [];
+  const add = (value) => {
+    if (typeof value === "string" && value !== "" && !targets.includes(value)) targets.push(value);
+  };
+  if (typeof changes?.initialPath === "string" && changes.initialPath !== "") {
+    add(changes.initialPath);
+    const asked = files.find((file) => file.rawPath === changes.initialPath || file.path === changes.initialPath);
+    if (asked !== void 0) add(targetOf(asked));
+    return targets;
+  }
+  for (const file of files) add(targetOf(file));
+  return targets;
+}
+function changedFileTarget(changes) {
+  return changedFileTargets(changes)[0];
+}
 function assembleTeamActions({
   call: call2,
   after,
@@ -42525,7 +42544,7 @@ function assembleTeamActions({
       }])
     ) : {},
     openChanges: async (changes) => {
-      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq) || host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
+      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq)) return;
       let available = false;
       try {
         available = await call2("changes-check", { sessionId: changes.sessionId, seq: changes.seq }) === true;
@@ -42533,9 +42552,38 @@ function assembleTeamActions({
         available = false;
       }
       if (!available) {
+        const targets = changedFileTargets(changes);
+        const openFile = host.openFile ?? actions.openFile;
+        if (targets.length > 0 && typeof openFile === "function") {
+          const tryOpen = async (index) => {
+            const target = targets[index];
+            if (target === void 0) {
+              actions.notice(t("Could not open this file"));
+              return;
+            }
+            try {
+              await openFile({
+                path: target,
+                sessionId: changes.sessionId,
+                onUnavailable: () => {
+                  void tryOpen(index + 1);
+                }
+              });
+            } catch {
+              await tryOpen(index + 1);
+            }
+          };
+          await tryOpen(0);
+          return;
+        }
+        if (targets.length > 0 && actions.canOpenFiles?.() === true) {
+          actions.openFiles();
+          return;
+        }
         actions.notice(t("These changes are no longer available"));
         return;
       }
+      if (host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
       await host.openChanges?.(changes, actions);
     },
     steerQueued: async (sessionId) => {

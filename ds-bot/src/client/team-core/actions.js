@@ -1537,6 +1537,34 @@ export const SETTINGS_PANEL_IDS = new Set([
   'plugins', 'usage', 'about', 'privacy', 'feedback',
 ])
 
+// Which files a change row may open once its diff is gone, in the order to try them. A row clicked
+// directly names its own path; the card header names none, so the listed order is used. The row's
+// line counts are not a deletion marker: a file that only lost lines has added 0, and a deleted
+// empty or binary file has 0/0, so whether a file is still there is only known when it is opened.
+export function changedFileTargets(changes) {
+  const files = Array.isArray(changes?.files) ? changes.files.filter(file => file !== null && typeof file === 'object') : []
+  // A row may show a friendlier path than the file has; the workspace opens `rawPath`.
+  const targetOf = file => (typeof file.rawPath === 'string' && file.rawPath !== '' ? file.rawPath : file.path)
+  const targets = []
+  const add = (value) => {
+    if (typeof value === 'string' && value !== '' && !targets.includes(value)) targets.push(value)
+  }
+  if (typeof changes?.initialPath === 'string' && changes.initialPath !== '') {
+    // A clicked row keeps its own path, which can sit on either field; the row's workspace path is
+    // tried next when the click named the display path.
+    add(changes.initialPath)
+    const asked = files.find(file => file.rawPath === changes.initialPath || file.path === changes.initialPath)
+    if (asked !== undefined) add(targetOf(asked))
+    return targets
+  }
+  for (const file of files) add(targetOf(file))
+  return targets
+}
+
+export function changedFileTarget(changes) {
+  return changedFileTargets(changes)[0]
+}
+
 // Shared action assembler: builds the complete shared-view action surface from
 // team-core controllers plus narrow host callbacks, so neither adapter defines
 // shared-view actions directly.
@@ -1618,11 +1646,49 @@ export function assembleTeamActions({
     openChanges: async (changes) => {
       if (changes === null || typeof changes !== 'object'
         || typeof changes.sessionId !== 'string'
-        || !Number.isInteger(changes.seq)
-        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
+        || !Number.isInteger(changes.seq)) return
       let available = false
       try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (!available) { actions.notice(t('These changes are no longer available')); return }
+      if (!available) {
+        // The diff lives in the Host's memory and goes with the Session that produced it; the
+        // files are still on disk. Open one the way a file click does (the sandboxed preview),
+        // never through the external-open entry, which the desktop app hands to the system program.
+        const targets = changedFileTargets(changes)
+        // The app shell passes `openFile` in `extra`, so it lands on the action surface, not on
+        // the host; the plugin host has no per-file open at all.
+        const openFile = host.openFile ?? actions.openFile
+        if (targets.length > 0 && typeof openFile === 'function') {
+          // Whether a file is still there is only known when the preview opens it, so a candidate
+          // that cannot be opened hands over to the next one; the notice is for the last one.
+          const tryOpen = async (index) => {
+            const target = targets[index]
+            if (target === undefined) {
+              actions.notice(t('Could not open this file'))
+              return
+            }
+            try {
+              await openFile({
+                path: target,
+                sessionId: changes.sessionId,
+                onUnavailable: () => { void tryOpen(index + 1) },
+              })
+            } catch {
+              await tryOpen(index + 1)
+            }
+          }
+          await tryOpen(0)
+          return
+        }
+        // Without a per-file open the Files tab is the closest place to find the file.
+        if (targets.length > 0 && actions.canOpenFiles?.() === true) {
+          actions.openFiles()
+          return
+        }
+        actions.notice(t('These changes are no longer available'))
+        return
+      }
+      // The turn number is only needed to open the review tab, so it is checked after the fallback.
+      if (host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return
       await host.openChanges?.(changes, actions)
     },
 
