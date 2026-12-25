@@ -6,11 +6,13 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
+import { sameToolDefinition } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
   EXTRA_COLORS,
   GROUP_ONLY_TOOLS,
+  LAZY_MCP_TOOLS,
   MESSAGE_INLINE_MAX,
   ROLE_MAX,
   ROOM_MODES,
@@ -30,8 +32,9 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
+import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
+import { orderToolsByStability } from './tool-bucket-order.js'
+import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
@@ -85,6 +88,34 @@ export function projectToolSchemaEntry(entry) {
   }
 }
 
+function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false } = {}) {
+  if (fromModelSurface) {
+    const tools = ctx?.tools ?? agent?.ctx?.tools
+    if (typeof tools?.selectExecutor === 'function') {
+      try {
+        if (tools.selectExecutor(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
+  }
+  if (!Array.isArray(entries)) return false
+  // A DSH native PTC root serves `run_code` as its sole model-facing entry.
+  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') {
+    return true
+  }
+  // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
+  // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
+  // registered tools behind the programmatic sandbox surface.
+  let hasRunCode = false
+  let hasCodeModeCompanion = false
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (entry.name === 'run_code') hasRunCode = true
+    else if (entry.name === 'wait_for_script' || entry.name === 'tool_search') hasCodeModeCompanion = true
+    if (hasRunCode && hasCodeModeCompanion) return true
+  }
+  return false
+}
+
 function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   const tools = ctx?.tools
   // On DSH <= 0.2.2, `tools.schemas(agent)` calls `definitions(agent).map(projectToolSchema)`
@@ -92,11 +123,13 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
-  const enumerate = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
+  const useDefinitionsFirst = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
-    ? () => tools.definitions(agent)
-    : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
-      : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+  const useSchemas = !useDefinitionsFirst && typeof tools?.schemas === 'function'
+  const useGetAll = !useDefinitionsFirst && !useSchemas && typeof tools?.getAll === 'function'
+  const enumerate = useDefinitionsFirst ? () => tools.definitions(agent)
+    : useSchemas ? () => tools.schemas(agent)
+      : useGetAll ? () => tools.getAll(agent)
         : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
           : undefined
   if (enumerate === undefined) return undefined
@@ -107,11 +140,12 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
     return undefined
   }
   if (!Array.isArray(entries)) return undefined
-  // A PTC-rooted host serves `run_code` as its whole model-facing list: the
-  // underlying tools never enumerate, so masking and bridging decisions must
-  // treat this as non-enumerable (undefined), not as "the Agent serves exactly
-  // one tool" — or every bridged and blind-denied tool falls away (#2553).
-  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+  // A PTC/Code-Mode-rooted host folds underlying registered tools behind `run_code`
+  // (either sole `run_code` or layered/hybrid/script multi-tool top-level surface):
+  // the underlying tools never enumerate in bulk, so masking and bridging decisions
+  // must treat this as non-enumerable (undefined) — or every bridged and blind-denied
+  // tool falls away (#2553).
+  if (isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface: useGetAll })) return undefined
   return entries
 }
 
@@ -197,7 +231,7 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
+const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -2195,7 +2229,7 @@ export function install(rt) {
         if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
       }
       const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
-      if (resolved.error !== undefined) return resolved.error
+      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
       const checked = resolved.shown
       const title = checked.title
       const view = checked.view
@@ -2306,16 +2340,17 @@ export function install(rt) {
     const route = rt.engineOfBot?.(rt.botOf(rt.selfOf(id)))
     return (splitProfileRoute(route)?.baseRoute ?? route) === 'local-codex-cli'
   }
-  const scopeKeyOf = (id) => {
+  const scopeKeyOf = (id, scope) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
-  const hiddenTeamToolsFor = (id) => {
+  const hiddenTeamToolsFor = (id, scope) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
@@ -2342,10 +2377,13 @@ export function install(rt) {
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
+    if (rt.isLazyMcpEnabled?.(id, scope) !== true) {
+      for (const name of LAZY_MCP_TOOLS) hidden.add(name)
+    }
     return hidden
   }
-  const hiddenSessionTools = (id) => {
-    const hidden = hiddenTeamToolsFor(id)
+  const hiddenSessionTools = (id, scope) => {
+    const hidden = hiddenTeamToolsFor(id, scope)
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
@@ -2734,8 +2772,8 @@ export function install(rt) {
       const scopedDenied = botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
       const connectorOffPrefixes = botId ? (rt.connectorOffFor?.(botId) ?? []) : []
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
-      const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id)
-      const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id)
+      const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
+      const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
       if (held?.tools === true) {
         if (!relayOnly && held.scopeKey !== scopeKey) {
           held.scopeKey = scopeKey
@@ -2837,9 +2875,11 @@ export function install(rt) {
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
+  let teamToolsVersion = 0
   const addTeamTool = (def) => {
     if (rt.teamTools.some(tool => tool.name === def.name)) return
     rt.teamTools.push(def)
+    teamToolsVersion += 1
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent === undefined) continue
@@ -2848,7 +2888,7 @@ export function install(rt) {
           continue
         }
         if (held.relay || held.tools !== true || held.added?.has(def.name) || typeof held.agent?.ctx?.tools?.register !== 'function') continue
-        if (hiddenTeamToolsFor(id).has(def.name)) continue
+        if (hiddenTeamToolsFor(id, held.agent).has(def.name)) continue
         const botId = rt.selfOf(id)
         const deniedByPlugin = Boolean(botId && rt.pluginDeniedRules?.(botId)?.scopedDenied?.has(def.name))
         const deniedByConnector = Boolean(botId && isConnectorDeniedTool(botId, def.name))
@@ -2869,7 +2909,10 @@ export function install(rt) {
   }
   const removeTeamTool = (name) => {
     const at = rt.teamTools.findIndex(tool => tool.name === name)
-    if (at !== -1) rt.teamTools.splice(at, 1)
+    if (at !== -1) {
+      rt.teamTools.splice(at, 1)
+      teamToolsVersion += 1
+    }
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent !== undefined && isAgentInactive(held.agent)) {
@@ -2928,7 +2971,7 @@ export function install(rt) {
             }
           } else if (hiddenScoped.has(def.name)) {
             hiddenScoped.delete(def.name)
-            hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id)
+            hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id, agent)
             pluginScopedDenied ??= botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
             if (!hiddenTeam.has(def.name) && !pluginScopedDenied.has(def.name) && !held.added?.has(def.name)) {
               try {
@@ -3066,7 +3109,7 @@ export function install(rt) {
             if (isConnectorDeniedTool(botId, def.name)) {
               ;(held.connectorHiddenScoped ??= new Set()).add(def.name)
             } else {
-              hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id)
+              hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id, agent)
               if (!hiddenTeam.has(def.name) && !held.added?.has(def.name)) {
                 try {
                   const dispose = runSelfToolOp(() => agent.ctx.tools.register(def))
@@ -3488,6 +3531,7 @@ export function install(rt) {
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
+      if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
@@ -3547,6 +3591,13 @@ export function install(rt) {
       ? previous.step.original
       : context.toolStep
     if (previous !== undefined) {
+      // Discard an unclaimed lazySlot only on synchronous re-entry replacing an
+      // active override (`expected === undefined`), never on microtask cleanup
+      // (`expected !== undefined`) so async `{ prepend: true }` assemble hooks
+      // still find their slot when `scopeTeamTools` runs.
+      if (expected === undefined && previous.lazySlot !== undefined) {
+        rt.discardLazyMcpSlot?.(context, previous.lazySlot)
+      }
       if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
         if (previous.set.hadOwn) context.toolSet = toolSet
         else delete context.toolSet
@@ -3567,31 +3618,47 @@ export function install(rt) {
   // one `context` object never clobber a newer assembly's filter. Keep
   // registered names intact for toolOrder.
   systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
-    if (context === null || typeof context !== 'object') return
+    if (context === null || typeof context !== 'object') return ''
     const { agent, scope } = context
     const { toolSet, toolStep } = restoreAssemblyTools(context)
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
-    if (scope === undefined || !rt.isBotSession(id)) return
+    if (scope === undefined || !rt.isBotSession(id)) return ''
     flushPendingToolMasks()
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     const hasConnectorOff = prefixes.some(Boolean)
+    const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
+    const held = scoped.get(id)
+    const dropStaleLazyMeta = !lazyMcp && (held?.added?.has('mcp_search') === true || held?.added?.has('mcp_call') === true)
+    const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
-    if (hasConnectorOff && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+    // Note on DSH 0.2.2 execution admission: `dsh-agent-loop` retains its own
+    // original `toolSet` local variable as `decision.toolSet` for step execution
+    // and only passes `context.toolSet` to `systemPrompt.assemble` for prompt
+    // schema enumeration, so filtering `context.toolSet` here omits MCP schemas
+    // from the prompt while preserving silent direct-call execution on DSH 0.2.2.
+    if ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
       const hadOwn = Object.hasOwn(context, 'toolSet')
       const filtered = {
         dispose() {},
         view(viewScope) {
           if (viewScope !== scope) return new Map()
-          const tools = ctx.tools.definitions(scope, toolSet)
-          return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
+          const raw = ctx.tools.definitions(scope, toolSet)
+          const enabled = hasConnectorOff
+            ? raw.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
+            : raw
+          const visible = lazyMcp
+            ? (rt.filterLazyMcpDefinitions?.(id, enabled, lazySlot ?? context, scope) ?? enabled)
+            : (dropStaleLazyMeta ? enabled.filter(tool => !LAZY_MCP_TOOLS.includes(tool?.name)) : enabled)
+          if (lazyMcp) rt.attachFoldedMcpToToolSet?.(filtered, lazySlot, toolSet)
+          return new Map(visible.map(tool => [tool.name, tool]))
         },
       }
       setRecord = { original: toolSet, filtered, hadOwn }
     }
     const hasStep = toolStep !== null && toolStep !== undefined
       && toolStep.agent === scope && Array.isArray(toolStep.declarations)
-    if (hasStep || (hasConnectorOff && typeof ctx.tools?.getAll === 'function')) {
+    if ((hasStep || ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
       let declarations
       if (hasStep) {
         declarations = toolStep.declarations
@@ -3603,33 +3670,52 @@ export function install(rt) {
         }
       }
       if (Array.isArray(declarations)) {
-        const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+        const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
         const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
-        const kept = declarations.filter(tool => !dropName(tool?.name))
-        if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
+        const afterMask = declarations.filter(tool => !dropName(tool?.name))
+        const kept = lazyMcp
+          ? (rt.filterLazyMcpDefinitions?.(id, afterMask, lazySlot ?? context, scope) ?? afterMask)
+          : afterMask
+        if (kept.length < declarations.length) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
           const keptByName = new Map(kept.map(tool => [tool.name, tool]))
+          const foldedByName = lazyMcp && lazySlot?.snapshot?.active === true && Array.isArray(lazySlot.snapshot.mcpTools)
+            ? new Map(lazySlot.snapshot.mcpTools.map(tool => [tool.name, tool]))
+            : undefined
           const filtered = {
             agent: scope,
             declarations: kept,
-            declares: definition => definition !== undefined && keptByName.get(definition.name) === definition,
+            declares: (definition) => {
+              if (definition === undefined) return false
+              const keptDef = keptByName.get(definition.name)
+              if (keptDef !== undefined && sameToolDefinition(definition, keptDef)) return true
+              const foldedDef = foldedByName?.get(definition.name)
+              return foldedDef !== undefined && sameToolDefinition(definition, foldedDef)
+            },
           }
+          if (lazyMcp) rt.attachFoldedMcpToToolStep?.(filtered, lazySlot)
           stepRecord = { original: toolStep, filtered, hadOwn }
         }
       }
     }
-    if (setRecord !== undefined || stepRecord !== undefined) {
-      const entry = { set: setRecord, step: stepRecord }
-      if (setRecord !== undefined) context.toolSet = setRecord.filtered
-      if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
-      assemblyOverrides.set(context, entry)
-      queueMicrotask(() => restoreAssemblyTools(context, entry))
+    if (setRecord === undefined && stepRecord === undefined) {
+      if (lazySlot !== undefined && lazySlot.snapshot === undefined) {
+        rt.discardLazyMcpSlot?.(context, lazySlot)
+        return ''
+      }
+      return lazySlot?.token ?? ''
     }
+    const entry = { set: setRecord, step: stepRecord, lazySlot }
+    if (setRecord !== undefined) context.toolSet = setRecord.filtered
+    if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
+    assemblyOverrides.set(context, entry)
+    queueMicrotask(() => restoreAssemblyTools(context, entry))
+    return lazySlot?.token ?? ''
   })
 
   const filterAssembled = (agent, id, assembled) => {
     if (!rt.isBotSession(id) || assembled === undefined || assembled === null) return assembled
-    const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+    const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, agent)])
     const localCli = rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
@@ -3659,7 +3745,22 @@ export function install(rt) {
     }
   }
 
-  ctx.on('system-prompt/assemble', async function scopeTeamTools(_assembly, context, next) {
+  const mainOnlyToolSet = new Set(MAIN_ONLY_TOOLS)
+  let cachedTeamToolNames = null
+  let cachedTeamToolVersion = -1
+  let cachedTeamToolCount = -1
+
+  ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
+    // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
+    // tool-provider pass BEFORE the first await using the per-assembly token
+    // carried on `assembly.variables.ds_bot_connector_scope`, so concurrent
+    // assemblies sharing one `context` object (even with async `{ prepend: true }`
+    // hooks or lazy disabled on one assembly) never cross-claim each other's slot.
+    const hasVarToken = assembly?.variables !== null
+      && typeof assembly?.variables === 'object'
+      && Object.hasOwn(assembly.variables, 'ds_bot_connector_scope')
+    const lazyToken = hasVarToken ? (assembly.variables.ds_bot_connector_scope ?? '') : undefined
+    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context, lazyToken)
     flushPendingToolMasks()
     const agent = context?.agent
     if (agent === undefined) return next()
@@ -3680,7 +3781,7 @@ export function install(rt) {
         const pending = [...held.unlisted]
         held.unlisted.clear()
         const schemas = toolSchemasOf(ctx, agent)
-        if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && schemas !== undefined) {
+        if (!isNonEnumerableToolRoot(ctx, agent, assembled.tools, { fromModelSurface: true }) && schemas !== undefined) {
           try {
             const wanted = new Set(pending)
             const current = new Map(schemas.filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
@@ -3706,7 +3807,25 @@ export function install(rt) {
     }
     const filtered = filterAssembled(agent, id, assembled)
     if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
-    return systemPromptPinner.stabilize(agent, id, filtered)
+    // Pass `undefined` for `assembleContext` because `scopeTeamTools` already
+    // claimed `lazySnapshot` synchronously at entry before its first `await`;
+    // a missed/absent token must never re-read `assemblySlots` after awaits and
+    // steal a concurrent assembly's slot.
+    const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, undefined, lazySnapshot) ?? filtered
+    let ordered = folded
+    if (Array.isArray(folded?.tools) && folded.tools.length > 1) {
+      if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
+        cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+        cachedTeamToolVersion = teamToolsVersion
+        cachedTeamToolCount = rt.teamTools.length
+      }
+      const orderedTools = orderToolsByStability(folded.tools, {
+        teamToolNames: cachedTeamToolNames,
+        mainToolNames: mainOnlyToolSet,
+      })
+      if (orderedTools !== folded.tools) ordered = { ...folded, tools: orderedTools }
+    }
+    return systemPromptPinner.stabilize(agent, id, ordered)
   })
 
   const plainSchemas = new WeakMap()
@@ -3724,7 +3843,8 @@ export function install(rt) {
       const cache = connector ? plainSchemas : resolvedSchemas
       let entry = cache.get(tool.parameters)
       if (entry === undefined) {
-        const plain = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const normalized = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const plain = compactToolSchema(normalized)
         const same = plain === tool.parameters || (connector && JSON.stringify(plain) === JSON.stringify(tool.parameters))
         entry = { plain: same ? tool.parameters : plain, same }
         cache.set(tool.parameters, entry)
@@ -4635,7 +4755,7 @@ export function install(rt) {
     }))
   }
 
-  const hiddenToolsFor = id => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+  const hiddenToolsFor = (id, scope) => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
   const scopedToolsOf = (id) => {
     const held = scoped.get(id)
     if (held?.added === undefined || held.added.size === 0) return []
