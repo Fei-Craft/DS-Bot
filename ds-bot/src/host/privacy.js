@@ -3193,6 +3193,9 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let tokenQuoted = false
   let tokenUnquotedHash = false
   let tokenBraceSpans = null
+  let tokenContinuedWord = false
+  let continuedWord = false
+  let inPostSubstCmd = false
   let braceStack = []
   let braceSession = null // { parts: [{ tok, end, markStart }], fullDiff: number[], substSeq: number }
   let substWord = null // { parts: [{ tok }], ownerEvent: object | null, hasSubst: boolean, totalLen: number, overflow: boolean }
@@ -3308,6 +3311,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         quoted: tokenQuoted,
         unquotedHash: tokenUnquotedHash,
         ...(tokenBraceSpans === null ? {} : { braceSpans: tokenBraceSpans }),
+        ...(tokenContinuedWord ? { continuedWord: true } : {}),
       }
       current.push(tok)
       buf = ''
@@ -3316,20 +3320,24 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       tokenQuoted = false
       tokenUnquotedHash = false
       tokenBraceSpans = null
+      tokenContinuedWord = false
       braceStack = []
       paramDepth = 0
       prevUnquotedDotLen = -1
       prevUnquotedDollar = false
     }
-    if (finalizeWord && substWord !== null) {
-      if (tok !== null) appendSubstWordPart(substWord, tok)
-      finalizeSubstWord(substWord)
-      substWord = null
+    if (finalizeWord) {
+      continuedWord = false
+      if (substWord !== null) {
+        if (tok !== null) appendSubstWordPart(substWord, tok)
+        finalizeSubstWord(substWord)
+        substWord = null
+      }
     }
     return tok
   }
   const saveBraceForSubst = () => {
-    if (braceStack.length === 0 && (!braceExpansion || (!hasToken && substWord === null))) return null
+    if (braceStack.length === 0 && !braceExpansion) return null
     const savedStack = braceStack
     const savedSession = braceSession
     const savedParamDepth = paramDepth
@@ -3362,12 +3370,17 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     braceStack = saved.stack
     braceSession = saved.session
     paramDepth = saved.paramDepth
-    if (saved.word !== null) substWord = saved.word
+    if (saved.word !== null) {
+      substWord = saved.word
+      continuedWord = true
+      inPostSubstCmd = true
+    }
     prevUnquotedDotLen = -1
     prevUnquotedDollar = false
   }
   const flushSegment = (nextSep = '', endOffset = text.length) => {
     flushToken()
+    inPostSubstCmd = false
     if (current.length > 0) {
       const ev = { kind: 'cmd', tokens: current, nextSep, startOffset: segStart === -1 ? endOffset : segStart, endOffset }
       events.push(ev)
@@ -3386,6 +3399,8 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       tokenRedir = nextRedir
       tokenQuoted = false
       tokenUnquotedHash = false
+      tokenContinuedWord = continuedWord || inPostSubstCmd
+      inPostSubstCmd = false
       nextRedir = false
       if (segStart === -1) segStart = pos
     }
@@ -5529,7 +5544,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       if (cdInfo !== null && !tok.redir) continue
       const val = tok.value
       if (!val || val.length > 4096) continue
-      const isCmdVerb = i === 0 && !tok.redir
+      const isCmdVerb = i === 0 && !tok.redir && !tok.continuedWord
       if (isCmdVerb && !/[/\\~%$=]|\.\./.test(val)) continue
       if (exempt.has(i) && !tok.redir && !/[/\\~%$]|\.\./.test(val)) continue
       const isRecursiveTarget = recursiveInfo.recursive && recursiveInfo.targetIndices.has(i)

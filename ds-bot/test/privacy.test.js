@@ -5402,6 +5402,75 @@ test('PR #4632 R4 #4: cross-drive Windows brace overflow fallback blocks protect
   assert.equal(res.ran, false, 'cross-drive brace overflow must fail closed for protected files on D:')
 })
 
+test('PR #4632 R4b: leading command substitution before brace expansion stays blocked without breaking benign commands', async (t) => {
+  {
+    const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SEC_LEAD_4632')
+    writeFileSync(join(home, 'mcp.json'), 'UNIQUE_MCP_LEAD_4632')
+    const agent = agentOf('b')
+
+    agent.session.header.cwd = home
+    for (const command of [
+      'cat $(true){state,x}.json',
+      'cat $(echo ){state,x}.json',
+      'cat $(echo ){state,zz}.json',
+      'cat $(echo m){cp,x}.json',
+      'cat $(echo secrets){,.json}',
+      'cat $(echo )$(echo mcp){te,.json}',
+      'cat $(echo )$(echo )$(echo ){state,x}.json',
+      'cat $(echo ){sta,x}te.json',
+      'cat $(echo ) {state,x}.json',
+      'cat $(echo ) {sta,x}te.json',
+      'cat $(echo ) state.json',
+      'cat `echo `{state,x}.json',
+      'cat "$(echo )"{state,x}.json',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4b home): ${command}`)
+    }
+
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat $(echo ../) {secrets,x}.json',
+      'cat $(echo )../{secrets,x}.json',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4b workspace): ${command}`)
+    }
+
+    // Benign commands (including leading substitution before non-protected braces or spaces) stay allowed.
+    agent.session.header.cwd = home
+    for (const command of [
+      'echo $(echo a){foo,bar}',
+      'echo $(echo a) {foo,bar}',
+      "jq '{a: .b}'",
+      "git log --format='%h'",
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (R4b benign home): ${command}`)
+    }
+    agent.session.header.cwd = project
+    assert.deepEqual(await run('bash', { command: 'echo $(echo a) foo' }, 'b', agent), { ran: true })
+  }
+
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'UNIQUE_DIARY_LEAD_4632')
+    const sibling = join(dirname(diary), 'sib-r4b')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat $(echo )../${diaryDirName}/{notes,x}.txt` }, 'b', agent)
+    assert.equal(res.ran, false, 'expected blocked (R4b private Bot leading substitution)')
+  }
+})
+
 test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {
   const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
