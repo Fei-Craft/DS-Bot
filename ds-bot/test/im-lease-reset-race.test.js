@@ -25,9 +25,11 @@ const makeFakeAdapter = ({
   accountOf,
   onConnect,
   onSend,
+  onEdit,
   onStop,
 } = {}) => {
   const sent = []
+  const edits = []
   const fails = []
   const sends = new EventEmitter()
   let nextMessage = 0
@@ -37,6 +39,7 @@ const makeFakeAdapter = ({
     buttons: true,
     quote,
     sent,
+    edits,
     fails,
     handlers: null,
     allHandlers: [],
@@ -72,6 +75,13 @@ const makeFakeAdapter = ({
           if (next !== undefined) throw next
           return { messageId }
         },
+        ...(onEdit ? {
+          edit: async (chat, messageId, body) => {
+            const record = { chat, messageId, connIndex, ...body }
+            edits.push(record)
+            return onEdit(record, connIndex)
+          },
+        } : {}),
         stop: async () => {
           adapter.stopped += 1
           if (onStop) await onStop(connIndex)
@@ -1862,4 +1872,396 @@ test('R6-P2: retryable send failure after silent lock loss drops without setting
   await s.rt.imWhenIdle()
   assert.ok(Date.now() - startedAt < 5_000, 'imWhenIdle() must settle immediately without waiting on a 30s retry timer')
   assert.equal(s.rt.imStatusView()[conn.id]?.state, 'off', 'stale runner must transition to off instead of spurious retrying status')
+})
+
+test('R7-P1-1a: im-retry on detached stale runner after silent lock reclaim and runtime eviction resets cleanly without resending failedSends or leaking inFlightCards', async (t) => {
+  let secondConnConnectingResolve
+  const secondConnConnecting = new Promise(resolve => { secondConnConnectingResolve = resolve })
+  let releaseSecondConnect
+  const secondConnGate = new Promise(resolve => { releaseSecondConnect = resolve })
+
+  const adapter = makeFakeAdapter({
+    onSend: async (record, connIndex) => {
+      if (connIndex === 1 && (record.text === 'pre-lock-failed-reply' || /run backup/.test(String(record.text ?? '')))) {
+        throw Object.assign(new Error('403 forbidden'), { status: 403, permanent: true })
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => releaseSecondConnect?.())
+
+  const conn1 = await s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c1' } })
+  const one = s.rt.state.im.connections[conn1.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'backup now')
+  s.imTurn('a')
+
+  // Populate failedSends on runner1 with both a plain reply and an approval card job.
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'pre-lock-failed-reply' }] } })
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'run backup' },
+    { kind: 'tool', arguments: { command: 'echo backup' } },
+  )
+  await waitFor(() => s.rt.approvalsView().length === 1, { label: 'approval opened' })
+  const approvalId = s.rt.approvalsView()[0].id
+  const rt1File = join(s.home, 'im', `${conn1.id}.json`)
+
+  await waitFor(
+    () => s.fake.sent.filter(m => m.text === 'pre-lock-failed-reply').length === 1
+      && s.fake.sent.filter(m => /run backup/.test(String(m.text ?? ''))).length === 1
+      && s.rt.imStatusView()[conn1.id]?.state === 'error'
+      && existsSync(rt1File)
+      && JSON.parse(readFileSync(rt1File, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered === false,
+    { label: 'failedSends populated and approval reservation persisted' },
+  )
+
+  // Park syncing on adding conn2 so offSaved's diffCards()->dataOf(conn1) evicts stale held1
+  // and reloads fresh held2 BEFORE offSaved's queued sync() can run.
+  let barrierArmed = true
+  s.rt.imRuntimeWriteBarrier = async (id) => {
+    if (id === conn1.id || !barrierArmed) return
+    barrierArmed = false
+    secondConnConnectingResolve()
+    await secondConnGate
+  }
+  const addConn2 = s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c2' } })
+  await secondConnConnecting
+
+  // Host B takes state.lock, delivers the approval card + advances offset in im/<c1>.json (without touching state.json), and releases state.lock.
+  stealLock(s.home)
+  writeFileSync(rt1File, JSON.stringify({
+    runtime: { offset: 77 },
+    cards: {
+      [`a:${approvalId}`]: [{
+        chatKey: 'dm-u1',
+        binding: 'bot:a',
+        numbered: true,
+        messageId: 'host-b-card-1',
+        text: 'Host B delivered backup approval',
+        delivered: true,
+      }],
+    },
+    legacyViewCodeCutoff: 0,
+    privacyCardsScrubbed: true,
+  }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  // Host A silently reclaims the lock via rt.save() (L1 -> L2, runtimeEpoch still 0).
+  // offSaved's diffCards() calls dataOf(conn1) immediately, evicting held1 and caching fresh held2
+  // while runners.get(conn1) still holds detached stale runner1.
+  await s.rt.save()
+  await delay(50)
+
+  // Invoke im-retry while syncing is still parked behind addConn2: previously im-retry called stop(conn1)
+  // before sync(), deleting runner1 so sync() skipped resetForLockChangeLocked(), resent pre-lock-loss failedSends,
+  // and leaked inFlightCards.
+  const retryPromise = s.rt.imEndpoint('im-retry', { id: conn1.id })
+  await delay(30)
+
+  releaseSecondConnect()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.all([addConn2, retryPromise])
+  await s.rt.imWhenIdle()
+
+  assert.equal(s.fake.sent.filter(m => m.text === 'pre-lock-failed-reply').length, 1, 'im-retry must NOT resend pre-lock-loss failed reply on replacement runner')
+  assert.equal(s.fake.sent.filter(m => /run backup/.test(String(m.text ?? ''))).length, 1, 'im-retry must NOT resend pre-lock-loss failed card on replacement runner')
+  assert.equal(s.rt.imStatusView()[conn1.id]?.state, 'ready', 'conn1 must recover cleanly to ready')
+  const latestConn1Env = s.fake.allEnvs.findLast(env => env.runtime.get().offset === 77)
+  assert.ok(latestConn1Env !== undefined, 'replacement runner must see Host B offset 77')
+
+  // Verify inFlightCards did NOT leak: settling the approval locally must let settleGone() prune the card from disk.
+  s.rt.answerApproval(approvalId, 'allow', { channel: 'local' })
+  await approvalPromise
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  await waitFor(
+    () => JSON.parse(readFileSync(rt1File, 'utf8')).cards?.[`a:${approvalId}`] === undefined,
+    { label: 'settleGone prunes settled card without leaked inFlightCards blocking it' },
+  )
+})
+
+test('R7-P1-1b: im-update stopping a detached stale runner clears failedSends/inFlightCards and still triggers lock-change reset on sync()', async (t) => {
+  let secondConnConnectingResolve
+  const secondConnConnecting = new Promise(resolve => { secondConnConnectingResolve = resolve })
+  let releaseSecondConnect
+  const secondConnGate = new Promise(resolve => { releaseSecondConnect = resolve })
+
+  const adapter = makeFakeAdapter({
+    onSend: async (record, connIndex) => {
+      if (connIndex === 1 && (record.text === 'pre-update-failed-reply' || /run cleanup/.test(String(record.text ?? '')))) {
+        throw Object.assign(new Error('403 forbidden'), { status: 403, permanent: true })
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => releaseSecondConnect?.())
+
+  const conn1 = await s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c1' } })
+  const one = s.rt.state.im.connections[conn1.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'cleanup now')
+  s.imTurn('a')
+
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'pre-update-failed-reply' }] } })
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'run cleanup' },
+    { kind: 'tool', arguments: { command: 'echo cleanup' } },
+  )
+  await waitFor(() => s.rt.approvalsView().length === 1, { label: 'approval opened' })
+  const approvalId = s.rt.approvalsView()[0].id
+  const rt1File = join(s.home, 'im', `${conn1.id}.json`)
+
+  await waitFor(
+    () => s.fake.sent.filter(m => m.text === 'pre-update-failed-reply').length === 1
+      && s.fake.sent.filter(m => /run cleanup/.test(String(m.text ?? ''))).length === 1
+      && s.rt.imStatusView()[conn1.id]?.state === 'error'
+      && existsSync(rt1File)
+      && JSON.parse(readFileSync(rt1File, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered === false,
+    { label: 'failedSends populated before im-update' },
+  )
+
+  // Park syncing on adding conn2 so offSaved's diffCards()->dataOf(conn1) evicts held1 first.
+  let barrierArmed = true
+  s.rt.imRuntimeWriteBarrier = async (id) => {
+    if (id === conn1.id || !barrierArmed) return
+    barrierArmed = false
+    secondConnConnectingResolve()
+    await secondConnGate
+  }
+  const addConn2 = s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c2' } })
+  await secondConnConnecting
+
+  stealLock(s.home)
+  writeFileSync(rt1File, JSON.stringify({
+    runtime: { offset: 81 },
+    cards: {
+      [`a:${approvalId}`]: [{
+        chatKey: 'dm-u1',
+        binding: 'bot:a',
+        numbered: true,
+        messageId: 'host-b-card-2',
+        text: 'Host B delivered cleanup approval',
+        delivered: true,
+      }],
+    },
+    legacyViewCodeCutoff: 0,
+    privacyCardsScrubbed: true,
+  }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  await s.rt.save()
+  await delay(50)
+
+  // im-update runs updateConnection() -> stop(conn1) BEFORE awaiting sync().
+  // Confirm stop(conn1) executes while syncing is STILL parked on addConn2.
+  const updatePromise = s.rt.imEndpoint('im-update', { id: conn1.id, botId: 'a' })
+  await waitFor(() => s.fake.stopped >= 1, { label: 'im-update stopped detached stale runner1 before sync()' })
+
+  releaseSecondConnect()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.all([addConn2, updatePromise])
+  await s.rt.imWhenIdle()
+
+  // Subsequent im-retry must NOT replay pre-lock-loss failedSends or leak inFlightCards.
+  await s.rt.imEndpoint('im-retry', { id: conn1.id })
+  await s.rt.imWhenIdle()
+
+  assert.equal(s.fake.sent.filter(m => m.text === 'pre-update-failed-reply').length, 1, 'im-update + im-retry must NOT resend pre-lock-loss failed reply')
+  assert.equal(s.fake.sent.filter(m => /run cleanup/.test(String(m.text ?? ''))).length, 1, 'im-update + im-retry must NOT resend pre-lock-loss failed card')
+  assert.equal(s.rt.imStatusView()[conn1.id]?.state, 'ready')
+
+  s.rt.answerApproval(approvalId, 'allow', { channel: 'local' })
+  await approvalPromise
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  await waitFor(
+    () => JSON.parse(readFileSync(rt1File, 'utf8')).cards?.[`a:${approvalId}`] === undefined,
+    { label: 'settleGone prunes settled card after im-update stale stop' },
+  )
+})
+
+test('R7-P1-2a: consumedCardAction suspended across im-update account swap rejects before settleCard or settledEdits on replacement runner', async (t) => {
+  const adapter = makeFakeAdapter({
+    accountOf: fields => (fields?.token === 'tok-bot2' ? { id: 'bot2', name: '@bot2' } : { id: 'bot1', name: '@bot1' }),
+    onEdit: async () => {},
+  })
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+
+  const conn = await s.addConn()
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'ask me')
+  s.imTurn('a')
+  const askTool = s.rt.teamTools.find(tool => tool.name === 'ask_user')
+  await askTool.execute({
+    question: 'Deploy v2?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+  }, { agent: { id: 'a' }, concludeTurn() {} })
+  const qId = s.rt.state.questions.a?.id
+  assert.ok(qId !== undefined)
+  await waitFor(
+    () => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`q:${qId}`]?.[0]?.delivered === true,
+    { label: 'question card delivered and persisted' },
+  )
+
+  const runner1Handlers = s.fake.handlers
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  let scanEntered
+  const atScan = new Promise(resolve => { scanEntered = resolve })
+  let releaseScan
+  const scanGate = new Promise(resolve => { releaseScan = resolve })
+  let armed = true
+  s.rt.findAdmittedForSend = async (...args) => {
+    if (armed) {
+      armed = false
+      scanEntered()
+      await scanGate
+      return { admitted: true, sessionId: 'a', durable: true, userMessage: true }
+    }
+    return origFindAdmitted?.(...args) ?? { admitted: false }
+  }
+  t.after(() => {
+    releaseScan?.()
+    s.rt.findAdmittedForSend = origFindAdmitted
+  })
+
+  // Trigger consumedCardAction via an out-of-range option index while the question stays open in state.questions
+  // (so im-update's save/settleGone does not settle q:<qId> on its own).
+  const staleAction = runner1Handlers.onAction({
+    id: 'act-r7-p1-2a',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'u1' },
+    data: `q:${qId}:9`,
+  })
+  await atScan
+
+  // Swap conn to a new bot account (runner1 -> runner2; clearSwapCursor preserves data.cards).
+  await s.rt.imEndpoint('im-update', { id: conn.id, fields: { token: 'tok-bot2' } })
+  await waitFor(() => s.fake.connects >= 2, { label: 'replacement runner2 connected for bot2' })
+  assert.equal(s.fake.edits.length, 0)
+
+  // Resume confirmStaleActionReceipt with status='confirmed': consumedCardAction must reject immediately
+  // BEFORE calling settleCard() or settledEdits() on replacement runner2 / bot2.
+  releaseScan()
+  await assert.rejects(
+    () => staleAction,
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    'superseded runner consumedCardAction must reject with ELOCKLOST/staleRunner',
+  )
+  await s.rt.imWhenIdle()
+  await delay(460)
+
+  assert.equal(s.fake.edits.length, 0, 'superseded runner must NEVER fire handle.edit() on swapped replacement runner2')
+  const disk = JSON.parse(readFileSync(runtimeFile, 'utf8'))
+  assert.equal(disk.cards?.[`q:${qId}`]?.[0]?.answer, undefined, 'superseded runner must NEVER mutate post-swap card record via settleCard()')
+})
+
+test('R7-P1-2b: consumedCardAction suspended across lock turnover and reclaim rejects before mutating reloaded im/<id>.json or editing on replacement runner', async (t) => {
+  const adapter = makeFakeAdapter({ onEdit: async () => {} })
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+
+  const conn = await s.addConn()
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'ask me')
+  s.imTurn('a')
+  const askTool = s.rt.teamTools.find(tool => tool.name === 'ask_user')
+  await askTool.execute({
+    question: 'Ship hotfix?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+  }, { agent: { id: 'a' }, concludeTurn() {} })
+  const qId = s.rt.state.questions.a?.id
+  assert.ok(qId !== undefined)
+  await waitFor(
+    () => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`q:${qId}`]?.[0]?.delivered === true,
+    { label: 'question card delivered and persisted' },
+  )
+
+  // Simulate the question having already left state.questions before redelivery while im/<id>.json is still unsettled.
+  delete s.rt.state.questions.a
+
+  const runner1Handlers = s.fake.handlers
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  let scanEntered
+  const atScan = new Promise(resolve => { scanEntered = resolve })
+  let releaseScan
+  const scanGate = new Promise(resolve => { releaseScan = resolve })
+  let armed = true
+  s.rt.findAdmittedForSend = async (...args) => {
+    if (armed) {
+      armed = false
+      scanEntered()
+      await scanGate
+      return { admitted: true, sessionId: 'a', durable: true, userMessage: true }
+    }
+    return origFindAdmitted?.(...args) ?? { admitted: false }
+  }
+  t.after(() => {
+    releaseScan?.()
+    s.rt.findAdmittedForSend = origFindAdmitted
+  })
+
+  const staleAction = runner1Handlers.onAction({
+    id: 'act-r7-p1-2b',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'u1' },
+    data: `q:${qId}:0`,
+  })
+  await atScan
+
+  // Host B takes state.lock, writes its own unsettled card entry into im/<id>.json, and releases state.lock.
+  // Host A reclaims lock via refresh() (bumping runtimeEpoch and starting replacement runner2).
+  stealLock(s.home)
+  writeFileSync(runtimeFile, JSON.stringify({
+    runtime: { offset: 55 },
+    cards: {
+      [`q:${qId}`]: [{
+        chatKey: 'dm-u1',
+        binding: 'bot:a',
+        numbered: true,
+        messageId: 'host-b-q1',
+        text: 'Host B question card',
+        delivered: true,
+      }],
+    },
+    legacyViewCodeCutoff: 0,
+    privacyCardsScrubbed: true,
+  }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  await waitFor(() => s.fake.connects >= 2, { label: 'replacement runner2 connected after lock reclaim' })
+  assert.equal(s.fake.edits.length, 0)
+
+  // Resume runner1's confirmStaleActionReceipt: must reject BEFORE settleCard() or settledEdits().
+  releaseScan()
+  await assert.rejects(
+    () => staleAction,
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    'stale-lease runner consumedCardAction must reject with ELOCKLOST/staleRunner after lock reclaim',
+  )
+  await s.rt.imWhenIdle()
+  await delay(460)
+
+  assert.equal(s.fake.edits.length, 0, 'stale-lease runner must NEVER fire handle.edit() on post-reclaim runner2')
+  const disk = JSON.parse(readFileSync(runtimeFile, 'utf8'))
+  assert.equal(disk.cards?.[`q:${qId}`]?.[0]?.messageId, 'host-b-q1')
+  assert.equal(disk.cards?.[`q:${qId}`]?.[0]?.answer, undefined, 'stale-lease runner must NEVER mutate post-reclaim Host B card record via settleCard()')
 })

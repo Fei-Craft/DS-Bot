@@ -340,9 +340,11 @@ export function install(rt) {
   const runtimes = new Map() // id → { data: {runtime, cards, sent}, timer, epoch }
   const runtimeWriteChains = new Map() // id → Promise (serializes all writes per connection across epochs/migrations)
   let runtimeEpoch = 0
+  let staleLeaseResetNeeded = false
+  const isLeaseEnforced = () => rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function'
   const hasWriteLease = () => rt.readOnly?.() === undefined
     && !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess({ allowDisposing: stopped }) === undefined)
-  const isLeaseEnforced = () => rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function'
+    && !(isLeaseEnforced() && rt.teamWriteLease({ allowDisposing: stopped }) === undefined)
   const captureWriteLease = () => {
     if (rt.readOnly?.() !== undefined) return undefined
     if (isLeaseEnforced()) {
@@ -411,6 +413,7 @@ export function install(rt) {
         held.timer = undefined
       }
       runtimes.delete(id)
+      staleLeaseResetNeeded = true
       return undefined
     }
     return held
@@ -769,8 +772,11 @@ export function install(rt) {
     else data.cards[cardKey] = kept
     scheduleWrite(id)
   }
-  const settleCard = async (id, cardKey, answer) => {
+  const settleCard = async (id, cardKey, answer, expectedEpoch, expectedConn, expectedRunner) => {
     const data = await dataOf(id)
+    if (expectedEpoch !== undefined || expectedConn !== undefined || expectedRunner !== undefined) {
+      assertInboundWriteLease(id, expectedEpoch, expectedConn, expectedRunner)
+    }
     const entries = data.cards[cardKey]
     if (entries === undefined) return
     for (const entry of entries) entry.answer ??= answer
@@ -1804,7 +1810,8 @@ export function install(rt) {
   }
   const isRunnerLeaseStale = (connId, runner) => (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
     || (runner.held !== undefined && (runtimes.get(connId) !== runner.held || isHeldLeaseStale(connId, runner.held)))
-  const hasStaleRuntimeOrRunner = () => [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
+  const hasStaleRuntimeOrRunner = () => staleLeaseResetNeeded
+    || [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
     || [...runners.entries()].some(([id, runner]) => isRunnerLeaseStale(id, runner))
   const isRunnerEpochLive = (connId, runner) => {
     if (stopped || runner === undefined || runner.stopped === true) return false
@@ -1971,6 +1978,7 @@ export function install(rt) {
             if (lockChanged || !hasWriteLease()) {
               clearJobInFlight(job)
               clearPendingSend(conn.id, chatKey, settled)
+              void sync().catch(() => {})
               break
             }
             retainFailed(conn.id, chatKey, job, failMessage(error))
@@ -2480,12 +2488,14 @@ export function install(rt) {
   // when it is genuinely unknown and the caller falls back to the stale reply.
   // An unconfirmed receipt throws retryably — the cursor must not advance past
   // an answer that is not yet durable.
-  const consumedCardAction = async (conn, chat, cardKey, actionId, accountPin, proofRef) => {
+  const consumedCardAction = async (conn, chat, cardKey, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
     const verdict = await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (verdict.status === 'unconfirmed') throw undurableActionError()
     if (verdict.status !== 'confirmed') return undefined
     if (cardKey !== undefined) {
-      await settleCard(conn.id, cardKey, text('answered'))
+      await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
     }
     assertDurableProof(verdict.proof)
@@ -2502,7 +2512,7 @@ export function install(rt) {
       // landed. Before declaring the card stale, its deterministic receipt
       // decides: only a durably confirmed answer may no-op, an unconfirmed
       // one must hold the cursor, and only a truly absent receipt is stale.
-      const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed === 'answered') return 'answered'
       await sendCardReply(conn, chat, text('stale'))
@@ -2525,7 +2535,8 @@ export function install(rt) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
-        await settleCard(conn.id, cardKey, choice.label)
+        await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
         assertDurableProof(prior.proof)
         if (proofRef !== undefined) proofRef.proof = prior.proof
@@ -2546,14 +2557,18 @@ export function install(rt) {
         if (verdict.status !== 'confirmed') throw undurableActionError()
         confirmedProof = verdict.proof
       }
-      await settleCard(conn.id, cardKey, choice.label)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
       assertDurableProof(confirmedProof)
       if (proofRef !== undefined && confirmedProof !== undefined) proofRef.proof = confirmedProof
     } catch (error) {
-      if (error?.durable !== false) requests.delete(requestId)
+      if (error?.durable !== false && error?.staleRunner !== true) requests.delete(requestId)
       if (error?.code === 'bot/stale') {
-        await settleCard(conn.id, cardKey, text('answered'))
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
         return 'stale'
@@ -2592,14 +2607,14 @@ export function install(rt) {
     // retryably so the cursor never advances past it, and only a truly absent
     // receipt is genuinely stale.
     if (held === undefined) {
-      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
     const delivery = held[1].find(entry => entry.code === code && entry.chatKey === chat.key)
     if (binding === undefined || delivery.binding !== binding || (delivery.answer === undefined && !isCardDelivered(delivery))) {
-      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
@@ -2607,7 +2622,7 @@ export function install(rt) {
     const found = viewById(held[0].slice(2))
     if (found === undefined || openCard(conn, chat.key, held[0], { requireDelivered: true }) === undefined
       || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat)) {
-      const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       return true
@@ -2620,12 +2635,13 @@ export function install(rt) {
     try {
       const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
+        const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
     } catch (error) {
       if (error?.code !== 'bot/invalid') throw error
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await sendCardReply(conn, chat, `Invalid view answer: ${String(error.message).slice(0, 180)}`)
     }
     return true
@@ -2646,7 +2662,7 @@ export function install(rt) {
       // durability was never proven throws retryably — the cursor must never
       // advance past it — and only a receipt that is truly absent reads
       // 'stale'.
-      const consumed = await consumedCardAction(conn, chat, held.cardKey, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, held.cardKey, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed === 'answered') return 'answered'
       await sendCardReply(conn, chat, text('stale'))
@@ -2661,7 +2677,8 @@ export function install(rt) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
-        await settleCard(conn.id, held.cardKey, valid.join(', '))
+        await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
         assertDurableProof(prior.proof)
         if (proofRef !== undefined) proofRef.proof = prior.proof
@@ -2679,14 +2696,18 @@ export function install(rt) {
         if (verdict.status !== 'confirmed') throw undurableActionError()
         confirmedProof = verdict.proof
       }
-      await settleCard(conn.id, held.cardKey, valid.join(', '))
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
       assertDurableProof(confirmedProof)
       if (proofRef !== undefined && confirmedProof !== undefined) proofRef.proof = confirmedProof
     } catch (error) {
-      if (error?.durable !== false) requests.delete(requestId)
+      if (error?.durable !== false && error?.staleRunner !== true) requests.delete(requestId)
       if (error?.code === 'bot/stale') {
-        await settleCard(conn.id, held.cardKey, text('answered'))
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        await settleCard(conn.id, held.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
         return 'stale'
@@ -2707,7 +2728,8 @@ export function install(rt) {
     try {
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       rt.answerApproval(held.cardKey.slice(2), choice, { channel: 'im' })
-      await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'))
+      await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
     } catch (error) {
       if (error?.code === 'bot/refused') {
@@ -2715,7 +2737,8 @@ export function install(rt) {
         return 'refused'
       }
       if (error?.code === 'bot/stale') {
-        await settleCard(conn.id, held.cardKey, text('answered'))
+        await settleCard(conn.id, held.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
         return 'stale'
@@ -2872,8 +2895,10 @@ export function install(rt) {
     const typedActionId = inboundKey !== '' ? `inbound:${inboundKey}` : undefined
     const persistInboundSeen = async () => {
       if (inboundKey === '') return
+      const held = runtimes.get(conn.id)
       if (stopped || runtimeEpoch !== inboundEpoch || connections()[conn.id] !== conn || !hasWriteLease()
-        || (inboundRunner !== undefined && (runners.get(conn.id) !== inboundRunner || inboundRunner.stopped === true))) return
+        || (inboundRunner !== undefined && (runners.get(conn.id) !== inboundRunner || inboundRunner.stopped === true || isRunnerLeaseStale(conn.id, inboundRunner)))
+        || (held !== undefined && isHeldLeaseStale(conn.id, held))) return
       const seen = Array.isArray(conn.seenInbound) ? conn.seenInbound : (conn.seenInbound = [])
       if (!seen.includes(inboundKey)) {
         seen.push(inboundKey)
@@ -3024,6 +3049,7 @@ export function install(rt) {
         }
         stopTypingFor(conn, msg.chat.key, chat)
         const stopped = target.botId !== undefined ? await rt.stopChat(target.botId) : await rt.stopRoomWork(target.roomId)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         await persistInboundSeen()
         await sendText(conn, msg.chat, text(stopped ? 'stopped' : 'idle'))
         return
@@ -3311,14 +3337,14 @@ export function install(rt) {
         // the question can be gone because this very action answered it, and
         // an answer that was never durably confirmed must keep the cursor
         // back instead of being acked as consumed.
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
         return
       }
       const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
@@ -3327,7 +3353,7 @@ export function install(rt) {
     if (data.startsWith('v:') && cut > 2) {
       const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
@@ -4163,10 +4189,17 @@ export function install(rt) {
     runner.resolveReady?.()
     if (runner.typing !== undefined) clearInterval(runner.typing)
     const dropOnLockChange = forceDrop || !hasWriteLease()
-      || (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
-      || (runner.held !== undefined && isHeldLeaseStale(id, runner.held))
+      || isRunnerLeaseStale(id, runner)
     const dropOnly = dropOnLockChange || stopped || connections()[id] === undefined
     runner.dropOnLockChange = dropOnLockChange
+    if (dropOnLockChange) {
+      if (!forceDrop) staleLeaseResetNeeded = true
+      failedSends.delete(id)
+      for (const entry of pendingSends.get(id)?.values() ?? []) entry.resolve()
+      pendingSends.delete(id)
+      for (const key of inFlightCards) if (key.startsWith(`${id}\0`)) inFlightCards.delete(key)
+      for (const key of inFlightEdits) if (key.startsWith(`${id}\0`)) inFlightEdits.delete(key)
+    }
     if (dropOnly) {
       sendStatuses.delete(id)
     } else {
@@ -5321,6 +5354,9 @@ export function install(rt) {
     async 'im-retry'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
+      if (!hasWriteLease() || hasStaleRuntimeOrRunner()) {
+        await resetForLockChange()
+      }
       if (statuses.get(conn.id)?.state !== 'ready' || !isRunnerEpochLive(conn.id, runners.get(conn.id))) {
         if (runners.has(conn.id)) await stop(conn.id)
         await sync({ retryRecoveryId: conn.id })
@@ -6108,7 +6144,10 @@ export function install(rt) {
   }
   const resetForLockChangeLocked = async () => {
     lockResetNeedsSync = true
-    const needsEpochBump = !hasWriteLease()
+    const hadStaleLease = staleLeaseResetNeeded
+    staleLeaseResetNeeded = false
+    const needsEpochBump = hadStaleLease
+      || !hasWriteLease()
       || [...runners.values()].some(runner => runner.stopped !== true || runner.dropOnLockChange !== true || (runner.epoch !== undefined && runner.epoch === runtimeEpoch))
       || [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
       || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0 || inFlightCards.size > 0 || inFlightEdits.size > 0
@@ -6151,7 +6190,8 @@ export function install(rt) {
   }
   const offAdopted = rt.onAdopted?.(() => {
     if (stopped) return
-    const hadActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    const hadActive = staleLeaseResetNeeded || runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    staleLeaseResetNeeded = false
     fenceRunnersForAdoptSync()
     clearRuntimeCacheSync()
     clearFailedAndPendingSendsForLockChange()
