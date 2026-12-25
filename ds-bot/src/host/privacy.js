@@ -2696,17 +2696,23 @@ function parseShellFlow(text) {
   let prevUnquotedDollar = false
   let nextRedir = false
   let quote = null
-  const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
+  const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null, parenDepth: number, outerBrace: Array | null }
 
+  const markBraceSpan = (tok, start, end) => {
+    if (!tok || end <= start) return
+    tok.braceSpans ??= []
+    tok.braceSpans.push([start, end])
+  }
   const flushToken = () => {
-    if (!hasToken) return
-    current.push({
+    if (!hasToken) return null
+    const tok = {
       value: buf,
       redir: tokenRedir,
       quoted: tokenQuoted,
       unquotedHash: tokenUnquotedHash,
       ...(tokenBraceSpans === null ? {} : { braceSpans: tokenBraceSpans }),
-    })
+    }
+    current.push(tok)
     buf = ''
     hasToken = false
     tokenRedir = false
@@ -2714,6 +2720,32 @@ function parseShellFlow(text) {
     tokenUnquotedHash = false
     tokenBraceSpans = null
     braceStack = []
+    prevUnquotedDotLen = -1
+    prevUnquotedDollar = false
+    return tok
+  }
+  const saveBraceForSubst = () => {
+    if (braceStack.length === 0) return null
+    const savedStack = braceStack
+    const savedTok = flushToken()
+    for (const frame of savedStack) {
+      if (frame.isParam) continue
+      frame.parts ??= []
+      const start = frame.openLen === -1 ? 0 : frame.openLen
+      if (savedTok !== null && savedTok.value.length > start) {
+        frame.parts.push({ tok: savedTok, start, end: savedTok.value.length })
+      }
+      if (frame.dotDotEndLen !== -1 && savedTok !== null && savedTok.value.length >= frame.dotDotEndLen) {
+        frame.sawSubstAfterDotDot = true
+      }
+      frame.openLen = -1
+      frame.dotDotEndLen = -1
+    }
+    return savedStack
+  }
+  const restoreBraceFromSubst = (savedStack) => {
+    if (!savedStack) return
+    braceStack = savedStack
     prevUnquotedDotLen = -1
     prevUnquotedDollar = false
   }
@@ -2754,13 +2786,15 @@ function parseShellFlow(text) {
         buf += text[i + 1]
         i += 1
       } else if (ch === '$' && text[i + 1] === '(') {
-        frames.push({ kind: '$(', outerQuote: '"' })
+        const outerBrace = saveBraceForSubst()
+        frames.push({ kind: '$(', outerQuote: '"', parenDepth: 0, outerBrace })
         quote = null
         flushSegment('$(')
         events.push({ kind: 'push' })
         i += 1
       } else if (ch === '`') {
-        frames.push({ kind: '`', outerQuote: '"' })
+        const outerBrace = saveBraceForSubst()
+        frames.push({ kind: '`', outerQuote: '"', parenDepth: 0, outerBrace })
         quote = null
         flushSegment('`')
         events.push({ kind: 'push' })
@@ -2778,19 +2812,32 @@ function parseShellFlow(text) {
       continue
     }
     if (ch === '$' && text[i + 1] === '(') {
-      frames.push({ kind: '$(', outerQuote: null })
+      const outerBrace = saveBraceForSubst()
+      frames.push({ kind: '$(', outerQuote: null, parenDepth: 0, outerBrace })
       flushSegment('$(')
       events.push({ kind: 'push' })
       i += 1
       continue
     }
     if (ch === ')' && frames.length > 0 && frames[frames.length - 1].kind === '$(') {
+      const topFrame = frames[frames.length - 1]
+      if (topFrame.parenDepth > 0) {
+        topFrame.parenDepth -= 1
+        flushSegment(')')
+        events.push({ kind: 'pop' })
+        continue
+      }
       flushSegment(')')
       events.push({ kind: 'pop' })
-      quote = frames.pop().outerQuote
+      frames.pop()
+      quote = topFrame.outerQuote
+      restoreBraceFromSubst(topFrame.outerBrace)
       continue
     }
     if (ch === '(') {
+      if (frames.length > 0 && frames[frames.length - 1].kind === '$(') {
+        frames[frames.length - 1].parenDepth += 1
+      }
       flushSegment('(')
       events.push({ kind: 'push' })
       continue
@@ -2801,12 +2848,16 @@ function parseShellFlow(text) {
       continue
     }
     if (ch === '`') {
-      flushSegment('`')
       if (frames.length > 0 && frames[frames.length - 1].kind === '`') {
+        flushSegment('`')
         events.push({ kind: 'pop' })
-        quote = frames.pop().outerQuote
+        const topFrame = frames.pop()
+        quote = topFrame.outerQuote
+        restoreBraceFromSubst(topFrame.outerBrace)
       } else {
-        frames.push({ kind: '`', outerQuote: null })
+        const outerBrace = saveBraceForSubst()
+        frames.push({ kind: '`', outerQuote: null, parenDepth: 0, outerBrace })
+        flushSegment('`')
         events.push({ kind: 'push' })
       }
       continue
@@ -2847,14 +2898,17 @@ function parseShellFlow(text) {
       if (prevUnquotedDollar) {
         braceStack.push({ isParam: true })
       } else {
-        braceStack.push({ isParam: false, openLen: buf.length, hasComma: false, dotDotEndLen: -1 })
+        braceStack.push({ isParam: false, openLen: buf.length, hasComma: false, dotDotEndLen: -1, sawSubstAfterDotDot: false, parts: null })
       }
       prevUnquotedDollar = false
     } else if (ch === '}' && braceStack.length > 0) {
       const top = braceStack.pop()
-      if (!top.isParam && (top.hasComma || (top.dotDotEndLen !== -1 && buf.length > top.dotDotEndLen))) {
+      if (!top.isParam && (top.hasComma || top.sawSubstAfterDotDot || (top.dotDotEndLen !== -1 && buf.length > top.dotDotEndLen))) {
+        if (top.parts !== null) {
+          for (const part of top.parts) markBraceSpan(part.tok, part.start, part.end)
+        }
         tokenBraceSpans ??= []
-        tokenBraceSpans.push([top.openLen, buf.length + 1])
+        tokenBraceSpans.push([top.openLen === -1 ? 0 : top.openLen, buf.length + 1])
       }
       prevUnquotedDollar = false
     } else if (ch === ',' && braceStack.length > 0) {
@@ -2863,7 +2917,8 @@ function parseShellFlow(text) {
       prevUnquotedDollar = false
     } else if (ch === '.' && braceStack.length > 0) {
       const top = braceStack[braceStack.length - 1]
-      if (!top.isParam && prevUnquotedDotLen === buf.length - 1 && prevUnquotedDotLen > top.openLen + 1) {
+      const afterOpen = top.openLen === -1 ? prevUnquotedDotLen >= 0 : prevUnquotedDotLen > top.openLen + 1
+      if (!top.isParam && prevUnquotedDotLen === buf.length - 1 && afterOpen) {
         top.dotDotEndLen = buf.length + 1
       }
       prevUnquotedDotLen = buf.length

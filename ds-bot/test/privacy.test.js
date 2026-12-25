@@ -4531,7 +4531,7 @@ test('literal braces in pwsh and bash commands are not blocked as protected-file
       `expected allowed in large workspace: ${toolName} ${command}`,
     )
   }
-  // Directly inside rt.home, literal braces must not trip the API-token glob refusal either.
+  // Directly inside rt.home (cwd only, no workdir container hit), literal braces must run cleanly.
   agent.session.header.cwd = home
   for (const [toolName, command] of [
     ['pwsh', "Write-Output '{a}'"],
@@ -4541,9 +4541,11 @@ test('literal braces in pwsh and bash commands are not blocked as protected-file
     ['pwsh', '1..3 | ForEach-Object { 1 }'],
     ['bash', "echo 'a{x}'"],
     ['bash', 'echo \'{"a":1,"b":2}\''],
+    ['bash', "echo '{mcp,other}'"],
+    ['bash', 'echo "{mcp,$(echo other)}"'],
   ]) {
-    const res = await run(toolName, { command, workdir: home }, 'b', agent)
-    assert.doesNotMatch(res.error ?? '', /API token/, `unexpected API token block at rt.home: ${toolName} ${command}`)
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed at rt.home: ${toolName} ${command}`)
   }
 })
 
@@ -4572,8 +4574,34 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     ['pwsh', 'Get-Content api-tokens.json', /API token/],
     ['pwsh', 'Get-Content mcp.json', /API token/],
     ['bash', 'cat {${x},mcp.json}', /API token/],
+    ['bash', 'cat {mcp,$(echo other)}.json', /API token/],
+    ['bash', 'cat {mcp,other$(echo x)}.json', /API token/],
+    ['bash', 'cat {mcp,`echo other`}.json', /API token/],
+    ['bash', 'cat {mcp,$((1+1))}.json', /API token/],
+    ['bash', 'cat {mcp,$(echo other)}', /API token/],
+    ['bash', 'cat {$(echo other),mcp}.json', /API token/],
+    ['bash', 'cat {mcp$(echo x),other}.json', /API token/],
+    ['bash', 'cat {`echo other`,mcp}.json', /API token/],
+    ['bash', 'cat {$((1+1)),mcp}.json', /API token/],
+    ['bash', 'cat {$(echo 1)..2}', /API token/],
+    ['bash', 'cat {1..$(echo 2)}', /API token/],
+    ['bash', 'cat {$(echo a),$(echo b),mcp}.json', /API token/],
+    ['bash', 'cat {a,"$(echo b)",c}.json', /API token/],
+    ['bash', 'cat {a,"$(echo b)"}', /API token/],
+    ['bash', 'cat {"$(echo a)",b}', /API token/],
+    ['bash', 'cat {mcp,$(( (1+1) ))}.json', /API token/],
+    ['bash', 'cat {mcp,$( (echo other) )}.json', /API token/],
+    ['bash', 'cat {mcp,$(echo `echo other`)}.json', /API token/],
+    ['bash', 'cat {$(echo 1)..$(echo 2)}', /API token/],
+    ['bash', 'cat {mcp,$(echo "a}")}.json', /API token/],
+    ['bash', 'cat api-{$(echo tokens),config}.json', /API token/],
+    ['bash', 'cat safe,{$(echo mcp),other}.json', /API token/],
+    ['bash', 'cat {mcp,$(echo $(echo other))}.json', /API token/],
+    ['bash', 'cat {a,{b,$(echo c)}}', /API token/],
+    ['pwsh', "bash -c 'cat {mcp,$(echo other)}.json'", /API token/],
+    ['pwsh', "bash -c 'cat {$(echo other),mcp}.json'", /API token/],
   ]) {
-    const res = await run(toolName, { command, workdir: home }, 'b', agent)
+    const res = await run(toolName, { command }, 'b', agent)
     assert.equal(res.ran, false, `expected blocked at rt.home: ${toolName} ${command}`)
     assert.match(res.error, pattern, `unexpected error for ${toolName} ${command}: ${res.error}`)
   }
@@ -4585,6 +4613,15 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     ['bash', "cat 'api-'{tokens,config}.json"],
     ['bash', 'cat api-{1..2}'],
     ['bash', 'cat safe,{mcp,other}.json'],
+    ['bash', 'cat {mcp,$(echo other)}.json'],
+    ['bash', 'cat {mcp,other$(echo x)}.json'],
+    ['bash', 'cat {mcp,`echo other`}.json'],
+    ['bash', 'cat {mcp,$((1+1))}.json'],
+    ['bash', 'cat {$(echo other),mcp}.json'],
+    ['bash', 'cat {mcp$(echo x),other}.json'],
+    ['bash', 'cat {$(echo 1)..2}'],
+    ['bash', 'cat {1..$(echo 2)}'],
+    ['bash', 'cat {$(echo a),$(echo b),mcp}.json'],
     ['pwsh', "bash -c 'cat {mcp,other}.json'"],
   ]) {
     const res = await run(toolName, { command, workdir: team }, 'b', agent)
