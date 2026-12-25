@@ -41,12 +41,15 @@ test('every string the Deep View engine draws has English and Chinese copy', () 
   assert.deepEqual(missing, [])
 })
 
-test('math labels keep their distance at any scale and never repeat', () => {
-  for (const pixelsPerUnit of [1e-6, 0.03, 1, 6.7, 14, 250, 32000, 1e9]) {
-    const step = axisStep(pixelsPerUnit)
-    assert.ok(step * pixelsPerUnit >= LABEL_GAP, `${pixelsPerUnit}: ${step}`)
-    assert.ok(step * pixelsPerUnit <= LABEL_GAP * 2.5 + 1e-6, `${pixelsPerUnit}: ${step}`)
+test('math labels fit side by side at any scale and never repeat', () => {
+  for (const [pixelsPerUnit, ends] of [[1e-6, [-1e8, 1e8]], [0.03, [-6000, 6000]], [1, [0, 400]], [14, [-17, 17]], [32000, [0.001, 0.02]], [40, [1_000_000, 1_000_010]]]) {
+    const step = axisStep(pixelsPerUnit, ends)
+    const widest = Math.max(...ends.map(end => axisLabel(end, step).length)) * 6.5
+    assert.ok(step * pixelsPerUnit >= Math.max(LABEL_GAP, widest), `${pixelsPerUnit}: ${step}`)
+    assert.ok(step * pixelsPerUnit <= Math.max(LABEL_GAP, widest + 20) * 2.5, `${pixelsPerUnit}: ${step}`)
   }
+  assert.equal(axisStep(9, [-10, 10]), 5, 'a plot 180px wide still shows -5 and 5')
+  assert.equal(axisStep(0), 1)
   assert.equal(axisLabel(0.1 + 0.2, 0.1), '0.3')
   assert.deepEqual([1_000_000, 1_000_002, 1_000_004].map(value => axisLabel(value, 2)), ['1000000', '1000002', '1000004'])
   assert.deepEqual([-0.004, -0.002].map(value => axisLabel(value, 0.002)), ['-0.004', '-0.002'])

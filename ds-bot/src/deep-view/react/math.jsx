@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { Coordinates, Mafs, Plot, Point, Polygon, Text, Vector, useMovablePoint, useTransformContext } from "mafs";
+import { Coordinates, Mafs, Plot, Point, Polygon, Text, Vector, useMovablePoint, usePaneContext, useTransformContext } from "mafs";
 import { compileFormula, evaluate, isName } from "../core/index.js";
 import { isRecord } from "../contracts.js";
 import { axisLabel, axisStep } from "./math-axis.js";
@@ -165,7 +165,8 @@ function EditableMathPoint({ point, lookup, setInput }) {
 }
 function Axes() {
   const { viewTransform } = useTransformContext();
-  const step = axisStep(Math.abs(viewTransform[0]));
+  const { xPaneRange, yPaneRange } = usePaneContext();
+  const step = axisStep(Math.abs(viewTransform[0]), [...xPaneRange, ...yPaneRange]);
   const axis = { lines: step, labels: (value) => axisLabel(value, step) };
   return <Coordinates.Cartesian xAxis={axis} yAxis={axis} />;
 }
