@@ -32,7 +32,6 @@ const closes = (line, open) => {
   return marker !== undefined && marker[0] === open[0] && marker.length >= open.length
 }
 
-const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
 const HTML_COMMENT_OPEN = /^ {0,3}<!--/
 const HTML_RAW_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i
@@ -66,7 +65,66 @@ function consumeColumns(line, state, maxCols) {
   return consumed
 }
 
-const restOf = (line, state) => ' '.repeat(state.pad) + line.slice(state.pos)
+// Materializes virtual `pad` plus any leading spaces/tabs after a container prefix
+// into literal spaces using CommonMark 2.2 4-column tab stops, so `^ {0,3}` fence
+// and HTML-block checks treat `> \t` and `>  \t` accurately while keeping `\t` (>=4)
+// and `>   \t` (6 cols) as indented code blocks.
+function restOf(line, state) {
+  let pos = state.pos
+  let col = state.col + state.pad
+  let lead = state.pad
+  let expanded = false
+  while (pos < line.length) {
+    const ch = line[pos]
+    if (ch === ' ') {
+      lead += 1
+      col += 1
+      pos += 1
+    } else if (ch === '\t') {
+      const width = 4 - (col % 4)
+      lead += width
+      col += width
+      pos += 1
+      expanded = true
+    } else {
+      break
+    }
+  }
+  if (!expanded) return state.pad > 0 ? ' '.repeat(state.pad) + line.slice(state.pos) : line.slice(state.pos)
+  return ' '.repeat(lead) + line.slice(pos)
+}
+
+function isBlankFrom(line, pos) {
+  for (let i = pos; i < line.length; i += 1) {
+    const ch = line[i]
+    if (ch !== ' ' && ch !== '\t') return false
+  }
+  return true
+}
+
+// Single reverse pass per line so thematic-break checks inside nested containers
+// run in O(1) instead of rescanning shrinking suffixes (CommonMark 4.1).
+function thematicBreakRange(line) {
+  let end = line.length - 1
+  while (end >= 0 && (line[end] === ' ' || line[end] === '\t')) end -= 1
+  if (end < 2) return null
+  const marker = line[end]
+  if (marker !== '-' && marker !== '*' && marker !== '_') return null
+  let count = 0
+  let thirdFromEnd = -1
+  let i = end
+  while (i >= 0) {
+    const ch = line[i]
+    if (ch === marker) {
+      count += 1
+      if (count === 3) thirdFromEnd = i
+    } else if (ch !== ' ' && ch !== '\t') {
+      break
+    }
+    i -= 1
+  }
+  return count >= 3 ? { marker, minPos: i + 1, maxPos: thirdFromEnd } : null
+}
 
 // Peels matching CommonMark container prefixes (`>` blockquotes and list item indents).
 // A blank line stays inside active list items without closing them.
@@ -91,8 +149,7 @@ function peelContainers(line, containers) {
       kept += 1
       blankInList = false
     } else {
-      const rest = restOf(line, state)
-      if (/^[ \t]*$/.test(rest)) {
+      if (isBlankFrom(line, state.pos)) {
         kept += 1
         blankInList = true
         continue
@@ -112,12 +169,13 @@ function peelContainers(line, containers) {
 // Opens nested blockquote and list-item containers starting at `state` (called only
 // outside an open code fence or HTML block).
 function openContainers(line, state, containers) {
+  const breakRange = thematicBreakRange(line)
   while (true) {
-    const rest = restOf(line, state)
     const probe = { ...state }
     const lead = consumeColumns(line, probe, 3)
-    const afterLead = restOf(line, probe)
-    if (afterLead[0] === '>') {
+    if (probe.pad > 0) break
+    const ch = line[probe.pos]
+    if (ch === '>') {
       probe.pos += 1
       probe.col += 1
       probe.pad = 0
@@ -126,8 +184,8 @@ function openContainers(line, state, containers) {
       Object.assign(state, probe)
       continue
     }
-    if (THEMATIC_BREAK.test(rest)) break
-    const marker = LIST_MARKER.exec(afterLead)
+    if (breakRange !== null && ch === breakRange.marker && probe.pos >= breakRange.minPos && probe.pos <= breakRange.maxPos) break
+    const marker = LIST_MARKER.exec(line.slice(probe.pos, probe.pos + 12))
     if (!marker) break
     const markerToken = marker[0].trimEnd()
     probe.pos += markerToken.length
@@ -138,7 +196,7 @@ function openContainers(line, state, containers) {
       if (consumeColumns(line, wsProbe, 1) === 0) break
       wsCols += 1
     }
-    const isBlankAfterMarker = restOf(line, wsProbe) === ''
+    const isBlankAfterMarker = wsProbe.pad === 0 && wsProbe.pos === line.length
     // CommonMark 5.2: blank line or >=5 columns of padding starts with 1-column padding.
     const padding = isBlankAfterMarker || wsCols === 0 || wsCols >= 5 ? 1 : wsCols
     consumeColumns(line, probe, padding)

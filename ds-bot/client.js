@@ -79805,7 +79805,6 @@ var closes = (line, open) => {
   const marker = CLOSE.exec(line)?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
-var THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 var LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 var HTML_COMMENT_OPEN = /^ {0,3}<!--/;
 var HTML_RAW_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i;
@@ -79835,7 +79834,58 @@ function consumeColumns(line, state, maxCols) {
   }
   return consumed;
 }
-var restOf = (line, state) => " ".repeat(state.pad) + line.slice(state.pos);
+function restOf(line, state) {
+  let pos = state.pos;
+  let col = state.col + state.pad;
+  let lead = state.pad;
+  let expanded = false;
+  while (pos < line.length) {
+    const ch = line[pos];
+    if (ch === " ") {
+      lead += 1;
+      col += 1;
+      pos += 1;
+    } else if (ch === "	") {
+      const width = 4 - col % 4;
+      lead += width;
+      col += width;
+      pos += 1;
+      expanded = true;
+    } else {
+      break;
+    }
+  }
+  if (!expanded) return state.pad > 0 ? " ".repeat(state.pad) + line.slice(state.pos) : line.slice(state.pos);
+  return " ".repeat(lead) + line.slice(pos);
+}
+function isBlankFrom(line, pos) {
+  for (let i = pos; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch !== " " && ch !== "	") return false;
+  }
+  return true;
+}
+function thematicBreakRange(line) {
+  let end = line.length - 1;
+  while (end >= 0 && (line[end] === " " || line[end] === "	")) end -= 1;
+  if (end < 2) return null;
+  const marker = line[end];
+  if (marker !== "-" && marker !== "*" && marker !== "_") return null;
+  let count = 0;
+  let thirdFromEnd = -1;
+  let i = end;
+  while (i >= 0) {
+    const ch = line[i];
+    if (ch === marker) {
+      count += 1;
+      if (count === 3) thirdFromEnd = i;
+    } else if (ch !== " " && ch !== "	") {
+      break;
+    }
+    i -= 1;
+  }
+  return count >= 3 ? { marker, minPos: i + 1, maxPos: thirdFromEnd } : null;
+}
 function peelContainers(line, containers) {
   const state = { pos: 0, col: 0, pad: 0 };
   let kept = 0;
@@ -79856,8 +79906,7 @@ function peelContainers(line, containers) {
       kept += 1;
       blankInList = false;
     } else {
-      const rest = restOf(line, state);
-      if (/^[ \t]*$/.test(rest)) {
+      if (isBlankFrom(line, state.pos)) {
         kept += 1;
         blankInList = true;
         continue;
@@ -79874,12 +79923,13 @@ function peelContainers(line, containers) {
   return { state, kept, blankInList };
 }
 function openContainers(line, state, containers) {
+  const breakRange = thematicBreakRange(line);
   while (true) {
-    const rest = restOf(line, state);
     const probe = { ...state };
     const lead = consumeColumns(line, probe, 3);
-    const afterLead = restOf(line, probe);
-    if (afterLead[0] === ">") {
+    if (probe.pad > 0) break;
+    const ch = line[probe.pos];
+    if (ch === ">") {
       probe.pos += 1;
       probe.col += 1;
       probe.pad = 0;
@@ -79888,8 +79938,8 @@ function openContainers(line, state, containers) {
       Object.assign(state, probe);
       continue;
     }
-    if (THEMATIC_BREAK.test(rest)) break;
-    const marker = LIST_MARKER.exec(afterLead);
+    if (breakRange !== null && ch === breakRange.marker && probe.pos >= breakRange.minPos && probe.pos <= breakRange.maxPos) break;
+    const marker = LIST_MARKER.exec(line.slice(probe.pos, probe.pos + 12));
     if (!marker) break;
     const markerToken = marker[0].trimEnd();
     probe.pos += markerToken.length;
@@ -79900,7 +79950,7 @@ function openContainers(line, state, containers) {
       if (consumeColumns(line, wsProbe, 1) === 0) break;
       wsCols += 1;
     }
-    const isBlankAfterMarker = restOf(line, wsProbe) === "";
+    const isBlankAfterMarker = wsProbe.pad === 0 && wsProbe.pos === line.length;
     const padding = isBlankAfterMarker || wsCols === 0 || wsCols >= 5 ? 1 : wsCols;
     consumeColumns(line, probe, padding);
     containers.push({ kind: "list", indent: lead + markerToken.length + padding });

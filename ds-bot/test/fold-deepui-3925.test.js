@@ -372,3 +372,31 @@ test('#3925 card-like fences inside HTML comments or <pre> blocks still fold', (
   const afterPre = `<pre>example</pre>\n${card('deepui-html', lines(30))}`
   assert.equal(render(afterPre, { limit: FOLD_AT, markdown: true }).folded, undefined)
 })
+
+test('#3925 blockquote optional space plus tab expands columns accurately', () => {
+  // Valid CommonMark blockquote fences whose indentation stays <= 3 columns after `>`.
+  for (const [label, prefix] of [
+    ['tab directly after >', '>\t'],
+    ['one space plus tab after >', '> \t'],
+    ['two spaces plus tab after >', '>  \t'],
+  ]) {
+    fresh()
+    const inner = ['```deepui-html', ...lines(30).split('\n'), '```']
+    const quoted = inner.map(line => `${prefix}${line}`).join('\n')
+    const result = render(quoted, { limit: FOLD_AT, markdown: true })
+    assert.equal(result.folded, undefined, `${label} must stay unfolded`)
+    assert.equal(result.control, null)
+    assert.equal(result.shown, quoted)
+  }
+
+  // Indented code blocks (>= 4 columns after container prefix) must still fold.
+  for (const [label, prefix] of [
+    ['top-level tab', '\t'],
+    ['three spaces plus tab after > (6 columns)', '>   \t'],
+  ]) {
+    fresh()
+    const inner = ['```deepui-html', ...lines(30).split('\n'), '```']
+    const indented = inner.map(line => `${prefix}${line}`).join('\n')
+    assert.equal(render(indented, { limit: FOLD_AT, markdown: true }).folded, true, `${label} must stay folded`)
+  }
+})
