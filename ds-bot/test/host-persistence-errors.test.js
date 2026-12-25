@@ -506,8 +506,12 @@ describe('memory.js async writeText rejection logging', () => {
           5_000,
           `timed out waiting for queued async writeText lease check for ${sessionId}`,
         )
-        // Drain until the queued withSnapshotWrite (including writeText().catch) settles:
-        // pruneMemorySnapshots skips unlinking stalePath while activeSnapshotWrites holds the stem.
+        // Re-create the stale .md sentinel before draining: during the first prune above,
+        // `activeSnapshotWrites.has(stem) || collectLiveSnapshotIds().live.has(stem)` evaluated
+        // the left side before chatOf triggered freshMemoryView(), so the first prune unlinked
+        // stalePath. Subsequent pruneMemorySnapshots() calls skip unlinking this sentinel until
+        // the queued withSnapshotWrite (including writeText().catch) finishes and releases stem.
+        writeFileSync(stalePath, 'stale')
         const drainDeadline = Date.now() + 5_000
         while (existsSync(stalePath)) {
           await rt.pruneMemorySnapshots()
