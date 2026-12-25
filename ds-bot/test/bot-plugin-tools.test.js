@@ -1257,28 +1257,44 @@ test('isPluginToolBlockedForBot uses cached indexed lookup without linearly scan
   await env.rt.load()
   await env.rt.plugins.buildPluginsView({ refreshCatalog: true })
 
-  // Prime the cache once, then spy on Array.prototype.find over large catalog arrays.
+  // Prime the cache once, then spy on both Array.prototype.find (indexed lookup)
+  // and Object.entries(store.offFor) (base rule recomputation).
   const blockedTool = `scale${catalogCount - 1}_exec`
   assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
   assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'regular_tool'), false)
 
   let largeArrayFinds = 0
+  let offForEntriesReads = 0
   const origFind = Array.prototype.find
+  const origObjectEntries = Object.entries
   // eslint-disable-next-line no-extend-native
   Array.prototype.find = function findSpy(...args) {
     if (this.length >= catalogCount) largeArrayFinds += 1
     return origFind.apply(this, args)
+  }
+  Object.entries = function entriesSpy(target) {
+    if (target === env.rt.state.plugins.offFor) offForEntriesReads += 1
+    return origObjectEntries(target)
   }
   try {
     for (let i = 0; i < 1000; i += 1) {
       assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
       assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'regular_tool'), false)
     }
+    assert.equal(largeArrayFinds, 0, 'steady-state isPluginToolBlockedForBot must not linearly scan catalogEntries')
+    assert.equal(offForEntriesReads, 0, 'steady-state isPluginToolBlockedForBot must hit the compiled rule cache without recomputing base rules')
+
+    // Verify the spy observes real base-rule recomputation after explicit invalidation,
+    // while still avoiding linear catalog scans via catalog.byId.
+    env.rt.plugins.invalidateDeniedRules()
+    assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
+    assert.equal(offForEntriesReads, 1, 'recomputation after invalidation must read store.offFor once')
+    assert.equal(largeArrayFinds, 0, 'recomputation after invalidation must still use catalog.byId instead of linear find')
   } finally {
     // eslint-disable-next-line no-extend-native
     Array.prototype.find = origFind
+    Object.entries = origObjectEntries
   }
-  assert.equal(largeArrayFinds, 0, 'steady-state isPluginToolBlockedForBot must not linearly scan catalogEntries')
 })
 
 test('addTeamTool looks up pluginDeniedRules at most once per unique botId across multiple held sessions', async (t) => {
@@ -1293,20 +1309,23 @@ test('addTeamTool looks up pluginDeniedRules at most once per unique botId acros
     return origRules(botId)
   }
 
-  // Attach two held sessions for the same Bot (`chief`) and one for `agy1`.
+  // Attach two genuinely held sessions for the same Bot (`chief`) and one for `agy1`.
+  const registeredSessions = new Set()
   const makeAgent = (id) => ({
     id,
     session: { id },
     ctx: {
       tools: {
-        register: () => () => {},
+        register: (tool) => {
+          if (tool?.name === 'dynamic_team_tool_test') registeredSessions.add(id)
+          return () => {}
+        },
         restrict: () => () => {},
         definitions: () => [],
       },
     },
   })
-  const origSelfOf = env.rt.selfOf
-  env.rt.selfOf = (sid) => (sid === 'sess-chief-2' ? 'chief' : origSelfOf(sid))
+  env.rt.chatOwners.set('sess-chief-2', 'chief')
 
   env.rt.hideBotUnusedTools(makeAgent('sess-chief'))
   env.rt.hideBotUnusedTools(makeAgent('sess-chief-2'))
@@ -1320,6 +1339,11 @@ test('addTeamTool looks up pluginDeniedRules at most once per unique botId acros
     execute: async () => 'ok',
   })
 
+  assert.deepEqual(
+    [...registeredSessions].sort(),
+    ['sess-agy1', 'sess-chief', 'sess-chief-2'],
+    'addTeamTool must register the new team tool on both held sessions of chief and on agy1',
+  )
   assert.equal(callsByBot.get('chief'), 1, 'addTeamTool should query pluginDeniedRules once per unique botId')
   assert.equal(callsByBot.get('agy1'), 1, 'addTeamTool should query pluginDeniedRules once for agy1')
 })
@@ -1476,6 +1500,208 @@ test('pluginDeniedRules cache invalidates synchronously on knownPrefixes/knownTo
     releaseSave?.()
     rt.save = origSave
   }
+})
+
+test('external tools/change invalidates cached denial rules even while slotsSuspended is true', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-cache-tools-change-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+    },
+    rooms: {},
+    plugins: {
+      slots: {},
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: {},
+      sources: [],
+      knownPrefixes: {},
+      knownTools: {
+        'pkg-inactive': ['shared_tool'],
+      },
+      slotsSuspended: true,
+      consent: {},
+    },
+  }))
+
+  const pm = makeFakePluginManager([
+    {
+      name: 'pkg-live',
+      official: false,
+      availability: 'profile',
+      installed: true,
+      optional: false,
+      version: '1.0.0',
+      enabled: true,
+      removable: true,
+      updatable: true,
+      rows: [],
+      overrides: [],
+    },
+  ])
+  let liveDefs = [{ name: 'shared_tool' }]
+  const ctx = fakeContext({ services: { pluginManager: pm } })
+  ctx.tools.definitions = () => liveDefs
+  ctx.tools.schemas = () => liveDefs
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  await rt.plugins.buildPluginsView({ refresh: true })
+
+  // Initially shared_tool is not owned by pkg-live, so pkg-inactive's knownTools blocks it.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'shared_tool'), true)
+
+  // External tools/change registers shared_tool owned by active pkg-live while slotsSuspended is true.
+  liveDefs = [{ name: 'shared_tool', packageName: 'pkg-live' }]
+  ctx.emit('tools/change')
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'shared_tool'),
+    false,
+    'external tools/change must invalidate denial rules cache when an active bundle registers shared_tool',
+  )
+
+  // External tools/change drops pkg-live ownership of shared_tool -> must re-block immediately.
+  liveDefs = [{ name: 'shared_tool' }]
+  ctx.emit('tools/change')
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'shared_tool'),
+    true,
+    'external tools/change must invalidate denial rules cache when shared_tool is unregistered',
+  )
+})
+
+test('shared pending-restart state across reload invalidates new instance cache and stopped instances do not mutate it', async (t) => {
+  const makeHome = (suffix) => {
+    const dir = mkdtempSync(join(tmpdir(), `ds-bot-plugin-cache-reload-${suffix}-`))
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+      },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: { 'native:pkg-x': true },
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    }))
+    return dir
+  }
+  const homeA = makeHome('a')
+  const homeB = makeHome('b')
+  const homeC = makeHome('c')
+
+  let pauseNextListBundles = false
+  let releaseListBundles = null
+  let reachedListBundlesResolve = null
+  const pm = makeFakePluginManager([
+    {
+      name: 'pkg-x',
+      official: true,
+      availability: 'installation',
+      installed: true,
+      optional: false,
+      version: '1.0.0',
+      enabled: true,
+      removable: true,
+      updatable: true,
+      rows: [],
+      overrides: [],
+    },
+  ])
+  const origListBundles = pm.listBundles
+  pm.listBundles = () => {
+    if (!pauseNextListBundles) return origListBundles()
+    pauseNextListBundles = false
+    return new Promise((resolve) => {
+      releaseListBundles = () => resolve(origListBundles())
+      reachedListBundlesResolve?.()
+    })
+  }
+
+  const ctxA = fakeContext({ services: { pluginManager: pm } })
+  const rtA = createRuntime(ctxA, { home: homeA })
+  const ctxB = fakeContext({ services: { pluginManager: pm } })
+  const rtB = createRuntime(ctxB, { home: homeB })
+  const ctxC = fakeContext({ services: { pluginManager: pm } })
+  const rtC = createRuntime(ctxC, { home: homeC })
+  t.after(async () => {
+    releaseListBundles?.()
+    await ctxA.dispose()
+    await ctxB.dispose()
+    await ctxC.dispose()
+    rmSync(homeA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(homeB, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(homeC, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rtA.load()
+  await rtB.load()
+  await rtC.load()
+
+  // Mount a native plugin backed by pkg-x on instance B and warm B's denial rules cache.
+  rtB.plugins.registerNative({
+    id: 'native:pkg-x',
+    name: 'Native X',
+    category: 'tools',
+    packageName: 'pkg-x',
+    mount: (host) => {
+      const disposeTool = host.registerTool({
+        name: 'tool_x',
+        description: 'native tool x',
+        parameters: { type: 'object', properties: {} },
+        execute: async () => 'ok',
+      })
+      return {
+        dispose: async () => { disposeTool() },
+      }
+    },
+  })
+  await rtB.plugins.reconcileAll()
+  assert.equal(rtB.isPluginToolBlockedForBot('chief', 'tool_x'), false)
+
+  // 1. Instance A starts syncExternalBundleToggle and pauses at refreshBundles().
+  //    A is then disposed before the await resumes; A's late resumption must not mutate shared state.
+  pauseNextListBundles = true
+  const reachedListBundles = new Promise((resolve) => { reachedListBundlesResolve = resolve })
+  const lateToggleA = rtA.plugins.syncExternalBundleToggle('pkg-x', false, {
+    application: 'restart-required',
+    restartReason: 'no-hmr',
+  })
+  await reachedListBundles
+  await ctxA.dispose()
+  releaseListBundles()
+  await lateToggleA
+  assert.equal(
+    rtB.isPluginToolBlockedForBot('chief', 'tool_x'),
+    false,
+    'disposed instance A must not mutate shared pending-restart state after await',
+  )
+
+  // 2. Active sibling instance C sharing the same pluginManager writes to the shared pending-restart map.
+  //    Instance B's cache must invalidate via the shared per-pm pending-restart revision counter.
+  await rtC.plugins.syncExternalBundleToggle('pkg-x', false, {
+    application: 'restart-required',
+    restartReason: 'no-hmr',
+  })
+  assert.equal(
+    rtB.isPluginToolBlockedForBot('chief', 'tool_x'),
+    true,
+    'shared pending-restart mutation from another instance on the same pluginManager must invalidate B cache immediately',
+  )
 })
 
 test('bridge set_bundle and set_plugin point at restarting/updating the desktop app for unverifiable non-removable bundles and keep remove-and-reinstall for removable ones (#4064)', async (t) => {

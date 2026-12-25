@@ -653,6 +653,8 @@ export function install(rt) {
   const pendingRestartEntriesByPm = (globalThis[PENDING_RESTART_ENTRIES_BY_PM_SYM] ??= new WeakMap())
   const PENDING_RESTART_ENTRY_MASKS_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartEntryMasksByPm')
   const pendingRestartEntryMasksByPm = (globalThis[PENDING_RESTART_ENTRY_MASKS_BY_PM_SYM] ??= new WeakMap())
+  const PENDING_RESTART_REV_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartRevByPm')
+  const pendingRestartRevByPm = (globalThis[PENDING_RESTART_REV_BY_PM_SYM] ??= new WeakMap())
   const STALE_CODE_RESTART_BY_PM_SYM = Symbol.for('ds-bot.plugins.staleCodeRestartByPm')
   const staleCodeRestartByPm = (globalThis[STALE_CODE_RESTART_BY_PM_SYM] ??= new WeakMap())
   /** @type {Map<string, { action: string, reason: string, spec?: string, bundleWide?: boolean }>} */
@@ -661,8 +663,22 @@ export function install(rt) {
   const localPendingRestartEntries = new Map()
   /** @type {Map<string, Map<string, { prefixes: string[], tools: string[] }>>} */
   const localPendingRestartEntryMasks = new Map()
+  let localPendingRestartRev = 0
   /** @type {Set<string>} */
   const localStaleCodeRestartPackages = new Set()
+  function getPendingRestartRevision(pm = pluginManager()) {
+    if (!pm || typeof pm !== 'object') return localPendingRestartRev
+    return pendingRestartRevByPm.get(pm) ?? 0
+  }
+  function bumpPendingRestartRevision(pm = pluginManager()) {
+    if (!pm || typeof pm !== 'object') {
+      localPendingRestartRev += 1
+      return localPendingRestartRev
+    }
+    const next = (pendingRestartRevByPm.get(pm) ?? 0) + 1
+    pendingRestartRevByPm.set(pm, next)
+    return next
+  }
   function pendingRestartMapFor(pm = pluginManager()) {
     if (!pm || typeof pm !== 'object') return localPendingRestartPackages
     let map = pendingRestartByPm.get(pm)
@@ -711,24 +727,56 @@ export function install(rt) {
     }
     pendingRestartPackages.set(pkgName, { action: 'enable', reason: reason ?? 'no-hmr' })
   }
+  function setPendingRestartEntryMask(pkgName, entryId, surface, pm = pluginManager()) {
+    const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
+    let maskMap = entryMasksMap.get(pkgName)
+    if (!maskMap) {
+      maskMap = new Map()
+      entryMasksMap.set(pkgName, maskMap)
+    }
+    maskMap.set(entryId, surface)
+    bumpPendingRestartRevision(pm)
+    invalidatePluginDeniedRules()
+  }
+  function deletePendingRestartEntryMask(pkgName, entryId, pm = pluginManager()) {
+    const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
+    const pkgEntryMasks = entryMasksMap.get(pkgName)
+    if (!pkgEntryMasks?.delete(entryId)) return false
+    if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
+    bumpPendingRestartRevision(pm)
+    invalidatePluginDeniedRules()
+    return true
+  }
+  function clearPendingRestartEntryMasks(pkgName, pm = pluginManager()) {
+    if (!pkgName) return false
+    if (!pendingRestartEntryMasksMapFor(pm).delete(pkgName)) return false
+    bumpPendingRestartRevision(pm)
+    invalidatePluginDeniedRules()
+    return true
+  }
   const pendingRestartPackages = {
     get size() { return pendingRestartMapFor().size },
     has(key) { return pendingRestartMapFor().has(key) },
     get(key) { return pendingRestartMapFor().get(key) },
     set(key, value) {
       pendingRestartMapFor().set(key, value)
+      bumpPendingRestartRevision()
       invalidatePluginDeniedRules()
       return this
     },
     delete(key) {
       const removed = pendingRestartMapFor().delete(key)
-      if (removed) invalidatePluginDeniedRules()
+      if (removed) {
+        bumpPendingRestartRevision()
+        invalidatePluginDeniedRules()
+      }
       return removed
     },
     clear() {
       const map = pendingRestartMapFor()
       if (map.size > 0) {
         map.clear()
+        bumpPendingRestartRevision()
         invalidatePluginDeniedRules()
       }
     },
@@ -4073,7 +4121,7 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     let changed = pendingRestartPackages.delete(pkgName)
     pendingRestartEntriesMapFor().delete(pkgName)
-    if (pendingRestartEntryMasksMapFor().delete(pkgName)) changed = true
+    if (clearPendingRestartEntryMasks(pkgName)) changed = true
     if (store.knownPrefixes[pkgName]) {
       delete store.knownPrefixes[pkgName]
       changed = true
@@ -4126,7 +4174,7 @@ function oversizedConsentMessage(hashError) {
     })
     if (bundleWide !== false) {
       pendingRestartEntriesMapFor().delete(pkgName)
-      pendingRestartEntryMasksMapFor().delete(pkgName)
+      clearPendingRestartEntryMasks(pkgName)
     }
     if (mergedPrefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(mergedPrefixes)) {
       store.knownPrefixes[pkgName] = mergedPrefixes
@@ -5230,10 +5278,12 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     const catalogSnapshot = peekCatalog()
     const teamToolsLength = Array.isArray(rt.teamTools) ? rt.teamTools.length : 0
+    const pendingRestartRev = getPendingRestartRevision()
     if (
       cachedBaseRules
       && cachedBaseMeta
       && cachedBaseMeta.revision === ruleRevision
+      && cachedBaseMeta.pendingRestartRev === pendingRestartRev
       && cachedBaseMeta.catalogSnapshot === catalogSnapshot
       && cachedBaseMeta.store === store
       && cachedBaseMeta.teamToolsLength === teamToolsLength
@@ -5481,7 +5531,7 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
-    cachedBaseMeta = { revision: ruleRevision, catalogSnapshot, store, teamToolsLength }
+    cachedBaseMeta = { revision: ruleRevision, pendingRestartRev, catalogSnapshot, store, teamToolsLength }
     cachedBaseRules = {
       store,
       basePrefixes,
@@ -6997,6 +7047,7 @@ function oversizedConsentMessage(hashError) {
       } else {
         promoteIsolatedBundleId(store, actualPkg, catalogEntries)
       }
+      invalidatePluginDeniedRules()
     } else if (customMeta && typeof customMeta === 'object') {
       const nextId = `dsh:${actualPkg}`
       const priorNextBound = boundInstalledPackageOf(nextId)
@@ -7031,6 +7082,7 @@ function oversizedConsentMessage(hashError) {
       }
       activeTargetId = nextId
       if (metaSlot) desiredSlot = metaSlot
+      invalidatePluginDeniedRules()
     }
 
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
@@ -8929,6 +8981,7 @@ function oversizedConsentMessage(hashError) {
 
         const beforeTools = snapshotHostToolNames()
         const res = await withReconcilePmMutation(() => pm.setBundleEnabled(cleanPkg, true))
+        if (stopped) return res
         if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
           const shouldRecordOwnership = !hostTrusted && !reservedEngineCua && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
           if (multiGate && shouldRecordOwnership && !multiGate.hasExistingConsentRecord) {
@@ -8950,6 +9003,7 @@ function oversizedConsentMessage(hashError) {
             }
           } else if (res.application === 'applied') {
             const current = (await refreshBundles()).get(cleanPkg)
+            if (stopped) return res
             if (current?.enabled === true) {
               if (!deferUnmask) {
                 enforcementDisabled.delete(cleanPkg)
@@ -9179,6 +9233,7 @@ function oversizedConsentMessage(hashError) {
 
         const beforeTools = pkgName ? snapshotHostToolNames() : null
         const res = await withReconcilePmMutation(() => pm.setPluginEnabled(cleanEntryId, true), { selfReasons: SELF_PLUGIN_PM_REASONS })
+        if (stopped) return res
         const app = res?.application ?? res?.outcome
         if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
           clearBlockedStatusForKeys([targetId, ...(pkgName ? consentKeysForBundle(pkgName, peekCatalog().entries) : [])])
@@ -9192,11 +9247,7 @@ function oversizedConsentMessage(hashError) {
                   if (pendingEntries?.delete(cleanEntryId)) {
                     if (pendingEntries.size === 0) entriesMap.delete(pkgName)
                   }
-                  const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
-                  const pkgEntryMasks = entryMasksMap.get(pkgName)
-                  if (pkgEntryMasks?.delete(cleanEntryId)) {
-                    if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
-                    invalidatePluginDeniedRules()
+                  if (deletePendingRestartEntryMask(pkgName, cleanEntryId, pm)) {
                     reapplyPluginToolMasks()
                   }
                 }
@@ -9204,6 +9255,7 @@ function oversizedConsentMessage(hashError) {
                 const afterPlugins = typeof pm.listPlugins === 'function'
                   ? await Promise.resolve(pm.listPlugins()).catch(() => [])
                   : []
+                if (stopped) return res
                 const { hasEnabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
                 if (!hasEnabledSibling || pendingRestartPackages.has(pkgName)) {
                   enforcementDisabled.delete(pkgName)
@@ -9212,6 +9264,7 @@ function oversizedConsentMessage(hashError) {
               }
             } else if (app === 'applied') {
               const current = (await refreshBundles()).get(pkgName)
+              if (stopped) return res
               if (!current || current.enabled === true) {
                 let maskCleared = false
                 if (!deferUnmask) {
@@ -9222,17 +9275,14 @@ function oversizedConsentMessage(hashError) {
                       pendingEntries.delete(cleanEntryId)
                       if (pendingEntries.size === 0) entriesMap.delete(pkgName)
                     }
-                    const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
-                    const pkgEntryMasks = entryMasksMap.get(pkgName)
-                    if (pkgEntryMasks?.delete(cleanEntryId)) {
-                      if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
-                      invalidatePluginDeniedRules()
+                    if (deletePendingRestartEntryMask(pkgName, cleanEntryId, pm)) {
                       maskCleared = true
                     }
                   }
                   const afterPlugins = typeof pm.listPlugins === 'function'
                     ? await Promise.resolve(pm.listPlugins()).catch(() => [])
                     : []
+                  if (stopped) return res
                   const { hasDisabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
                   const remainingPending = pendingRestartEntriesMapFor(pm).get(pkgName)?.size ?? 0
                   const pendingPkg = pendingRestartPackages.get(pkgName)
@@ -9439,7 +9489,7 @@ function oversizedConsentMessage(hashError) {
             return { masked: true }
           }
           pendingRestartEntriesMapFor().delete(cleanPkg)
-          if (pendingRestartEntryMasksMapFor().delete(cleanPkg)) invalidatePluginDeniedRules()
+          clearPendingRestartEntryMasks(cleanPkg)
           if (app === 'applied' && !pendingRestartPackages.has(cleanPkg) && !hasLiveMaskedToolFor(cleanPkg, store)) {
             const pm = pluginManager()
             if (pm) seenEnabledSetFor(pm).delete(cleanPkg)
@@ -9599,6 +9649,7 @@ function oversizedConsentMessage(hashError) {
       if (!cleanPkg) return { maskCleared: false, discoveredChanged: false }
       await rt.load()
       const current = (await refreshBundles()).get(cleanPkg) ?? null
+      if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       if (SYSTEM_BUNDLES.has(cleanPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
         return { maskCleared: false, discoveredChanged: false }
       }
@@ -9712,6 +9763,7 @@ function oversizedConsentMessage(hashError) {
       const livePlugins = typeof pm?.listPlugins === 'function'
         ? await Promise.resolve(pm.listPlugins()).catch(() => [])
         : []
+      if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanStr = v => (typeof v === 'string' && v.trim() ? v.trim() : null)
       const targetLiveRow = Array.isArray(livePlugins)
         ? livePlugins.find(r => cleanStr(r?.entryId ?? r?.id) === cleanEntryId) ?? null
@@ -9729,7 +9781,6 @@ function oversizedConsentMessage(hashError) {
       const { siblingRows, hasEnabledSibling, hasDisabledSibling } = inspectBundlePluginRows(resolvedPkg, cleanEntryId, current, livePlugins)
       const app = res?.application ?? res?.outcome
       const entriesMap = pendingRestartEntriesMapFor(pm)
-      const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
       const pendingEntries = entriesMap.get(resolvedPkg)
 
       if (enabled === false) {
@@ -9743,13 +9794,7 @@ function oversizedConsentMessage(hashError) {
           if (hasEnabledSibling) {
             const entrySurface = extractExplicitEntryToolSurface(cleanEntryId, targetLiveRow, current, livePlugins, siblingRows)
             if (entrySurface.prefixes.length > 0 || entrySurface.tools.length > 0) {
-              let maskMap = entryMasksMap.get(resolvedPkg)
-              if (!maskMap) {
-                maskMap = new Map()
-                entryMasksMap.set(resolvedPkg, maskMap)
-              }
-              maskMap.set(cleanEntryId, entrySurface)
-              invalidatePluginDeniedRules()
+              setPendingRestartEntryMask(resolvedPkg, cleanEntryId, entrySurface, pm)
               reapplyPluginToolMasks()
               return { maskCleared: false, discoveredChanged: false }
             }
@@ -9761,10 +9806,7 @@ function oversizedConsentMessage(hashError) {
             pendingEntries.delete(cleanEntryId)
             if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
           }
-          const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
-          if (pkgEntryMasks?.delete(cleanEntryId)) {
-            if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
-            invalidatePluginDeniedRules()
+          if (deletePendingRestartEntryMask(resolvedPkg, cleanEntryId, pm)) {
             reapplyPluginToolMasks()
           }
           if (!hasEnabledSibling) {
@@ -9795,10 +9837,7 @@ function oversizedConsentMessage(hashError) {
               pendingEntries.delete(cleanEntryId)
               if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
             }
-            const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
-            if (pkgEntryMasks?.delete(cleanEntryId)) {
-              if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
-              invalidatePluginDeniedRules()
+            if (deletePendingRestartEntryMask(resolvedPkg, cleanEntryId, pm)) {
               entryMaskRemoved = true
             }
           }
@@ -9828,10 +9867,7 @@ function oversizedConsentMessage(hashError) {
             if (pendingEntries?.delete(cleanEntryId)) {
               if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
             }
-            const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
-            if (pkgEntryMasks?.delete(cleanEntryId)) {
-              if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
-              invalidatePluginDeniedRules()
+            if (deletePendingRestartEntryMask(resolvedPkg, cleanEntryId, pm)) {
               entryMaskRemoved = true
               reapplyPluginToolMasks()
             }

@@ -3587,6 +3587,7 @@ export function install(rt) {
     // loop until clean so already-visited Bots still see the new tool. Otherwise
     // coalesce into one microtask; flushPendingToolMasks closes the window.
     externalToolsEpoch += 1
+    rt.plugins?.invalidateDeniedRules?.()
     if (reapplying) {
       externalToolsChanged = true
       reapplyQueued = true
