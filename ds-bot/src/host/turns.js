@@ -742,6 +742,33 @@ export function install(rt) {
     return record
   }
 
+  const purgeDispatchedInboxReceipts = (parentSessionId, items) => {
+    if (!Array.isArray(items) || items.length === 0) return false
+    const parentAgent = liveAgentInMemory(parentSessionId)
+    if (parentAgent?.inbox === undefined || typeof parentAgent.inbox.remove !== 'function') return false
+    const childIds = new Set()
+    const messageIds = new Set()
+    for (const item of items) {
+      if (typeof item === 'string' && item !== '') childIds.add(item)
+      else if (item && typeof item === 'object') {
+        if (typeof item.childSessionId === 'string' && item.childSessionId !== '') childIds.add(item.childSessionId)
+        if (typeof item.messageId === 'string' && item.messageId !== '') messageIds.add(item.messageId)
+      }
+    }
+    if (childIds.size === 0 && messageIds.size === 0) return false
+    let removed = false
+    for (const list of [parentAgent.inbox.nextStep ?? [], parentAgent.inbox.nextTurn ?? []]) {
+      for (const msg of [...list]) {
+        const senderSid = extractReceiptSenderId(msg?.source)
+        const matchSender = senderSid !== undefined && childIds.has(senderSid)
+        const matchMsgId = typeof msg?.id === 'string' && messageIds.has(msg.id)
+        if ((matchSender || matchMsgId) && parentAgent.inbox.remove(msg.id)) removed = true
+      }
+    }
+    if (removed) markSessionInboxDirty(parentAgent.session)
+    return removed
+  }
+
   const suppressDispatchedChild = (parentSessionId, childSessionId, { cancelLive = true } = {}) => {
     if (typeof childSessionId !== 'string' || childSessionId === '') return
     rememberStopped(stoppedDispatchedSessions, childSessionId)
@@ -753,18 +780,7 @@ export function install(rt) {
         } catch {}
       }
     }
-    const parentAgent = liveAgentInMemory(parentSessionId)
-    if (parentAgent?.inbox !== undefined && typeof parentAgent.inbox.remove === 'function') {
-      let removed = false
-      for (const list of [parentAgent.inbox.nextStep ?? [], parentAgent.inbox.nextTurn ?? []]) {
-        for (const msg of [...list]) {
-          if (extractReceiptSenderId(msg?.source) === childSessionId) {
-            if (parentAgent.inbox.remove(msg.id)) removed = true
-          }
-        }
-      }
-      if (removed) markSessionInboxDirty(parentAgent.session)
-    }
+    purgeDispatchedInboxReceipts(parentSessionId, [childSessionId])
   }
 
   const parentHasQueuedDispatchedReceipt = (parentSessionId, childSessionId) => {
@@ -1173,7 +1189,10 @@ export function install(rt) {
     }
     const childSessionId = extractSessionIdFromObject(parsed) ?? extractSessionIdFromText(contentText)
     if (prevSettled !== undefined && childSessionId === undefined) return
-    const workId = pending?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry)
+    const existingSynthetic = callId !== undefined
+      ? dispatchedSessionsByParent.get(parentSessionId)?.get(`call:${callId}`)
+      : undefined
+    const workId = pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry)
     const label = extractDispatchedSessionLabel(effectiveArgs)
     const started = noteDispatchedSessionStart(parentSessionId, {
       childSessionId,
@@ -4120,8 +4139,9 @@ export function install(rt) {
         entry.usage = undefined
         entry.suppressedSubagent = false
         entry.suppressedToolJobs = false
-        if (entry.pendingSuppressedDispatchedReceipt === true) {
-          entry.pendingSuppressedDispatchedReceipt = false
+        const suppressDispatched = entry.pendingSuppressedDispatchedReceipt === true
+        entry.pendingSuppressedDispatchedReceipt = false
+        if (suppressDispatched && entry.pendingUserInput !== true && entry.pending === undefined && entry.carry === undefined) {
           entry.suppressedSubagent = true
           markExchangeTurn(id, entry.turn)
           cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
@@ -4278,6 +4298,7 @@ export function install(rt) {
               childKey: settledRecord.childKey,
               label: settledRecord.label,
               receiptText: receiptBody,
+              ...(typeof event.data?.id === 'string' && event.data.id !== '' ? { messageId: event.data.id } : {}),
             }
             // Adopt `#W` whenever a verified dispatched-session receipt opens an idle/unclaimed
             // turn — even when sibling dispatched sessions remain open — so hidden Bot-to-Bot
@@ -4355,6 +4376,7 @@ export function install(rt) {
               if (canAdoptTurn) {
                 // An idle turn opened purely for this receipt cannot be allowed to run unowned
                 // in user-visible chat or duplicate execution once the persisted inbox item runs.
+                purgeDispatchedInboxReceipts(id, [receiptItem])
                 if (entry.turn === undefined) {
                   entry.pendingSuppressedDispatchedReceipt = true
                 } else {
@@ -4397,6 +4419,7 @@ export function install(rt) {
         } else if (isWakingWorkSource(source)) {
           stoppedSubagentParents.delete(id)
           clearToolJobSuppression(id)
+          if (entry.turn === undefined) entry.pendingSuppressedDispatchedReceipt = false
         }
         const extractRelayPayload = (content) => {
           const blocks = Array.isArray(content) ? content : []
@@ -4611,12 +4634,16 @@ export function install(rt) {
             // right away so a human line can never sit in a hidden turn.
             if (entry.turn === undefined) {
               entry.pendingUserInput = true
+              entry.pendingSuppressedDispatchedReceipt = false
               if (source.kind === 'user' && entry.pending?.dispatchedAdopted === true) {
                 const released = entry.pendingDispatchedAdopted
                 entry.pending = undefined
                 entry.pendingDispatchedWorkId = undefined
                 entry.pendingDispatchedAdopted = undefined
-                if (released !== undefined) rt.releaseAdoptedDispatchedContinuation?.(id, released)
+                if (released !== undefined) {
+                  purgeDispatchedInboxReceipts(id, released.receipts)
+                  rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+                }
               }
             } else {
               entry.userInput = true
@@ -4625,7 +4652,10 @@ export function install(rt) {
                 entry.info = undefined
                 entry.dispatchedWorkId = undefined
                 entry.dispatchedAdopted = undefined
-                if (released !== undefined) rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+                if (released !== undefined) {
+                  purgeDispatchedInboxReceipts(id, released.receipts)
+                  rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+                }
               }
             }
             if (Number.isInteger(entry.turn)) unmarkExchangeTurn(id, entry.turn)
@@ -5560,6 +5590,7 @@ export function install(rt) {
   const forgetSessionTurn = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const entry = live.get(sessionId)
+    if (entry !== undefined) entry.pendingSuppressedDispatchedReceipt = false
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
     latestTurns.delete(sessionId)
     dropLostUserPrompt(sessionId)

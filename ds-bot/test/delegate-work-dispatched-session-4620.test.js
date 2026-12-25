@@ -1772,3 +1772,133 @@ test('#4620-R17: early child error uses non-interrupting result kind during yiel
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
 })
+
+test('#4620-R18: pendingSuppressedDispatchedReceipt never aborts legitimate turns, pre-turn preemption purges DSH inbox receipt, and synthetic upgrade survives turn switch', async (t) => {
+  const { rt, agents, agentOf, emit, emitToolsResult, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // 1) Reviewer A P1: pre-turn `pendingSuppressedDispatchedReceipt` must NOT suppress or abort
+  //    a legitimate human user turn OR a scheduler-dispatched `#W` continuation that arrives before `turn/start`.
+  await tool('delegate_work', { to: 'Writer', goal: 'Suppressed flag must not kill next turn', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-sup1', name: 'create_session', arguments: '{"title":"sup-1"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-sup1', content: [{ type: 'text', text: '{"session_id":"sup-child-1"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-sup2', name: 'create_session', arguments: '{"title":"sup-2"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-sup2', content: [{ type: 'text', text: '{"session_id":"sup-child-2"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on sup-child-1 and sup-child-2.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // sup-child-1 crashes -> unread result in SQLite inbox.
+  emit('sup-child-1', 'turn/start', { turn: 1 })
+  emit('sup-child-1', 'turn/end', { turn: 1, reason: { kind: 'error', message: 'fail' } })
+
+  // Pre-turn (no turn/start yet): sup-child-2 receipt arrives -> adoption declined, sets pendingSuppressedDispatchedReceipt,
+  // and scheduler immediately queues unified `#W1` continuation.
+  const callsBeforeDecline = followupsOf('b').length
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'sup-child-2 final receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'sup-child-2' },
+  })
+  await settled(() => followupsOf('b').length > callsBeforeDecline)
+  const w1Unified = followupsOf('b').at(-1)
+  const cancelsBeforeTurn2 = agentOf('b').calls.filter(([k]) => k === 'cancel').length
+
+  // Unified `#W1` continuation arrives before `turn/start` -> clears pendingSuppressedDispatchedReceipt and runs cleanly!
+  emit('b', 'user/message', { content: w1Unified.content, source: w1Unified.source })
+  emit('b', 'turn/start', { turn: 2 })
+  assert.equal(agentOf('b').calls.filter(([k]) => k === 'cancel').length, cancelsBeforeTurn2, 'legitimate #W continuation must NOT be cancelled by stale pendingSuppressedDispatchedReceipt')
+  emit('b', 'assistant/message', assistantText('Completed W1 cleanly without false abort.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // 2) Reviewer B P1: pre-turn user preemption of an adopted receipt purges the raw DSH inbox receipt,
+  //    defers `#W` wakeup until after the user turn (`kick: false`), and never leaks/duplicates the receipt.
+  await tool('delegate_work', { to: 'Writer', goal: 'Pre-turn preemption inbox purge', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id))
+  const w2Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id)
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-pre', name: 'create_session', arguments: '{"title":"pre-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-pre', content: [{ type: 'text', text: '{"session_id":"pre-child-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on pre-child-1.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  // Receipt sits in DSH inbox.nextTurn and adopts `#W2` pre-turn (`entry.turn === undefined`).
+  agentOf('b').inbox.nextTurn.push({
+    id: 'raw-pre-receipt-1',
+    content: [{ type: 'text', text: 'Secret pre-child-1 receipt.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'pre-child-1' },
+  })
+  const callsBeforePreempt = followupsOf('b').length
+  emit('b', 'user/message', {
+    id: 'raw-pre-receipt-1',
+    content: [{ type: 'text', text: 'Secret pre-child-1 receipt.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'pre-child-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'running')
+
+  // Before `turn/start`, human writes a DM message -> must purge `raw-pre-receipt-1` from DSH inbox,
+  // release `#W2` to `queued` with `kick: false` (no immediate dispatch racing the user turn).
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Hello before turn start!' }],
+    source: { kind: 'user', rpcId: 'human-pre-1' },
+  })
+  assert.equal(agentOf('b').inbox.nextTurn.length, 0, 'pre-turn user preemption must purge raw DSH inbox receipt')
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'queued')
+  assert.equal(followupsOf('b').length, callsBeforePreempt, 'pre-turn preemption must NOT race ahead of pending user turn')
+
+  // User turn runs and completes cleanly without settling `#W2`, then scheduler dispatches `#W2` with the SQLite receipt!
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'assistant/message', assistantText('Hi human!'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  assert.notEqual(rt.coordDb.getWork(w2Id).status, 'done')
+  await settled(() => followupsOf('b').length > callsBeforePreempt)
+  const w2Resumed = followupsOf('b').at(-1)
+  assert.equal(w2Resumed.source.coordWorkId, w2Id)
+  assert.match(textOf(w2Resumed.content), /Secret pre-child-1 receipt/)
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', { content: w2Resumed.content, source: w2Resumed.source })
+  emit('b', 'assistant/message', assistantText('Settled W2 cleanly after user turn.'))
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
+
+  // 3) Reviewer A P2: `tools/result` registers synthetic `call:<callId>` under `#W3` (deleting `pendingCreateSessionCalls`),
+  //    parent switches to a user turn (`entry.userInput = true`), and subsequent `tool/result` delivers real `childSessionId` ->
+  //    must inherit `existingSynthetic.workId` and upgrade to the concrete child session ID.
+  await tool('delegate_work', { to: 'Writer', goal: 'Synthetic upgrade across turn switch', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id && m.source.coordWorkId !== w2Id))
+  const w3Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id && m.source.coordWorkId !== w2Id)
+  const w3Id = w3Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 6 })
+  emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  emit('b', 'tool/call', { callId: 'c-syn-upg', name: 'create_session', arguments: '{"title":"syn-upg"}' })
+  emitToolsResult('b', { callId: 'c-syn-upg', name: 'create_session', arguments: '{"title":"syn-upg"}' }, {
+    value: { content: [{ type: 'text', text: 'Accepted' }], isError: false },
+    content: [{ type: 'text', text: 'Accepted' }],
+  })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w3Id), ['call:c-syn-upg'])
+  emit('b', 'assistant/message', assistantText('Waiting on syn-upg.'))
+  emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+
+  // Switch to a human user turn before the second `tool/result` delivers the concrete childSessionId.
+  emit('b', 'turn/start', { turn: 7 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Side chat' }], source: { kind: 'user', rpcId: 'side-1' } })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'c-syn-upg',
+      source: { toolName: 'create_session' },
+      content: [{ type: 'text', text: '{"session_id":"real-syn-upg-1"}' }],
+    },
+  })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w3Id), ['real-syn-upg-1'], 'synthetic wait must upgrade to real childSessionId even after switching to a user turn')
+  emit('b', 'assistant/message', assistantText('Side chat done.'))
+  emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await tool('cancel_work', { target: 'W3', reason: 'cleanup' }, 'a')
+})
