@@ -73,6 +73,27 @@ test('a Bot\'s messages in a row are one block', () => {
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {} })), ['EarlierUser', 'bot:one+two', 'EarlierUser', 'bot:three'])
 })
 
+test('Bubbles sets each bubble title from per-text times or tooltipTime, never from mentionTime alone', () => {
+  const plain = Bubbles({ texts: ['hi'], roster, selfId: 'b', actions: {}, mentionTime: 123, tooltipTime: undefined })
+  assert.equal(plain.children.find(child => child?.type?.name === 'Bubble').props.time, undefined)
+  const stacked = Bubbles({
+    texts: ['first', 'second'], roster, selfId: 'b', actions: {}, time: 30, tooltipTime: 30, mentionTime: 30,
+    mentionTimesByText: [10, 20],
+  })
+  assert.deepEqual(stacked.children.filter(child => child?.type?.name === 'Bubble').map(child => child.props.time), [10, 20])
+})
+
+test('earlier Bot rows keep the hover corridor strip in bubble layout and skip it under the flat speaker head', () => {
+  const items = [{ kind: 'bot', text: 'hi', time: 2 * MINUTE }]
+  const [bubbleRow] = ChatRows({ items, sessionId: 'b', roster, actions: {} })
+  assert.equal(bubbleRow.type.name, 'Bubbles')
+  assert.equal(bubbleRow.props.time, 2 * MINUTE)
+  const [flatRow] = ChatRows({ items, sessionId: 'b', roster: { ...roster, prefs: { layout: 'flat' } }, actions: {} })
+  assert.equal(flatRow.type, 'fragment')
+  const flatBubbles = flatRow.children.find(child => child?.type?.name === 'Bubbles')
+  assert.equal(flatBubbles.props.time, undefined)
+})
+
 test('a view row renders as a view card from its blueprint', () => {
   const items = [
     { kind: 'user', text: 'show me', time: MINUTE },
@@ -112,6 +133,36 @@ test('with the clock, a time separator sits above the first entry and after each
     { kind: 'user', text: 'back', time: 75 * MINUTE },
   ]
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {}, clock: true })), ['PartLine', 'clock', 'EarlierUser', 'bot:one+two', 'clock', 'EarlierUser'])
+})
+
+// Time separators divide the flow; the messages between them show no visible clock.
+test('time separators render their clock while messages around them render none', () => {
+  const items = [
+    { kind: 'divider', time: 0 },
+    { kind: 'user', text: 'hi', time: MINUTE },
+    { kind: 'bot', text: 'one', time: 2 * MINUTE },
+    { kind: 'user', text: 'back', time: 75 * MINUTE },
+  ]
+  const rows = ChatRows({ items, sessionId: 'b', roster, actions: {}, clock: true })
+  const every = []
+  const walk = node => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    if (node === null || typeof node !== 'object') return
+    every.push(node)
+    walk(node.children ?? node.props?.children)
+  }
+  walk(rows)
+  const separators = every.filter(node => node.props?.className === 'bt-time-sep')
+  assert.ok(separators.length >= 2, 'separators still render')
+  for (const sep of separators) {
+    assert.equal(typeof sep.children[0], 'string', 'separator keeps its clock text')
+    assert.match(sep.children[0], /\d{1,2}:\d{2}/)
+  }
+  assert.equal(every.filter(node => node.props?.className === 'bt-group-time').length, 0, 'no inline speaker clock')
+  for (const strip of every.filter(node => node.props?.className === 'bt-utime')) {
+    const visible = [strip.children ?? []].flat(Infinity).filter(child => typeof child === 'string' && child.trim() !== '')
+    assert.deepEqual(visible, [], 'time strip shows no clock text')
+  }
 })
 
 test('a reasoning row the reader opened stays open when the turn moves it to a later step', () => {
