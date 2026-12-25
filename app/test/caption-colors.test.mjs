@@ -341,7 +341,7 @@ function mountCustomBgCaptionColors({
   const headListeners = new Map()
 
   const addTo = (map, type, fn) => { (map.get(type) ?? map.set(type, new Set()).get(type)).add(fn) }
-  const fire = (map, type, event = {}) => { for (const fn of [...(map.get(type) ?? [])]) fn(event) }
+  const fire = (map, type, event = {}) => { for (const fn of Array.from(map.get(type) ?? [])) fn(event) }
 
   let curPanelOpen = panelOpen
   let curColBg = columnBg
@@ -567,7 +567,7 @@ function mountCustomBgCaptionColors({
   runInNewContext(PRELOAD_SOURCE, sandbox)
 
   const flushRafs = () => {
-    for (const [id, fn] of [...rafs]) {
+    for (const [id, fn] of Array.from(rafs)) {
       rafs.delete(id)
       fn()
     }
