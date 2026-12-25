@@ -307,14 +307,14 @@ describe('Bot-to-Bot handoff delivery and wakeup regressions (#2694, #2695)', ()
     assert.ok(delegateTool)
 
     // First delegation lands immediately on idle Worker -> marked delivered right away.
-    await delegateTool.execute({ to: 'Worker', goal: 'Task one' }, { agent: { id: 'sess-a' } })
+    await delegateTool.execute({ to: 'Worker', goal: 'Task one', deliver_to: 'me' }, { agent: { id: 'sess-a' } })
     assert.equal(agentB.followups.length, 1)
     assert.equal(rt.exchangesOf('a', 'b').length, 1)
     assert.equal(rt.exchangesOf('a', 'b')[0].text, 'Task one')
 
     // Second delegation while Worker's sess-b already holds an active claim -> deferred (`delivery_attempt === 0`),
     // MUST NOT appear as delivered in pair-*.jsonl yet!
-    await delegateTool.execute({ to: 'Worker', goal: 'Task two while busy' }, { agent: { id: 'sess-a' } })
+    await delegateTool.execute({ to: 'Worker', goal: 'Task two while busy', deliver_to: 'me' }, { agent: { id: 'sess-a' } })
     assert.equal(agentB.followups.length, 1)
     const deliveredBefore = rt.exchangesOf('a', 'b')
     assert.equal(deliveredBefore.length, 1, 'deferred second delegation must not be falsely recorded as delivered before dispatch')
