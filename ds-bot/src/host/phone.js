@@ -1669,7 +1669,7 @@ export function install(rt, {
           if (info.httpsEnabled === false) {
             transportStatus = 'offline'
             transportError = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
         } else if (!info.ip) {
@@ -1872,13 +1872,20 @@ export function install(rt, {
     read()
     const mode = effectiveMode()
     const needsWebSocket = mode === 'official' || mode === 'custom-relay'
-    blocked = !data.on ? undefined
+    const nextBlocked = !data.on ? undefined
       : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
         : needsWebSocket && typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
           : undefined
+    if (nextBlocked !== blocked) {
+      blocked = nextBlocked
+      rt.bumpLive?.('phone')
+    }
     const want = data.on === true && serve !== null && blocked === undefined
     const nextKey = configKey()
-    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) void stop()
+    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) {
+      void stop()
+      rt.bumpLive?.('phone')
+    }
     if (!want || activeKey === nextKey) return
     activeKey = nextKey
     const myGen = ++runGen
@@ -1911,6 +1918,7 @@ export function install(rt, {
   }
 
   rt.sweepPhonePairing = () => {
+    reconcile()
     if (pairing !== null && !registry.pairingOpen()) {
       pairing = null
       rt.bumpLive?.('phone')

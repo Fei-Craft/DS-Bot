@@ -391,6 +391,7 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
           data.updatedAt = Date.now()
           write()
         }
+        notifyView()
         return accessToken
       })
     })().finally(() => {

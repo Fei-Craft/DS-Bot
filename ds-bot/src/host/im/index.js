@@ -8,6 +8,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
+import { createTrackedMap } from '../live-versions.js'
 import { viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
@@ -828,9 +829,10 @@ export function install(rt) {
   // ------------------------------------------------------------------ send out
   /** @type {Map<string, {handle:any, queues:Map<string, {jobs:any[], retry?:any}>}>} */
   const runners = new Map()
-  const statuses = new Map()
+  const bumpImStatus = () => rt.bumpLive?.('imStatus')
+  const statuses = createTrackedMap(bumpImStatus)
   /** @type {Map<string, Map<string, {state:string, error?:string, at:number}>>} */
-  const sendStatuses = new Map()
+  const sendStatuses = createTrackedMap(bumpImStatus)
   const failedSends = new Map()
   const pendingSends = new Map()
   const outboundWork = new Set()
@@ -874,7 +876,6 @@ export function install(rt) {
     return jobs
   }
   const setStatus = (id, next) => {
-    rt.bumpLive?.('imStatus')
     // Adapter errors can echo platform responses that quote the token; keep them out of the UI and logs.
     if (typeof next.error === 'string' && next.error !== '') return statuses.set(id, { ...next, error: rt.redactSecrets(next.error), at: Date.now() })
     return statuses.set(id, { ...next, at: Date.now() })

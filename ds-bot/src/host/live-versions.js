@@ -41,6 +41,7 @@ export const LIVE_DOMAIN_SET = new Set(LIVE_DOMAINS)
 // Computer-local live domains excluded from remote/relay/phone state payloads.
 export const REMOTE_EXCLUDED_LIVE_DOMAINS = new Set([
   'api',
+  'cloudAuth',
   'telemetryPrompt',
   'releaseNotes',
   'userQuestions',

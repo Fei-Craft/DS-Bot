@@ -1001,3 +1001,134 @@ test('real host review regressions: mail Google pending url backfill, phone writ
   assert.ok(phoneRt.liveVersions.versionOf('phone') > phoneVersionBeforeOffline, 'probe failure must bump phone when transitioning to offline')
 })
 
+test('legacy clients without liveVersions keep models on revision updates, and remote deltas exclude cloudAuth', async (t) => {
+  const harness = makeChannelHarness()
+  t.after(harness.dispose)
+
+  const initial = await harness.rt.channelCall('state', { since: -1, models: '' })
+  assert.equal(initial.ok, true)
+  assert.equal(Array.isArray(initial.value.models), true)
+  const modelsKey = initial.value.modelsKey
+
+  // Revision bump: legacy/mobile poll WITHOUT `liveVersions` must still receive `models`.
+  await harness.rt.save()
+  const legacyUpdate = await harness.rt.channelCall('state', { since: initial.value.revision, models: modelsKey })
+  assert.equal(legacyUpdate.ok, true)
+  assert.equal(Array.isArray(legacyUpdate.value.models), true, 'legacy/mobile clients without liveVersions must still receive models on revision updates')
+  assert.equal(legacyUpdate.value.models.length, 2)
+
+  // Remote delta must exclude `cloudAuth` and not advance remote liveKey on `cloudAuth` bumps.
+  const remoteInit = await harness.rt.channelCall('state', { since: -1, models: '', liveVersions: {} }, undefined, true)
+  assert.equal(remoteInit.ok, true)
+  assert.equal('cloudAuth' in remoteInit.value, false, 'remote state must exclude cloudAuth')
+  const remoteKeyBefore = remoteInit.value.liveKey
+  harness.rt.bumpLive('cloudAuth')
+  const remoteAfter = await harness.rt.channelCall('state', {
+    since: remoteInit.value.revision,
+    models: remoteInit.value.modelsKey,
+    liveVersions: remoteInit.value.liveVersions,
+  }, undefined, true)
+  assert.equal(remoteAfter.ok, true)
+  assert.equal(remoteAfter.value.liveKey, remoteKeyBefore, 'cloudAuth bump must not churn remote liveKey')
+  assert.equal(remoteAfter.value.liveDelta, undefined)
+})
+
+test('mergeLiveRosterDelta and createTeamPull preserve roster reference when DAG-propagated delta field is equal', async () => {
+  const store = createTeamStore({ storage: { getItem: () => null, setItem: () => {} } })
+  const inboxValue = { count: 0, counts: { decide: 0, fix: 0, suggest: 0 }, items: [] }
+  const replies = [
+    {
+      revision: 1,
+      modelsKey: 'm1',
+      liveKey: 'run-1:1',
+      liveDelta: true,
+      liveVersions: { work: 'run-1:1', inbox: 'run-1:1' },
+      bots: [{ id: 'bot-a', sessionId: 'bot-a', parts: ['bot-a'] }],
+      rooms: [],
+      agents: [],
+      sections: [],
+      models: [{ ref: 'deepseek/v4' }],
+      inbox: inboxValue,
+      work: { bots: {}, approvals: [] },
+    },
+    {
+      revision: 1,
+      unchanged: true,
+      liveKey: 'run-1:2',
+      liveDelta: true,
+      liveVersions: { work: 'run-1:2', inbox: 'run-1:2' },
+      work: { bots: { 'bot-a': { turn: 1, tool: 'read' } }, approvals: [] },
+      // Equal JSON content propagated by work -> inbox DAG:
+      inbox: { count: 0, counts: { decide: 0, fix: 0, suggest: 0 }, items: [] },
+    },
+  ]
+
+  const { pull } = createTeamPull({
+    call: async () => replies.shift(),
+    store,
+  })
+
+  assert.equal(await pull(), true)
+  const rosterBefore = store.roster.getSnapshot()
+  const inboxBefore = rosterBefore.inbox
+
+  // `work` changed so pull returns true, but equal `inbox` must NOT replace roster snapshot or inbox reference.
+  assert.equal(await pull(), true)
+  assert.equal(store.roster.getSnapshot(), rosterBefore, 'equal DAG-propagated inbox must preserve roster snapshot reference')
+  assert.equal(store.roster.getSnapshot().inbox, inboxBefore, 'equal DAG-propagated inbox must preserve inbox reference')
+  assert.deepEqual(mergeLiveRosterDelta({ inbox: { count: 0, counts: { decide: 0, fix: 0, suggest: 0 }, items: [] } }, rosterBefore), {})
+})
+
+test('writable host ignores non-projection coordDb writes and bumps secrets on external refresh', async (t) => {
+  const { rt, call, stop } = startRealHost({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['bot-a'],
+    bots: {
+      'bot-a': { id: 'bot-a', name: 'Alice', color: 'blue', model: 'm1', createdAt: 1 },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+  })
+  t.after(stop)
+
+  let liveVersions = {}
+  let revision = -1
+  let modelsKey = ''
+  const poll = async () => {
+    const res = await call('state', { since: revision, models: modelsKey, liveVersions })
+    assert.equal(res.ok, true)
+    const val = res.value
+    if (val.revision !== undefined) revision = val.revision
+    if (val.modelsKey !== undefined) modelsKey = val.modelsKey
+    if (val.liveVersions) liveVersions = { ...liveVersions, ...val.liveVersions }
+    return val
+  }
+
+  await poll()
+  // Open coordDb and perform a baseline poll so lastCoordDb / lastCoordDbView initialize.
+  const db = rt.coordDb
+  await poll()
+
+  // Insert an unrelated work row that does NOT change waiting/paused/delegations views.
+  db.createWork({
+    workId: 'w-unrelated-meta',
+    kind: 'foreground',
+    originKind: 'user',
+    status: 'running',
+    botId: 'bot-a',
+    title: 'background metadata only',
+  })
+  const afterUnrelated = await poll()
+  assert.equal(afterUnrelated.unchanged, true)
+  assert.equal(afterUnrelated.liveDelta, undefined, 'writable coordDb writes that do not alter waiting/paused/delegations must not emit work/activity/inbox deltas')
+
+  // External secret refresh must bump secrets.
+  const secretsBefore = rt.liveVersions.versionOf('secrets')
+  const refreshRes = await call('secret-refresh-external', {})
+  assert.equal(refreshRes.ok, true)
+  assert.ok(rt.liveVersions.versionOf('secrets') > secretsBefore, 'secret-refresh-external must bump secrets domain')
+})
+
+

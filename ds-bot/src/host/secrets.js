@@ -1014,6 +1014,7 @@ export function install(rt) {
 
   let usedTimer = null
   const noteUsed = () => {
+    rt.bumpLive?.('secrets')
     if (usedTimer !== null) return
     usedTimer = setTimeout(() => {
       usedTimer = null
@@ -1733,6 +1734,7 @@ export function install(rt) {
     pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
+    rt.bumpLive?.('secrets')
     if (hadCachedValues) rt.secretsChanged?.()
   }
   const onPrefsChanged = ({ shellModeChanged = false, providersChanged = false } = {}) => {

@@ -545,7 +545,8 @@ export function install(rt) {
   const stoppedRoomTurns = new Set()
   // Running DSH subagents spawned by each Bot Session: parentSessionId -> Map<childId, info>.
   /** @type {Map<string, Map<string, {childId:string, label?:string, since:number, parentTurn?:number, workId?:string}>>} */
-  const subagentsByParent = new Map()
+  const bumpSubagentWork = () => rt.bumpLive?.('work', 'activity')
+  const subagentsByParent = createTrackedMap(bumpSubagentWork)
   const stoppedRoomBackgroundTurns = new Map()
   const roomJobTurns = new Map()
   /** @type {Map<string, string>} childId -> parentSessionId */
@@ -588,7 +589,7 @@ export function install(rt) {
     if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId) && !dispatchedSessionParent.has(parentId))) return
     subagentParent.set(childId, parentId)
     let map = subagentsByParent.get(parentId)
-    if (map === undefined) subagentsByParent.set(parentId, map = new Map())
+    if (map === undefined) subagentsByParent.set(parentId, map = createTrackedMap(bumpSubagentWork))
     const existing = map.get(childId)
     const parentEntry = live.get(parentId)
     const redact = rt.groupVaultMask?.(parentId) ?? (value => value)
@@ -5147,7 +5148,11 @@ export function install(rt) {
         entry.lastCalled = called
         // The live doing-line is display-only: reasoning markup a gateway inlined
         // into the text stream never shows in it.
-        entry.step = called && text !== HANDOFF_ACK ? stripReasoning(stripWrittenCalls(text)) || undefined : undefined
+        const nextStep = called && text !== HANDOFF_ACK ? stripReasoning(stripWrittenCalls(text)) || undefined : undefined
+        if (entry.step !== nextStep) {
+          entry.step = nextStep
+          rt.bumpLive?.('work')
+        }
         break
       }
       case 'turn/end': {

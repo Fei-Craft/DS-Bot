@@ -708,8 +708,33 @@ export function install(rt) {
   let lastProbeTelemetryPrompt
   let lastProbeMemoryReviews
   let lastProbeReleaseNotesKey
+  let lastProbeModelsKey
   let lastCoordDb = null
   let lastCoordChangeVersion
+  let lastCoordDbView = null
+  const deepEqualValue = (a, b) => {
+    if (Object.is(a, b)) return true
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+    const aArr = Array.isArray(a)
+    if (aArr !== Array.isArray(b)) return false
+    if (aArr) {
+      if (a.length !== b.length) return false
+      for (let i = 0; i < a.length; i += 1) if (!deepEqualValue(a[i], b[i])) return false
+      return true
+    }
+    const keysA = Object.keys(a)
+    const keysB = Object.keys(b)
+    if (keysA.length !== keysB.length) return false
+    for (const key of keysA) {
+      if (!Object.hasOwn(b, key) || !deepEqualValue(a[key], b[key])) return false
+    }
+    return true
+  }
+  const readCoordDbView = () => ({
+    waiting: rt.waitingView?.() ?? {},
+    paused: rt.pausedWorksView?.() ?? [],
+    delegations: rt.roomDelegationsView?.() ?? {},
+  })
   const readCoordChangeVersion = (db) => {
     if (!db || db.isClosed?.()) return undefined
     try {
@@ -726,6 +751,7 @@ export function install(rt) {
     const telemetryPrompt = rt.telemetry?.shouldPromptNotice?.() === true
     const memoryReviews = rt.memoryReviews()
     const releaseNotesKey = `${rt.currentReleaseVersion?.() ?? ''}|${state.lastSeenVersion ?? ''}`
+    const currentModelsKey = modelsKey()
     rt.sweepSideAppOpens?.()
     rt.sweepPhonePairing?.()
     const coordDb = ro !== null ? readOnlyCoord() : (rt.existingCoordDb?.() ?? null)
@@ -737,8 +763,10 @@ export function install(rt) {
       lastProbeTelemetryPrompt = telemetryPrompt
       lastProbeMemoryReviews = memoryReviews
       lastProbeReleaseNotesKey = releaseNotesKey
+      lastProbeModelsKey = currentModelsKey
       lastCoordDb = coordDb
       lastCoordChangeVersion = coordVer
+      lastCoordDbView = ro === null && coordDb !== null ? readCoordDbView() : null
       return
     }
     if (ro !== lastProbeReadOnly) {
@@ -762,12 +790,38 @@ export function install(rt) {
       lastProbeReleaseNotesKey = releaseNotesKey
       bumpLive('releaseNotes')
     }
+    if (currentModelsKey !== lastProbeModelsKey) {
+      lastProbeModelsKey = currentModelsKey
+      bumpLive('inbox')
+    }
     if (coordDb !== lastCoordDb || (coordDb !== null && (coordVer === undefined || coordVer !== lastCoordChangeVersion))) {
       lastCoordDb = coordDb
       lastCoordChangeVersion = coordVer
-      // DAG expands `work` -> `inbox`; read-only hosts also refresh `botTails` on external DB writes.
-      if (ro !== null) bumpLive('work', 'activity', 'botTails')
-      else bumpLive('work', 'activity')
+      if (ro !== null) {
+        lastCoordDbView = null
+        // Read-only hosts detect external DB commits via PRAGMA data_version.
+        bumpLive('work', 'activity', 'botTails')
+      } else if (coordDb !== null) {
+        // On writable hosts, `total_changes()` fires on every SQLite write (including
+        // call/API metadata that does not affect `work`/`activity`). Only bump when the
+        // DB-derived `work`/`activity` projections actually changed.
+        const nextView = readCoordDbView()
+        const prevView = lastCoordDbView
+        lastCoordDbView = nextView
+        if (prevView === null) {
+          bumpLive('work', 'activity')
+        } else {
+          const waitingChanged = !deepEqualValue(nextView.waiting, prevView.waiting)
+          if (waitingChanged) {
+            bumpLive('work', 'activity')
+          } else if (!deepEqualValue(nextView.paused, prevView.paused) || !deepEqualValue(nextView.delegations, prevView.delegations)) {
+            bumpLive('work')
+          }
+        }
+      } else {
+        lastCoordDbView = null
+        bumpLive('work', 'activity')
+      }
     }
   }
 
@@ -1256,7 +1310,7 @@ export function install(rt) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
             return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...answer.buildAll() })
           }
-          const omitModels = body.since !== undefined && body.since >= 0 && typeof body.models === 'string' && body.models === currentModelsKey
+          const omitModels = clientVersions !== null && body.since !== undefined && body.since >= 0 && typeof body.models === 'string' && body.models === currentModelsKey
           // A phone asks for photos by reference and fetches each once (`avatar`).
           const livePayload = clientVersions !== null
             ? { liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta }
