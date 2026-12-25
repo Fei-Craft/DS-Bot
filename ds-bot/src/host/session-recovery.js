@@ -7,8 +7,9 @@
 // read-only fail-all inspection via `session-log-repair.js`.
 // Never mutates, deletes, or overwrites DSH-owned session files or private caches.
 import {
+  analyzeSessionErrorOwnership,
   buildSessionRecoveryCommands,
-  duplicateSessionIdFromError,
+  corruptLogPathFromError,
   errorSessionId,
   extractRawLogPath,
   isCorruptSessionError,
@@ -130,16 +131,17 @@ export function install(rt) {
         // Fall back to the path reported in DSH's own host-side corruption error.
       }
     }
-    if (error === undefined) return undefined
-    const sid = errorSessionId(error)
-    if (sid !== undefined && sid !== sessionId) return undefined
-    const dupSid = duplicateSessionIdFromError(error)
-    if (dupSid !== undefined && dupSid !== sessionId) return undefined
+    if (error === undefined || isForeignSessionError(error, sessionId)) return undefined
     const quotedSessionId = quotedSessionIdFromError(error)
-    if (quotedSessionId !== undefined && quotedSessionId !== sessionId) return undefined
-    const rawPath = extractRawLogPath(error) ?? (typeof error === 'object' ? extractRawLogPath(error.cause) : undefined)
-    if (rawPath === undefined) return undefined
-    return { path: rawPath, authoritative: false, messageMatchesSession: quotedSessionId === sessionId }
+    const rawPath = extractRawLogPath(error)
+    if (rawPath !== undefined) {
+      return { path: rawPath, authoritative: false, messageMatchesSession: quotedSessionId === sessionId }
+    }
+    const corruptPath = corruptLogPathFromError(error)
+    if (corruptPath !== undefined) {
+      return { path: corruptPath, authoritative: false, messageMatchesSession: false }
+    }
+    return undefined
   }
 
   async function resolveLogPath(sessionId, error) {
@@ -284,23 +286,18 @@ export function install(rt) {
     const controller = serviceOf(ctx, 'sessionController')
     const handleProbeCorrupt = async (probeError) => {
       if (disposed || generationOf(sessionId) !== gen) return undefined
-      const probeSid = errorSessionId(probeError)
-      if (probeSid !== undefined && probeSid !== sessionId) return undefined
-      const dupSid = duplicateSessionIdFromError(probeError)
-      if (dupSid !== undefined && dupSid !== sessionId) return undefined
-      const quotedSid = quotedSessionIdFromError(probeError)
-      if (quotedSid !== undefined && quotedSid !== sessionId) return undefined
+      const ownership = analyzeSessionErrorOwnership(probeError, sessionId)
+      if (ownership.foreignId || ownership.unattributedListing) return undefined
       const explicitDshCorrupt = isExplicitCorruptSessionError(probeError)
       const gatewayWrappedCorrupt = isGatewayWrappedCorruptSessionError(probeError)
       const persistenceWrappedCorrupt = isPersistenceWrappedCorruptSessionError(probeError)
       if (!explicitDshCorrupt && !persistenceWrappedCorrupt && !isCorruptSessionError(probeError)) return undefined
-      const rawPath = quotedSid === sessionId
-        ? undefined
-        : (extractRawLogPath(probeError) ?? (typeof probeError === 'object' ? extractRawLogPath(probeError.cause) : undefined))
-      if (rawPath !== undefined && isForeignRawLogPath(sessionId, rawPath)) {
+      if (ownership.suspiciousPaths.length > 0) {
         const resolved = await resolveLogLocation(sessionId, probeError)
         if (disposed || generationOf(sessionId) !== gen) return undefined
-        if (resolved?.authoritative !== true || resolved.path !== rawPath) return undefined
+        if (resolved?.authoritative !== true || ownership.suspiciousPaths.some(path => resolved.path !== path)) {
+          return undefined
+        }
       }
       const record = await inspectAndRecord(sessionId, probeError, { publish: true })
       // Keep live DSH corruption confirmation separate from cached structural status

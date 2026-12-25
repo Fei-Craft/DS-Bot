@@ -15,6 +15,8 @@ import {
   REMOTE_CORRUPT_SESSION_MESSAGE,
   buildOfflineRepairCommand,
   buildSessionRecoveryCommands,
+  corruptLogPathFromError,
+  duplicateSessionIdFromError,
   errorSessionId,
   hasExplicitCorruptSessionCode,
   isCorruptSessionError,
@@ -2190,4 +2192,383 @@ test('P1-2: recover-session runs passive read-only probes before treating archiv
   assert.equal(afterUnarchive.value.sessionId, 's-arch-2')
   assert.equal(rt.chatOf('b2'), 's-arch-2')
   assert.equal(createdSeq, 1)
+})
+
+test('PR #4203 P1-1 & P1-2: serialized duplicate-id and corrupt [Zstandard] session log paths enforce foreign-session guards across probes and recovery', async (t) => {
+  const makeQueryError = (message, cause) => Object.assign(
+    new Error(message, cause === undefined ? undefined : { cause }),
+    { name: 'SessionQueryError', code: 'SESSION_QUERY_PERSISTENCE_FAILED' },
+  )
+
+  // 1) P1-1: Serialized SESSION_QUERY_PERSISTENCE_FAILED wrapping `duplicate JSONL session id "<other>"`
+  //    (with observe, read stored, listing, case-variation, and nested session-pool wrappers).
+  const serializedForeignDups = [
+    [
+      'serialized observe wrapper',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to observe session "bot-a": duplicate JSONL session id "other-id" appears in multiple project directories',
+      },
+    ],
+    [
+      'serialized read stored wrapper',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to read stored session "bot-a": duplicate JSONL session id "other-id" appears in multiple project directories',
+      },
+    ],
+    [
+      'serialized listing wrapper',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'session persistence listing failed: duplicate JSONL session id "other-id" appears in multiple project directories',
+      },
+    ],
+    [
+      'serialized case-insensitive wrapper',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'Failed to observe session "bot-a": Duplicate JSONL session id "other-id" appears in multiple project directories',
+      },
+    ],
+    [
+      'nested session-pool wrapper around serialized duplicate-id error',
+      Object.assign(
+        new Error('failed to observe session "bot-a": duplicate JSONL session id "other-id" appears in multiple project directories', {
+          cause: {
+            code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+            message: 'failed to observe session "bot-a": duplicate JSONL session id "other-id" appears in multiple project directories',
+          },
+        }),
+        { code: 'SESSION_QUERY_PERSISTENCE_FAILED' },
+      ),
+    ],
+  ]
+  for (const [label, err] of serializedForeignDups) {
+    assert.equal(isPersistenceWrappedCorruptSessionError(err), true, `precondition: must match persistence corrupt (${label})`)
+    assert.equal(duplicateSessionIdFromError(err), 'other-id', `duplicateSessionIdFromError must extract other-id (${label})`)
+    assert.equal(isForeignSessionError(err, 'bot-a'), true, `isForeignSessionError must reject foreign duplicate id (${label})`)
+  }
+  assert.equal(
+    duplicateSessionIdFromError('session persistence listing failed: duplicate JSONL session id "other-id" appears in multiple project directories'),
+    'other-id',
+  )
+
+  const serializedOwnDupObserve = {
+    code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+    message: 'failed to observe session "bot-a": duplicate JSONL session id "bot-a" appears in multiple project directories',
+  }
+  const serializedOwnDupList = {
+    code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+    message: 'session persistence listing failed: duplicate JSONL session id "bot-a" appears in multiple project directories',
+  }
+  for (const err of [serializedOwnDupObserve, serializedOwnDupList]) {
+    assert.equal(duplicateSessionIdFromError(err), 'bot-a')
+    assert.equal(isForeignSessionError(err, 'bot-a'), false)
+    assert.equal(isForeignSessionError(err, 'bot-b'), true)
+  }
+
+  // 2) P1-2: Foreign `corrupt [Zstandard] session log "<path>":` (live cause & serialized,
+  //    listing & observe/read wrappers, Windows & encoded segments, requested id mismatch,
+  //    nested foreign causes, and unattributed corpus-wide listing failures).
+  const foreignCorruptPathCases = [
+    [
+      'live listing corrupt session log',
+      makeQueryError(
+        'session persistence listing failed: corrupt session log "/data/sessions/other-session/session.v4.jsonl.zstd": header id "other-session" and cwd identify "/other"',
+        new Error('corrupt session log "/data/sessions/other-session/session.v4.jsonl.zstd": header id "other-session" and cwd identify "/other"'),
+      ),
+      '/data/sessions/other-session/session.v4.jsonl.zstd',
+    ],
+    [
+      'serialized listing corrupt session log',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'session persistence listing failed: corrupt session log "/data/sessions/other-session/session.v4.jsonl.zstd": header id "other-session" and cwd identify "/other"',
+      },
+      '/data/sessions/other-session/session.v4.jsonl.zstd',
+    ],
+    [
+      'live listing corrupt Zstandard session log',
+      makeQueryError(
+        'session persistence listing failed: corrupt Zstandard session log "/data/sessions/other-session/session.v4.jsonl.zstd": invalid frame magic at byte 0',
+        new Error('corrupt Zstandard session log "/data/sessions/other-session/session.v4.jsonl.zstd": invalid frame magic at byte 0'),
+      ),
+      '/data/sessions/other-session/session.v4.jsonl.zstd',
+    ],
+    [
+      'serialized listing corrupt Zstandard session log',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'session persistence listing failed: corrupt Zstandard session log "/data/sessions/other-session/session.v4.jsonl.zstd": invalid frame magic at byte 0',
+      },
+      '/data/sessions/other-session/session.v4.jsonl.zstd',
+    ],
+    [
+      'serialized observe wrapper around foreign corrupt session log (quoted target must NOT mask foreign log path)',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to observe session "bot-a": corrupt session log "/data/sessions/other-session/session.v4.jsonl.zstd": header id cannot name a storage path',
+      },
+      '/data/sessions/other-session/session.v4.jsonl.zstd',
+    ],
+    [
+      'live read stored wrapper around foreign corrupt Zstandard session log',
+      makeQueryError(
+        'failed to read stored session "bot-a": corrupt Zstandard session log "/data/sessions/other-session.v4.jsonl.zstd": bad frame',
+        new Error('corrupt Zstandard session log "/data/sessions/other-session.v4.jsonl.zstd": bad frame'),
+      ),
+      '/data/sessions/other-session.v4.jsonl.zstd',
+    ],
+    [
+      'Windows foreign corrupt session log path',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'session persistence listing failed: corrupt session log "C:\\Users\\Public\\.dsh\\sessions\\other-session\\session.v4.jsonl.zstd": header id mismatch',
+      },
+      'C:\\Users\\Public\\.dsh\\sessions\\other-session\\session.v4.jsonl.zstd',
+    ],
+    [
+      'DSH encodeSegment foreign directory name with dot/escape',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'session persistence listing failed: corrupt session log "/data/sessions/other~003Asession/session.v4.jsonl.zstd": header id mismatch',
+      },
+      '/data/sessions/other~003Asession/session.v4.jsonl.zstd',
+    ],
+  ]
+  for (const [label, err, expectedPath] of foreignCorruptPathCases) {
+    assert.equal(isPersistenceWrappedCorruptSessionError(err), true, `precondition: must match persistence corrupt (${label})`)
+    assert.equal(corruptLogPathFromError(err), expectedPath, `corruptLogPathFromError must extract path (${label})`)
+    assert.equal(isForeignSessionError(err, 'bot-a'), true, `isForeignSessionError must reject foreign log path (${label})`)
+  }
+
+  // Same-session corrupt log paths (both plain and Zstandard, observe and listing) stay target-owned.
+  const ownCorruptPathCases = [
+    {
+      code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+      message: 'session persistence listing failed: corrupt session log "/data/sessions/bot-a/session.v4.jsonl.zstd": header id "wrong" and cwd identify "/other"',
+    },
+    {
+      code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+      message: 'failed to observe session "bot-a": corrupt Zstandard session log "/data/sessions/bot-a/session.v4.jsonl.zstd": invalid frame magic at byte 0',
+    },
+    makeQueryError(
+      'failed to observe session "bot-a": corrupt session log "/data/sessions/bot-a/session.v4.jsonl.zstd": requested id "bot-a" does not match header id "other-id"',
+      new Error('corrupt session log "/data/sessions/bot-a/session.v4.jsonl.zstd": requested id "bot-a" does not match header id "other-id"'),
+    ),
+  ]
+  for (const err of ownCorruptPathCases) {
+    assert.equal(isPersistenceWrappedCorruptSessionError(err), true)
+    assert.equal(corruptLogPathFromError(err), '/data/sessions/bot-a/session.v4.jsonl.zstd')
+    assert.equal(isForeignSessionError(err, 'bot-a'), false)
+    assert.equal(isForeignSessionError(err, 'other-session'), true)
+  }
+
+  // Requested id mismatch, query-wrapped foreign (raw log: ...), nested foreign causes,
+  // and unattributed corpus-wide listing failures must be rejected.
+  assert.equal(
+    isForeignSessionError(
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to observe session "bot-a": corrupt Zstandard session log: header frame failed validation (raw log: /data/sessions/other-session/session.v4.jsonl.zstd)',
+      },
+      'bot-a',
+    ),
+    true,
+    'query wrapper naming bot-a must not mask a foreign (raw log: ...) path',
+  )
+  assert.equal(
+    isForeignSessionError(
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to observe session "bot-a": corrupt session log "/data/sessions/bot-a/session.v4.jsonl.zstd": requested id "other-id" does not match header id "bot-a"',
+      },
+      'bot-a',
+    ),
+    true,
+    'foreign requested id must fail closed even when log path matches',
+  )
+  assert.equal(
+    isForeignSessionError(
+      Object.assign(new Error('failed to observe session "bot-a": nested foreign'), {
+        sessionId: 'bot-a',
+        cause: Object.assign(new Error('session "other-id": stored log is corrupt'), { sessionId: 'other-id' }),
+      }),
+      'bot-a',
+    ),
+    true,
+    'nested foreign cause.sessionId/quoted session must not be shadowed by matching outer wrapper',
+  )
+  for (const unattributedListingErr of [
+    {
+      code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+      message: 'session persistence listing failed: session header uses retired policy baseline fields',
+    },
+    makeQueryError(
+      'session persistence listing failed: session generation filename identifies v4, but its header identifies v3',
+      new Error('session generation filename identifies v4, but its header identifies v3'),
+    ),
+    {
+      code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+      message: 'session persistence listing failed: corrupt session log: header line is not valid JSON',
+    },
+  ]) {
+    assert.equal(isForeignSessionError(unattributedListingErr, 'bot-a'), true, `unattributed listing error must fail closed: ${unattributedListingErr.message}`)
+  }
+
+  // 3) End-to-end host verification: handleProbeCorrupt, decorateCorruptSessionError, and
+  //    verifyLostOrCorruptSession (with verifier AND verifier-less fallback).
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-foreign-extract-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const botDir = join(home, 'sessions', 'bot-a')
+  mkdirSync(botDir, { recursive: true })
+  const botLogPath = join(botDir, 'session.v4.jsonl.zstd')
+  const botHeader = { version: 4, id: 'bot-a', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }
+  writeV4ZstdLog(botLogPath, botHeader, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+  const customOwnPath = join(home, 'opaque-custom-log.v4.jsonl.zstd')
+  writeV4ZstdLog(customOwnPath, botHeader, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'bot-a', name: 'Chief', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let createdSeq = 0
+  let activeErr
+  let statPath = botLogPath
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionPersistence = {
+    stat: async id => (id === 'bot-a' && statPath !== undefined ? { header: botHeader, location: { kind: 'jsonl', path: statPath } } : undefined),
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    events: async () => { throw activeErr },
+    resolveAgent: async (id) => {
+      if (id === 'bot-a') return { error: activeErr }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+
+  const hostForeignCases = [
+    ...serializedForeignDups,
+    ...foreignCorruptPathCases.map(([label, err]) => [label, err]),
+    [
+      'unattributed listing retired policy baseline',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'session persistence listing failed: session header uses retired policy baseline fields',
+      },
+    ],
+  ]
+
+  // With passive controller.events verifier: none of the foreign errors may quarantine or replace bot-a.
+  for (const [label, err] of hostForeignCases) {
+    activeErr = err
+    const probed = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+    assert.equal(probed, undefined, `handleProbeCorrupt must return undefined for ${label}`)
+    assert.equal(rt.corruptSessionOf('bot-a'), undefined, `must not quarantine bot-a for ${label}`)
+
+    const decorated = await rt.decorateCorruptSessionError('bot-a', err)
+    assert.equal(decorated, err, `decorateCorruptSessionError must pass through foreign error untouched for ${label}`)
+    assert.equal(rt.corruptSessionOf('bot-a'), undefined, `decorateCorruptSessionError must not quarantine bot-a for ${label}`)
+
+    const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(recovered.ok, false, `recover-session must refuse replacement for ${label}`)
+    assert.equal(createdSeq, 0, `must not create a replacement session for ${label}`)
+    assert.equal(rt.chatOf('m1'), 'bot-a', `must keep bot-a intact for ${label}`)
+    assert.equal(rt.corruptSessionOf('bot-a'), undefined, `must leave bot-a unquarantined after recover-session for ${label}`)
+  }
+
+  // Without any parse-capable verifier (verifier-less fallback in verifyLostOrCorruptSession):
+  // foreign serialized duplicate-id and corrupt log path errors must STILL refuse replacement.
+  const origEvents = ctx.sessionController.events
+  ctx.sessionController.events = undefined
+  try {
+    for (const [label, err] of [serializedForeignDups[0], serializedForeignDups[2], [foreignCorruptPathCases[0][0], foreignCorruptPathCases[0][1]], [foreignCorruptPathCases[3][0], foreignCorruptPathCases[3][1]]]) {
+      activeErr = err
+      const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
+      assert.equal(recovered.ok, false, `verifier-less recover-session must refuse replacement for ${label}`)
+      assert.equal(createdSeq, 0, `verifier-less fallback must not replace bot-a for ${label}`)
+      assert.equal(rt.chatOf('m1'), 'bot-a')
+    }
+  } finally {
+    ctx.sessionController.events = origEvents
+  }
+
+  // Authoritative `resolveLogLocation` override: when stat('bot-a') proves ownership of a
+  // non-matching custom path, handleProbeCorrupt MUST still confirm corruption.
+  statPath = customOwnPath
+  activeErr = makeQueryError(
+    `failed to observe session "bot-a": corrupt session log "${customOwnPath}": header id cannot name a storage path`,
+    new Error(`corrupt session log "${customOwnPath}": header id cannot name a storage path`),
+  )
+  const overrideProbed = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+  assert.equal(overrideProbed?.confirmedByDsh, true, 'authoritative stat(sessionId) ownership must override suspicious corrupt log path')
+  assert.equal(overrideProbed?.logPath, customOwnPath)
+  rt.clearCorruptSession('bot-a')
+
+  // Same-session corrupt Zstandard session log path confirms corruption and allows recovery.
+  statPath = botLogPath
+  activeErr = {
+    code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+    message: `session persistence listing failed: corrupt Zstandard session log "${botLogPath}": invalid frame magic at byte 0`,
+  }
+  const ownPathProbed = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+  assert.equal(ownPathProbed?.confirmedByDsh, true, 'same-session corrupt Zstandard session log must confirm corruption')
+  assert.equal(ownPathProbed?.logPath, botLogPath)
+  rt.clearCorruptSession('bot-a')
+
+  // Same-session serialized duplicate JSONL session id confirms corruption and recovers end-to-end.
+  activeErr = serializedOwnDupList
+  const ownDupProbed = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+  assert.equal(ownDupProbed?.confirmedByDsh, true, 'same-session serialized duplicate id must confirm corruption')
+  const ownRecovered = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(ownRecovered.ok, true, ownRecovered.error?.message)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+  assert.equal(rt.corruptSessionOf('bot-a'), undefined)
 })

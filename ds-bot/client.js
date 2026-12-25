@@ -122866,15 +122866,32 @@ var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
   "SESSION_QUERY_CORRUPT_SESSION",
   ...PERSISTENCE_CORRUPT_ERROR_CODES
 ]);
+var SERIALIZED_QUERY_PREFIX_SRC = '(?:failed to (?:observe|read stored) session "[^"\\r\\n]+": |session persistence listing failed: )';
+var SERIALIZED_QUERY_PREFIX_RE = new RegExp(`^${SERIALIZED_QUERY_PREFIX_SRC}`, "i");
+var PERSISTENCE_LISTING_PREFIX_RE = /^session persistence listing failed:\s*/i;
 var PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b)/i;
-var DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/;
-var SERIALIZED_PERSISTENCE_CORRUPT_RE = /^(?:failed to (?:observe|read stored) session "[^"\r\n]+": |session persistence listing failed: )(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b|duplicate JSONL session id "[\s\S]+" appears in multiple project directories$)/i;
+var DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/i;
+var WRAPPED_DUPLICATE_SESSION_ID_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}?duplicate JSONL session id "([\\s\\S]+)" appears in multiple project directories$`,
+  "i"
+);
+var SERIALIZED_PERSISTENCE_CORRUPT_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}(?:corrupt session log\\b|corrupt Zstandard session log\\b|session generation filename identifies v\\d+, but its header identifies v\\d+|session header uses retired policy baseline fields\\b|duplicate JSONL session id "[\\s\\S]+" appears in multiple project directories$)`,
+  "i"
+);
 var LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/;
 var ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/;
 var RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i;
 var GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i;
 var UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i;
-var CORRUPT_LOG_PATH_RE = /^corrupt session log "([\s\S]+?)": /;
+var CORRUPT_LOG_PATH_RE = /^corrupt (?:Zstandard )?session log "([\s\S]+?)": /i;
+var WRAPPED_CORRUPT_LOG_PATH_RE = new RegExp(
+  `^(?:${SERIALIZED_QUERY_PREFIX_SRC}|(?:stored session "[^"\\r\\n]+" is corrupt: )?(?:session "[^"\\r\\n]+": stored log is corrupt: )?(?:Error: )?)corrupt (?:Zstandard )?session log "([\\s\\S]+?)": `,
+  "i"
+);
+var REQUESTED_ID_AFTER_LOG_PATH_RE = /^requested id "([^"\r\n]+)" does not match header id "/i;
+var RAW_LOG_ANNOTATION_RE = /\(raw log:\s*([^)\r\n]+)\)/;
+var QUOTED_SESSION_ID_GLOBAL_RE = /\bsession\s+"([^"]+)"/gi;
 var RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/;
 var GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/;
 var SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY|PERM|NOLFS|AUTH)/;
@@ -122977,67 +122994,151 @@ function hasPersistenceCorruptCause(chain) {
   }
   return false;
 }
-function extractRawLogPath(error) {
-  if (error === void 0 || error === null) return void 0;
-  const message = String(error?.message ?? error ?? "");
-  const match = /\(raw log:\s*([^)\r\n]+)\)/.exec(message);
-  const path2 = match?.[1]?.trim();
-  return path2 && path2.length > 0 ? path2 : void 0;
+function errorMessages(error) {
+  if (error === void 0 || error === null) return [];
+  if (typeof error !== "object") return [String(error)];
+  return collectErrorChain(error).map((node) => String(node?.message ?? node));
 }
-function errorSessionId(error) {
-  if (error === void 0 || error === null || typeof error !== "object") return void 0;
+function collectRawLogPaths(error) {
+  const paths = [];
+  for (const message of errorMessages(error)) {
+    const match = RAW_LOG_ANNOTATION_RE.exec(message);
+    const path2 = match?.[1]?.trim();
+    if (path2 && path2.length > 0 && !paths.includes(path2)) paths.push(path2);
+  }
+  return paths;
+}
+function collectCorruptLogPaths(error) {
+  const paths = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message);
+    const path2 = match?.[1];
+    if (path2 && path2.length > 0 && !paths.includes(path2)) paths.push(path2);
+  }
+  return paths;
+}
+function collectErrorSessionIds(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return [];
+  const ids = [];
   for (const node of collectErrorChain(error)) {
-    if (typeof node.sessionId === "string" && node.sessionId !== "") return node.sessionId;
-    if (typeof node.details?.sessionId === "string" && node.details.sessionId !== "") return node.details.sessionId;
+    if (typeof node.sessionId === "string" && node.sessionId !== "") ids.push(node.sessionId);
+    if (typeof node.details?.sessionId === "string" && node.details.sessionId !== "") ids.push(node.details.sessionId);
   }
-  return void 0;
+  return ids;
 }
-function quotedSessionIdFromError(error) {
-  if (error === void 0 || error === null) return void 0;
-  if (typeof error !== "object") {
-    return /\bsession\s+"([^"]+)"/i.exec(String(error))?.[1];
+function collectQuotedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    for (const match of message.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1]);
+    }
   }
-  for (const node of collectErrorChain(error)) {
-    const match = /\bsession\s+"([^"]+)"/i.exec(String(node?.message ?? node))?.[1];
-    if (match !== void 0) return match;
-  }
-  return void 0;
+  return ids;
 }
-function duplicateSessionIdFromError(error) {
-  if (error === void 0 || error === null) return void 0;
-  if (typeof error !== "object") return DUPLICATE_SESSION_ID_RE.exec(String(error))?.[1];
-  for (const node of collectErrorChain(error)) {
-    const match = DUPLICATE_SESSION_ID_RE.exec(String(node?.message ?? node));
-    if (match !== null) return match[1];
+function collectDuplicateSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_DUPLICATE_SESSION_ID_RE.exec(message);
+    if (match !== null) ids.push(match[1]);
   }
-  return void 0;
+  return ids;
 }
-function isForeignRawLogPath(sessionId, rawPath) {
-  if (typeof rawPath !== "string" || rawPath === "") return false;
+function collectRequestedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message);
+    if (match === null) continue;
+    const detail = message.slice(match.index + match[0].length);
+    const req = REQUESTED_ID_AFTER_LOG_PATH_RE.exec(detail);
+    if (req !== null) ids.push(req[1]);
+  }
+  return ids;
+}
+function collectDirectQuotedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const body = message.replace(SERIALIZED_QUERY_PREFIX_RE, "");
+    for (const match of body.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1]);
+    }
+  }
+  return ids;
+}
+function isPersistenceListingError(error) {
+  return errorMessages(error).some((message) => PERSISTENCE_LISTING_PREFIX_RE.test(message));
+}
+function parseLogPathParts(rawPath) {
   const normalized2 = rawPath.replaceAll("\\", "/");
   const parts = normalized2.split("/").filter(Boolean);
   const file = parts.at(-1) ?? "";
   const parent = parts.at(-2) ?? "";
   const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, "");
-  if (file === sessionId || stem === sessionId || parent === sessionId) {
+  return { file, parent, stem };
+}
+function isMatchingLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const { file, parent, stem } = parseLogPathParts(rawPath);
+  return file === sessionId || stem === sessionId || stem === "session" && parent === sessionId;
+}
+function extractRawLogPath(error) {
+  return collectRawLogPaths(error)[0];
+}
+function corruptLogPathFromError(error) {
+  return collectCorruptLogPaths(error)[0];
+}
+function errorSessionId(error) {
+  return collectErrorSessionIds(error)[0];
+}
+function quotedSessionIdFromError(error) {
+  return collectQuotedSessionIds(error)[0];
+}
+function duplicateSessionIdFromError(error) {
+  return collectDuplicateSessionIds(error)[0];
+}
+function isForeignRawLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const { file, parent, stem } = parseLogPathParts(rawPath);
+  if (file === sessionId || stem === sessionId || stem === "session" && parent === sessionId) {
     return false;
   }
-  if (stem === "session") return parent !== "" && SESSION_ID_RE.test(parent);
+  if (stem === "session") return parent !== "" && parent !== "." && parent !== "..";
   return stem !== "" && SESSION_ID_RE.test(stem);
 }
-function isForeignSessionError(error, sessionId) {
-  if (error === void 0 || error === null || typeof sessionId !== "string" || sessionId === "") return false;
-  const sid = errorSessionId(error);
-  if (sid !== void 0 && sid !== sessionId) return true;
-  const dupSid = duplicateSessionIdFromError(error);
-  if (dupSid !== void 0 && dupSid !== sessionId) return true;
-  const quoted3 = quotedSessionIdFromError(error);
-  if (quoted3 !== void 0 && quoted3 !== sessionId) return true;
-  if (quoted3 !== sessionId) {
-    const rawPath = extractRawLogPath(error) ?? (typeof error === "object" ? extractRawLogPath(error.cause) : void 0);
-    if (rawPath !== void 0 && isForeignRawLogPath(sessionId, rawPath)) return true;
+function analyzeSessionErrorOwnership(error, sessionId) {
+  if (error === void 0 || error === null || typeof sessionId !== "string" || sessionId === "") {
+    return { foreignId: false, unattributedListing: false, suspiciousPaths: [] };
   }
-  return false;
+  const structuredIds = collectErrorSessionIds(error);
+  if (structuredIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const duplicateIds = collectDuplicateSessionIds(error);
+  if (duplicateIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const quotedIds = collectQuotedSessionIds(error);
+  if (quotedIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const requestedIds = collectRequestedSessionIds(error);
+  if (requestedIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const directQuotedMatchesSession = collectDirectQuotedSessionIds(error).includes(sessionId);
+  const hasDirectIdMatch = structuredIds.includes(sessionId) || duplicateIds.includes(sessionId) || quotedIds.includes(sessionId) || requestedIds.includes(sessionId);
+  const listing = isPersistenceListingError(error);
+  const corruptPaths = collectCorruptLogPaths(error);
+  const rawPaths = directQuotedMatchesSession ? [] : collectRawLogPaths(error);
+  const paths = [.../* @__PURE__ */ new Set([...corruptPaths, ...rawPaths])];
+  if (listing && !hasDirectIdMatch && paths.length === 0) {
+    return { foreignId: false, unattributedListing: true, suspiciousPaths: [] };
+  }
+  const suspiciousPaths = paths.filter((path2) => isForeignRawLogPath(sessionId, path2) || listing && !hasDirectIdMatch && !isMatchingLogPath(sessionId, path2));
+  return { foreignId: false, unattributedListing: false, suspiciousPaths };
+}
+function isForeignSessionError(error, sessionId) {
+  const ownership = analyzeSessionErrorOwnership(error, sessionId);
+  return ownership.foreignId || ownership.unattributedListing || ownership.suspiciousPaths.length > 0;
 }
 function isPersistenceWrappedCorruptSessionError(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;

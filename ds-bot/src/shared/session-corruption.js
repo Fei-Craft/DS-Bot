@@ -59,18 +59,35 @@ const EXPLICIT_CORRUPT_ERROR_CODES = new Set([
 // Permanent on-disk header/identity corruption messages that DSH 0.2.2-rc.5
 // `dsh-session-persistence-jsonl` throws as plain `Error` (no errno/code),
 // which `dsh-session-query` wraps in `SESSION_QUERY_PERSISTENCE_FAILED`.
+const SERIALIZED_QUERY_PREFIX_SRC = '(?:failed to (?:observe|read stored) session "[^"\\r\\n]+": |session persistence listing failed: )'
+const SERIALIZED_QUERY_PREFIX_RE = new RegExp(`^${SERIALIZED_QUERY_PREFIX_SRC}`, 'i')
+const PERSISTENCE_LISTING_PREFIX_RE = /^session persistence listing failed:\s*/i
 const PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b)/i
-const DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/
+const DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/i
+const WRAPPED_DUPLICATE_SESSION_ID_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}?duplicate JSONL session id "([\\s\\S]+)" appears in multiple project directories$`,
+  'i',
+)
 // Serialized `SESSION_QUERY_PERSISTENCE_FAILED` payloads over RPC/IPC omit `.cause`;
 // only match DSH's exact query wrapper prefix immediately followed by an anchored
 // permanent persistence corruption message (never an OS error whose path mentions it).
-const SERIALIZED_PERSISTENCE_CORRUPT_RE = /^(?:failed to (?:observe|read stored) session "[^"\r\n]+": |session persistence listing failed: )(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b|duplicate JSONL session id "[\s\S]+" appears in multiple project directories$)/i
+const SERIALIZED_PERSISTENCE_CORRUPT_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}(?:corrupt session log\\b|corrupt Zstandard session log\\b|session generation filename identifies v\\d+, but its header identifies v\\d+|session header uses retired policy baseline fields\\b|duplicate JSONL session id "[\\s\\S]+" appears in multiple project directories$)`,
+  'i',
+)
 const LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/
 const ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/
 const RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i
 const GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i
 const UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i
-const CORRUPT_LOG_PATH_RE = /^corrupt session log "([\s\S]+?)": /
+const CORRUPT_LOG_PATH_RE = /^corrupt (?:Zstandard )?session log "([\s\S]+?)": /i
+const WRAPPED_CORRUPT_LOG_PATH_RE = new RegExp(
+  `^(?:${SERIALIZED_QUERY_PREFIX_SRC}|(?:stored session "[^"\\r\\n]+" is corrupt: )?(?:session "[^"\\r\\n]+": stored log is corrupt: )?(?:Error: )?)corrupt (?:Zstandard )?session log "([\\s\\S]+?)": `,
+  'i',
+)
+const REQUESTED_ID_AFTER_LOG_PATH_RE = /^requested id "([^"\r\n]+)" does not match header id "/i
+const RAW_LOG_ANNOTATION_RE = /\(raw log:\s*([^)\r\n]+)\)/
+const QUOTED_SESSION_ID_GLOBAL_RE = /\bsession\s+"([^"]+)"/gi
 const RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/
 const GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/
 const SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY|PERM|NOLFS|AUTH)/
@@ -192,15 +209,116 @@ function hasPersistenceCorruptCause(chain) {
   return false
 }
 
+function errorMessages(error) {
+  if (error === undefined || error === null) return []
+  if (typeof error !== 'object') return [String(error)]
+  return collectErrorChain(error).map(node => String(node?.message ?? node))
+}
+
+function collectRawLogPaths(error) {
+  const paths = []
+  for (const message of errorMessages(error)) {
+    const match = RAW_LOG_ANNOTATION_RE.exec(message)
+    const path = match?.[1]?.trim()
+    if (path && path.length > 0 && !paths.includes(path)) paths.push(path)
+  }
+  return paths
+}
+
+function collectCorruptLogPaths(error) {
+  const paths = []
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message)
+    const path = match?.[1]
+    if (path && path.length > 0 && !paths.includes(path)) paths.push(path)
+  }
+  return paths
+}
+
+function collectErrorSessionIds(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return []
+  const ids = []
+  for (const node of collectErrorChain(error)) {
+    if (typeof node.sessionId === 'string' && node.sessionId !== '') ids.push(node.sessionId)
+    if (typeof node.details?.sessionId === 'string' && node.details.sessionId !== '') ids.push(node.details.sessionId)
+  }
+  return ids
+}
+
+function collectQuotedSessionIds(error) {
+  const ids = []
+  for (const message of errorMessages(error)) {
+    for (const match of message.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1])
+    }
+  }
+  return ids
+}
+
+function collectDuplicateSessionIds(error) {
+  const ids = []
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_DUPLICATE_SESSION_ID_RE.exec(message)
+    if (match !== null) ids.push(match[1])
+  }
+  return ids
+}
+
+function collectRequestedSessionIds(error) {
+  const ids = []
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message)
+    if (match === null) continue
+    const detail = message.slice(match.index + match[0].length)
+    const req = REQUESTED_ID_AFTER_LOG_PATH_RE.exec(detail)
+    if (req !== null) ids.push(req[1])
+  }
+  return ids
+}
+
+function collectDirectQuotedSessionIds(error) {
+  const ids = []
+  for (const message of errorMessages(error)) {
+    const body = message.replace(SERIALIZED_QUERY_PREFIX_RE, '')
+    for (const match of body.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1])
+    }
+  }
+  return ids
+}
+
+function isPersistenceListingError(error) {
+  return errorMessages(error).some(message => PERSISTENCE_LISTING_PREFIX_RE.test(message))
+}
+
+function parseLogPathParts(rawPath) {
+  const normalized = rawPath.replaceAll('\\', '/')
+  const parts = normalized.split('/').filter(Boolean)
+  const file = parts.at(-1) ?? ''
+  const parent = parts.at(-2) ?? ''
+  const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, '')
+  return { file, parent, stem }
+}
+
+function isMatchingLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== 'string' || rawPath === '') return false
+  const { file, parent, stem } = parseLogPathParts(rawPath)
+  return file === sessionId || stem === sessionId || (stem === 'session' && parent === sessionId)
+}
+
 /**
  * Extract the `(raw log: <path>)` annotation DSH includes on persistence corruption errors.
  */
 export function extractRawLogPath(error) {
-  if (error === undefined || error === null) return undefined
-  const message = String(error?.message ?? error ?? '')
-  const match = /\(raw log:\s*([^)\r\n]+)\)/.exec(message)
-  const path = match?.[1]?.trim()
-  return path && path.length > 0 ? path : undefined
+  return collectRawLogPaths(error)[0]
+}
+
+/**
+ * Extract the quoted log path from DSH's `corrupt [Zstandard] session log "<path>": `
+ * persistence error (with optional DSH query-wrapper prefix) across `cause` chains.
+ */
+export function corruptLogPathFromError(error) {
+  return collectCorruptLogPaths(error)[0]
 }
 
 /**
@@ -208,40 +326,23 @@ export function extractRawLogPath(error) {
  * and checking both top-level `sessionId` and `details.sessionId`).
  */
 export function errorSessionId(error) {
-  if (error === undefined || error === null || typeof error !== 'object') return undefined
-  for (const node of collectErrorChain(error)) {
-    if (typeof node.sessionId === 'string' && node.sessionId !== '') return node.sessionId
-    if (typeof node.details?.sessionId === 'string' && node.details.sessionId !== '') return node.details.sessionId
-  }
-  return undefined
+  return collectErrorSessionIds(error)[0]
 }
 
 /**
  * Extract a quoted `session "<id>"` identifier from an error message (or its cause chain).
  */
 export function quotedSessionIdFromError(error) {
-  if (error === undefined || error === null) return undefined
-  if (typeof error !== 'object') {
-    return /\bsession\s+"([^"]+)"/i.exec(String(error))?.[1]
-  }
-  for (const node of collectErrorChain(error)) {
-    const match = /\bsession\s+"([^"]+)"/i.exec(String(node?.message ?? node))?.[1]
-    if (match !== undefined) return match
-  }
-  return undefined
+  return collectQuotedSessionIds(error)[0]
 }
 
 /**
- * Extract the duplicated session id from DSH's `duplicate JSONL session id "<id>"` error.
+ * Extract the duplicated session id from DSH's `duplicate JSONL session id "<id>"`
+ * error (including serialized `SESSION_QUERY_PERSISTENCE_FAILED` wrappers) across
+ * `cause` chains.
  */
 export function duplicateSessionIdFromError(error) {
-  if (error === undefined || error === null) return undefined
-  if (typeof error !== 'object') return DUPLICATE_SESSION_ID_RE.exec(String(error))?.[1]
-  for (const node of collectErrorChain(error)) {
-    const match = DUPLICATE_SESSION_ID_RE.exec(String(node?.message ?? node))
-    if (match !== null) return match[1]
-  }
-  return undefined
+  return collectDuplicateSessionIds(error)[0]
 }
 
 /**
@@ -250,36 +351,74 @@ export function duplicateSessionIdFromError(error) {
  */
 export function isForeignRawLogPath(sessionId, rawPath) {
   if (typeof rawPath !== 'string' || rawPath === '') return false
-  const normalized = rawPath.replaceAll('\\', '/')
-  const parts = normalized.split('/').filter(Boolean)
-  const file = parts.at(-1) ?? ''
-  const parent = parts.at(-2) ?? ''
-  const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, '')
-  if (file === sessionId || stem === sessionId || parent === sessionId) {
+  const { file, parent, stem } = parseLogPathParts(rawPath)
+  if (file === sessionId || stem === sessionId || (stem === 'session' && parent === sessionId)) {
     return false
   }
-  if (stem === 'session') return parent !== '' && SESSION_ID_RE.test(parent)
+  if (stem === 'session') return parent !== '' && parent !== '.' && parent !== '..'
   return stem !== '' && SESSION_ID_RE.test(stem)
 }
 
 /**
+ * Analyze whether `error` targets a different session than `sessionId` (or is an
+ * unattributed corpus-wide persistence listing failure), separating hard session-ID
+ * mismatches from log paths that a host can authoritatively verify via `stat(sessionId)`.
+ */
+export function analyzeSessionErrorOwnership(error, sessionId) {
+  if (error === undefined || error === null || typeof sessionId !== 'string' || sessionId === '') {
+    return { foreignId: false, unattributedListing: false, suspiciousPaths: [] }
+  }
+  const structuredIds = collectErrorSessionIds(error)
+  if (structuredIds.some(id => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] }
+  }
+  const duplicateIds = collectDuplicateSessionIds(error)
+  if (duplicateIds.some(id => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] }
+  }
+  const quotedIds = collectQuotedSessionIds(error)
+  if (quotedIds.some(id => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] }
+  }
+  const requestedIds = collectRequestedSessionIds(error)
+  if (requestedIds.some(id => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] }
+  }
+
+  const directQuotedMatchesSession = collectDirectQuotedSessionIds(error).includes(sessionId)
+  const hasDirectIdMatch = structuredIds.includes(sessionId)
+    || duplicateIds.includes(sessionId)
+    || quotedIds.includes(sessionId)
+    || requestedIds.includes(sessionId)
+  const listing = isPersistenceListingError(error)
+
+  // Always validate quoted `corrupt [Zstandard] session log "<path>": ` paths even when an
+  // outer query wrapper names `session "<sessionId>"`; only `(raw log: ...)` inherits trust
+  // from a direct persistence-layer `session "<sessionId>"` quote (not a query wrapper prefix).
+  const corruptPaths = collectCorruptLogPaths(error)
+  const rawPaths = directQuotedMatchesSession ? [] : collectRawLogPaths(error)
+  const paths = [...new Set([...corruptPaths, ...rawPaths])]
+
+  if (listing && !hasDirectIdMatch && paths.length === 0) {
+    return { foreignId: false, unattributedListing: true, suspiciousPaths: [] }
+  }
+
+  const suspiciousPaths = paths.filter(path => (
+    isForeignRawLogPath(sessionId, path)
+    || (listing && !hasDirectIdMatch && !isMatchingLogPath(sessionId, path))
+  ))
+  return { foreignId: false, unattributedListing: false, suspiciousPaths }
+}
+
+/**
  * True when an error identifies a different session than `sessionId` via structured
- * `sessionId`/`details.sessionId`/`cause`, a quoted `session "<other>"` or duplicate-id
- * message, or an unquoted foreign `(raw log: ...)` path.
+ * `sessionId`/`details.sessionId`/`cause`, a quoted `session "<other>"`, duplicate-id,
+ * `requested id "<other>"`, foreign `corrupt [Zstandard] session log "<path>": `,
+ * unquoted foreign `(raw log: ...)`, or an unattributed corpus-wide listing failure.
  */
 export function isForeignSessionError(error, sessionId) {
-  if (error === undefined || error === null || typeof sessionId !== 'string' || sessionId === '') return false
-  const sid = errorSessionId(error)
-  if (sid !== undefined && sid !== sessionId) return true
-  const dupSid = duplicateSessionIdFromError(error)
-  if (dupSid !== undefined && dupSid !== sessionId) return true
-  const quoted = quotedSessionIdFromError(error)
-  if (quoted !== undefined && quoted !== sessionId) return true
-  if (quoted !== sessionId) {
-    const rawPath = extractRawLogPath(error) ?? (typeof error === 'object' ? extractRawLogPath(error.cause) : undefined)
-    if (rawPath !== undefined && isForeignRawLogPath(sessionId, rawPath)) return true
-  }
-  return false
+  const ownership = analyzeSessionErrorOwnership(error, sessionId)
+  return ownership.foreignId || ownership.unattributedListing || ownership.suspiciousPaths.length > 0
 }
 
 /**
