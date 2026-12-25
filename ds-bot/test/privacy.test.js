@@ -5015,6 +5015,40 @@ test('wildcard-directory traversals with non-protected extensions cannot bypass 
   assert.match((await run('glob', { path: teamProj, pattern: '*/../../../*/*/*.secret' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
 })
 
+test('dot-glob parent traversals and dot-glob before trailing /.. stay fenced', async (t) => {
+  const { run, rt, home, team, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  const selfSecretDir = join(home, 'secret-files', 'b')
+  const otherSecretDir = join(home, 'secret-files', 'other-bot')
+  mkdirSync(selfSecretDir, { recursive: true })
+  mkdirSync(otherSecretDir, { recursive: true })
+  writeFileSync(join(otherSecretDir, 'sf-999.secret'), 'top-secret')
+  const agent = agentOf('b')
+
+  // P0: `.?` / `.[.]` / `[.][.]` parent traversals across all four guards.
+  agent.session.header.cwd = project
+  const diaryName = relative(root, diary).replace(/\\/g, '/')
+  assert.match((await run('bash', { command: `cat .?/${diaryName}/notes.txt` }, 'b', agent)).error, CLOSED)
+  rt.state.bots[P].private = false
+  agent.session.header.cwd = team
+  assert.match((await run('bash', { command: 'cat .?/secrets.json' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: 'cat .[.]/secrets.json' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: 'cat .?/a?i-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: 'cat .?/secret-f?les/other-bot/*' }, 'b', agent)).error, /secret/i)
+  assert.match((await run('glob', { path: selfSecretDir, pattern: '.?/other-bot/*' }, 'b', agent)).error, /secret/i)
+  assert.deepEqual(await run('bash', { command: 'ls *' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'cat *.txt' }, 'b', agent), { ran: true })
+
+  // P1: dot-matching glob `[.]` between unprotected subdir and trailing `/..` must still collapse to container.
+  const deepSub = join(project, 'nested', 'sub')
+  mkdirSync(join(deepSub, 'child'), { recursive: true })
+  agent.session.header.cwd = deepSub
+  const homeFromRoot = relative(root, home).replace(/\\/g, '/')
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.]/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+})
+
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
   const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
   t.after(stop)

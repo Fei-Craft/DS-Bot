@@ -710,15 +710,17 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
 }
 
 const isDotDotSegment = seg => seg === '..' || /(?:^|[{,$])\.\.(?:$|[},])/.test(seg)
+const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
+const segCanExplicitlyMatchDot = seg => seg === '.' || ((seg.startsWith('.') || seg.startsWith('[')) && seg !== '..' && globSegmentCouldMatch(seg, '.'))
+const segCanExplicitlyMatchDotDot = seg => isDotDotSegment(seg)
+  || ((seg.startsWith('.') || seg.startsWith('[')) && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
 const findLastDotDotIndex = (segs) => {
   for (let i = segs.length - 1; i >= 0; i -= 1) {
-    if (isDotDotSegment(segs[i])) return i
+    if (segCanExplicitlyMatchDotDot(segs[i])) return i
   }
   return -1
 }
-
-const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
-const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
 
 function extractTraversalTailVariants(allSegs) {
   const clean = allSegs.filter(seg => seg !== '.')
@@ -736,9 +738,14 @@ function extractTraversalTailVariants(allSegs) {
     const stack = []
     for (const seg of segs) {
       if (isDotDotSegment(seg)) {
-        if (stack.length > 0 && !isDotDotSegment(stack.at(-1)) && !segCanMatchDot(stack.at(-1)) && !segCanMatchDotDot(stack.at(-1))) {
+        // Strip preceding explicit dot-matching globs (e.g. `[.]`) so `<dir>/[.]/..`
+        // collapses cleanly to `<dir>`'s parent instead of leaving `..` uncollapsed.
+        while (stack.length > 0 && segCanExplicitlyMatchDot(stack.at(-1)) && !isDotDotSegment(stack.at(-1))) {
           stack.pop()
-        } else if (stack.length > 0 && segCanMatchDot(stack.at(-1))) {
+        }
+        if (stack.length > 0 && !isDotDotSegment(stack.at(-1)) && !segCanExplicitlyMatchDotDot(stack.at(-1))) {
+          stack.pop()
+        } else {
           stack.push(seg)
         }
       } else {
@@ -749,7 +756,7 @@ function extractTraversalTailVariants(allSegs) {
   }
   // Evaluate segments after every `..` (or glob matching `..`):
   // 1) contiguous non-`..` run before any following `..` (catches `*/../../../.ds-bot/connectors/..`)
-  // 2) collapsed suffix through end (catches `*/../private-bot/sub/../secret.txt` and `*/../../../.ds-bot/ok/..`)
+  // 2) collapsed suffix through end (catches `*/../private-bot/sub/../secret.txt` and `*/../../../workspace/[.]/..`)
   for (let i = 0; i < clean.length; i += 1) {
     if (!segCanMatchDotDot(clean[i])) continue
     const run = []
@@ -764,7 +771,7 @@ function extractTraversalTailVariants(allSegs) {
     }
   }
   const lastDotDot = findLastDotDotIndex(clean)
-  const dotDotCount = Math.max(1, clean.filter(isDotDotSegment).length)
+  const dotDotCount = Math.max(1, clean.filter(segCanExplicitlyMatchDotDot).length)
   const hasEmptyTail = lastDotDot === clean.length - 1 || variants.length === 0
   return { variants, dotDotCount, hasEmptyTail }
 }
@@ -1761,7 +1768,8 @@ function buildSearchContext(target, base, cache) {
         const expandedPat = resolvedPatMeta.values[0] ?? normalizedPat
         const isGlob = SHELL_GLOB_RE.test(expandedPat)
         const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
-        const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
+        const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalizedPat)
+          || normalizedPat.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)
         const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
         patterns.push({ raw, searchBase, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
       }
@@ -6046,9 +6054,10 @@ export function install(rt) {
       }
       return undefined
     }
-    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
-    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
-      const allSegs = fold(normalized).split('/').filter(Boolean)
+    const allSegs = fold(normalized).split('/').filter(Boolean)
+    const hasDotDotGlob = allSegs.some(segCanExplicitlyMatchDotDot)
+    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
+    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
       const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
       const parentPrefix = dirPart === '.' ? '' : dirPart
       const parentKeyLists = []
@@ -6729,9 +6738,10 @@ export function install(rt) {
         patternTail = normalized.slice(lastSlash + 1)
       }
     }
-    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
-    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
-      const allSegs = fold(normalized).split('/').filter(Boolean)
+    const allSegs = fold(normalized).split('/').filter(Boolean)
+    const hasDotDotGlob = allSegs.some(segCanExplicitlyMatchDotDot)
+    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
+    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
       const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
       const parentPrefix = dirPart === '.' ? '' : dirPart
       const parentKeyLists = []
@@ -7157,6 +7167,7 @@ export function install(rt) {
             && !/^([a-z]:|\/|~)/i.test(normalizedGlob)
             && !/[{}]/.test(normalizedGlob)
             && !hasDotDotSegment(normalizedGlob)
+            && !fold(normalizedGlob).split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)
           if (!isRelativeSafeGlob) throw closedSecret()
           const ownDir = await getOwnDir()
           const searchKeys = await spellings(activeSearchBase, memo)
