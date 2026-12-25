@@ -95,7 +95,19 @@ export function install(rt) {
     const cleanSource = typeof source === 'string' ? source.trim().toLowerCase() : ''
     return cleanSource !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(cleanSource)
   }
-  const envBlockedReason = ref => `DS Bot cannot tell the DeepSeek key from another server's: a lower environment layer sets DEEPSEEK_BASE_URL to another endpoint and the ${ref} credential comes from the launch environment. These services stay off until the DeepSeek model route points at api.deepseek.com or its key uses a different credential name.`
+  const envBlockedReason = ref => `DEEPSEEK_BASE_URL in the launch environment points at a non-official DeepSeek endpoint and the ${ref} credential comes from the launch environment. Save the key in DS Bot/DSH credential storage or remove the gateway environment variable, then try again.`
+  const routeBlockedReason = blocked => `DS Bot cannot tell the DeepSeek key from another server's: ${blocked}. These services stay off until the DeepSeek model route points at api.deepseek.com or its key uses another credential name.`
+  // Mirror `launchEnvironmentOf(ctx)`: when the host does not seed the
+  // launchEnvironment slot, the DeepSeek adapter and credentials-local resolve
+  // against process.env as the inherited process layer. Only use that fallback when
+  // the slot is absent: an injected snapshot is authoritative and must not be
+  // bypassed by the host's process env.
+  const launchEnvironment = () => ctx.get?.('launchEnvironment') ?? {
+    get: name => process.env[name] === undefined ? undefined : { value: process.env[name], source: 'process' },
+    getFrom: (name, sources) => sources?.includes?.('process') === true && process.env[name] !== undefined
+      ? { value: process.env[name], source: 'process' }
+      : undefined,
+  }
 
   // The official DeepSeek route may point somewhere else — a gateway the user gave a
   // baseURL in settings, or DEEPSEEK_BASE_URL in the launch environment (the adapter's
@@ -106,7 +118,7 @@ export function install(rt) {
   const BASE_URL_ENV = 'DEEPSEEK_BASE_URL'
   function keyRoute() {
     let ref = DEFAULT_REF
-    const env = ctx.get?.('launchEnvironment')
+    const env = launchEnvironment()
     const entry = ctx.llm?.listConfigurableProviders?.().find(candidate => candidate.provider === PROVIDER)
     const envUrlNames = [...new Set([...(entry?.baseURLEnv ?? []), BASE_URL_ENV])]
     const envGatewayActive = envUrlNames.some(name =>
@@ -155,7 +167,7 @@ export function install(rt) {
   // A plain-string ref rides the credentials seam the same way providers.js' set does.
   async function describeKey() {
     const route = keyRoute()
-    if (route.blocked !== undefined) return { ref: DEFAULT_REF, configured: false, reason: `DS Bot cannot tell the DeepSeek key from another server's: ${route.blocked}. These services stay off until the DeepSeek model route points at api.deepseek.com or its key uses another credential name.` }
+    if (route.blocked !== undefined) return { ref: DEFAULT_REF, configured: false, reason: routeBlockedReason(route.blocked) }
     const creds = credentials()
     if (creds === undefined) return { ref: route.ref, configured: false, reason: 'This DSH has no credential store.' }
     const info = await creds.describe(route.ref).catch(() => undefined)
@@ -173,7 +185,10 @@ export function install(rt) {
     }
     const resolved = await credentials().resolve(key.ref).catch(() => undefined)
     if (resolved?.value === undefined) throw unavailable(`The DeepSeek API key (${key.ref}) could not be read.`)
-    if (keyRoute().envGatewayActive === true && !isAllowedCredentialSource(resolved?.source, resolved?.writable)) {
+    const postRoute = keyRoute()
+    if (postRoute.blocked !== undefined) throw unavailable(routeBlockedReason(postRoute.blocked))
+    if (postRoute.ref !== key.ref) throw unavailable('The DeepSeek model route changed while the API key was being read. Try again.')
+    if (postRoute.envGatewayActive === true && !isAllowedCredentialSource(resolved?.source, resolved?.writable)) {
       throw unavailable(envBlockedReason(key.ref))
     }
     return resolved.value

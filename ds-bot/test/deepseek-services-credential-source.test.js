@@ -18,8 +18,8 @@ const defaultDirectory = [{ provider: 'deepseek-official', displayName: 'DeepSee
 
 const snapshotOf = (layers = {}) => createLaunchEnvironmentSnapshot([
   { source: 'process', values: layers.process ?? {} },
-  { source: 'project-env', values: layers.project ?? {} },
-  { source: 'user-env', values: layers.user ?? {} },
+  { source: 'project-env', values: layers['project-env'] ?? layers.project ?? {} },
+  { source: 'user-env', values: layers['user-env'] ?? layers.user ?? {} },
 ])
 
 const gatewayEnv = () => ({
@@ -52,9 +52,9 @@ const wav = (dataBytes = 4) => {
   return bytes
 }
 
-function harness({ layers, snapshot, profile, directory, describe, resolve, get } = {}) {
+function harness({ layers, snapshot, omitLaunchEnvironment: omit = false, profile, directory, describe, resolve, get } = {}) {
   const calls = { describe: [], resolve: [], get: [] }
-  const launchEnvironment = snapshot ?? snapshotOf(layers)
+  const launchEnvironment = omit ? undefined : (snapshot ?? snapshotOf(layers))
   const ctx = {
     llm: { listConfigurableProviders: () => directory ?? defaultDirectory },
     get: (name) => {
@@ -138,8 +138,11 @@ test('blank or whitespace higher-layer DEEPSEEK_BASE_URL placeholders do not hid
     // Without a Settings profile, the effective base falls back to the shipped
     // official default only because the placeholder is ignored, while the lower
     // gateway URL still enables the env-source gate.
-    const { rt, calls } = harness({ layers: { process: { DEEPSEEK_BASE_URL: placeholder }, ...gatewayEnv() }, ...credentialAt('user-env') })
-    await assertBlocked(rt, calls, `default official route under placeholder ${JSON.stringify(placeholder)}`)
+    for (const layer of ['process', 'project-env']) {
+      const layers = { ...gatewayEnv(), [layer]: { DEEPSEEK_BASE_URL: placeholder } }
+      const { rt, calls } = harness({ layers, ...credentialAt('user-env') })
+      await assertBlocked(rt, calls, `default official route / ${layer} placeholder ${JSON.stringify(placeholder)}`)
+    }
   }
   assert.equal(fetches.length, 0)
 })
@@ -291,4 +294,73 @@ test('without a model provider, a gateway URL masked by an official winner still
   const gatewayWins = harness({ directory: [], layers: gatewayEnv(), ...credentialAt('file') })
   await assertBlocked(gatewayWins.rt, gatewayWins.calls, 'no provider / gateway wins')
   assert.equal(fetches.length, 2)
+})
+
+test('a missing launchEnvironment slot falls back to process.env and still gates env-sourced keys', async (t) => {
+  const fetches = stubFetch(t)
+  const savedBase = process.env.DEEPSEEK_BASE_URL
+  const savedKey = process.env.DEEPSEEK_API_KEY
+  process.env.DEEPSEEK_BASE_URL = GATEWAY_BASE
+  process.env.DEEPSEEK_API_KEY = CREDENTIAL_VALUE
+  try {
+    const envKey = harness({ omitLaunchEnvironment: true, profile: { baseURL: OFFICIAL_BASE }, ...credentialAt('env') })
+    await assertBlocked(envKey.rt, envKey.calls, 'process.env fallback / env key')
+
+    const fileKey = harness({ omitLaunchEnvironment: true, profile: { baseURL: OFFICIAL_BASE }, ...credentialAt('file') })
+    assert.equal((await fileKey.rt.servicesStatus()).key.configured, true)
+    await fileKey.rt.deepseekEndpoint('deepseek-synthesize', { text: 'hi' })
+    assert.equal(fetches.length, 1)
+
+    // An injected (even empty) snapshot is authoritative: host process.env must not
+    // leak a gateway URL into its gate.
+    const snapshotWins = harness({ layers: { process: {} }, profile: { baseURL: OFFICIAL_BASE }, ...credentialAt('env') })
+    assert.equal((await snapshotWins.rt.servicesStatus()).key.configured, true)
+  } finally {
+    if (savedBase === undefined) delete process.env.DEEPSEEK_BASE_URL
+    else process.env.DEEPSEEK_BASE_URL = savedBase
+    if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = savedKey
+  }
+})
+
+test('a route switch to a gateway while resolve() is pending fails closed (TOCTOU)', async (t) => {
+  const fetches = stubFetch(t)
+  const profile = { baseURL: OFFICIAL_BASE }
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let markStarted
+  const started = new Promise(resolve => { markStarted = resolve })
+  const { rt } = harness({
+    layers: gatewayEnv(),
+    profile,
+    describe: async () => ({ configured: true, source: 'file' }),
+    resolve: async () => { markStarted(); await gate; return { value: CREDENTIAL_VALUE, source: 'file' } },
+  })
+  const pending = rt.deepseekEndpoint('deepseek-synthesize', { text: 'hi' })
+  await started
+  profile.baseURL = GATEWAY_BASE
+  profile.apiKeyEnv = KEY_REF
+  release()
+  await assert.rejects(() => pending, error => error?.code === 'bot/unavailable')
+  assert.equal(fetches.length, 0)
+
+  // A concurrent apiKeyEnv ref switch must also fail closed rather than returning a
+  // value resolved for the previous reference.
+  const profile2 = { baseURL: OFFICIAL_BASE }
+  let release2
+  const gate2 = new Promise(resolve => { release2 = resolve })
+  let markStarted2
+  const started2 = new Promise(resolve => { markStarted2 = resolve })
+  const { rt: rt2 } = harness({
+    layers: { process: {} },
+    profile: profile2,
+    describe: async () => ({ configured: true, source: 'file' }),
+    resolve: async () => { markStarted2(); await gate2; return { value: CREDENTIAL_VALUE, source: 'file' } },
+  })
+  const pending2 = rt2.deepseekEndpoint('deepseek-synthesize', { text: 'hi' })
+  await started2
+  profile2.apiKeyEnv = 'CORP_DEEPSEEK_KEY'
+  release2()
+  await assert.rejects(() => pending2, error => error?.code === 'bot/unavailable')
+  assert.equal(fetches.length, 0)
 })
