@@ -39848,7 +39848,10 @@ var sanitizeErrorSource = (rawSource) => {
 var normalizeViewChange = (change) => {
   if (!change || typeof change !== "object") return change;
   const next = { ...change };
-  if ("url" in next) next.url = normalizeGuestUrl(next.url);
+  if ("url" in next) {
+    const blankContent = next.blankHasContent === true && (next.url === "about:blank" || String(next.url ?? "").startsWith("about:blank#"));
+    next.url = blankContent ? "about:blank" : normalizeGuestUrl(next.url);
+  }
   if (typeof next.previewZoom === "number" && Number.isFinite(next.previewZoom)) {
     next.previewZoom = next.previewZoom <= 10 ? Math.round(next.previewZoom * 100) : Math.round(next.previewZoom);
   }
@@ -40022,7 +40025,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         if (own.ids.includes(tabId)) return snapshot;
         return { ...snapshot, [botId]: { ids: [...own.ids, tabId], active: tabId } };
       });
-      publish2(tabId, { url: normalizeGuestUrl(change.url), title: change.title ?? "", live: true });
+      const blankContent = change.blankHasContent === true && (change.url === "about:blank" || String(change.url ?? "").startsWith("about:blank#"));
+      publish2(tabId, { url: blankContent ? "about:blank" : normalizeGuestUrl(change.url), title: change.title ?? "", live: true, blankHasContent: blankContent });
       persist(botId);
       void open(tabId, { adopt: true });
     }
@@ -40032,6 +40036,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       const wasLoading = entry.element.isLoading();
       const prevUrl = entry.element.getURL();
       entry.botAttached = cleanChange.botAttached === true;
+      entry.blankHasContent = cleanChange.blankHasContent === true;
       entry.ready = cleanChange.live !== false && cleanChange.loading !== true;
       entry.element.update(cleanChange, { silent: true });
       if (entry.ready) {
@@ -40144,15 +40149,17 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     const { element } = entry;
     if (!entry.ready) return;
     const rawUrl = element.getURL();
-    if (rawUrl === "about:blank" || rawUrl.startsWith("about:blank#")) return;
-    const url = normalizeGuestUrl(rawUrl);
-    if (entry.fresh) {
+    const blankContent = extra?.blankHasContent === true || entry.blankHasContent === true && extra?.blankHasContent !== false;
+    const isBlank = rawUrl === "about:blank" || rawUrl.startsWith("about:blank#");
+    if (isBlank && !blankContent) return;
+    const url = isBlank ? "about:blank" : normalizeGuestUrl(rawUrl);
+    if (entry.fresh && !isBlank) {
       element.clearHistory();
       entry.fresh = false;
     }
     const title = element.getTitle();
-    const safeExtra = extra && "url" in extra ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra;
-    publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true });
+    const safeExtra = extra && "url" in extra && !isBlank ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra;
+    publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true, blankHasContent: isBlank && blankContent });
     persist(entry.botId);
   };
   async function create(tabId, { adopt: adopt2 = false } = {}) {
@@ -40318,6 +40325,19 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     persist(botId);
     return tabId;
   }
+  async function closeNativeView(botId, tabId) {
+    try {
+      await bridge3.views.close(botId, tabId);
+      return true;
+    } catch {
+      try {
+        const synced = await bridge3.views.sync(botId);
+        return Array.isArray(synced) && !synced.some((view) => view?.tabId === tabId);
+      } catch {
+        return false;
+      }
+    }
+  }
   const closing = /* @__PURE__ */ new Map();
   function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId];
@@ -40326,10 +40346,13 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     const job = (async () => {
       await opening.get(tabId)?.catch(() => {
       });
-      if (shown === tabId) await show2(null);
+      const wasShown = shown === tabId;
+      if (wasShown) await show2(null);
       if (views.get(tabId)?.appView) {
-        await bridge3.views.close(botId, tabId).catch(() => {
-        });
+        if (!await closeNativeView(botId, tabId)) {
+          if (wasShown && owner.get(tabId) === botId) await show2(tabId, rect);
+          return false;
+        }
         views.get(tabId)?.stop();
         views.delete(tabId);
       } else await release2(tabId);
@@ -40351,6 +40374,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         return rest;
       });
       persist(botId);
+      return true;
     })().finally(() => closing.delete(tabId));
     closing.set(tabId, job);
     return job;
@@ -40444,13 +40468,17 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   }
   async function forget(botId) {
     ensureTabs(botId);
-    for (const tabId of tabs.getSnapshot()[botId]?.ids ?? []) {
+    const previous = tabs.getSnapshot()[botId];
+    const unclosed = [];
+    for (const tabId of previous?.ids ?? []) {
       await opening.get(tabId)?.catch(() => {
       });
       if (shown === tabId) await show2(null);
       if (views.get(tabId)?.appView) {
-        await bridge3.views.close(botId, tabId).catch(() => {
-        });
+        if (!await closeNativeView(botId, tabId)) {
+          unclosed.push(tabId);
+          continue;
+        }
         views.get(tabId)?.stop();
         views.delete(tabId);
       } else await release2(tabId);
@@ -40462,11 +40490,15 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
     }
     tabs.set((snapshot) => {
-      if (snapshot[botId] === void 0) return snapshot;
-      const { [botId]: _, ...rest } = snapshot;
-      return rest;
+      if (unclosed.length === 0) {
+        if (snapshot[botId] === void 0) return snapshot;
+        const { [botId]: _, ...rest } = snapshot;
+        return rest;
+      }
+      return { ...snapshot, [botId]: { ids: unclosed, active: unclosed.includes(previous?.active) ? previous.active : unclosed[0] } };
     });
-    save(botId, void 0);
+    if (unclosed.length === 0) save(botId, void 0);
+    else persist(botId);
     seen.delete(botId);
     await bridge3.forget?.(`bot:${botId}`)?.catch((error) => console.warn("[ds-bot] browser forget", error));
   }
@@ -41789,8 +41821,18 @@ function createBrowserController({
     const existingHolds = browserHolds.getSnapshot();
     if (existingHolds && Object.keys(existingHolds).length > 0) next.setHolds(existingHolds);
     else browserHolds.set(next.holds.getSnapshot());
+    const tabCounts = new Map(Object.entries(next.tabs.getSnapshot()).map(([id, state]) => [id, state?.ids?.length ?? 0]));
     const offTabs = next.tabs.subscribe(() => {
-      if (currentBrowsers === next) browserTabs.set(next.tabs.getSnapshot());
+      if (currentBrowsers !== next) return;
+      const snapshot = next.tabs.getSnapshot();
+      browserTabs.set(snapshot);
+      if (onTabsEmptied) {
+        for (const [botId, count] of tabCounts) {
+          if (count > 0 && (snapshot[botId]?.ids?.length ?? 0) === 0) onTabsEmptied(botId);
+        }
+      }
+      tabCounts.clear();
+      for (const [botId, state] of Object.entries(snapshot)) tabCounts.set(botId, state?.ids?.length ?? 0);
     });
     const offPages = next.pages.subscribe(() => {
       if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot());
@@ -128351,7 +128393,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const browserId = ownerId ?? bot?.id ?? "";
   const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? "";
   const page = useBrowserPages((pages) => pages[tabId ?? ""]) ?? EMPTY_PAGE;
-  const pageUrl = visibleUrl(page.url);
+  const pageUrl = page.blankHasContent && isBlankUrl(page.url) ? "about:blank" : visibleUrl(page.url);
   const isLocalPreview = isLocalPreviewUrl(pageUrl);
   const consoleErrors = Array.isArray(page.consoleErrors) ? page.consoleErrors : [];
   const frame3 = (0, import_react146.useRef)(null);
@@ -128579,6 +128621,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   }, [consoleErrors.length, errorsOpen]);
   const go = (event) => {
     event.preventDefault();
+    if (tabId == null) return;
     const text = draft ?? "";
     if (text.trim() === "") return;
     cancelPick();

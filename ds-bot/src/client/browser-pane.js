@@ -518,7 +518,9 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   const browserId = ownerId ?? bot?.id ?? ''
   const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? ''
   const page = useBrowserPages(pages => pages[tabId ?? '']) ?? EMPTY_PAGE
-  const pageUrl = visibleUrl(page.url)
+  // A script-written about:blank document (document.write/javascript:) has real DOM
+  // and title: show its native guest rather than the blank landing card.
+  const pageUrl = page.blankHasContent && isBlankUrl(page.url) ? 'about:blank' : visibleUrl(page.url)
   const isLocalPreview = isLocalPreviewUrl(pageUrl)
   const consoleErrors = Array.isArray(page.consoleErrors) ? page.consoleErrors : []
   const frame = useRef(null)
@@ -748,6 +750,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
 
   const go = (event) => {
     event.preventDefault()
+    if (tabId == null) return
     const text = draft ?? ''
     if (text.trim() === '') return
     cancelPick()

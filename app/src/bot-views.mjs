@@ -490,6 +490,12 @@ export class BotViews {
     const tabId = randomUUID()
     const loadOptions = precreated ? null : this.#popupLoadOptions(details)
     if (!precreated && loadOptions === null) return fail()
+    // CDP opener identity mirrors native window.opener (absent for noopener/noreferrer),
+    // while entry.openerId stays the UI source tab used to return focus on close.
+    const features = String(details?.features ?? '').toLowerCase().split(',').map(part => part.trim().split('=')[0])
+    const noopenerRequested = features.includes('noopener') || features.includes('noreferrer')
+    const nativeOpenerDetached = precreated !== null && 'opener' in precreated && precreated.opener === null
+    const hasNativeOpener = !noopenerRequested && !nativeOpenerDetached
     try {
       const view = precreated
         ? new this.#WebContentsView({ webContents: precreated })
@@ -500,6 +506,8 @@ export class BotViews {
         url: target,
         createdByBot: openerEntry.sessions.size > 0,
         openerId: openerTabId,
+        cdpOpenerId: hasNativeOpener ? openerTabId : null,
+        canAccessOpener: hasNativeOpener,
         activate: true,
         loadUrl: !precreated,
         loadOptions,
@@ -1108,7 +1116,12 @@ export class BotViews {
   #evictable(entry) {
     // Never evict the actively shown tab (even while minimized/locked) so open pages
     // keep live DOM, scroll, and form state; #applyVisibility throttles & mutes it instead.
-    return entry.shown !== true && entry.busy === 0 && entry.sessions.size === 0 && entry.downloads.size === 0
+    // Nor evict a tab while one of its live popups still references it via window.opener.
+    if (entry.shown === true || entry.busy !== 0 || entry.sessions.size !== 0 || entry.downloads.size !== 0) return false
+    for (const other of this.#views.values()) {
+      if (other.openerId === entry.tabId && this.#liveContents(other)) return false
+    }
+    return true
   }
 
   #evictEntry(entry) {
@@ -1131,6 +1144,7 @@ export class BotViews {
     this.#dormant.set(entry.tabId, {
       botId: entry.botId, tabId: entry.tabId, url: state.url, title: state.title,
       createdByBot: entry.createdByBot, favicon: state.favicon,
+      openerId: entry.openerId, cdpOpenerId: entry.cdpOpenerId, canAccessOpener: entry.canAccessOpener,
       previewAppearance: entry.previewAppearance, previewZoom: entry.previewZoom,
     })
     if (entry.consolePublishTimer !== null) {
@@ -1815,8 +1829,8 @@ export class BotViews {
     const contents = this.#liveContents(entry)
     return {
       targetId: entry.tabId, type: 'page', title: contents?.getTitle() ?? entry.fallbackTitle ?? '',
-      url: contents?.getURL() ?? entry.fallbackUrl ?? 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: true,
-      browserContextId: `bot:${entry.botId}`, ...(entry.openerId ? { openerId: entry.openerId } : {}),
+      url: contents?.getURL() ?? entry.fallbackUrl ?? 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: entry.canAccessOpener !== false,
+      browserContextId: `bot:${entry.botId}`, ...(entry.cdpOpenerId ? { openerId: entry.cdpOpenerId } : {}),
     }
   }
 }

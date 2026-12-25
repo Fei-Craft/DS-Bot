@@ -2561,8 +2561,8 @@ test('createWindow fallback forwards POST postData, Content-Type boundary and re
   void views
 })
 
-test('active popup close restores a dormant opener in main saved active and emits activeTabId/openerId', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-views-dormant-opener-'))
+test('live popup protects hidden opener from overflow eviction and close restores opener', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-views-protect-opener-'))
   const statePath = join(dir, 'state.json')
   const { manager, views, changes, WebContents } = fixture({ statePath, persistDebounceMs: 20, maxLiveViews: 1 })
   t.after(() => {
@@ -2574,11 +2574,9 @@ test('active popup close restores a dormant opener in main saved active and emit
   const openerContents = views[0].webContents
   manager.place('O', null, false)
   openerContents.windowOpenHandler({ url: 'https://pop.example/' }).createWindow({ webContents: new WebContents() })
-  const liveBeforeClose = manager.sync('a').map(s => s.tabId)
-  assert.deepEqual(liveBeforeClose.length, 1)
-  assert.notEqual(liveBeforeClose[0], 'O', 'overflow with maxLiveViews=1 evicted hidden opener O to dormant, keeping popup live')
+  assert.equal(manager.sync('a').length, 2, 'hidden opener with a live popup is not evictable even at maxLiveViews=1')
+  const popupTabId = manager.sync('a').find(s => s.tabId !== 'O').tabId
 
-  const popupTabId = liveBeforeClose[0]
   changes.length = 0
   await manager.close('a', popupTabId)
   const closed = changes.find(c => c.type === 'closed' && c.tabId === popupTabId)
@@ -2588,9 +2586,92 @@ test('active popup close restores a dormant opener in main saved active and emit
   await waitUntil(() => {
     if (!existsSync(statePath)) return false
     try { return JSON.parse(readFileSync(statePath, 'utf8')).bots?.a?.active === 'O' } catch { return false }
-  }, 'persisted active restores dormant opener O')
-  assert.equal(manager.place('O', { left: 0, top: 0, width: 800, height: 600 }, true), true, 'dormant opener O revives on show')
+  }, 'persisted active restores opener O')
+})
+
+test('active popup close also restores a dormant opener and revives it on show', async t => {
+  const { manager, changes } = fixture({ maxLiveViews: 1 })
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'O', url: 'https://o.example/' })
+  manager.place('O', null, false)
+  manager.create('a', { tabId: 'B', url: 'https://b.example/' })
+  assert.deepEqual(manager.sync('a').map(s => s.tabId), ['B'], 'unrelated overflow evicted O to dormant before any popup linked it')
+  await manager.close('a', 'B')
+
+  manager.create('a', { tabId: 'P', openerId: 'O' })
+  changes.length = 0
+  await manager.close('a', 'P')
+  const closed = changes.find(c => c.type === 'closed' && c.tabId === 'P')
+  assert.equal(closed?.activeTabId, 'O')
+  assert.equal(closed?.openerId, 'O')
+  assert.equal(manager.place('O', { left: 0, top: 0, width: 800, height: 600 }, true), true)
   assert.deepEqual(manager.sync('a').map(s => s.tabId), ['O'])
+})
+
+test('noopener or detached native opener popups omit CDP openerId with canAccessOpener false while UI returns to source tab', async t => {
+  const { manager, views, changes, WebContents } = fixture({ maxLiveViews: 20 })
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'O' })
+  const openerContents = views[0].webContents
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+
+  const targetInfoFor = async (tabId) => (await request(socket, 10 + Math.floor(Math.random() * 100000), 'Target.getTargets')).result.targetInfos.find(t => t.targetId === tabId)
+
+  const r1 = openerContents.windowOpenHandler({ url: 'https://example.com/1', features: 'popup,noopener' })
+  const pre1 = new WebContents()
+  r1.createWindow({ webContents: pre1 })
+  const p1Id = manager.sync('a').find(s => s.tabId !== 'O').tabId
+  const t1 = await targetInfoFor(p1Id)
+  assert.equal(t1.openerId, undefined, 'noopener feature omits CDP openerId')
+  assert.equal(t1.canAccessOpener, false)
+
+  // rel=noopener link path: features may omit noopener while native precreated webContents.opener is null.
+  const r2 = openerContents.windowOpenHandler({ url: 'https://example.com/2', features: 'popup' })
+  const pre2 = new WebContents()
+  pre2.opener = null
+  r2.createWindow({ webContents: pre2 })
+  const p2Id = manager.sync('a').map(s => s.tabId).find(id => id !== 'O' && id !== p1Id)
+  const t2 = await targetInfoFor(p2Id)
+  assert.equal(t2.openerId, undefined, 'native null webContents.opener omits CDP openerId')
+  assert.equal(t2.canAccessOpener, false)
+
+  // Ordinary opener popup keeps CDP openerId/canAccessOpener.
+  const r3 = openerContents.windowOpenHandler({ url: 'https://example.com/3', features: 'popup' })
+  const pre3 = new WebContents()
+  r3.createWindow({ webContents: pre3 })
+  const p3Id = manager.sync('a').map(s => s.tabId).find(id => !['O', p1Id, p2Id].includes(id))
+  const t3 = await targetInfoFor(p3Id)
+  assert.equal(t3.openerId, 'O')
+  assert.equal(t3.canAccessOpener, true)
+
+  // Closing an active noopener popup still returns UI active to its source tab (separate UI field).
+  assert.equal(manager.place(p1Id, { left: 0, top: 0, width: 800, height: 600 }, true), true)
+  changes.length = 0
+  await manager.close('a', p1Id)
+  const closed = changes.find(c => c.type === 'closed' && c.tabId === p1Id)
+  assert.equal(closed?.activeTabId, 'O', 'UI active returns to source opener tab even for noopener popup')
+  assert.equal(closed?.openerId, 'O')
+})
+
+test('about:blank popup with script-written DOM or title sets blankHasContent and clears after real navigation', async t => {
+  const { manager, views, changes, WebContents } = fixture({ maxLiveViews: 20 })
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'O' })
+  const pre = new WebContents()
+  views[0].webContents.windowOpenHandler({ url: 'about:blank' }).createWindow({ webContents: pre })
+  const popupTabId = manager.sync('a').find(s => s.tabId !== 'O').tabId
+  assert.equal(manager.sync('a').find(s => s.tabId === popupTabId).blankHasContent, false)
+
+  pre.executeJavaScript = async () => true
+  pre.emit('dom-ready')
+  await waitUntil(() => manager.sync('a').find(s => s.tabId === popupTabId)?.blankHasContent === true, 'dom-ready marks script-written about:blank as having content')
+  assert.ok(changes.some(c => c.type === 'changed' && c.tabId === popupTabId && c.blankHasContent === true))
+
+  // Real navigation away from about:blank clears blankHasContent.
+  pre.url = 'https://example.com/next'
+  pre.emit('did-navigate')
+  await waitUntil(() => manager.sync('a').find(s => s.tabId === popupTabId)?.blankHasContent === false, 'non-blank navigation clears blankHasContent')
 })
 
 test('popup survivor self-closing after release() performs full CDP/session/saved teardown', async t => {

@@ -1032,7 +1032,21 @@ export function createBrowserController({
     const existingHolds = browserHolds.getSnapshot()
     if (existingHolds && Object.keys(existingHolds).length > 0) next.setHolds(existingHolds)
     else browserHolds.set(next.holds.getSnapshot())
-    const offTabs = next.tabs.subscribe(() => { if (currentBrowsers === next) browserTabs.set(next.tabs.getSnapshot()) })
+    const tabCounts = new Map(Object.entries(next.tabs.getSnapshot()).map(([id, state]) => [id, state?.ids?.length ?? 0]))
+    const offTabs = next.tabs.subscribe(() => {
+      if (currentBrowsers !== next) return
+      const snapshot = next.tabs.getSnapshot()
+      browserTabs.set(snapshot)
+      // External self-close (window.close()) also empties a Bot's strip without going
+      // through browserCloseTab: converge the panel away from a tab-less browser view.
+      if (onTabsEmptied) {
+        for (const [botId, count] of tabCounts) {
+          if (count > 0 && (snapshot[botId]?.ids?.length ?? 0) === 0) onTabsEmptied(botId)
+        }
+      }
+      tabCounts.clear()
+      for (const [botId, state] of Object.entries(snapshot)) tabCounts.set(botId, state?.ids?.length ?? 0)
+    })
     const offPages = next.pages.subscribe(() => { if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot()) })
     const offHolds = next.holds.subscribe(() => { if (currentBrowsers === next) browserHolds.set(next.holds.getSnapshot()) })
     detachMirrors = () => { offTabs(); offPages(); offHolds() }

@@ -974,3 +974,31 @@ test('BrowserView hides about:blank popup behind blank state and places popup on
   assert.deepEqual({ ...showCalls.at(-1)[1] }, box)
   openerInst.unmount()
 })
+
+test('BrowserView shows native guest and keeps focus away from address bar for script-written about:blank content popup', () => {
+  const h = createHarness()
+  const { BrowserView } = h.exports
+  const bot = { id: 'chief', name: 'Chief' }
+  const box = { left: 600, top: 90, width: 500, height: 700 }
+  const currentPage = { url: 'about:blank', blankHasContent: true, title: '付款确认', loading: false, live: true, canGoBack: false, canGoForward: false, error: null }
+  const useBrowserPages = sel => sel({ 'pop-blank': currentPage })
+  const showCalls = []
+  const actions = {
+    browserShow: (tabId, rect) => { showCalls.push([tabId, rect ?? null]) },
+    browserNavigate: async () => true,
+    browserFocus() {}, browserCommand() {}, browserNewTab() {},
+  }
+
+  const inst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'pop-blank', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+  })
+  const tree = inst.render()
+  const frameNode = allNodes(tree, n => n.props?.className === 'bt-browser-frame')[0]
+  frameNode.props.ref.current = { getBoundingClientRect: () => box }
+  allNodes(tree, n => n.props?.className === 'bt-browser-viewport')[0].props.ref.current = { getBoundingClientRect: () => box }
+  const rendered = inst.render()
+  const renderedFrame = allNodes(rendered, n => n.props?.className === 'bt-browser-frame')[0]
+  assert.equal(renderedFrame.props['data-guest'], true, 'about:blank with DOM content shows native guest')
+  assert.equal(allNodes(rendered, n => n.props?.className === 'bt-browser-empty').length, 0, 'no blank landing card over content popup')
+  inst.unmount()
+})

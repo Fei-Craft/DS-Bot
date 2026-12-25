@@ -1202,3 +1202,71 @@ test('navigate and closed tombstone refuse unowned or already-closed tabIds with
   assert.equal(env.calls.some(c => c.tabId === 'dead-1'), false)
   browsers.dispose()
 })
+
+test('closeTab keeps local tab tracking when views.close rejects for a non-missing reason (sync still lists tab)', async () => {
+  const env = fakeAppViewDesktop()
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  env.seedMain('O', 'a', 'https://o.example/')
+  env.seedMain('P', 'a', 'https://p.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'O', url: 'https://o.example/', loading: false, live: true })
+  env.emit({ type: 'created', botId: 'a', tabId: 'P', url: 'https://p.example/', loading: false, live: true })
+  await tick(); await tick()
+  await browsers.show('P', BOX)
+
+  // Simulate assertWindow failure during window reload: main native view stays alive.
+  env.bridge.views.close = async () => { throw new Error('assertWindow failed') }
+  assert.equal(await browsers.closeTab('a', 'P'), false)
+  assert.deepEqual(browsers.tabs.getSnapshot().a.ids, ['O', 'P'], 'tab kept in local strip when main still has it')
+  assert.ok(browsers.pages.getSnapshot()['P'], 'page state kept locally')
+  assert.equal(env.liveNative.has('P'), true)
+
+  // forget() also retains local tracking of unclosed native tabs rather than losing them.
+  await browsers.forget('a')
+  assert.deepEqual(browsers.tabs.getSnapshot().a.ids, ['O', 'P'], 'forget keeps unclosed native tabs tracked')
+
+  // Once close succeeds locally tracking is removed.
+  env.bridge.views.close = async (botId, tabId) => { env.liveNative.delete(tabId); return true }
+  assert.equal(await browsers.closeTab('a', 'P'), true)
+  assert.deepEqual(browsers.tabs.getSnapshot().a.ids, ['O'])
+  browsers.dispose()
+})
+
+test('external self-close emptying the last Bot tab triggers onTabsEmptied so panel leaves browser view', async () => {
+  const env = fakeAppViewDesktop()
+  const bridge = { ...env.bridge, views: { ...env.bridge.views, subscribe: env.bridge.views.subscribe } }
+  let receive
+  bridge.views.subscribe = (listener) => { receive = listener; return () => { receive = undefined } }
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'browser', inbox: false, renaming: false, tab: null, panelYield: false })
+  const emptied = []
+  const call = (endpoint, payload, signal) => {
+    if (endpoint !== 'browser-wait') return Promise.resolve(true)
+    return new Promise((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+    })
+  }
+  const ctl = createBrowserController({
+    bridge,
+    call,
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+    onTabsEmptied: (botId) => {
+      emptied.push(botId)
+      ui.set(state => (state.view === 'browser' ? { ...state, view: 'details' } : state))
+    },
+  })
+  const stop = ctl.start()
+  const inst = ctl.browsers
+  inst.ensureTabs('a')
+  receive({ type: 'created', botId: 'a', tabId: 'only-tab', url: 'https://one.example/', loading: false, live: true })
+  await tick(); await tick()
+  assert.deepEqual(inst.tabs.getSnapshot().a, { ids: ['only-tab'], active: 'only-tab' })
+  assert.equal(ui.getSnapshot().view, 'browser')
+
+  receive({ type: 'closed', botId: 'a', tabId: 'only-tab', activeTabId: null })
+  assert.equal(inst.tabs.getSnapshot().a, undefined)
+  assert.deepEqual(emptied, ['a'])
+  assert.equal(ui.getSnapshot().view, 'details', 'panel falls back to details instead of tab-less browser view')
+  stop()
+})
