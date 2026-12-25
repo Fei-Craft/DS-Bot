@@ -10333,11 +10333,12 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'read_group_chat',
-    description: 'Read the latest messages of a group chat, including what you said there. You speak in groups from separate conversations, so your own chat does not show them. Main Bots may read any group; others the groups they are in.',
+    description: 'Read the latest messages of a group chat, including what you said there. For repeated checks, pass the returned after_seq cursor to read only new messages instead of adding the same history to your context again. You speak in groups from separate conversations, so your own chat does not show them. Main Bots may read any group; others the groups they are in.',
     parameters: {
       group: GROUP_REF,
       seq: { type: 'integer', description: 'Read one message whole: the seq that a cut message or a memory source names, however old' },
-      before_seq: { type: 'integer', description: 'Paginate backwards through the group ledger: read up to 30 earlier messages before this seq (oldest first), with #seq prefixes' },
+      before_seq: { type: 'integer', description: `Paginate backwards through the group ledger: read up to ${ROOM_READ_MAX} earlier messages before this seq (oldest first), with #seq prefixes` },
+      after_seq: { type: 'integer', description: `Read up to ${ROOM_READ_MAX} later messages after this cursor from the group ledger (oldest first), with #seq prefixes; 0 starts at the oldest retained message. Continue with the returned cursor. If earlier messages after the cursor are no longer in the ledger, the gap is reported. Cannot be combined with seq, before_seq, or query. Omit for the latest ${ROOM_READ_MAX} messages` },
       query: { type: 'string', description: 'Words to find in everything said in this group, newest first' },
     },
     output,
@@ -10347,6 +10348,12 @@ export function install(rt) {
       if (rt.botOf(self) === undefined) return 'Only Bots on the team can read group chats.'
       const { room, error } = rt.pickRoom(args.group, self)
       if (error) return error
+      const after = args.after_seq
+      const hasQuery = typeof args.query === 'string' && args.query.trim() !== ''
+      if (after !== undefined && args.seq !== undefined) return 'Use either seq or after_seq, not both.'
+      if (after !== undefined && args.before_seq !== undefined) return 'Use either before_seq or after_seq, not both.'
+      if (after !== undefined && hasQuery) return 'Use either query or after_seq, not both.'
+      if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) return 'after_seq must be a non-negative safe integer.'
       await ensureRoomLogAsync(room)
       if (args.seq !== undefined) {
         const seq = Number(args.seq)
@@ -10362,7 +10369,7 @@ export function install(rt) {
         if (kept === undefined && unrecovered !== undefined) return `Message ${args.seq} of "${room.name}" could not be recovered just now (${unrecovered?.message ?? unrecovered}). Try again later.`
         return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, headOf(kept.text ?? '', GROUP_LINE_READ))
       }
-      if (typeof args.query === 'string' && args.query.trim() !== '') {
+      if (hasQuery) {
         const terms = args.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
         const matchTerm = (text) => {
           const lower = text.toLowerCase()
@@ -10377,26 +10384,142 @@ export function install(rt) {
         const length = line.length ?? line.text.length
         return length <= TEXT_KEPT ? line.text : `${headOf(line.text, TEXT_KEPT)}… (cut; ${length} characters in all; read_group_chat with seq ${line.seq} reads it whole)`
       }
+      const isReadableLedgerRecord = (record, superseded, legacySkippedAll, legacyUserEvents) => (
+        Number.isInteger(record?.seq)
+        && record.seq >= 1
+        // Structured goal notices carry both `kind: 'notice'` and `event`; control/lifecycle records do not.
+        && (record.event === undefined || record.kind === 'notice')
+        && memberLine(record)
+        && !superseded?.has(record.seq)
+        && !isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
+      )
+      if (after !== undefined) {
+        const readGroupSnapshot = () => {
+          const book = bookOf(room.id)
+          const { records, bySeq } = rt.ledger.open(book)
+          const superseded = supersededSeqsOf(records)
+          const { legacySkippedAll } = dispatchedStateOf(records)
+          const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
+          let watermark = 0
+          let firstValidSeq
+          const nonMemberSeqs = new Set()
+          const readable = []
+          let prevSeq = -Infinity
+          let needsSort = false
+          for (const record of records) {
+            if (!Number.isInteger(record?.seq) || record.seq < 1) continue
+            if (bySeq !== undefined && bySeq.get(record.seq) !== record) continue
+            if (record.seq > watermark) watermark = record.seq
+            if (!isReadableLedgerRecord(record, superseded, legacySkippedAll, legacyUserEvents)) {
+              nonMemberSeqs.add(record.seq)
+              continue
+            }
+            if (firstValidSeq === undefined || record.seq < firstValidSeq) firstValidSeq = record.seq
+            if (record.seq < prevSeq) needsSort = true
+            prevSeq = record.seq
+            readable.push(record)
+          }
+          if (needsSort) readable.sort((a, b) => a.seq - b.seq)
+          return { watermark, firstValidSeq, nonMemberSeqs, readable }
+        }
+        const gapOf = (snapshot, cursor) => {
+          const upper = snapshot.firstValidSeq ?? (snapshot.watermark + 1)
+          if (cursor >= upper - 1) return undefined
+          const known = []
+          for (const seq of snapshot.nonMemberSeqs) {
+            if (seq > cursor && seq < upper) known.push(seq)
+          }
+          const expected = upper - 1 - cursor
+          if (known.length === expected) return undefined
+          if (known.length === 0) {
+            const from = cursor + 1
+            const to = upper - 1
+            return {
+              last: to,
+              text: from === to ? `Message ${from} is` : `Messages ${from}–${to} are`,
+            }
+          }
+          known.sort((a, b) => a - b)
+          const ranges = []
+          let start = cursor + 1
+          let last = cursor
+          for (const seq of known) {
+            if (seq > start) {
+              ranges.push(start === seq - 1 ? `${start}` : `${start}–${seq - 1}`)
+              last = seq - 1
+            }
+            start = seq + 1
+          }
+          if (start <= upper - 1) {
+            ranges.push(start === upper - 1 ? `${start}` : `${start}–${upper - 1}`)
+            last = upper - 1
+          }
+          const single = ranges.length === 1 && !ranges[0].includes('–')
+          const summary = ranges.length <= 6 ? ranges.join(', ') : `${ranges[0]} … ${ranges.at(-1)}`
+          return {
+            last,
+            text: `${single ? 'Message' : 'Messages'} ${summary} ${single ? 'is' : 'are'}`,
+          }
+        }
+        let snapshot = readGroupSnapshot()
+        let gap = gapOf(snapshot, after)
+        const needsBackfill = (gap !== undefined || (snapshot.firstValidSeq === undefined && room.seq > after))
+          && !backfilled.has(room.id)
+          && typeof ctx.sessionController?.page === 'function'
+        if (needsBackfill) {
+          try {
+            await backfillGroupLog(room.id, after)
+          } catch (error) {
+            return `Messages in "${room.name}" after #${after} could not be recovered just now (${error?.message ?? error}). Try again later.`
+          }
+          // Re-snapshot page, gap, and watermark together so post-await writes cannot be skipped.
+          snapshot = readGroupSnapshot()
+          gap = gapOf(snapshot, after)
+        }
+        if (after > snapshot.watermark) {
+          return `after_seq ${after} is ahead of "${room.name}" (latest seq ${snapshot.watermark}); read again without after_seq to get its current cursor.`
+        }
+        const pending = snapshot.readable.filter(line => line.seq > after)
+        const page = pending.slice(0, ROOM_READ_MAX)
+        const hasMore = pending.length > page.length
+        const cursor = page.length > 0 ? page.at(-1).seq : (gap !== undefined ? gap.last : after)
+        const body = [
+          gap !== undefined ? `${gap.text} no longer in this group's ledger.` : '',
+          page.length === 0
+            ? `No new messages in "${room.name}" after #${after}.`
+            : `In "${room.name}" after #${after} (oldest first):\n${page.map(line => `#${line.seq} ${lineText(projectRoomLine(room, line), short(line))}`).join('\n')}`,
+        ].filter(Boolean).join('\n\n')
+        const footer = hasMore
+          ? `\n(More messages exist; pass after_seq: ${cursor} to read later.)`
+          : `\n(Pass after_seq: ${cursor} to check for new messages.)`
+        return `${body}${footer}`
+      }
       if (args.before_seq !== undefined) {
         const before = Number(args.before_seq)
         if (!Number.isInteger(before) || before < 1) return 'before_seq must be a positive integer.'
         const collectBefore = () => {
           const book = bookOf(room.id)
-          const all = rt.ledger.records(book)
+          const { records: all, bySeq } = rt.ledger.open(book)
+          const superseded = supersededSeqsOf(all)
           const { legacySkippedAll } = dispatchedStateOf(all)
           const legacyUserEvents = collectLegacyUserEventSeqs(book, all)
           const collected = []
           for (let i = all.length - 1; i >= 0; i -= 1) {
             const record = all[i]
-            if (!memberLine(record) || !Number.isInteger(record.seq) || record.seq >= before) continue
-            if (isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) continue
+            if (!Number.isInteger(record?.seq) || record.seq < 1 || record.seq >= before) continue
+            if (bySeq !== undefined && bySeq.get(record.seq) !== record) continue
+            if (!isReadableLedgerRecord(record, superseded, legacySkippedAll, legacyUserEvents)) continue
             collected.push(record)
             if (collected.length > ROOM_READ_MAX) break
           }
           return collected
         }
         let collected = collectBefore()
-        if (collected.length <= ROOM_READ_MAX && before > 1) {
+        const needsBackfill = collected.length <= ROOM_READ_MAX
+          && before > 1
+          && !backfilled.has(room.id)
+          && typeof ctx.sessionController?.page === 'function'
+        if (needsBackfill) {
           try {
             await backfillGroupLog(room.id, 0)
           } catch (error) {
@@ -10412,28 +10535,36 @@ export function install(rt) {
         return `Earlier in "${room.name}" before #${before} (oldest first):\n${body}${footer}`
       }
       const lines = room.log.slice(-ROOM_READ_MAX)
-      if (lines.length === 0) return `"${room.name}" has no messages yet.`
+      if (lines.length === 0) return `"${room.name}" has no messages yet.\n(Pass after_seq: 0 to check for new messages.)`
       let hasEarlier = false
       if (lines[0].seq > 1) {
         const book = bookOf(room.id)
-        const oldestLedgerSeq = rt.ledger.firstSeq(book)
+        const { records: allRecords, bySeq } = rt.ledger.open(book)
+        let oldestLedgerSeq
+        for (const record of allRecords) {
+          if (Number.isInteger(record?.seq) && (oldestLedgerSeq === undefined || record.seq < oldestLedgerSeq)) {
+            oldestLedgerSeq = record.seq
+          }
+        }
         if (oldestLedgerSeq !== undefined && oldestLedgerSeq > 1) {
           hasEarlier = true
         } else if (oldestLedgerSeq !== undefined && oldestLedgerSeq < lines[0].seq) {
-          const { bySeq } = rt.ledger.open(book)
-          const allRecords = rt.ledger.records(book)
+          const superseded = supersededSeqsOf(allRecords)
           const { legacySkippedAll } = dispatchedStateOf(allRecords)
           const legacyUserEvents = collectLegacyUserEventSeqs(book, allRecords)
           for (let seq = lines[0].seq - 1; seq >= oldestLedgerSeq; seq -= 1) {
             const record = bySeq.get(seq)
-            if (record !== undefined && memberLine(record) && !isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) {
+            if (isReadableLedgerRecord(record, superseded, legacySkippedAll, legacyUserEvents)) {
               hasEarlier = true
               break
             }
           }
         }
       }
-      const footer = hasEarlier ? `\n(Showing messages #${lines[0].seq}–#${lines.at(-1).seq}; pass before_seq: ${lines[0].seq} to read earlier.)` : ''
+      const cursor = lines.at(-1).seq
+      const footer = hasEarlier
+        ? `\n(Showing messages #${lines[0].seq}–#${cursor}; pass before_seq: ${lines[0].seq} to read earlier, or after_seq: ${cursor} to continue.)`
+        : `\n(Pass after_seq: ${cursor} to check for new messages.)`
       return `Latest in "${room.name}" (oldest first):\n${transcript(lines, short, line => projectRoomLine(room, line))}${footer}`
     },
   }))

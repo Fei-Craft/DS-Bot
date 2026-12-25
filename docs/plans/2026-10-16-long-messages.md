@@ -34,6 +34,7 @@ Bot 之间的消息和群记录原来整段存进 `state.json`，而 `state.json
 
 - 提示里每行最多 20,000 字，超出部分写成 `… (cut; N characters in all)`。
 - `read_group_chat` 每行最多 2,000 字，被截的行给出 seq；带上 `seq` 读整行（至多 20,000 字）。
+- 不带 `seq`、`query`、`before_seq` 时返回续读游标 `after_seq: N`。默认仍读最近 30 行（`ROOM_READ_MAX`），存在更早消息时同时保留 `before_seq` 提示；反复检查时传上次返回的 `after_seq`，直接从群账本按旧到新读取最多 `ROOM_READ_MAX` 行新记录并带 `#seq` 前缀，没新消息只回简短状态。`after_seq: 0` 从账本最早保留的有效消息开始；遇到缺失区间时先尝试经 `backfillGroupLog` 从会话历史回补，仅对账本与会话历史中仍缺失的区间提示缺失范围（过滤 `working`/`approval` 等仅展示行、生命周期/控制事件、已替代及旧冷重复记录，保留带 `kind: 'notice'` 的结构化目标通知，避免误报缺失）。分页游标只推进到本页实际返回的最后一行；无新消息时保持传入游标（若存在缺失区间且本页为空，则推进到缺失区间末尾避免重复告警），水位与分页均取自同一次账本快照，不读 `await` 后的实时 `room.seq`。`after_seq` 不能与 `seq`、`before_seq` 或非空 `query` 合用。校验分两层：`defineTool` schema（`type: 'integer'`）在进入 `execute` 前以 `INVALID_ARGS` 拒绝非整数类型（小数、字符串、`null`、`NaN`、`Infinity`）；`execute` 内以错误文案拒绝互斥参数、负数、非安全整数（`!Number.isSafeInteger`）和超前于快照水位的游标。工具续读不改成员提示词使用的已读位置。
 
 ### 界面
 
