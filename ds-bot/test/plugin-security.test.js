@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { createReadStream, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
 import { parsePluginRegistry } from '../src/host/plugins/catalog.js'
-import { hashPluginTree, hashPluginTreeWithRetry, isAsarPath, isTransientHashReadError, localPluginDirOf, resolvePluginRoot, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
+import { hashPluginTree, hashPluginTreeWithRetry, isAsarPath, isPackedAsarPath, isTransientHashReadError, localPluginDirOf, resolvePluginRoot, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
 import { consentFingerprint, evaluateConsent } from '../src/host/plugins/consent.js'
 import { sanitizePluginEnv, isSafePluginEnvName } from '../src/host/plugins/env.js'
 import { createKillListStore, evaluateKillEntry, validateKillListDocument } from '../src/host/plugins/kill-list.js'
@@ -8598,4 +8599,214 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     assert.deepEqual(toggles, [], 'newer independently installed official bundle after out-of-band removal must NOT be disabled by stale provenance')
     assert.equal(installedBundle.enabled, true)
   }
+})
+
+test('packed app.asar trees hash via direct readFile (avoiding Electron copyFileOut temp ENOENT) while plain and .asar.unpacked trees keep streaming with identical digests (#4064)', async (t) => {
+  assert.equal(isPackedAsarPath('/opt/App/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-client-ui-connectors'), true)
+  assert.equal(isPackedAsarPath('C:\\Users\\u\\AppData\\Local\\Programs\\dsh\\resources\\app.asar\\dsh\\node_modules\\pkg'), true)
+  assert.equal(isPackedAsarPath('/opt/App/resources/APP.ASAR/node_modules/pkg'), true)
+  assert.equal(isPackedAsarPath('/opt/App/resources/app.asar.unpacked/dsh/node_modules/pkg'), false)
+  assert.equal(isPackedAsarPath('/opt/App/resources/my.asarx/node_modules/pkg'), false)
+  assert.equal(isPackedAsarPath('/tmp/plain-plugin'), false)
+  assert.equal(isPackedAsarPath(''), false)
+
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-asar-direct-hash-'))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+
+  const asarDir = join(root, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-client-ui-connectors')
+  const unpackedDir = join(root, 'resources', 'app.asar.unpacked', 'dsh', 'node_modules', 'unpacked-pkg')
+  const plainDir = join(root, 'plain-third-party-plugin')
+
+  for (const dir of [asarDir, unpackedDir, plainDir]) {
+    mkdirSync(join(dir, 'dist'), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-connectors', version: '0.3.0-rc.2' }))
+    writeFileSync(join(dir, 'dist', 'index.js'), 'export const connectors = true\n')
+    writeFileSync(join(dir, 'EMPTY'), '')
+  }
+
+  // 1. Packed `.asar` reads directly via `readFile` and NEVER opens a stream (which in
+  //    Electron <= 44 calls `fs.open` → `archive.copyFileOut` → `%TEMP%/<uuid>.tmp`).
+  let asarReadFileCalls = 0
+  let asarStreamCalls = 0
+  const asarDigest = await hashPluginTree(asarDir, {
+    readFile: (p) => { asarReadFileCalls += 1; return readFile(p) },
+    createReadStream: () => {
+      asarStreamCalls += 1
+      throw Object.assign(new Error("ENOENT: no such file or directory, open 'C:\\Users\\u\\AppData\\Local\\Temp\\deadbeef.tmp'"), { code: 'ENOENT' })
+    },
+  })
+  assert.equal(asarStreamCalls, 0, 'packed .asar hashing must not call createReadStream')
+  assert.equal(asarReadFileCalls, 3, 'every regular file inside packed .asar is hashed via readFile')
+
+  // 2. Plain third-party directories and `.asar.unpacked` keep streaming via `createReadStream`
+  //    and produce the bit-for-bit identical digest.
+  for (const [label, dir] of [['plain third-party', plainDir], ['app.asar.unpacked', unpackedDir]]) {
+    let streamCalls = 0
+    let directCalls = 0
+    const digest = await hashPluginTree(dir, {
+      readFile: () => { directCalls += 1; throw new Error('readFile must not run outside packed .asar') },
+      createReadStream: (p) => { streamCalls += 1; return createReadStream(p) },
+    })
+    assert.equal(directCalls, 0, `${label}: must not use direct readFile`)
+    assert.equal(streamCalls, 3, `${label}: must stream every file`)
+    assert.deepEqual(digest, asarDigest, `${label}: direct .asar hash must match streaming hash bit-for-bit`)
+  }
+
+  // 3. Tampering with even one byte inside `.asar` changes the digest immediately.
+  writeFileSync(join(asarDir, 'dist', 'index.js'), 'export const connectors = false\n')
+  const tamperedDigest = await hashPluginTree(asarDir)
+  assert.notEqual(tamperedDigest.hash, asarDigest.hash, '1-byte tamper inside .asar must invalidate content hash')
+
+  // 4. Byte and file limits remain strictly enforced on `.asar` direct reads (both pre-check
+  //    via stat.size and post-read via actual Buffer byteLength).
+  await assert.rejects(
+    hashPluginTree(asarDir, { maxBytes: 10 }),
+    (err) => err instanceof ContentHashError && err.code === 'too-large',
+    'packed .asar stat.size exceeding maxBytes must fail closed as too-large',
+  )
+  await assert.rejects(
+    hashPluginTree(asarDir, {
+      maxBytes: 1000,
+      readFile: async () => Buffer.alloc(1001, 0x61),
+    }),
+    (err) => err instanceof ContentHashError && err.code === 'too-large',
+    'packed .asar actual bytes exceeding maxBytes must fail closed as too-large even if stat.size was smaller',
+  )
+  await assert.rejects(
+    hashPluginTree(asarDir, { maxFiles: 2 }),
+    (err) => err instanceof ContentHashError && err.code === 'too-many-files',
+    'packed .asar exceeding maxFiles must fail closed as too-many-files',
+  )
+
+  // 5. Persistent ENOENT on direct read still stops after the single bounded retry and fails closed.
+  let retryAttempts = 0
+  await assert.rejects(
+    hashPluginTreeWithRetry(asarDir, CONTENT_HASH_LIMITS, {
+      delayMs: 0,
+      hash: (d, limits) => {
+        retryAttempts += 1
+        return hashPluginTree(d, {
+          ...limits,
+          readFile: async () => { throw Object.assign(new Error('ENOENT: persistent read failure'), { code: 'ENOENT' }) },
+        })
+      },
+    }),
+    (err) => err?.code === 'ENOENT',
+  )
+  assert.equal(retryAttempts, 2, 'persistent ENOENT on packed .asar retries once then fails closed')
+
+  // 6. Symlink escapes inside `.asar` still fail closed as `symlink-escape` with zero retries.
+  symlinkSync(root, join(asarDir, 'escape-dir'), 'dir')
+  let escapeAttempts = 0
+  await assert.rejects(
+    hashPluginTreeWithRetry(asarDir, CONTENT_HASH_LIMITS, {
+      delayMs: 0,
+      hash: (d, limits) => { escapeAttempts += 1; return hashPluginTree(d, limits) },
+    }),
+    (err) => err instanceof ContentHashError && err.code === 'symlink-escape',
+  )
+  assert.equal(escapeAttempts, 1, 'symlink escape inside .asar must never be retried')
+})
+
+test('installation-shipped optional bundle (@deepseek-ai/dsh-client-ui-connectors) enables cleanly across stale consent and uses desktop-app recovery copy on hash-kill unverifiable paths (#4064)', async (t) => {
+  const pkg = '@deepseek-ai/dsh-client-ui-connectors'
+  const shippedCopy = /Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/
+  const profileCopy = /Remove and reinstall the plugin/
+
+  let connectorsBundle = {
+    name: pkg,
+    official: true,
+    availability: 'installation',
+    version: '0.3.0-rc.2',
+    enabled: false,
+    installed: false,
+    optional: true,
+    removable: false,
+    updatable: false,
+    rows: [{ rowId: 'connectors', entryId: 'entry:connectors', moduleName: `${pkg}/index` }],
+    overrides: [],
+  }
+  let killEntries = []
+  const toggles = []
+  const pm = {
+    async listBundles() { return [{ ...connectorsBundle }] },
+    async listPlugins() {
+      return [{ entryId: 'entry:connectors', moduleName: `${pkg}/index`, enabled: connectorsBundle.enabled }]
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      if (name === pkg) connectorsBundle.enabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+    async setPluginEnabled(entryId, enabled) {
+      if (entryId === 'entry:connectors') connectorsBundle.enabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+  }
+
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        // Stale consent left behind by an older DS Bot version must not block or revert enablement.
+        consent: {
+          [`dsh:${pkg}`]: {
+            fingerprint: 'stale-legacy-fingerprint',
+            grantedAt: '2026-01-01T00:00:00.000Z',
+            packageName: pkg,
+          },
+        },
+      },
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killEntries,
+        },
+      }),
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(stop)
+  await rt.load()
+
+  // 1. Enabling the installation-shipped optional bundle succeeds cleanly without consent drift
+  //    or spurious disablement, and prunes stale legacy consent records on reconcile.
+  const enabledRes = await call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(enabledRes.ok, true, JSON.stringify(enabledRes.error))
+  assert.equal(connectorsBundle.enabled, true)
+  assert.deepEqual(toggles, [[pkg, true]])
+  await rt.plugins.reconcileAll()
+  assert.equal(connectorsBundle.enabled, true, 'installation-shipped bundle must stay enabled across reconcile')
+  assert.equal(rt.state.plugins.consent[`dsh:${pkg}`], undefined, 'stale legacy consent on installation-shipped bundle is pruned')
+
+  // 2. When a hash-only kill rule targets the installation-shipped bundle and its directory
+  //    cannot be resolved, enforcement and gated enables fail closed as `unverifiable` with
+  //    app-level recovery copy (never telling the user to remove and reinstall the plugin).
+  killEntries = [{ id: `dsh:${pkg}`, contentHashes: ['b'.repeat(64)], reason: 'hash check' }]
+  await call('plugins-list', { refresh: true })
+  await rt.plugins.reconcileAll()
+  assert.equal(connectorsBundle.enabled, false, 'unverifiable hash-killed installation bundle must fail closed')
+  const afterKillList = await call('plugins-list', {})
+  const item = afterKillList.value.plugins.find(p => p.id === `dsh:${pkg}`)
+  assert.equal(item?.status, 'unverifiable')
+  assert.match(item?.error ?? '', shippedCopy)
+  assert.doesNotMatch(item?.error ?? '', profileCopy)
+
+  // Re-enabling through `plugins-toggle` or `enableDshPluginGated` also keeps app-level recovery copy.
+  const retryToggle = await call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(retryToggle.ok, false)
+  assert.match(retryToggle.error.message, shippedCopy)
+  assert.doesNotMatch(retryToggle.error.message, profileCopy)
+
+  await assert.rejects(
+    rt.plugins.enableDshPluginGated('entry:connectors'),
+    (err) => shippedCopy.test(err?.message ?? '') && !profileCopy.test(err?.message ?? ''),
+    'enableDshPluginGated must use app-level recovery copy for installation-shipped bundles',
+  )
 })
