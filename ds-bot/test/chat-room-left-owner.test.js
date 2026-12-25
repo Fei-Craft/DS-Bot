@@ -429,6 +429,7 @@ test('superseded TeamSidebar edge drag cannot overwrite a newer instance offset 
       await act(async () => {
         grip1.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
         grip1.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 340, bubbles: true }))
+        flushRaf(16)
       })
       assert.equal(center.style.marginLeft, '340px')
       assert.equal(center.style.transition, 'none')
@@ -603,6 +604,7 @@ test('committed drag pane left survives settle-window remount, superseded pointe
       await act(async () => {
         grip2.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
         grip2.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 100, bubbles: true }))
+        flushRaf(16)
       })
       assert.equal(sharedPane.style.left, '88px')
       const root3 = createRoot(document.getElementById('m1'))
