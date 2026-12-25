@@ -1695,6 +1695,55 @@ test('combined overflow without explicit output-reserve number infers conservati
   assert.equal(lines.hard, 98_325)
   assert.equal(lines.check, 89_010)
   assert.ok(lines.hard < 115_000, 'hard line drops strictly below the failed 115k input')
+
+  // Expected overshoot above a known hard line with a reserve-less combined overflow must NOT shrink a healthy declared window.
+  {
+    const ctxHealthy = fakeContext()
+    ctxHealthy.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 128_000 }, defaultMaxTokens: 32_000 }) }
+    const crHealthy = installContextRuntime({ ctx: ctxHealthy, config: { checkRatio: 0.86 }, state: {} })
+    const healthyRoute = { provider: 'gateway', model: 'healthy-128k' }
+    const healthySession = { id: 's-healthy', requestHeader: () => ({ config: healthyRoute }) }
+    const beforeHealthy = await crHealthy.linesForSession(healthySession)
+    assert.equal(beforeHealthy.usable, 96_000)
+    assert.equal(beforeHealthy.hard, 91_200)
+    crHealthy.learnWindowCeiling(healthyRoute, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: msg,
+      lastInputTokens: 98_000,
+      currentHard: beforeHealthy.hard,
+      currentWindowSource: beforeHealthy.source,
+    })
+    const afterHealthy = await crHealthy.linesForSession(healthySession)
+    assert.equal(afterHealthy.usable, 96_000, 'expected overshoot above hard must not shrink healthy usable budget')
+    assert.equal(afterHealthy.source, 'model-declared')
+  }
+
+  // Numberless premature overflow on a route with a large configured reserve must NOT double-subtract reserve.
+  {
+    const ctxLargeReserve = fakeContext()
+    ctxLargeReserve.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 200_000 }, defaultMaxTokens: 65_536 }) }
+    const crLargeReserve = installContextRuntime({ ctx: ctxLargeReserve, config: { checkRatio: 0.8 }, state: {} })
+    const lrRoute = { provider: 'gateway', model: 'large-reserve' }
+    const lrSession = { id: 's-lr', requestHeader: () => ({ config: lrRoute }) }
+    const beforeLr = await crLargeReserve.linesForSession(lrSession)
+    assert.equal(beforeLr.usable, 134_464)
+    assert.equal(beforeLr.hard, 127_740)
+    assert.equal(crLargeReserve.learnWindowCeiling(lrRoute, {
+      code: 'CONTEXT_WINDOW_EXCEEDED',
+      message: 'prompt is too long',
+      lastInputTokens: 75_000,
+      currentHard: beforeLr.hard,
+      currentWindowSource: beforeLr.source,
+    }), 67_500)
+    const afterLrWin = await crLargeReserve.resolveWindow(lrSession)
+    assert.equal(afterLrWin.window, 67_500)
+    assert.equal(afterLrWin.reserve, 0, 'input-only overflow estimate must not subtract configured reserve a second time')
+    const afterLrLines = await crLargeReserve.linesForSession(lrSession)
+    assert.equal(afterLrLines.usable, 67_500, 'usable stays at the 67.5k input estimate instead of collapsing to 1,964')
+    assert.equal(afterLrLines.hard, 64_125)
+    assert.equal(afterLrLines.check, 54_000)
+  }
 })
 
 test('rate/quota/periodic limits, standalone output-config errors, and unrecoverable combined reserves never misclassify as overflow or poison ceilings', async () => {

@@ -590,7 +590,11 @@ export function install(rt) {
     const declaredMaxTokens = lastDeclaredMaxTokens.get(key)
     const existing = learnedCeilings.get(key)
     const sameFp = existing !== undefined && existing.fingerprint === fingerprint ? existing : undefined
+    const candidateSource = parsed !== undefined ? 'learned-limit' : 'learned-overflow'
     const next = sameFp !== undefined ? Math.min(sameFp.window, candidate) : candidate
+    const nextSource = sameFp !== undefined && sameFp.window < candidate
+      ? sameFp.source
+      : candidateSource
 
     const explicitRouteMaxTokens = Number.isInteger(route?.maxTokens) && route.maxTokens > 0 ? route.maxTokens : undefined
     const combinedSignal = parsedReserve !== undefined || isCombinedOverflowError(failureSignal, message)
@@ -624,7 +628,7 @@ export function install(rt) {
       ? new Map([...sameFp.explicitInputCeilings.entries()].filter(([, ceiling]) => ceiling < next))
       : undefined
     if (combinedSignal && parsed !== undefined && parsedReserve === undefined && !localRoute
-      && Number.isFinite(lastInputTokens) && lastInputTokens > 0 && lastInputTokens < next) {
+      && belowKnownHard && Number.isFinite(lastInputTokens) && lastInputTokens > 0 && lastInputTokens < next) {
       const inferred = Math.max(MIN_LEARNED_WINDOW, Math.floor(lastInputTokens * 0.9))
       if (explicitRouteMaxTokens === undefined) {
         nextDefaultInputCeiling = nextDefaultInputCeiling !== undefined ? Math.min(nextDefaultInputCeiling, inferred) : inferred
@@ -652,7 +656,7 @@ export function install(rt) {
       ...(nextDefaultInputCeiling !== undefined ? { defaultInputCeiling: nextDefaultInputCeiling } : {}),
       ...(nextExplicitInputCeilings !== undefined && nextExplicitInputCeilings.size > 0 ? { explicitInputCeilings: nextExplicitInputCeilings } : {}),
       combinedLimit: Boolean(sameFp?.combinedLimit || combinedSignal),
-      source: parsed !== undefined ? 'learned-limit' : 'learned-overflow',
+      source: nextSource,
       at: Date.now(),
       fingerprint,
       declared,
@@ -899,19 +903,26 @@ export function install(rt) {
       const learnedWindow = entry.window
       const currentWindow = resolved.window
       const currentReserve = resolved.reserve ?? 0
-      const tightenWindow = currentWindow === undefined || learnedWindow < currentWindow
-      const nextWindow = tightenWindow ? learnedWindow : currentWindow
-
       const currentUsable = currentWindow - currentReserve >= MIN_LEARNED_WINDOW
         ? currentWindow - currentReserve
         : Math.floor(currentWindow / 2)
+
+      // An unparsed overflow estimate (`source === 'learned-overflow'`) is already
+      // an input-only ceiling (`floor(lastInputTokens * 0.9)`). Only tighten when
+      // it is strictly tighter than `currentUsable`, and do not subtract `reserve`
+      // a second time.
+      const isInputOnlyEstimate = entry.source === 'learned-overflow'
+      const tightenWindow = currentWindow === undefined
+        || (isInputOnlyEstimate ? learnedWindow < currentUsable : learnedWindow < currentWindow)
+      const nextWindow = tightenWindow ? learnedWindow : currentWindow
 
       // Only apply a gateway-default learned reserve to sessions that did not
       // pass an explicit `route.maxTokens`, and only when the learned combined
       // input budget is actually tighter than the current effective budget.
       const learnedDefaultReserve = explicitRouteMaxTokens === undefined ? entry.defaultReserve : undefined
       const learnedInputBudget = learnedDefaultReserve !== undefined ? learnedWindow - learnedDefaultReserve : undefined
-      const tightenByCombinedBudget = learnedDefaultReserve !== undefined
+      const tightenByCombinedBudget = !isInputOnlyEstimate
+        && learnedDefaultReserve !== undefined
         && learnedInputBudget !== undefined
         && learnedInputBudget >= MIN_LEARNED_WINDOW
         && learnedInputBudget < currentUsable
@@ -921,11 +932,13 @@ export function install(rt) {
         && learnedDefaultReserve < nextWindow
         && nextWindow - learnedDefaultReserve >= MIN_LEARNED_WINDOW
 
-      let nextReserve = tightenReserve ? learnedDefaultReserve : currentReserve
+      let nextReserve = tightenWindow && isInputOnlyEstimate
+        ? 0
+        : (tightenReserve ? learnedDefaultReserve : currentReserve)
       // When a learned window drops below the session's configured reserve, clamp
       // the returned reserve to half the window instead of zeroing it so the
       // `reserve < window` invariant holds while preserving linesFor's half-window floor.
-      if (tightenWindow && nextReserve >= nextWindow) {
+      if (tightenWindow && !isInputOnlyEstimate && nextReserve >= nextWindow) {
         nextReserve = Math.ceil(nextWindow / 2)
       }
 
