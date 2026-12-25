@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { PROTOCOL_VERSION, createControlFrame } from '../link.js'
+import { PROTOCOL_VERSION, clearRelayCapacityProbeCache, createControlFrame } from '../link.js'
 import { install as installDiagnostics } from '../src/host/diagnostics.js'
 import { install as installPhone, remoteState } from '../src/host/phone.js'
 
@@ -77,6 +77,7 @@ function makeHarness(t, phoneOpts = {}) {
   }
   installDiagnostics(rt)
   installPhone(rt, {
+    fetchFn: async () => new Response('', { status: 404 }),
     relayRetryMs: [20, 40],
     relayDiagCooldownMs: 60_000,
     createSocketFn: () => {
@@ -210,4 +211,36 @@ test('phone relay deduplicates identical failures during cooldown, logs changed 
   sockets[4].onclose?.({ code: 1008, reason: 'policy violation: Authorization: Bearer fake-bearer-tok', wasClean: true })
   entries = await rt.diagnostics.entries()
   assert.equal(entries.length, 3, 'returning online must reset relay diagnostic deduplication')
+})
+
+test('phone relay deduplicates alternating socket close and capacity probe diagnostics across retries', async (t) => {
+  clearRelayCapacityProbeCache()
+  const { rt, sockets } = makeHarness(t, {
+    relayDiagCooldownMs: 60_000,
+    fetchFn: async () => new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+
+  // Retry 1: empty onerror + close 1006, then capacity probe discovers SERVER_FULL.
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({ message: '', error: new TypeError('') })
+  sockets[0].onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => rt.phoneView().errorCode === 'SERVER_FULL')
+
+  const entriesAfterFirst = await rt.diagnostics.entries()
+  assert.equal(entriesAfterFirst.length, 2)
+  assert.equal(entriesAfterFirst[0].code, 'WS_CLOSE_1006')
+  assert.equal(entriesAfterFirst[1].code, 'SERVER_FULL')
+
+  // Retry 2 within cooldown: alternating WS_CLOSE_1006 + SERVER_FULL must both stay suppressed.
+  await waitFor(() => sockets.length === 2)
+  sockets[1].onerror?.({ message: '', error: new TypeError('') })
+  sockets[1].onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => rt.phoneView().status === 'offline' && rt.phoneView().errorCode === 'SERVER_FULL')
+
+  const entriesAfterSecond = await rt.diagnostics.entries()
+  assert.equal(entriesAfterSecond.length, 2, 'alternating WS_CLOSE_1006 and SERVER_FULL must remain deduplicated during cooldown')
 })

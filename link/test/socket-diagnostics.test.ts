@@ -5,6 +5,7 @@ import { WebSocketServer } from 'ws'
 import {
   HostLink,
   PROTOCOL_VERSION,
+  clearRelayCapacityProbeCache,
   createControlFrame,
   deviceIdFor,
   extractSocketCloseDetails,
@@ -182,6 +183,7 @@ test('HostLink captures sanitized onerror details, ignores duplicate close-induc
     authorize: () => false,
     handle: async () => null,
     retryMs: [20, 40],
+    probeCapacity: false,
     onError: diag => diagnostics.push(diag),
     createSocket: () => {
       const s = new MockSocket()
@@ -263,6 +265,7 @@ test('HostLink treats clean normal close (1000), stop(), and reconnectNow() as n
     authorize: () => false,
     handle: async () => null,
     retryMs: [20, 40],
+    probeCapacity: false,
     onError: diag => diagnostics.push(diag),
     createSocket: () => {
       const s = new MockSocket()
@@ -393,6 +396,7 @@ test('HostLink merges empty onerror with immediate onclose (e.g. Node 24 HTTP 50
     authorize: () => false,
     handle: async () => null,
     retryMs: [500, 1_000],
+    probeCapacity: false,
     onError: diag => fallbackDiagnostics.push(diag),
     createSocket: () => {
       const s = new MockSocket()
@@ -421,6 +425,7 @@ test('HostLink preserves control error frame code and never falls back to raw co
     authorize: () => false,
     handle: async () => null,
     retryMs: [500, 1_000],
+    probeCapacity: false,
     onError: diag => diagnostics.push(diag),
     createSocket: () => {
       const s = new MockSocket()
@@ -461,6 +466,7 @@ test('HostLink detaches handlers before closeAndEnd and sanitizes ACCOUNT_AUTH_*
     authorize: () => false,
     handle: async () => null,
     retryMs: [500, 1_000],
+    probeCapacity: false,
     onError: diag => diagnostics.push(diag),
     onAuthError: (code, message) => {
       authEvents.push({ code, message, errorDuringCallback: host.error })
@@ -501,4 +507,65 @@ test('HostLink detaches handlers before closeAndEnd and sanitizes ACCOUNT_AUTH_*
   assert.equal(diagnostics[0]!.code, 'ACCOUNT_AUTH_INVALID')
   assert.equal(host.error, 'rejected Authorization: Bearer [hidden]')
   assert.equal(host.diagnostic?.code, 'ACCOUNT_AUTH_INVALID')
+})
+
+test('HostLink reports capacity errors from upgrade probes, close reasons, and mid-session frames in both errorCode and diagnostic', async (t) => {
+  clearRelayCapacityProbeCache()
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [20, 40],
+    fetch: async () => new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+
+  // 1. Pre-open empty onerror + close 1006 triggers capacity probe -> updates errorCode, friendly error, and diagnostic.
+  sockets[0]!.onerror?.({ message: '', error: new TypeError('') })
+  sockets[0]!.onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => host.errorCode === 'SERVER_FULL')
+  assert.equal(host.diagnostic?.code, 'SERVER_FULL')
+  assert.equal(host.diagnostic?.kind, 'error')
+  assert.equal(host.diagnostic?.accepted, false)
+  assert.ok(host.error?.includes('at capacity'), host.error)
+
+  // 2. Mid-session RATE_LIMITED control frame updates errorCode and protocol diagnostic with accepted=true.
+  host.reconnectNow()
+  await waitFor(() => sockets.length === 2)
+  sendHelloAck(sockets[1]!)
+  sockets[1]!.onmessage?.({
+    data: JSON.stringify(createControlFrame('error', { code: 'RATE_LIMITED', message: 'RATE_LIMITED' })),
+  })
+  assert.equal(host.errorCode, 'RATE_LIMITED')
+  assert.equal(host.diagnostic?.code, 'RATE_LIMITED')
+  assert.equal(host.diagnostic?.kind, 'protocol')
+  assert.equal(host.diagnostic?.accepted, true)
+
+  // 3. Post-hello close reason SLOW_CONSUMER updates errorCode and close diagnostic.
+  host.reconnectNow()
+  await waitFor(() => sockets.length === 3)
+  sendHelloAck(sockets[2]!)
+  sockets[2]!.onclose?.({ code: 4001, reason: 'SLOW_CONSUMER', wasClean: true })
+  assert.equal(host.errorCode, 'SLOW_CONSUMER')
+  assert.equal(host.diagnostic?.code, 'SLOW_CONSUMER')
+  assert.equal(host.diagnostic?.kind, 'close')
+  assert.equal(host.diagnostic?.closeCode, 4001)
+  assert.equal(host.diagnostic?.accepted, true)
 })

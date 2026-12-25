@@ -1539,13 +1539,10 @@ export function install(rt, {
     directRetryTimer.unref?.()
   }
   const authInfoCache = new Map()
-  let lastRelayDiagKey = null
-  let lastRelayDiagAt = 0
-  let suppressedRelayDiagCount = 0
+  const MAX_RELAY_DIAG_DEDUP_KEYS = 16
+  const relayDiagRecent = new Map()
   const resetRelayDiagDedup = () => {
-    lastRelayDiagKey = null
-    lastRelayDiagAt = 0
-    suppressedRelayDiagCount = 0
+    relayDiagRecent.clear()
   }
   const redactCustomRelayHost = (text, rawUrl) => {
     if (typeof text !== 'string' || text === '' || isOfficialRelayUrl(rawUrl)) return text
@@ -1594,16 +1591,21 @@ export function install(rt, {
       diagnostic.accepted ? '1' : '0',
       diagnostic.message ?? '',
     ].join('|')
-    if (key === lastRelayDiagKey && now - lastRelayDiagAt < relayDiagCooldownMs) {
-      suppressedRelayDiagCount += 1
+    const prev = relayDiagRecent.get(key)
+    if (prev !== undefined && now - prev.at < relayDiagCooldownMs) {
+      prev.suppressed += 1
       return
     }
-    const repeatSuffix = key === lastRelayDiagKey && suppressedRelayDiagCount > 0
-      ? ` (repeated ${suppressedRelayDiagCount + 1} times)`
+    const repeatSuffix = prev !== undefined && prev.suppressed > 0
+      ? ` (repeated ${prev.suppressed + 1} times)`
       : ''
-    lastRelayDiagKey = key
-    lastRelayDiagAt = now
-    suppressedRelayDiagCount = 0
+    relayDiagRecent.delete(key)
+    relayDiagRecent.set(key, { at: now, suppressed: 0 })
+    while (relayDiagRecent.size > MAX_RELAY_DIAG_DEDUP_KEYS) {
+      const oldest = relayDiagRecent.keys().next().value
+      if (oldest === undefined) break
+      relayDiagRecent.delete(oldest)
+    }
 
     const stage = diagnostic.accepted ? 'connected' : 'handshake'
     const target = relayTargetLabel(targetServer, diagnostic.url)
@@ -1699,6 +1701,7 @@ export function install(rt, {
       ...commonHandlers(myGen),
       url: targetServer,
       accessToken: data.accessToken,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
       ...(createSocketFn ? { createSocket: createSocketFn } : {}),
       ...(relayRetryMs ? { retryMs: relayRetryMs } : {}),
       ...(allowCloudToken ? {
@@ -2053,6 +2056,7 @@ export function install(rt, {
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
+      ...(link?.errorCode ? { errorCode: link.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
       ...(diagnostic === undefined ? {} : { diagnostic }),
       phones: [

@@ -1,3 +1,4 @@
+export * from './errors.ts'
 export * from './frames.ts'
 export * from './host.ts'
 export * from './keys.ts'
