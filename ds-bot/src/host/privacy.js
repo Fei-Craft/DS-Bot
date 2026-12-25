@@ -3294,7 +3294,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (wildValue.length > 4096) {
         word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true })
       } else {
-        word.ownerEvent.braceWords.push({ value: wildValue, braceSpans: wildSpans, overflow: false })
+        word.ownerEvent.braceWords.push({ value: wildValue, braceSpans: wildSpans, overflow: false, hasGap: true })
       }
     }
   }
@@ -5276,9 +5276,9 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     overflowFallbacks.add(fkey)
     candidates.push({ raw: '/**', baseDir, isGlob: true, isCdTarget, search, anyRoot: true })
   }
-  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false, { budgeted = false, anyRoot = false } = {}) => {
+  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false, { budgeted = false, anyRoot = false, anyDirGlob = false } = {}) => {
     if (!raw || raw.length > 4096) return
-    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}\0${anyRoot ? 1 : 0}`
+    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}\0${anyRoot ? 1 : 0}\0${anyDirGlob ? 1 : 0}`
     if (seen.has(key)) return
     const trackBudget = budgeted
     if (trackBudget) {
@@ -5295,7 +5295,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       candidateChars += raw.length
     }
     seen.add(key)
-    candidates.push({ raw, baseDir, isGlob, isCdTarget, search, ...(anyRoot ? { anyRoot: true } : {}) })
+    candidates.push({ raw, baseDir, isGlob, isCdTarget, search, ...(anyRoot ? { anyRoot: true } : {}), ...(anyDirGlob ? { anyDirGlob: true } : {}) })
   }
 
   let cwdSet = new Set(initialBases !== undefined
@@ -5322,7 +5322,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, hasBraceGlob = false, anyRoot = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, hasBraceGlob = false, anyRoot = false, anyDirGlob = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
@@ -5332,7 +5332,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       // Brace expansion runs before parameter expansion in POSIX shells and never runs in PowerShell or cmd.exe,
       // so `{` only triggers glob matching when this expanded fragment still contains `{` or `}`.
       const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || (braceExpansion && hasBraceGlob && /[{}]/.test(expanded))
-      addCandidate(expanded, baseDir, isGlob, false, search, { budgeted, anyRoot })
+      addCandidate(expanded, baseDir, isGlob, false, search, { budgeted, anyRoot, anyDirGlob: anyDirGlob && isGlob })
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true, { budgeted: false })
       }
@@ -5518,7 +5518,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
             posixEscape: nestedEntry.braceExpansion,
             depth: depth + 1,
           })) {
-            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true })
+            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true, anyDirGlob: nested.anyDirGlob === true })
           }
         }
       }
@@ -5533,7 +5533,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
             posixEscape: false,
             depth: depth + 1,
           })) {
-            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true })
+            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true, anyDirGlob: nested.anyDirGlob === true })
           }
         }
       }
@@ -5613,9 +5613,10 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         const bwPieces = expanded.truncated
           ? [{ text: expanded.fallback, hasBraceGlob: true, ...(expanded.fallback === '/**' ? { anyRoot: true } : {}) }]
           : [{ text: bw.value, hasBraceGlob: true }, ...expanded.pieces]
+        const gapGlob = bw.hasGap === true && !isNonFileCmd
         for (const baseDir of bases) {
           for (const piece of bwPieces) {
-            pushSubCands(piece.text, baseDir, cmdVars, false, isNonFileCmd, piece.hasBraceGlob, piece.anyRoot === true)
+            pushSubCands(piece.text, baseDir, cmdVars, false, isNonFileCmd, piece.hasBraceGlob, piece.anyRoot === true, gapGlob && piece.text.includes('*'))
           }
         }
       }
@@ -7024,7 +7025,7 @@ export function install(rt) {
     return undefined
   }
 
-  async function ownerOfShellGlob(raw, { self, base, search = false, anyRoot = false, memo = new Map() } = {}) {
+  async function ownerOfShellGlob(raw, { self, base, search = false, anyRoot = false, anyDirGlob = false, memo = new Map() } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     if (anyRoot) return bots.find(bot => bot.id !== self)
@@ -7040,10 +7041,51 @@ export function install(rt) {
           ? await ownerOfPath(branch, { self, search, base, memo })
           : await ownerOfSingleShellGlob(branch, { self, base, search, memo, bots })
         if (hit) return hit
+        if (anyDirGlob && branch.includes('*')) {
+          const tailSegs = fold(branch).split('/').filter(Boolean)
+          if (tailSegs.some(seg => seg !== '*' && seg !== '**')) {
+            const wideHit = await ownerOfAnyDirGapGlob(tailSegs, { self, search, memo, bots })
+            if (wideHit) return wideHit
+          }
+        }
       }
       return undefined
     }
-    return ownerOfSingleShellGlob(normalized, { self, base, search, memo, bots })
+    const singleHit = await ownerOfSingleShellGlob(normalized, { self, base, search, memo, bots })
+    if (singleHit) return singleHit
+    if (anyDirGlob && normalized.includes('*')) {
+      const tailSegs = fold(normalized).split('/').filter(Boolean)
+      if (tailSegs.some(seg => seg !== '*' && seg !== '**')) {
+        return ownerOfAnyDirGapGlob(tailSegs, { self, search, memo, bots })
+      }
+    }
+    return undefined
+  }
+
+  async function ownerOfAnyDirGapGlob(tailSegs, { self, search = false, memo, bots }) {
+    const wideGlob = ['**', ...tailSegs]
+    const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+    for (const bot of bots) {
+      if (bot.id === self) continue
+      const regions = await regionsOf(bot, memo)
+      for (const region of regions) {
+        const targetSegs = normalizeSlashes(region).split('/').filter(Boolean)
+        if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return bot
+      }
+    }
+    const other = bots.find(bot => bot.id !== self)
+    if (other !== undefined) {
+      const [files, dirs, roots] = await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
+      for (const file of files) {
+        const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+        if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return other
+      }
+      for (const dir of [...dirs, ...roots]) {
+        const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+        if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return other
+      }
+    }
+    return undefined
   }
 
   // Text a shell runs: a closed path anywhere in it closes the command, including
@@ -7563,7 +7605,7 @@ export function install(rt) {
       await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
         toolName: exec.name,
         onGlob: async (cand) => {
-          const targetBot = await ownerOfShellGlob(cand.raw, { self, base: cand.baseDir, search: cand.search, anyRoot: cand.anyRoot === true, memo })
+          const targetBot = await ownerOfShellGlob(cand.raw, { self, base: cand.baseDir, search: cand.search, anyRoot: cand.anyRoot === true, anyDirGlob: cand.anyDirGlob === true, memo })
           if (targetBot) refuse(targetBot)
         },
         onPath: async (resolved, cand) => {
@@ -7722,7 +7764,26 @@ export function install(rt) {
     return false
   }
 
-  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false, anyRoot = false } = {}) {
+  function matchesAnyDirGapGlob(tailSegs, protectedSet, { search = false } = {}) {
+    if (!tailSegs.some(seg => seg !== '*' && seg !== '**')) return false
+    const wideGlob = ['**', ...tailSegs]
+    const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+    for (const file of protectedSet.files ?? []) {
+      const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+      if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return true
+    }
+    for (const filePrefix of protectedSet.filePrefixes ?? []) {
+      const targetSegs = normalizeSlashes(filePrefix).split('/').filter(Boolean)
+      if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFilePrefix: true, matchAncestor: search, optionalDot })) return true
+    }
+    for (const dir of protectedSet.dirs ?? []) {
+      const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+      if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return true
+    }
+    return false
+  }
+
+  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false, anyRoot = false, anyDirGlob = false } = {}) {
     if (anyRoot) {
       return (
         (protectedSet.files?.length > 0)
@@ -7746,10 +7807,19 @@ export function install(rt) {
         } else if (await matchesProtectedSingleGlob(branch, baseDir, protectedSet, memo, { search })) {
           return true
         }
+        if (anyDirGlob && branch.includes('*')) {
+          const tailSegs = fold(branch).split('/').filter(Boolean)
+          if (matchesAnyDirGapGlob(tailSegs, protectedSet, { search })) return true
+        }
       }
       return false
     }
-    return matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search })
+    if (await matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search })) return true
+    if (anyDirGlob && normalized.includes('*')) {
+      const tailSegs = fold(normalized).split('/').filter(Boolean)
+      return matchesAnyDirGapGlob(tailSegs, protectedSet, { search })
+    }
+    return false
   }
 
   // Host-owned API credential/audit and telemetry consent files are always off-limits
@@ -7867,7 +7937,7 @@ export function install(rt) {
       await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
         toolName: exec.name,
         onGlob: async (cand) => {
-          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search, anyRoot: cand.anyRoot === true })) throw refuse()
+          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search, anyRoot: cand.anyRoot === true, anyDirGlob: cand.anyDirGlob === true })) throw refuse()
         },
         onPath: async (resolved, cand) => {
           const keys = await spellings(resolved, memo)
@@ -8322,7 +8392,7 @@ export function install(rt) {
       await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
         toolName: exec.name,
         onGlob: async (cand) => {
-          if (await matchesProtectedGlob(cand.raw, cand.baseDir, secretProtectedSet, memo, { search: cand.search, anyRoot: cand.anyRoot === true })) throw closedSecret()
+          if (await matchesProtectedGlob(cand.raw, cand.baseDir, secretProtectedSet, memo, { search: cand.search, anyRoot: cand.anyRoot === true, anyDirGlob: cand.anyDirGlob === true })) throw closedSecret()
         },
         onPath: async (resolved, cand) => {
           const keys = await spellings(resolved, memo)
