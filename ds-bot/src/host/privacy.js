@@ -4388,15 +4388,15 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
   return true
 }
 
-// Strict fail-closed allowlist of shell commands that only read file inputs to stdout
-// and have no in-place/write flags, plus copy commands whose verified source operands
-// (never destination) may read a received attachment. Any unlisted command, unknown
-// flag, output redirection, inline script, or variable command name stays closed.
+// Strict fail-closed allowlist of non-interactive shell commands that only read file
+// inputs to stdout and expose no file-writing flags, plus copy commands whose verified
+// source operands (never destination) may read a received attachment. Any unlisted
+// command, unknown flag, output redirection, inline script, or variable command stays closed.
 const SHELL_ATTACHMENT_READ_COMMANDS = new Set([
-  'cat', 'head', 'tail', 'wc', 'file', 'stat',
+  'cat', 'head', 'tail', 'wc', 'stat',
   'sha256sum', 'shasum', 'md5', 'md5sum', 'cksum',
   'hexdump', 'od', 'strings', 'cut', 'nl', 'diff', 'cmp',
-  'less', 'more', 'pdfinfo', 'ffprobe', 'identify',
+  'pdfinfo',
   'get-content', 'gc', 'type', 'get-filehash',
 ])
 const SHELL_ATTACHMENT_COPY_POSIX = new Set(['cp'])
