@@ -817,3 +817,241 @@ test('P2-15: cold Codex forkSession uses an isolated temporary engine, closes it
     assert.equal(adapter.sideRequests.size, 0)
   }
 })
+
+test('P2-15 review: warm forkSession tracks sideRequests for closeRoute/closeLive and checks routeIdentityEpochs across cwdFor() and fork()', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-codex-warm-fork-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const codexRoute = 'local-codex-cli'
+  const claudeRoute = 'local-claude-code'
+
+  // 1. Warm Codex fork + concurrent closeRoute(): closeRoute aborts & awaits the warm fork,
+  // closes the engine, and suppresses stale saveRecord even if fork() resolves late.
+  {
+    const records = new Map([
+      ['parent-warm', { route: codexRoute, cliSessionId: 'thr-warm-1', cwd, model: 'o3' }],
+    ])
+    const forkGate = Promise.withResolvers()
+    const forkStarted = Promise.withResolvers()
+    let engineClosed = 0
+    const warmEngine = {
+      forkSupported: undefined,
+      async fork(sourceId) {
+        forkStarted.resolve()
+        await forkGate.promise
+        return { cliSessionId: `late-warm-${sourceId}` }
+      },
+      async close() {
+        engineClosed += 1
+        forkGate.resolve()
+      },
+    }
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => { throw new Error('warm fork must not spawn a new engine') },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    adapter.live.set('parent-warm', {
+      sessionId: 'parent-warm',
+      route: codexRoute,
+      spec: adapter.specOf(codexRoute),
+      cliSessionId: 'thr-warm-1',
+      cwd,
+      model: 'o3',
+      dead: false,
+      engine: warmEngine,
+      queue: [],
+      pending: new Map(),
+      waiters: [],
+      events: [],
+      pendingContext: [],
+    })
+
+    const forkPromise = adapter.forkSession('parent-warm', 'child-warm-aborted')
+    await forkStarted.promise
+    assert.equal(adapter.sideRequests.size, 1, 'warm fork must register in sideRequests while in flight')
+
+    await adapter.closeRoute(codexRoute, 'identity switched')
+    const forked = await forkPromise
+    assert.equal(forked, undefined, 'warm fork invalidated by closeRoute must return undefined')
+    assert.equal(records.has('child-warm-aborted'), false, 'warm fork invalidated by closeRoute must not persist stale record')
+    assert.ok(engineClosed >= 1)
+    assert.equal(adapter.sideRequests.size, 0)
+  }
+
+  // 2. Warm Codex fork + identity epoch bump (gateRoute acquired & released mid-fork) suppresses saveRecord
+  // while leaving the still-live parent engine open.
+  {
+    const records = new Map([
+      ['parent-epoch', { route: codexRoute, cliSessionId: 'thr-epoch-1', cwd, model: 'o3' }],
+    ])
+    const forkGate = Promise.withResolvers()
+    const forkStarted = Promise.withResolvers()
+    let engineClosed = 0
+    const warmEngine = {
+      forkSupported: undefined,
+      async fork(sourceId) {
+        forkStarted.resolve()
+        await forkGate.promise
+        return { cliSessionId: `epoch-stale-${sourceId}` }
+      },
+      async close() { engineClosed += 1 },
+    }
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => { throw new Error('warm fork must not spawn') },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    adapter.live.set('parent-epoch', {
+      sessionId: 'parent-epoch',
+      route: codexRoute,
+      spec: adapter.specOf(codexRoute),
+      cliSessionId: 'thr-epoch-1',
+      cwd,
+      model: 'o3',
+      dead: false,
+      engine: warmEngine,
+      queue: [],
+      pending: new Map(),
+      waiters: [],
+      events: [],
+      pendingContext: [],
+    })
+
+    const forkPromise = adapter.forkSession('parent-epoch', 'child-epoch-stale')
+    await forkStarted.promise
+    // Acquire and immediately release gateRoute — bumps routeIdentityEpochs without calling closeRoute.
+    const release = adapter.gateRoute(codexRoute)
+    release()
+    forkGate.resolve()
+    const forked = await forkPromise
+    assert.equal(forked, undefined, 'warm fork whose routeIdentityEpoch advanced mid-RPC must return undefined')
+    assert.equal(records.has('child-epoch-stale'), false, 'must not saveRecord after routeIdentityEpoch changed')
+    assert.equal(engineClosed, 0, 'still-live parent engine must NOT be closed by warm fork finally')
+    assert.equal(adapter.sideRequests.size, 0)
+  }
+
+  // 3. Warm Codex fork + concurrent closeLive(parent): closeLive defers engine.close() while fork is
+  // in flight (via engineInUse/sideRequests), fork succeeds, then finally closes the orphaned engine.
+  {
+    const records = new Map([
+      ['parent-idle', { route: codexRoute, cliSessionId: 'thr-idle-1', cwd, model: 'o3' }],
+    ])
+    const forkGate = Promise.withResolvers()
+    const forkStarted = Promise.withResolvers()
+    let engineClosed = 0
+    let closedDuringFork = false
+    const warmEngine = {
+      forkSupported: undefined,
+      async fork(sourceId) {
+        forkStarted.resolve()
+        await forkGate.promise
+        closedDuringFork = engineClosed > 0
+        return { cliSessionId: `forked-surviving-${sourceId}` }
+      },
+      async close() { engineClosed += 1 },
+    }
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => { throw new Error('warm fork must not spawn') },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    const liveParent = adapter.createLive({
+      sessionId: 'parent-idle',
+      route: codexRoute,
+      spec: adapter.specOf(codexRoute),
+      engine: warmEngine,
+      record: records.get('parent-idle'),
+      effectivePreset: 'workspace-write',
+      model: 'o3',
+    })
+    adapter.live.set('parent-idle', liveParent)
+
+    const forkPromise = adapter.forkSession('parent-idle', 'child-surviving')
+    await forkStarted.promise
+
+    // Idle-close parent while warm fork RPC is in flight.
+    await adapter.closeLive(liveParent, { idle: true })
+    assert.equal(liveParent.dead, true)
+    assert.equal(engineClosed, 0, 'closeLive must NOT kill parent engine while warm fork holds sideRequests')
+
+    forkGate.resolve()
+    const forked = await forkPromise
+    assert.equal(closedDuringFork, false)
+    assert.deepEqual(forked, { cliSessionId: 'forked-surviving-thr-idle-1' })
+    assert.equal(records.get('child-surviving')?.cliSessionId, 'forked-surviving-thr-idle-1')
+    assert.equal(engineClosed, 1, 'warm fork finally must close the orphaned engine once parent is dead')
+    assert.equal(adapter.sideRequests.size, 0)
+  }
+
+  // 4. `await cwdFor(toId)` race: identity switch (gateRoute/closeRoute) landing during cwdFor()
+  // aborts both Codex (before spawnEngine) and Claude (before saveRecord).
+  {
+    const records = new Map([
+      ['parent-cwd-codex', { route: codexRoute, cliSessionId: 'thr-cwd-1', model: 'o3' }],
+      ['parent-cwd-claude', { route: claudeRoute, cliSessionId: 'cli-cwd-1', model: 'sonnet' }],
+    ])
+    let spawnCount = 0
+    let cwdGate = Promise.withResolvers()
+    let cwdStarted = Promise.withResolvers()
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/cli',
+      spawnEngine: () => { spawnCount += 1; return { async fork() { return { cliSessionId: 'should-not-run' } }, async close() {} } },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => {
+        cwdStarted.resolve()
+        await cwdGate.promise
+        return cwd
+      },
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    // Codex cwdFor race: gateRoute bumped & released while cwdFor() awaits.
+    const codexP = adapter.forkSession('parent-cwd-codex', 'child-cwd-codex')
+    await cwdStarted.promise
+    const releaseCodex = adapter.gateRoute(codexRoute)
+    releaseCodex()
+    cwdGate.resolve()
+    assert.equal(await codexP, undefined, 'Codex fork invalidated during cwdFor() must return undefined')
+    assert.equal(spawnCount, 0, 'Codex fork invalidated during cwdFor() must never spawn an engine')
+    assert.equal(records.has('child-cwd-codex'), false)
+
+    // Claude cwdFor race: closeRoute runs while cwdFor() awaits.
+    cwdGate = Promise.withResolvers()
+    cwdStarted = Promise.withResolvers()
+    const claudeP = adapter.forkSession('parent-cwd-claude', 'child-cwd-claude')
+    await cwdStarted.promise
+    await adapter.closeRoute(claudeRoute, 'identity switched')
+    cwdGate.resolve()
+    assert.equal(await claudeP, undefined, 'Claude fork invalidated during cwdFor() must return undefined')
+    assert.equal(records.has('child-cwd-claude'), false, 'Claude fork invalidated during cwdFor() must not saveRecord')
+  }
+})
