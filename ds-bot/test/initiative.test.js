@@ -649,16 +649,18 @@ test('a new Bot greets the user before it looks for work', async (t) => {
   await host.until(() => host.started('own-time').length === 1, 'the first look')
 })
 
-test('in a turn of its own a Bot sets no scheduled task', async (t) => {
+test('in a turn of its own a Bot sets no scheduled task and changes none', async (t) => {
   const host = await start(t, { bot: CARES })
   const refused = (name, args = {}) => host.ctx.guards.map(check => check({ name, arguments: args, agent: { id: 'b' } })).find(reason => reason !== undefined)
   await host.look()
   assert.match(refused('schedule_create'), /come_back/)
-  assert.match(refused('schedule_script', { action: 'create' }), /come_back/)
+  for (const action of ['update', 'delete']) assert.match(refused('schedule_edit', { action, id: 't1' }), /come_back/)
+  for (const action of ['create', 'edit', 'delete']) assert.match(refused('schedule_script', { action }), /come_back/)
   assert.equal(refused('schedule_script', { action: 'list' }), undefined)
   host.end('b')
   host.open('b', host.userWrites('b', 'Every morning at nine'))
   assert.equal(refused('schedule_create'), undefined)
+  assert.equal(refused('schedule_edit', { action: 'update', id: 't1', active: false }), undefined)
   host.end('b')
 })
 
@@ -835,15 +837,19 @@ test('what the user changes while the Bot looks is looked at next, however that 
   for (const [name, ends] of [
     ['failed', host => host.end('b', { kind: 'error', error: { message: 'x' } })],
     ['nothing', (host) => { host.say('b', '[PASS]'); host.end('b') }],
+    ['planned', async (host) => {
+      await assert.rejects(host.comeBack({ in_minutes: 120, for: 'See the build' }), /just changed what you take care of|You do nothing by yourself/)
+      host.say('b', '[PASS]'); host.end('b')
+    }],
   ]) {
     const host = await start(t, { bot: CARES })
     await host.look()
     await host.rt.updateBot('b', { duty: { text: 'The mail' } })
-    ends(host)
+    await ends(host)
     assert.match((await host.look()).content[0].text, /do the next thing/, name)
     // With the text cleared it asks for another in a minute, not in an hour.
     await host.rt.updateBot('b', { duty: { text: '' } })
-    ends(host)
+    await ends(host)
     assert.ok(host.bot().pace.look.at < Date.now() + 2 * 60_000, name)
   }
 })

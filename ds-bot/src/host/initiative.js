@@ -136,6 +136,8 @@ export function install(rt) {
   const talkedAt = new Map()
   // The turn in which a Bot was given what it takes care of, by Session.
   const givenIn = new Map()
+  // The turn during which what it takes care of was changed, by Session.
+  const changedIn = new Map()
   // The background commands and helpers that a turn of a Bot's own started, until they have
   // ended. They end with this process, so they are not saved.
   const launched = new Set()
@@ -179,6 +181,7 @@ export function install(rt) {
     if (type === 'turn/end') {
       openedByOwn.delete(id)
       givenIn.delete(id)
+      changedIn.delete(id)
       endedAt.set(id, Date.now())
     } else if (type === 'job/registered') {
       if (data?.owner === id && startedItself(id)) launched.add(`job:${data.jobId}`)
@@ -230,7 +233,12 @@ export function install(rt) {
   function dutyChanged(bot, { resumed, sessionId }) {
     const pace = bot.pace ??= {}
     if (bot.duty?.on === true) {
-      if (resumed) pace.look = { at: Date.now() + (bot.duty.text === '' ? TYPING_MS : 0), soon: true }
+      if (resumed) {
+        pace.look = { at: Date.now() + (bot.duty.text === '' ? TYPING_MS : 0), soon: true }
+        const chat = rt.chatOf(bot.id)
+        const during = rt.live?.get(chat)?.turn
+        if (during !== undefined) changedIn.set(chat, during)
+      }
       const turn = sessionId === undefined ? undefined : rt.live?.get(sessionId)?.turn
       if (turn !== undefined && ownChatOf(sessionId) === bot) givenIn.set(sessionId, turn)
     } else {
@@ -567,6 +575,7 @@ export function install(rt) {
         await rt.save()
         return said
       }
+      if (own && changedIn.has(id)) refuse('The user has just changed what you take care of, so you look at that right after this turn. Finish this turn.')
       const raw = String(args.for ?? '').replace(/\s+/g, ' ').trim()
       if (raw === '') refuse('Say what you will do when you are back.')
       const about = rt.redactSecrets?.(raw) ?? raw
