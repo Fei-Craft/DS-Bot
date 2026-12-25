@@ -256,6 +256,33 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   gitOk(repo, ['update-index', '--replace', '--cacheinfo', `120000,${targetSha},scripts/run`])
   const reverseTypechangeCommit = runGit(repo, ['commit', '-m', 'typechange regular file back to dangling symlink'])
   assert.equal(reverseTypechangeCommit.status, 0, `file->symlink typechange failed: ${reverseTypechangeCommit.stderr}\n${reverseTypechangeCommit.stdout}`)
+
+  // 10. Intent-to-add (`git add -N`) entries are ignored by --staged and pre-commit.
+  writeFileSync(join(repo, 'intent-only.js'), '')
+  gitOk(repo, ['add', '-N', 'intent-only.js'])
+  const itaStagedCheck = spawnSync(process.execPath, ['scripts/check-format.mjs', '--staged'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(itaStagedCheck.status, 0, `check-format --staged must ignore git add -N entries: ${itaStagedCheck.stderr}\n${itaStagedCheck.stdout}`)
+  assert.match(itaStagedCheck.stdout, /0 staged file\(s\) checked/)
+  writeFileSync(join(repo, 'with-ita.js'), 'export const ok = 1\n')
+  gitOk(repo, ['add', 'with-ita.js'])
+  const itaCommit = runGit(repo, ['commit', '-m', 'commit alongside intent-to-add file'])
+  assert.equal(itaCommit.status, 0, `commit alongside git add -N entry failed: ${itaCommit.stderr}\n${itaCommit.stdout}`)
+  gitOk(repo, ['reset', 'HEAD', 'intent-only.js'])
+})
+
+test('pre-commit hook aborts when staged file enumeration fails instead of silently passing', () => {
+  const repo = createHookTestRepo()
+  writeFileSync(join(repo, 'leak-enum-fail.js'), `export const key = '${syntheticToken()}'\n`)
+  gitOk(repo, ['add', 'leak-enum-fail.js'])
+
+  // Simulate check-format --staged succeeding while getStagedEntries() fails during leak-scan export.
+  writeFileSync(
+    join(repo, 'scripts', 'check-format.mjs'),
+    'export function getStagedEntries() { throw new Error("simulated-staged-enum-failure") }\n',
+  )
+  const res = runGit(repo, ['commit', '-m', 'must abort on enumeration failure'])
+  assert.notEqual(res.status, 0, 'pre-commit must abort when staged file enumeration fails')
+  assert.match(`${res.stdout}\n${res.stderr}`, /simulated-staged-enum-failure/)
 })
 
 test('full-tree check-format.mjs respects core.autocrlf=true without relaxing eol=lf or other rules', () => {
@@ -308,7 +335,7 @@ test('check.sh and test.yml include format, build-link, and scan checks', () => 
   assert.match(checkSh, /scripts\/scan\.mjs/)
 
   const testYml = readFileSync(join(REPO, '.github', 'workflows', 'test.yml'), 'utf8')
-  assert.match(testYml, /node scripts\/check-format\.mjs/)
+  assert.match(testYml, /name:\s*Check formatting\s*\n\s*if:\s*github\.event_name != 'workflow_dispatch' \|\| inputs\.ref == '' \|\| hashFiles\('scripts\/check-format\.mjs'\) != ''\s*\n\s*run:\s*node scripts\/check-format\.mjs/)
   assert.match(testYml, /name:\s*Leak scan/)
   assert.match(testYml, /result:\s*\n\s*name:.*Test result/)
 })

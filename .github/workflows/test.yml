@@ -572,6 +572,7 @@ jobs:
         env:
           SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
       - name: Check formatting
+        if: github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('scripts/check-format.mjs') != ''
         run: node scripts/check-format.mjs
       - name: Check docs hygiene
         if: github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('scripts/check-docs.mjs') != ''

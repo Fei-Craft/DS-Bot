@@ -128,8 +128,8 @@ function gitRoot(cwd) {
   return resolve(res)
 }
 
-function getStagedEntries(root) {
-  const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--diff-filter=ACMRT'], {
+export function getStagedEntries(root) {
+  const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--ita-invisible-in-index', '--diff-filter=ACMRT'], {
     cwd: root,
     maxBuffer: 64 * 1024 * 1024,
   })
