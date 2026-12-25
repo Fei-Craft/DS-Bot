@@ -76,7 +76,7 @@ export function install(rt) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
-  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
+  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
   let loaded = null
   let storeReady = false
   let hadPersistedTeam = false
@@ -629,7 +629,7 @@ export function install(rt) {
     if (state.computer === null || typeof state.computer !== 'object' || Array.isArray(state.computer)) state.computer = {}
     // `plugins` stores slot selections, per-Bot plugin toggles, custom entries, and registry sources.
     if (state.plugins === null || typeof state.plugins !== 'object' || Array.isArray(state.plugins)) {
-      state.plugins = { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }
+      state.plugins = { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {} }
     } else {
       if (state.plugins.slots === null || typeof state.plugins.slots !== 'object' || Array.isArray(state.plugins.slots)) state.plugins.slots = {}
       if (state.plugins.enabled === null || typeof state.plugins.enabled !== 'object' || Array.isArray(state.plugins.enabled)) state.plugins.enabled = {}
@@ -638,6 +638,8 @@ export function install(rt) {
       if (state.plugins.snapshots === null || typeof state.plugins.snapshots !== 'object' || Array.isArray(state.plugins.snapshots)) state.plugins.snapshots = {}
       if (!Array.isArray(state.plugins.sources)) state.plugins.sources = []
       if (state.plugins.knownPrefixes === null || typeof state.plugins.knownPrefixes !== 'object' || Array.isArray(state.plugins.knownPrefixes)) state.plugins.knownPrefixes = {}
+      if (state.plugins.knownTools === null || typeof state.plugins.knownTools !== 'object' || Array.isArray(state.plugins.knownTools)) state.plugins.knownTools = {}
+      if (state.plugins.bundleTools === null || typeof state.plugins.bundleTools !== 'object' || Array.isArray(state.plugins.bundleTools)) state.plugins.bundleTools = {}
     }
     // Migrate legacy `state.browser.active` if present and no slot value is saved yet.
     if (!state.plugins.slots.browser && typeof state.browser?.active === 'string' && state.browser.active.trim()) {
@@ -720,7 +722,7 @@ export function install(rt) {
         }
         if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
       }
-      if (bot.codeMode !== undefined && !['off', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
+      if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
         delete bot.codeMode
         migrated = true
       }
@@ -1949,7 +1951,7 @@ export function install(rt) {
     }
     const segments = room.segments?.[botId] ?? []
     const segIds = segments.map(segment => segment?.sessionId).filter(Boolean)
-    rt.cancelGroupSecretRequests?.(room.id, botId, sessionId === undefined ? segIds : [...segIds, sessionId])
+    rt.cancelGroupSecretRequests?.(room.id, botId, sessionId === undefined ? segIds : [...segIds, sessionId], { membershipEnded: true })
     for (const segId of segIds) {
       delete state.switching[segId]
       rt.renewMemory?.(segId)
