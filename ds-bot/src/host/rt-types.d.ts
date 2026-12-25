@@ -20,6 +20,8 @@ export interface HostRuntime {
   activeRoomSubagentTurn: any
   /** @owner src/host/bot-tasks.js */
   activeRoomTasks: any
+  /** @owner src/host/dsh-adapter.js */
+  activeWorkIdOf: any
   /** @owner src/host/turns.js */
   activityView: any
   /** @owner src/host/agents.js */
@@ -44,6 +46,8 @@ export interface HostRuntime {
   adoptAgentSession: any
   /** @owner src/host/dsh-adapter.js */
   adoptDirectContinuation: any
+  /** @owner src/host/dsh-adapter.js */
+  adoptDispatchedSessionContinuation: any
   /** @owner src/host/turns.js */
   adoptLiveTurnMaps: any
   /** @owner src/host/resume.js */
@@ -408,6 +412,8 @@ export interface HostRuntime {
   computerView: any
   /** @owner index.js */
   config: any
+  /** @owner src/host/turns.js */
+  configureDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */
   confirmSessionFlushed: any
   /** @owner src/host/connectors/index.js */
@@ -510,6 +516,8 @@ export interface HostRuntime {
   discoverModels: any
   /** @owner src/host/turns.js */
   dismissBlocked: any
+  /** @owner src/host/turns.js */
+  dispatchedSessionsForWork: any
   /** @owner src/host/dsh-adapter.js */
   dispatchNote: any
   /** @owner src/host/parts.js */
@@ -578,6 +586,8 @@ export interface HostRuntime {
   ensureLocalAgentForkCapability: any
   /** @owner src/host/groups.js */
   ensureRoomLog: any
+  /** @owner src/host/handoffs.js */
+  ensureStagedResultFile: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
   /** @owner src/host/events/index.js */
@@ -762,6 +772,8 @@ export interface HostRuntime {
   hasActiveSessionClaim: any
   /** @owner src/host/dsh-adapter.js */
   hasActiveWorkClaim: any
+  /** @owner src/host/turns.js */
+  hasDispatchedSessions: any
   /** @owner src/host/coordination-db.js */
   hasExistingCoordDb: any
   /** @owner src/host/store.js */
@@ -830,6 +842,8 @@ export interface HostRuntime {
   home: any
   /** @owner src/host/models.js */
   hostClosing: any
+  /** @owner src/host/turns.js */
+  hydrateDispatchedSessions: any
   /** @owner src/host/images.js */
   imagesForGroup: any
   /** @owner src/host/im/index.js */
@@ -1128,6 +1142,8 @@ export interface HostRuntime {
   missingKeys: any
   /** @owner src/host/mobile.js */
   mobileEndpoint: any
+  /** @owner src/host/turns.js */
+  moveDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */
   moveForegroundToBackground: any
   /** @owner src/host/dsh-adapter.js */
@@ -1208,6 +1224,8 @@ export interface HostRuntime {
   onCapabilityDelete: any
   /** @owner src/host/store.js */
   onCardClosed: any
+  /** @owner src/host/dsh-adapter.js */
+  onDispatchedSessionEnded: any
   /** @owner src/host/store.js */
   onGroupSessionDropped: any
   /** @owner src/host/store.js */
@@ -1506,6 +1524,8 @@ export interface HostRuntime {
   registerScheduleHooks: any
   /** @owner src/host/store.js */
   registerStorageMigration: any
+  /** @owner src/host/dsh-adapter.js */
+  releaseAdoptedDispatchedContinuation: any
   /** @owner src/host/privacy.js */
   releaseArchive: any
   /** @owner src/host/turns.js */
@@ -1850,6 +1870,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/turns.js */
+  stopDispatchedSessions: any
   /** @owner src/host/im/index.js */
   stopIm: any
   /** @owner src/host/bot-tasks.js */

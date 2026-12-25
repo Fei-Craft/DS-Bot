@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -472,13 +472,24 @@ describe('memory.js async writeText rejection logging', () => {
       },
     }
 
+    const waitWithTimeout = (promise, timeoutMs, message) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+      timer.unref?.()
+      promise.then(
+        (value) => { clearTimeout(timer); resolve(value) },
+        (error) => { clearTimeout(timer); reject(error) },
+      )
+    })
+
     installMemory(rt)
     try {
       const runWithInFlightPrune = async (sessionId, behavior) => {
         for (const sid of ['sess-mem-1', 'sess-mem-2']) {
           rmSync(join(snapshotsDir, `${sid}.md`), { force: true })
+          rmSync(join(snapshotsDir, `${sid}.seen`), { force: true })
         }
-        writeFileSync(join(snapshotsDir, `${sessionId}.md`), 'stale')
+        const stalePath = join(snapshotsDir, `${sessionId}.md`)
+        writeFileSync(stalePath, 'stale')
         leaseBehavior = 'ok'
         chatOfCalls = 0
         let triggered = false
@@ -497,9 +508,26 @@ describe('memory.js async writeText rejection logging', () => {
         }
         await rt.pruneMemorySnapshots()
         assert.equal(triggered, true, `expected in-flight prune hook to run for ${sessionId}`)
-        await asyncWriteChecked
-        // Let the queued writeText().catch(...) microtask complete before asserting warnings.
-        await new Promise(resolve => setImmediate(resolve))
+        await waitWithTimeout(
+          asyncWriteChecked,
+          5_000,
+          `timed out waiting for queued async writeText lease check for ${sessionId}`,
+        )
+        // Re-create the stale .md sentinel before draining: during the first prune above,
+        // `activeSnapshotWrites.has(stem) || collectLiveSnapshotIds().live.has(stem)` evaluated
+        // the left side before chatOf triggered freshMemoryView(), so the first prune unlinked
+        // stalePath. Subsequent pruneMemorySnapshots() calls skip unlinking this sentinel until
+        // the queued withSnapshotWrite (including writeText().catch) finishes and releases stem.
+        writeFileSync(stalePath, 'stale')
+        const drainDeadline = Date.now() + 5_000
+        while (existsSync(stalePath)) {
+          await rt.pruneMemorySnapshots()
+          if (!existsSync(stalePath)) break
+          if (Date.now() >= drainDeadline) {
+            throw new Error(`timed out waiting for queued async writeText to settle for ${sessionId}`)
+          }
+          await new Promise(resolve => setImmediate(resolve))
+        }
       }
 
       // Exercise the queued async `writeText(seenPath(sessionId), time).catch(...)` path on unexpected EIO.

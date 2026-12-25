@@ -2797,8 +2797,8 @@ export function createRunCoordinator(rt, auth) {
                 if (work && (work.status === 'waiting' || work.status === 'idle')) {
                   const unreadWaking = db.listInbox(wait.workId, { unreadOnly: true, includeNotes: false, limit: 1 })
                   if (unreadWaking.length > 0) {
-                    db.requeueInterruptedWork(wait.workId, { reason: 'pending_inbox_after_user_question' })
-                    wakeWorkId = wait.workId
+                    const requeued = db.requeueInterruptedWork(wait.workId, { reason: 'pending_inbox_after_user_question' })
+                    if (requeued?.requeued === true) wakeWorkId = wait.workId
                   }
                 }
               }
