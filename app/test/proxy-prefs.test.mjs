@@ -8,6 +8,7 @@ import { redactor } from '../src/logs.mjs'
 import {
   DEFAULT_PROXY_PREFS,
   isLoopbackHost,
+  isMetadataHost,
   matchesBypass,
   parseAuthority,
   parsePacProxyList,
@@ -95,6 +96,32 @@ test('isLoopbackHost and matchesBypass cover loopback, wildcards, suffixes, port
   assert.equal(isLoopbackHost('::ffff:0:7f00:1'), true)
   assert.equal(isLoopbackHost('0:0:0:0:0:0:0:0'), true)
   assert.equal(isLoopbackHost('api.openai.com'), false)
+
+  for (const metaHost of [
+    '169.254.169.254',
+    '169.254.0.1',
+    '168.63.129.16',
+    '100.100.100.200',
+    'metadata.google.internal',
+    'metadata.google.internal.',
+    '::ffff:169.254.169.254',
+    '0::ffff:169.254.169.254',
+    '::169.254.169.254',
+    '::ffff:0:169.254.169.254',
+    '::ffff:0:a9fe:a9fe',
+    '::ffff:0:168.63.129.16',
+    '::100.100.100.200',
+    'fd00:ec2::254',
+    'fd00:0ec2:0:0:0:0:0:254',
+    'fe80::1',
+    'fe80:0000::1%en0',
+    'febf::1',
+  ]) {
+    assert.equal(isMetadataHost(metaHost), true, `expected metadata block for ${metaHost}`)
+  }
+  for (const safeHost of ['93.184.216.34', 'fec0::1', 'fd00:ec2::255', '::ffff:0:93.184.216.34', 'example.com']) {
+    assert.equal(isMetadataHost(safeHost), false, `expected safe host for ${safeHost}`)
+  }
   assert.deepEqual(parseAuthority('127.1:8080'), { host: '127.0.0.1', port: 8080 })
   assert.deepEqual(parseAuthority('2130706433:8080'), { host: '127.0.0.1', port: 8080 })
   assert.deepEqual(parseAuthority('[0:0:0:0:0:0:0:1]:8080'), { host: '::1', port: 8080 })

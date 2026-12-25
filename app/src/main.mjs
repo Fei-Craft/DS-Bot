@@ -407,9 +407,10 @@ const shell = createShell({
   fallback: { show: options => boxInWindow(options, options.cancelId) },
 })
 app.on('login', (event, _webContents, details, authInfo, callback) => {
-  if (!isActiveCustomProxyAuth(authInfo)) return
+  const bridgeCreds = proxyBridge?.answerLogin(authInfo)
+  if (!bridgeCreds && !isActiveCustomProxyAuth(authInfo)) return
   event.preventDefault()
-  const creds = resolveProxyLogin(details, authInfo)
+  const creds = bridgeCreds ?? resolveProxyLogin(details, authInfo)
   if (creds) callback(creds.username, creds.password)
   else callback()
 })

@@ -4,22 +4,93 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 
-/** Whether a hostname targets a cloud instance metadata service (including IPv4-mapped IPv6). */
+function parseIpv6Bytes(address) {
+  const bare = String(address ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/u, '').replace(/\.$/u, '')
+  if (!bare || isIP(bare) !== 6) return null
+  const [leftRaw, rightRaw] = bare.split('::')
+  const left = leftRaw ? leftRaw.split(':').filter(Boolean) : []
+  const right = rightRaw !== undefined ? rightRaw.split(':').filter(Boolean) : []
+  const expandPart = (list) => {
+    const out = []
+    for (const part of list) {
+      if (part.includes('.')) {
+        const octets = part.split('.').map(Number)
+        if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3])
+      } else {
+        const word = Number.parseInt(part, 16)
+        if (!Number.isInteger(word) || word < 0 || word > 0xffff) return null
+        out.push(word)
+      }
+    }
+    return out
+  }
+  const head = expandPart(left)
+  const tail = expandPart(right)
+  if (!head || !tail) return null
+  const missing = 8 - head.length - tail.length
+  if (missing < 0 || (rightRaw === undefined && missing !== 0)) return null
+  const words = [...head, ...Array(missing).fill(0), ...tail]
+  const bytes = new Uint8Array(16)
+  for (let i = 0; i < 8; i += 1) {
+    bytes[i * 2] = (words[i] >> 8) & 0xff
+    bytes[i * 2 + 1] = words[i] & 0xff
+  }
+  return bytes
+}
+
+function isMetadataIpv4(a, b, c, d) {
+  return (a === 169 && b === 254)
+    || (a === 168 && b === 63 && c === 129 && d === 16)
+    || (a === 100 && b === 100 && c === 100 && d === 200)
+}
+
+function canonicalizeHost(hostname) {
+  const bare = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/u, '').replace(/\.$/u, '')
+  if (!bare) return ''
+  try {
+    const parsed = new URL(`http://${bare.includes(':') ? `[${bare}]` : bare}`)
+    return parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/u, '')
+  } catch {
+    return bare
+  }
+}
+
+/** Whether a hostname targets a cloud instance metadata service (including IPv4-mapped/compatible/SIIT IPv6). */
 export function isMetadataBrowserHost(hostname) {
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/, '')
-  // WHATWG URL normalizes an IPv4-mapped IPv6 host to hex form (`::ffff:a9fe:a9fe`
-  // for 169.254.169.254), so restore the dotted IPv4 before the metadata check or
-  // the whole 169.254.0.0/16 range slips past in mapped spelling.
-  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
-  const ipv4Host = mapped && mapped[1] !== undefined ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}`
-    : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 0xff, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 0xff].join('.')
-    : host
-  return /^169\.254\.\d+\.\d+$/.test(ipv4Host)
-    || ipv4Host === '168.63.129.16'
-    || ipv4Host === '100.100.100.200'
-    || /^fe[89ab][0-9a-f]:/.test(host)
-    || host === 'fd00:ec2::254'
-    || host === 'metadata.google.internal'
+  const host = canonicalizeHost(hostname)
+  if (!host) return false
+  if (host === 'metadata.google.internal') return true
+  if (isIP(host) === 4) {
+    const [a, b, c, d] = host.split('.').map(Number)
+    return isMetadataIpv4(a, b, c, d)
+  }
+  const v6 = parseIpv6Bytes(host)
+  if (!v6) return false
+  // fe80::/10 (IPv6 link-local, covers fe80:: through febf::)
+  if (v6[0] === 0xfe && (v6[1] & 0xc0) === 0x80) return true
+  // fd00:ec2::254 (AWS EC2 IPv6 IMDS)
+  if (
+    v6[0] === 0xfd && v6[1] === 0x00 && v6[2] === 0x0e && v6[3] === 0xc2
+    && v6[4] === 0 && v6[5] === 0 && v6[6] === 0 && v6[7] === 0
+    && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0
+    && v6[12] === 0 && v6[13] === 0 && v6[14] === 0x02 && v6[15] === 0x54
+  ) {
+    return true
+  }
+  // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), and SIIT IPv4-translated (::ffff:0:0:0/96)
+  let first8Zero = true
+  for (let i = 0; i < 8; i += 1) {
+    if (v6[i] !== 0) { first8Zero = false; break }
+  }
+  if (!first8Zero) return false
+  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 0xff && v6[11] === 0xff
+  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0
+  const isV4Translated = v6[8] === 0xff && v6[9] === 0xff && v6[10] === 0 && v6[11] === 0
+  if (isV4Mapped || isV4Compat || isV4Translated) {
+    return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15])
+  }
+  return false
 }
 
 /**

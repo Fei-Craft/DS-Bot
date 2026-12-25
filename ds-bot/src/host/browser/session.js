@@ -1025,7 +1025,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     })))
   }
 
-  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal } = {}) {
+  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal, onObserved } = {}) {
     ready()
     await pendingPageReady
     const target = activePage()
@@ -1146,7 +1146,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
     if (observe) {
       const unknown = unknownByOrigin.get(originOf(target))
-      if (unknown) unknown.observed = true
+      if (unknown) {
+        if (inScriptDepth === 0) unknown.observed = true
+        else onObserved?.(unknown)
+      }
     }
     return lines.join('\n')
   }
@@ -2140,9 +2143,18 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       let lastHandoffText = ''
       let capturedScreenshot = false
       const scriptAbort = new AbortController()
+      const preExistingUnknowns = new Set(
+        [...unknownByOrigin.values()].filter(entry => !entry.observed),
+      )
+      const scriptState = { writes: [], finished: false, observedUnknowns: new Set() }
       const helpers = {
         goto: url => this.open(url),
-        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
+        snapshot: options => this.snapshotText({
+          ...publicSnapshotOptions(options),
+          allowDiff: false,
+          signal: scriptAbort.signal,
+          onObserved: entry => scriptState.observedUnknowns.add(entry),
+        }),
         items: async options => {
           const opts = publicSnapshotOptions(options)
           if (opts.query !== undefined || opts.from !== undefined) {
@@ -2205,7 +2217,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           capturedScreenshot = Boolean(picture.image)
           return picture.text
         },
-        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
+        text: options => this.snapshotText({
+          ...publicSnapshotOptions(options),
+          allowDiff: false,
+          signal: scriptAbort.signal,
+          onObserved: entry => scriptState.observedUnknowns.add(entry),
+        }),
         upload: (ref, paths) => this.upload(ref, paths),
         handoff: async (reason, note) => {
           const message = onScriptHandoff
@@ -2257,7 +2274,6 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         }
         if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
       }
-      const scriptState = { writes: [], finished: false }
       const prevScriptState = activeScriptState
       activeScriptState = scriptState
       inScriptDepth += 1
@@ -2306,6 +2322,15 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           : ''
         const warning = pendingWriteError(pendingUnknown).message
         return snap ? `${warning}\n\n${snap}` : warning
+      }
+      const hasNewUnknownWrite = [...unknownByOrigin.values()]
+        .some(entry => !entry.observed && !preExistingUnknowns.has(entry))
+      if (scriptSucceeded && inScriptDepth === 0 && answer !== null && !hasNewUnknownWrite && scriptState.observedUnknowns.size > 0) {
+        for (const entry of scriptState.observedUnknowns) {
+          if (preExistingUnknowns.has(entry) && unknownByOrigin.get(entry.origin) === entry) {
+            entry.observed = true
+          }
+        }
       }
       if (answer !== null) return answer
       const externalHold = getHold?.()

@@ -729,3 +729,139 @@ test('browser_exec marks executed writes as unknown when script throws afterward
   await slowSession.close()
   await session.close()
 })
+
+test('browser_exec keeps unknownByOrigin locked mid-script across wait/scroll/snapshot/text and only unlocks pre-existing locks after clean observation return', async () => {
+  const { gateScope } = await import('../src/host/browser/gate.js')
+  let clickShouldTimeout = true
+  let clickAttempts = 0
+  const writeMeta = {
+    kind: 'post',
+    label: 'Publish',
+    origin: 'https://example.test',
+    host: 'example.test',
+    url: 'https://example.test/app',
+    destination: 'https://example.test/app',
+    method: 'post',
+    enctype: 'application/x-www-form-urlencoded',
+    target: '',
+    fields: [],
+    evidenceComplete: false,
+  }
+  const { page, context } = mockPage({
+    yaml: '- button "Publish" [ref=e1]',
+    onEvaluate: (fn) => (fn.name === 'inspectWriteTarget' ? writeMeta : null),
+  })
+  const origLocator = page.locator.bind(page)
+  page.locator = (...args) => {
+    const loc = origLocator(...args)
+    loc.click = async () => {
+      clickAttempts += 1
+      if (clickShouldTimeout) throw new Error('the browser page did not respond')
+    }
+    return loc
+  }
+  const session = createSession({ context, page, botId: 'b-p109', downloadGraceMs: 10 })
+
+  // 1. Inside a single browser_exec, an unknown write followed by wait(), scroll(), snapshot(), or text()
+  //    MUST NOT unlock unknownByOrigin mid-script: a repeat click must throw pendingWriteError and the
+  //    script return must surface the unknown-write warning instead of swallowing it.
+  for (const helperCall of ['await wait(20)', 'await scroll("down")', 'await snapshot()', 'await text()']) {
+    clickShouldTimeout = true
+    clickAttempts = 0
+    const repeatBlocked = await gateScope.run(
+      async () => {},
+      () => session.runScript(`
+        await click("e1")
+        ${helperCall}
+        let repeatErr = ""
+        try {
+          await click("e1")
+        } catch (err) {
+          repeatErr = err.message
+        }
+        return repeatErr || "REPEATED"
+      `, { sessionId: 'main-1' }),
+    )
+    assert.equal(clickAttempts, 1, `${helperCall} must not unlock unknownByOrigin for a repeat click mid-script`)
+    assert.match(repeatBlocked, /unknown result|browser_snapshot/i, `${helperCall} must not swallow unknown-write warning`)
+
+    // Still locked after the script returns!
+    await assert.rejects(
+      gateScope.run(async () => {}, () => session.click('e1')),
+      /unknown result|browser_snapshot/i,
+      `origin must stay locked after script with ${helperCall}`,
+    )
+
+    // Unlock via top-level snapshot before the next sub-case.
+    await session.snapshotText()
+  }
+
+  // 2. Pre-existing unknown write before browser_exec:
+  clickShouldTimeout = true
+  clickAttempts = 0
+  const firstUnknown = await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.match(firstUnknown, /unknown/)
+  assert.equal(clickAttempts, 1)
+
+  // 2a. wait() / scroll() returning normally MUST NOT unlock a pre-existing unknown write.
+  await session.runScript('await wait(20); return "waited"', { sessionId: 'main-1' })
+  await session.runScript('await scroll("down"); return "scrolled"', { sessionId: 'main-1' })
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'wait() and scroll() in browser_exec must not unlock a pre-existing unknown write',
+  )
+
+  // 2b. snapshot() without returning observed state (no done/return) MUST NOT unlock a pre-existing unknown write.
+  const noReturnSnap = await session.runScript('await snapshot()', { sessionId: 'main-1' })
+  assert.match(noReturnSnap, /unknown result|browser_snapshot/i)
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'snapshot() without explicit return must not unlock a pre-existing unknown write',
+  )
+
+  // 2c. snapshot() followed by click() in the SAME browser_exec MUST NOT unlock mid-script!
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.runScript('await snapshot(); await click("e1"); return "ok"', { sessionId: 'main-1' })),
+    /unknown result|browser_snapshot/i,
+    'snapshot(); click() in one browser_exec must block the write mid-script',
+  )
+  assert.equal(clickAttempts, 1)
+  // Because the script threw, the pre-existing lock MUST remain locked!
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+  )
+
+  // 2d. snapshot() on a DIFFERENT origin MUST NOT unlock the original origin's lock.
+  page.setUrl('https://other.test/page')
+  const otherSnap = await session.runScript('return await snapshot()', { sessionId: 'main-1' })
+  assert.match(otherSnap, /other\.test/)
+  page.setUrl('https://example.test/app')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'observing a different origin must not unlock example.test',
+  )
+
+  // 2e. Clean browser_exec that calls snapshot() on the locked origin and returns observed state
+  //     with no new unknown writes DOES unlock the pre-existing lock for subsequent turns.
+  const observedSnap = await session.runScript('return await snapshot()', { sessionId: 'main-1' })
+  assert.match(observedSnap, /Publish/)
+  clickShouldTimeout = false
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(clickAttempts, 2)
+
+  // 2f. Same clean unlock works for text() returning observed state.
+  clickShouldTimeout = true
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(clickAttempts, 3)
+  const observedText = await session.runScript('return await text()', { sessionId: 'main-1' })
+  assert.match(observedText, /Publish/)
+  clickShouldTimeout = false
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(clickAttempts, 4)
+
+  await session.close()
+})
