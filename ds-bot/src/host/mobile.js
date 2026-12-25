@@ -19,6 +19,7 @@ import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 import { textOf } from './text.js'
 import { hourKeys } from './usage.js'
 
@@ -339,6 +340,8 @@ function replyItem(reply, id, extra = {}) {
   const time = Number.isFinite(reply.time) ? reply.time : null
   const mentions = reply.mentionRefs === undefined ? {} : { mentionRefs: reply.mentionRefs }
   if (reply.kind === 'user') {
+    const rawText = String(reply.text ?? '')
+    const text = stripLiveVoiceHeader(rawText)
     const requestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
       ? reply.requestId.trim()
       : (typeof reply.rpcId === 'string' && reply.rpcId.trim() !== '' ? reply.rpcId.trim() : '')
@@ -346,9 +349,9 @@ function replyItem(reply, id, extra = {}) {
     return {
       id,
       kind: 'user',
-      text: String(reply.text ?? ''),
+      text,
       time,
-      ...mentions,
+      ...(text === rawText ? mentions : {}),
       ...(requestId !== '' ? { requestId } : {}),
       ...(durable ? { durable: true } : {}),
       ...extra,
@@ -452,11 +455,13 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         const fileBlocks = content.filter(block => block?.type === 'file' && block.attachment !== undefined)
         const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
         const requestId = typeof source.rpcId === 'string' && source.rpcId.trim() !== '' ? source.rpcId.trim() : ''
+        const rawText = textOf(content)
+        const text = stripLiveVoiceHeader(rawText)
         const userItem = {
-          id: `${seq}`, kind: 'user', text: textOf(content),
+          id: `${seq}`, kind: 'user', text,
           ...(requestId !== '' ? { requestId } : {}),
           ...(requestId !== '' && event.durable === true ? { durable: true } : {}),
-          ...mentions,
+          ...(text === rawText ? mentions : {}),
           ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
           ...(fileBlocks.length > 0 ? { fileRefs } : {}),
           time: event.time ?? null,
@@ -847,7 +852,7 @@ export function install(rt) {
         out.push({
           id: `inbox:${inboxId ?? (requestId || i)}`,
           kind: 'user',
-          text: textOf(content),
+          text: stripLiveVoiceHeader(textOf(content)),
           ...(requestId !== '' ? { requestId } : {}),
           ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
           ...(fileBlocks.length > 0 ? { fileRefs } : {}),

@@ -337,3 +337,23 @@ test('resolveCredential uses atomic resolved.source and never lets a concurrent 
     assert.equal(raced.fetchCalls.length, 0)
   }
 })
+
+test('GOOGLE_GEMINI_BASE_URL in any launchEnvironment layer blocks env/project-env/user-env Gemini credentials while allowing file credentials', async () => {
+  for (const [source, layers] of [
+    ['env', { process: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } }],
+    ['project-env', { project: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } }],
+    ['user-env', { user: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } }],
+  ]) {
+    const blocked = makeRoutes('gemini', { source, layers })
+    const status = await blocked.routes['live-realtime-status'].handler({})
+    assert.equal(status.providers.gemini.configured, false, `GOOGLE_GEMINI_BASE_URL must block ${source}`)
+    await assert.rejects(
+      blocked.routes['live-realtime-session'].handler({ body: { provider: 'gemini' } }),
+      error => error?.code === 'bot/unavailable',
+    )
+    assert.equal(blocked.fetchCalls.length, 0)
+
+    const stored = makeRoutes('gemini', { source: 'file', layers })
+    assert.equal((await stored.routes['live-realtime-status'].handler({})).providers.gemini.configured, true)
+  }
+})

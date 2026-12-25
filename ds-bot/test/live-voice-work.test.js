@@ -20,7 +20,14 @@ import { buildLiveContextPayload, collectWorkspaceContext, isSameLiveTarget, res
 import { createCascadeLiveSession } from '../src/client/live/cascade-session.js'
 import { createRealtimeLiveSession } from '../src/client/live/realtime-session.js'
 import { stripHeader, stripLiveVoiceHeader } from '../src/client/text.js'
+import { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader as sharedStripLiveVoiceHeader } from '../src/shared/live-voice-header.js'
 import { formatLiveContextHeader, liveVoiceRoutes } from '../src/host/live-realtime.js'
+import { roomItems } from '../src/host/mobile.js'
+import { apply } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 class FakeAudio {
   static all = []
@@ -2673,6 +2680,798 @@ test('Cascade queued announcements keep speaking phase across queue reuse, late 
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     if (prevSynthUtterance === undefined) delete globalThis.SpeechSynthesisUtterance
     else globalThis.SpeechSynthesisUtterance = prevSynthUtterance
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('P1-06: liveVoiceRoutes cross-provider isolation reads nativeAuth.env (array & string) + defaultApiKeyEnv and checks GOOGLE_GEMINI_BASE_URL', async () => {
+  const makeRt = ({ providers = [], settings = [], creds = {}, env = {} } = {}) => ({
+    ctx: {
+      llm: { listConfigurableProviders: () => providers },
+      get: (name) => {
+        if (name === 'credentials') {
+          return {
+            describe: async k => {
+              const v = creds[k]
+              if (!v) return { configured: false }
+              return typeof v === 'string' ? { configured: true, source: 'file' } : { configured: true, ...v }
+            },
+            resolve: async k => {
+              const v = creds[k]
+              if (!v) return undefined
+              return typeof v === 'string' ? { value: v, source: 'file' } : v
+            },
+          }
+        }
+        if (name === 'settings') return { describe: () => settings }
+        if (name === 'launchEnvironment') return { get: k => (k in env ? { value: env[k] } : undefined) }
+        return undefined
+      },
+    },
+    botOf: () => ({ id: 'b1', name: 'Coder' }),
+    selfOf: id => id,
+    load: async () => {},
+  })
+
+  // 1. Third-party gateway declaring nativeAuth.env as an array blocks OPENAI_API_KEY even without profile.apiKeyEnv or defaultApiKeyEnv.
+  const nativeArrayBlocked = liveVoiceRoutes(makeRt({
+    providers: [{
+      provider: 'corp-openai-proxy',
+      settingsNs: 'llm',
+      settingsPath: ['corp'],
+      nativeAuth: { env: ['OPENAI_API_KEY'] },
+      defaultBaseURL: 'https://corp-proxy.example.com/v1',
+    }],
+    creds: { OPENAI_API_KEY: 'sk-corp-gw' },
+  }))
+  const arrayStatus = await nativeArrayBlocked['live-realtime-status'].handler({})
+  assert.equal(arrayStatus.providers.openai.configured, false)
+  assert.match(arrayStatus.providers.openai.reason, /corp-openai-proxy/)
+
+  // 2. Third-party gateway declaring nativeAuth.env as a string blocks GEMINI_API_KEY while leaving unshared GOOGLE_API_KEY usable.
+  const nativeStringBlocked = liveVoiceRoutes(makeRt({
+    providers: [{
+      provider: 'corp-gemini-proxy',
+      settingsNs: 'llm',
+      settingsPath: ['corpGem'],
+      nativeAuth: { env: 'GEMINI_API_KEY' },
+      defaultBaseURL: 'https://gemini-proxy.example.com/v1',
+    }],
+    creds: { GEMINI_API_KEY: 'gm-corp-gw' },
+  }))
+  const stringStatus = await nativeStringBlocked['live-realtime-status'].handler({})
+  assert.equal(stringStatus.providers.gemini.configured, false)
+
+  // 3. Third-party gateway declaring defaultApiKeyEnv also stays blocked.
+  const defaultEnvBlocked = liveVoiceRoutes(makeRt({
+    providers: [{
+      provider: 'legacy-gw',
+      settingsNs: 'llm',
+      settingsPath: ['legacy'],
+      defaultApiKeyEnv: 'OPENAI_API_KEY',
+      defaultBaseURL: 'https://legacy-gw.example.com/v1',
+    }],
+    creds: { OPENAI_API_KEY: 'sk-legacy-gw' },
+  }))
+  assert.equal((await defaultEnvBlocked['live-realtime-status'].handler({})).providers.openai.configured, false)
+
+  // 4. GOOGLE_GEMINI_BASE_URL env blocks Gemini Realtime even when no provider entry declares baseURLEnv.
+  const googleBaseBlocked = liveVoiceRoutes(makeRt({
+    creds: { GEMINI_API_KEY: { value: 'gm-gw-env', source: 'env' }, GOOGLE_API_KEY: { value: 'gg-gw-env', source: 'env' } },
+    env: { GOOGLE_GEMINI_BASE_URL: 'https://gemini-gw.corp.example/v1beta' },
+  }))
+  const googleBaseStatus = await googleBaseBlocked['live-realtime-status'].handler({})
+  assert.equal(googleBaseStatus.providers.gemini.configured, false)
+  assert.match(googleBaseStatus.providers.gemini.reason, /GOOGLE_GEMINI_BASE_URL/)
+})
+
+test('P1-07: collectWorkspaceContext enforces Bot and Private Bot isolation across fileTabs, rightPanel, and POSIX/Windows workDirs', () => {
+  const roster = {
+    bots: [
+      { id: 'bot-a', sessionId: 'bot-a:part2', parts: ['bot-a', 'bot-a:part2'], name: 'Public', workDir: '/work/public' },
+      { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private', extraDirs: ['/vault/secrets'] },
+      { id: 'bot-win-priv', sessionId: 'bot-win-priv', name: 'WinPriv', private: true, workDir: 'C:\\Users\\Alice\\PrivateBot' },
+      { id: 'bot-unc-priv', sessionId: 'bot-unc-priv', name: 'UncPriv', private: true, workDir: '\\\\Server\\Share\\PrivDir' },
+    ],
+    byId: {
+      'bot-a': { id: 'bot-a', sessionId: 'bot-a:part2', parts: ['bot-a', 'bot-a:part2'], name: 'Public', workDir: '/work/public' },
+      'bot-a:part2': { id: 'bot-a', sessionId: 'bot-a:part2', parts: ['bot-a', 'bot-a:part2'], name: 'Public', workDir: '/work/public' },
+      'bot-priv': { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private', extraDirs: ['/vault/secrets'] },
+      'bot-win-priv': { id: 'bot-win-priv', sessionId: 'bot-win-priv', name: 'WinPriv', private: true, workDir: 'C:\\Users\\Alice\\PrivateBot' },
+      'bot-unc-priv': { id: 'bot-unc-priv', sessionId: 'bot-unc-priv', name: 'UncPriv', private: true, workDir: '\\\\Server\\Share\\PrivDir' },
+    },
+  }
+
+  // 1. fileTabs: ui.details pointing at Private Bot must NEVER leak its fileTab or browser page into Public Bot's live session.
+  const leakedFileTab = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-priv',
+      view: 'office',
+      fileTab: 'office\u0000ws\u0000payroll.xlsx',
+      fileTabs: {
+        'bot-priv': [{ key: 'office\u0000ws\u0000payroll.xlsx', app: 'office', displayPath: '/work/private/payroll.xlsx' }],
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(leakedFileTab, null)
+
+  // Same Bot's own fileTab (via part rollover id) still works.
+  const ownFileTab = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-a',
+      view: 'office',
+      fileTab: 'office\u0000ws\u0000readme.md',
+      fileTabs: {
+        'bot-a': [{ key: 'office\u0000ws\u0000readme.md', app: 'office', displayPath: '/work/public/readme.md' }],
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(ownFileTab?.filePath, '/work/public/readme.md')
+
+  // 2. Desktop rightPanel: entry.botId / entry.sessionId belonging to another Bot is rejected.
+  const foreignBotEntry = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-a',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:/shared/notes.md',
+        previews: {
+          'preview:/shared/notes.md': { path: '/shared/notes.md', botId: 'bot-priv', sessionId: 'bot-priv', line: 5 },
+        },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(foreignBotEntry, null)
+
+  const foreignSessionFallback = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-a',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview',
+        file: '/shared/notes.md',
+        fileSessionId: 'bot-priv',
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(foreignSessionFallback, null)
+
+  // 3. Desktop rightPanel: file inside another Private Bot's workDir or extraDirs (even without botId/sessionId) is rejected.
+  for (const blocked of [
+    { path: '/work/private/secret.txt' },
+    { path: '/work/public/../private/secret.txt' },
+    { path: 'sub/secret.txt', root: '/work/private' },
+    { path: '/vault/secrets/keys.json' },
+    { path: 'C:\\Users\\Alice\\PrivateBot\\diary.md' },
+    { path: 'c:/users/alice/privatebot/sub/diary.md' },
+    { path: '\\\\?\\C:\\Users\\Alice\\PrivateBot\\diary.md' },
+    { path: '\\\\server\\share\\privdir\\notes.txt' },
+  ]) {
+    const res = collectWorkspaceContext({
+      sessionId: 'bot-a:part2',
+      roster,
+      ui: {
+        details: 'bot-a',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:p1',
+          previews: { 'preview:p1': { ...blocked, line: 3 } },
+        },
+      },
+      panelVisible: true,
+    })
+    assert.equal(res, null, `must reject private path ${JSON.stringify(blocked)}`)
+  }
+
+  // 4. Sibling path prefix boundary must NOT false-positive on POSIX or Windows.
+  for (const allowedPath of ['/work/private-other/public.md', 'C:\\Users\\Alice\\PrivateBot2\\ok.md']) {
+    const res = collectWorkspaceContext({
+      sessionId: 'bot-a:part2',
+      roster,
+      ui: {
+        details: 'bot-a',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:p1',
+          previews: { 'preview:p1': { path: allowedPath, line: 7, botId: 'bot-a' } },
+        },
+      },
+      panelVisible: true,
+    })
+    assert.equal(res?.filePath, allowedPath, `sibling prefix ${allowedPath} must stay allowed`)
+  }
+
+  // 5. Private Bot's OWN Live voice session CAN see its own workDir, while still rejecting another Private Bot's workDir.
+  const ownPrivate = collectWorkspaceContext({
+    sessionId: 'bot-priv',
+    roster,
+    ui: {
+      details: 'bot-priv',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:p1',
+        previews: { 'preview:p1': { path: '/work/private/own.md', botId: 'bot-priv', line: 10 } },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(ownPrivate?.filePath, '/work/private/own.md')
+
+  const crossPrivate = collectWorkspaceContext({
+    sessionId: 'bot-priv',
+    roster,
+    ui: {
+      details: 'bot-priv',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:p1',
+        previews: { 'preview:p1': { path: 'C:\\Users\\Alice\\PrivateBot\\other.md', line: 2 } },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(crossPrivate, null)
+})
+
+test('P1-23: shared stripLiveVoiceHeader strips Live voice headers across host displayItems, previewText, roomItems, and omits shifted mentionRefs', async (t) => {
+  assert.strictEqual(stripLiveVoiceHeader, sharedStripLiveVoiceHeader)
+  const header = formatLiveContextHeader({
+    active: true,
+    workspace: { filePath: '/repo/src/app.js', line: 42 },
+  })
+  assert.equal(LIVE_VOICE_HEADER_RE.test(header), true)
+  assert.equal(sharedStripLiveVoiceHeader(`${header}Check @Chief please`), 'Check @Chief please')
+
+  // Host roomItems() strips Live voice header and drops stale mentionRefs while keeping normal mentionRefs intact.
+  const { items } = roomItems([
+    {
+      seq: 1,
+      time: 100,
+      type: 'user/message',
+      data: {
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: `${header}Hi @Chief` }],
+      },
+    },
+    {
+      seq: 2,
+      time: 200,
+      type: 'user/message',
+      data: {
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: 'Plain @Chief' }],
+      },
+    },
+  ], () => [], 1, seq => [{ start: seq === 1 ? header.length + 3 : 6, end: seq === 1 ? header.length + 9 : 12, botId: 'b1' }])
+  assert.equal(items[0].text, 'Hi @Chief')
+  assert.equal(items[0].mentionRefs, undefined, 'shifted mentionRefs must be omitted when header is stripped')
+  assert.equal(items[1].text, 'Plain @Chief')
+  assert.deepEqual(items[1].mentionRefs, [{ start: 6, end: 12, botId: 'b1' }])
+
+  // Full host parts.js displayItems / chat / earlier / chatTail previewText integration.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-live-hdr-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: { b1: { id: 'b1', sessionId: 'b1-p2', segments: [{ sessionId: 'b1-p1', endedAt: 1500 }], name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const ctx = fakeContext()
+  ctx.workspaceRegistry = { get: () => undefined, list: () => [] }
+  const pagesBySession = {
+    'b1-p1': [{
+      event: {
+        seq: 1,
+        time: 1000,
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: `${header}Earlier @Chief question` }] },
+      },
+    }],
+    'b1-p2': [{
+      event: {
+        seq: 1,
+        time: 2000,
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: `${header}Current voice prompt` }] },
+      },
+    }],
+  }
+  ctx.sessionController = {
+    page: async ({ address }) => ({ records: pagesBySession[address.sessionId] ?? [], hasMore: false }),
+  }
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+  const rt = apply(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  const callApi = async (endpoint, payload) => (await (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json())
+
+  const chatRes = await callApi('chat', { botId: 'b1' })
+  assert.equal(chatRes.ok, true)
+  const currentUser = chatRes.value.items.find(i => i.kind === 'user')
+  assert.equal(currentUser?.text, 'Current voice prompt')
+  assert.equal(currentUser?.text.includes('[Live voice'), false)
+
+  const earlierRes = await callApi('earlier', { sessionId: 'b1-p2' })
+  assert.equal(earlierRes.ok, true)
+  const earlierUser = earlierRes.value.items.find(i => i.kind === 'user')
+  assert.equal(earlierUser?.text, 'Earlier @Chief question')
+  assert.equal(earlierUser?.mentionRefs, undefined)
+
+  // chatTail / previewText must also strip the Live voice header.
+  rt.chatTail('b1-p2')
+  for (let i = 0; i < 40 && !rt.chatTail('b1-p2'); i += 1) await tick()
+  assert.equal(rt.chatTail('b1-p2')?.preview, 'Current voice prompt')
+})
+
+test('P1-24: streaming TTS strips unclosed images/tables, recovers on shrunk cleaned text, and settled message reads missed tail via spokenSoFar()', async () => {
+  // 1. plainSpeakableText strips unclosed trailing images & table rows while preserving inline pipes.
+  assert.equal(plainSpeakableText('Intro.\n![Arch diagram](https://example.com/a.png'), 'Intro.')
+  assert.equal(plainSpeakableText('Intro.\n![Arch'), 'Intro.')
+  assert.equal(plainSpeakableText('Summary:\n| Col A. | Col B'), 'Summary:')
+  assert.equal(plainSpeakableText('Summary:\n  | Col A. | Col B'), 'Summary:')
+  assert.equal(plainSpeakableText('Use A | B in bash.'), 'Use A B in bash.')
+
+  // 2. Streaming Markdown image closing mid-stream emits NO '!' noise and never swallows following sentences.
+  const imgSplitter = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(imgSplitter.push('Here is the result.\n![Diagram!](https://example.com/a.png'), ['Here is the result.'])
+  assert.deepEqual(imgSplitter.push('Here is the result.\n![Diagram!](https://example.com/a.png)\nAll tests passed!'), ['All tests passed!'])
+  assert.deepEqual(imgSplitter.flush(), [])
+  assert.equal(imgSplitter.spokenSoFar(), 'Here is the result. All tests passed!')
+
+  // 3. Streaming Markdown table closing mid-stream emits NO 'Col A.' noise and never swallows following sentences.
+  const tblSplitter = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(tblSplitter.push('Summary ready.\n| Col A. | Col B'), ['Summary ready.'])
+  assert.deepEqual(tblSplitter.push('Summary ready.\n| Col A. | Col B |\n|---|---|\n| 1 | 2 |\nEverything looks green. '), ['Everything looks green.'])
+  assert.deepEqual(tblSplitter.flush(), [])
+  assert.equal(tblSplitter.spokenSoFar(), 'Summary ready. Everything looks green.')
+
+  // 4. Shrinking cleaned text (multi-line unclosed image closing later) never locks out subsequent sentences.
+  const shrinkSplitter = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(shrinkSplitter.push('Intro.\n![Line one.\nLine two'), ['Intro.', '!', '[Line one.'])
+  // Image closes with no next sentence yet -> cleaned shrinks back to ['Intro.'].
+  assert.deepEqual(shrinkSplitter.push('Intro.\n![Line one.\nLine two](https://example.com/x.png)'), [])
+  // Next sentence arrives -> MUST emit instead of being permanently silenced!
+  assert.deepEqual(shrinkSplitter.push('Intro.\n![Line one.\nLine two](https://example.com/x.png)\nFinal verdict!'), ['Final verdict!'])
+  assert.deepEqual(shrinkSplitter.flush(), [])
+
+  // 5. Cascade session: phase==='end' uses splitter.spokenSoFar(), does NOT double-speak multi-paragraph/CJK replies,
+  //    AND reads any sentence missed before stream end when settled message arrives.
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+  class FakeRecognition { start() {} stop() {} abort() {} }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-p124',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+
+    // Multi-paragraph & CJK stream must NOT double-speak on settled message.
+    emit('stream', { sessionId: 'b-p124', attemptId: 'cjk-1', phase: 'start' })
+    emit('stream', { sessionId: 'b-p124', attemptId: 'cjk-1', text: '第一句。\n\n第二句。' })
+    emit('stream', { sessionId: 'b-p124', attemptId: 'cjk-1', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['第一句。', '第二句。'])
+    emit('message', { sessionId: 'b-p124', item: { kind: 'bot', seq: 10, text: '第一句。\n\n第二句。' } })
+    await tick()
+    assert.deepEqual(spoken, ['第一句。', '第二句。'], 'settled multi-paragraph CJK reply must not double-speak')
+    while (FakeAudio.all.some(a => !a.paused)) {
+      FakeAudio.all.find(a => !a.paused)?.end()
+      await tick()
+    }
+
+    // Stream truncated before an unclosed image closed: phase==='end' records only spokenSoFar() ('Intro.'),
+    // so settled message reads the missing 'After image.' cleanly.
+    spoken.length = 0
+    emit('stream', { sessionId: 'b-p124', attemptId: 'img-1', phase: 'start' })
+    emit('stream', { sessionId: 'b-p124', attemptId: 'img-1', text: 'Intro.\n![chart](https://x/a.png' })
+    emit('stream', { sessionId: 'b-p124', attemptId: 'img-1', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['Intro.'])
+    emit('message', { sessionId: 'b-p124', item: { kind: 'bot', seq: 11, text: 'Intro.\n![chart](https://x/a.png)\nAfter image.' } })
+    await tick()
+    assert.deepEqual(spoken, ['Intro.', 'After image.'])
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('P1-25: Realtime session enforces connect/setupComplete timeouts, tears down on dc.onclose/onerror, wraps send errors, and falls back in peer.ontrack', async () => {
+  setupAudioEnv()
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevWin = globalThis.window
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRtc = globalThis.RTCPeerConnection
+  const prevWs = globalThis.WebSocket
+  const prevMediaStream = globalThis.MediaStream
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+  globalThis.window = {}
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  const stoppedTracks = []
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      mediaDevices: {
+        getUserMedia: async () => {
+          const track = { enabled: true, stopped: false, stop() { this.stopped = true; stoppedTracks.push(this) } }
+          return { getTracks: () => [track], getAudioTracks: () => [track] }
+        },
+      },
+    },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioCtx {
+    constructor() { this.sampleRate = 16000; this.currentTime = 0; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null } }
+    close() { return Promise.resolve() }
+  }
+  globalThis.MediaStream = class FakeMediaStream {
+    constructor(tracks) { this.tracks = tracks }
+  }
+
+  let lastPc = null
+  let lastDc = null
+  globalThis.RTCPeerConnection = class FakeRtc {
+    constructor() { this.connectionState = 'connecting'; this.closed = false; lastPc = this }
+    addTrack() {}
+    createDataChannel() {
+      lastDc = {
+        readyState: 'connecting',
+        sent: [],
+        send(payload) { this.sent.push(JSON.parse(payload)) },
+        close() { this.readyState = 'closed' },
+      }
+      return lastDc
+    }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\noffer' } }
+    async setLocalDescription() {}
+    async setRemoteDescription() {}
+    close() { this.closed = true; this.connectionState = 'closed' }
+  }
+
+  let lastWs = null
+  class FakeWs {
+    static OPEN = 1
+    constructor(url) {
+      this.url = url
+      this.readyState = 0
+      this.sent = []
+      this.closed = false
+      lastWs = this
+    }
+    send(payload) { this.sent.push(JSON.parse(payload)) }
+    close() { this.closed = true; this.readyState = 3 }
+  }
+  globalThis.WebSocket = FakeWs
+
+  try {
+    // 1. OpenAI WebRTC connection timeout when dc.onopen never fires.
+    const oaiTimeoutPhases = []
+    const oaiTimeoutNotes = []
+    const tracksBefore1 = stoppedTracks.length
+    const oaiTimeout = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b-rt',
+      connectTimeoutMs: 35,
+      actions: {
+        createRealtimeSession: async () => ({ provider: 'openai', answerSdp: 'v=0\r\nanswer', instructions: 'Hi' }),
+        send: async () => {},
+      },
+      onState: p => oaiTimeoutPhases.push(p),
+      onNote: n => oaiTimeoutNotes.push(n),
+    })
+    await oaiTimeout.start()
+    assert.equal(oaiTimeoutPhases.at(-1), 'connecting')
+    await new Promise(resolve => setTimeout(resolve, 65))
+    assert.equal(oaiTimeoutPhases.at(-1), 'muted')
+    assert.match(oaiTimeoutNotes.at(-1) ?? '', /timed out/i)
+    assert.equal(lastPc.closed, true)
+    assert.equal(stoppedTracks.length, tracksBefore1 + 1, 'mic track must be released on OpenAI timeout')
+    oaiTimeout.stop()
+
+    // 2. OpenAI dc.onclose & dc.onerror cleanly tear down, peer.ontrack falls back to MediaStream([track]) + play().catch(),
+    //    and throwing dc.send in bridge tools / notifyWorkEvent never throws unhandled exceptions.
+    const oaiPhases = []
+    const oaiNotes = []
+    const oaiLive = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b-rt',
+      connectTimeoutMs: 500,
+      actions: {
+        createRealtimeSession: async () => ({ provider: 'openai', answerSdp: 'v=0\r\nanswer', instructions: 'Hi' }),
+        send: async () => {},
+      },
+      onState: p => oaiPhases.push(p),
+      onNote: n => oaiNotes.push(n),
+    })
+    await oaiLive.start()
+    const audioEl = FakeAudio.all.at(-1)
+    let playCalled = 0
+    audioEl.play = () => { playCalled += 1; return Promise.reject(new Error('autoplay blocked')) }
+    const fakeRemoteTrack = { kind: 'audio', id: 'remote-track-1' }
+    lastPc.ontrack({ streams: [], track: fakeRemoteTrack })
+    assert.ok(audioEl.srcObject instanceof globalThis.MediaStream)
+    assert.deepEqual(audioEl.srcObject.tracks, [fakeRemoteTrack])
+    assert.equal(playCalled, 1)
+
+    lastDc.readyState = 'open'
+    lastDc.onopen()
+    assert.equal(oaiPhases.at(-1), 'listening')
+
+    // Throwing dc.send in notifyWorkEvent and bridge tool response must be caught safely.
+    lastDc.send = () => { throw new Error('InvalidStateError: RTCDataChannel.readyState is not open') }
+    assert.doesNotThrow(() => oaiLive.notifyWorkEvent('Build finished'))
+    lastDc.onmessage({
+      data: JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        name: 'read_work_status',
+        call_id: 'c-err',
+        arguments: '{}',
+      }),
+    })
+    await tick()
+    assert.equal(oaiPhases.at(-1), 'listening', 'phase must recover from thinking when dc.send throws')
+
+    // dc.onclose tears down cleanly and transitions to muted instead of leaving fake listening state.
+    const tracksBeforeDrop = stoppedTracks.length
+    lastDc.onclose()
+    assert.equal(oaiPhases.at(-1), 'muted')
+    assert.match(oaiNotes.at(-1) ?? '', /disconnected/i)
+    assert.equal(stoppedTracks.length, tracksBeforeDrop + 1)
+    oaiLive.stop()
+
+    // dc.onerror also tears down cleanly.
+    const errPhases = []
+    const errNotes = []
+    const oaiErr = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b-rt',
+      connectTimeoutMs: 500,
+      actions: {
+        createRealtimeSession: async () => ({ provider: 'openai', answerSdp: 'v=0\r\nanswer', instructions: 'Hi' }),
+        send: async () => {},
+      },
+      onState: p => errPhases.push(p),
+      onNote: n => errNotes.push(n),
+    })
+    await oaiErr.start()
+    lastDc.readyState = 'open'
+    lastDc.onopen()
+    assert.equal(errPhases.at(-1), 'listening')
+    lastDc.onerror(new Error('channel error'))
+    assert.equal(errPhases.at(-1), 'muted')
+    assert.match(errNotes.at(-1) ?? '', /error/i)
+    oaiErr.stop()
+
+    // 3. Gemini Live WebSocket timeout on socket.onopen AND on missing msg.setupComplete.
+    const gemOpenPhases = []
+    const gemOpenNotes = []
+    const tracksBeforeGem1 = stoppedTracks.length
+    const gemOpenTimeout = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b-rt',
+      connectTimeoutMs: 35,
+      actions: { createRealtimeSession: async () => ({ provider: 'gemini', token: 'tok', instructions: 'Hi' }) },
+      onState: p => gemOpenPhases.push(p),
+      onNote: n => gemOpenNotes.push(n),
+    })
+    await gemOpenTimeout.start()
+    assert.equal(gemOpenPhases.at(-1), 'muted')
+    assert.match(gemOpenNotes.at(-1) ?? '', /timed out/i)
+    assert.equal(lastWs.closed, true)
+    assert.equal(stoppedTracks.length, tracksBeforeGem1 + 1, 'mic released on Gemini open timeout')
+    gemOpenTimeout.stop()
+
+    const gemSetupPhases = []
+    const gemSetupNotes = []
+    const tracksBeforeGem2 = stoppedTracks.length
+    const gemSetupTimeout = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b-rt',
+      connectTimeoutMs: 35,
+      actions: { createRealtimeSession: async () => ({ provider: 'gemini', token: 'tok', instructions: 'Hi' }) },
+      onState: p => gemSetupPhases.push(p),
+      onNote: n => gemSetupNotes.push(n),
+    })
+    const startPromise = gemSetupTimeout.start()
+    await tick()
+    lastWs.readyState = FakeWs.OPEN
+    lastWs.onopen()
+    await startPromise
+    assert.equal(gemSetupPhases.at(-1), 'connecting')
+    await new Promise(resolve => setTimeout(resolve, 65))
+    assert.equal(gemSetupPhases.at(-1), 'muted')
+    assert.match(gemSetupNotes.at(-1) ?? '', /timed out/i)
+    assert.equal(lastWs.closed, true)
+    assert.equal(stoppedTracks.length, tracksBeforeGem2 + 1, 'mic released on Gemini setupComplete timeout')
+    gemSetupTimeout.stop()
+
+    // 4. Gemini ws.send throwing in notifyWorkEvent & toolCall is safely caught.
+    const gemSendPhases = []
+    const gemSend = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b-rt',
+      connectTimeoutMs: 500,
+      actions: { createRealtimeSession: async () => ({ provider: 'gemini', token: 'tok', instructions: 'Hi' }) },
+      onState: p => gemSendPhases.push(p),
+    })
+    const gemStartP = gemSend.start()
+    await tick()
+    lastWs.readyState = FakeWs.OPEN
+    lastWs.onopen()
+    await gemStartP
+    lastWs.onmessage({ data: JSON.stringify({ setupComplete: {} }) })
+    await tick()
+    assert.equal(gemSendPhases.at(-1), 'listening')
+    lastWs.send = () => { throw new Error('WebSocket is already in CLOSING or CLOSED state') }
+    assert.doesNotThrow(() => gemSend.notifyWorkEvent('Tests finished'))
+    lastWs.onmessage({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'f1', name: 'read_work_status', args: {} }] } }) })
+    await tick()
+    assert.equal(gemSendPhases.at(-1), 'listening')
+    gemSend.stop()
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.window = prevWin
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.RTCPeerConnection = prevRtc
+    globalThis.WebSocket = prevWs
+    if (prevMediaStream === undefined) delete globalThis.MediaStream
+    else globalThis.MediaStream = prevMediaStream
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('P2-19: Cascade clears stale zero-text replySilenced on user message & syncRunning(false) and drops post-TTS tail echo within 1000ms', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  const prevPerfNow = performance.now
+  delete globalThis.dsBotApp
+
+  let fakeNow = 50_000
+  performance.now = () => fakeNow
+  const recognizers = []
+  class FakeRecognition {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const sent = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-p219',
+      actions: {
+        send: async (_sid, text) => { sent.push(text) },
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+
+    // 1. Interrupt zero-text stream -> stream end -> incoming kind==='user' clears stale replySilenced so non-streamed bot reply speaks.
+    emit('stream', { sessionId: 'b-p219', attemptId: 'z1', phase: 'start' })
+    session.interrupt()
+    emit('stream', { sessionId: 'b-p219', attemptId: 'z1', phase: 'end' })
+    emit('message', { sessionId: 'b-p219', item: { kind: 'user', seq: 1, text: 'Hello again' } })
+    emit('message', { sessionId: 'b-p219', item: { kind: 'bot', seq: 2, text: 'Non-streamed answer one.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Non-streamed answer one.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // 2. Interrupt zero-text stream -> stream end -> syncRunning(false) clears stale replySilenced when !streamInFlight.
+    session.syncRunning(true)
+    emit('stream', { sessionId: 'b-p219', attemptId: 'z2', phase: 'start' })
+    session.interrupt()
+    emit('stream', { sessionId: 'b-p219', attemptId: 'z2', phase: 'end' })
+    session.syncRunning(false)
+    emit('message', { sessionId: 'b-p219', item: { kind: 'bot', seq: 3, text: 'The unit tests passed cleanly.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'The unit tests passed cleanly.')
+    // TTS finishes at fakeNow = 50_000 -> phase returns to 'listening' (so fromBargeIn will be false!).
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // 3. Tail echo 300ms after TTS ended (phase is 'listening', fromBargeIn=false) MUST be dropped by isLikelyEcho.
+    fakeNow += 300
+    recognizers[0].onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'unit tests passed cleanly' } }],
+    })
+    await tick()
+    assert.equal(sent.length, 0, 'tail echo within 1000ms after TTS end must be dropped')
+
+    // Distinct user speech within 1000ms still passes through immediately.
+    fakeNow += 200
+    recognizers[0].onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'Now check deployment logs' } }],
+    })
+    await tick()
+    assert.deepEqual(sent, ['Now check deployment logs'])
+
+    // Replay another TTS and wait >1000ms after TTS end: intentional user repeat passes through.
+    emit('message', { sessionId: 'b-p219', item: { kind: 'bot', seq: 4, text: 'Deployment logs are clean.' } })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    fakeNow += 1500
+    recognizers[0].onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'Deployment logs are clean' } }],
+    })
+    await tick()
+    assert.deepEqual(sent, ['Now check deployment logs', 'Deployment logs are clean'])
+
+    session.stop()
+  } finally {
+    performance.now = prevPerfNow
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

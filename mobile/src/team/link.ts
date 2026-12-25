@@ -20,6 +20,8 @@ const POLL_MS = 15_000
 const RETRY_MS = 2_000
 export const AUTH_RETRY_MS = 30_000
 export const RATE_LIMIT_RETRY_MS = 15_000
+export const RATE_LIMIT_MAX_RETRY_MS = 60_000
+export const RATE_LIMIT_JITTER = 0.2
 // Grace window before closing the foreground socket when backgrounded in non-keepalive mode,
 // long enough to survive photo/file pickers and quick app switches (e.g. replying to a message
 // or copying a code) while still releasing the relay session when left idle in background.
@@ -84,9 +86,20 @@ export function isCapacityError(error: unknown): boolean {
   return isRelayCapacityError(error)
 }
 
-export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false, capacityError = false): number {
+export function reconnectDelayMs(
+  hadLink: boolean,
+  failStreak: number,
+  authError = false,
+  capacityError = false,
+  random: () => number = Math.random,
+): number {
   if (authError) return AUTH_RETRY_MS
-  if (capacityError) return RATE_LIMIT_RETRY_MS
+  if (capacityError) {
+    const streak = Math.max(0, Math.floor(failStreak))
+    const base = Math.min(RATE_LIMIT_MAX_RETRY_MS, RATE_LIMIT_RETRY_MS * (2 ** Math.min(streak, 4)))
+    const factor = 1 + (random() * 2 - 1) * RATE_LIMIT_JITTER
+    return Math.round(base * factor)
+  }
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
 }
 

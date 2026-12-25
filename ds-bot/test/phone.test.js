@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, resolveRelayCloudIssuer, sanitizeUsageForBrowser } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -2719,4 +2719,84 @@ test('installPhone forwards injected fetchFn to HostLink capacity probe on upgra
   assert.equal(view.errorCode, 'SERVER_FULL')
   assert.equal(view.error, 'The relay server is currently at capacity. Please try again later.')
   assert.ok(probedUrls.some(u => u === `http://127.0.0.1:${port}/v1/auth-info`), `expected injected fetchFn to probe /v1/auth-info, got ${JSON.stringify(probedUrls)}`)
+})
+
+test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and rows from usage with remapped indices', async (t) => {
+  const usageFixture = {
+    owners: [
+      { key: 'agent:a1', kind: 'agent', id: 'a1', name: 'Secret Classic Agent' },
+      { key: 'm1', kind: 'bot', id: 'm1', name: 'Chief' },
+      { key: 'agent:a2', kind: 'agent', id: 'a2', name: 'Second Agent', deleted: true },
+      { key: 'room:r1', kind: 'room', id: 'r1', name: 'Design Room' },
+    ],
+    models: [
+      { key: 'anthropic/agent-only', provider: 'anthropic', model: 'agent-only', name: 'Agent Only' },
+      { key: 'deepseek/chat', provider: 'deepseek', model: 'chat', name: 'DeepSeek Chat' },
+    ],
+    kinds: ['agent-turn', 'chat', 'group'],
+    rows: [
+      ['2026-12-25 10', 0, 0, 0, 100, 0, 0, 50, 1],
+      ['2026-12-25 10', 1, 1, 1, 200, 10, 0, 80, 2],
+      ['2026-12-25 11', 2, 0, 0, 300, 0, 0, 90, 3],
+      ['2026-12-25 11', 3, 1, 2, 400, 20, 5, 120, 4],
+    ],
+    now: '2026-12-25 12',
+    scanning: false,
+  }
+
+  // Unit check: sanitizeUsageForBrowser drops agent owners & rows, drops agent-only models/kinds, and remaps indices cleanly.
+  const sanitized = sanitizeUsageForBrowser(usageFixture)
+  assert.deepEqual(sanitized.owners.map(o => o.key), ['m1', 'room:r1'])
+  assert.deepEqual(sanitized.models.map(m => m.key), ['deepseek/chat'])
+  assert.deepEqual(sanitized.kinds, ['chat', 'group'])
+  assert.deepEqual(sanitized.rows, [
+    ['2026-12-25 10', 0, 0, 0, 200, 10, 0, 80, 2],
+    ['2026-12-25 11', 1, 0, 1, 400, 20, 5, 120, 4],
+  ])
+
+  // End-to-end via callBot: plugin-mode browser gets filtered usage, while phone and desktop-app browser keep Classic Agents.
+  for (const ownWindow of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-browser-usage-${ownWindow ? 'app' : 'plugin'}-`))
+    const ctx = fakeContext()
+    const rt = {
+      home,
+      ctx,
+      config: { ownWindow },
+      state: { revision: 1 },
+      load: async () => {},
+      readOnly: () => undefined,
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint) => (endpoint === 'usage' ? { ok: true, value: usageFixture } : { ok: true, value: { revision: 1 } }))
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const pairBrowser = await rt.phoneEndpoint('phone-pair', {})
+    const browserLink = phone(parsePairingUri(pairBrowser.pairing.browserUri), { pairingCode: parsePairingUri(pairBrowser.pairing.browserUri).code, name: 'Web' })
+    await browserLink.client.connect()
+
+    const pairPhone = await rt.phoneEndpoint('phone-pair', {})
+    const phoneLink = phone(parsePairingUri(pairPhone.pairing.uri), { pairingCode: parsePairingUri(pairPhone.pairing.uri).code, name: 'Phone' })
+    await phoneLink.client.connect()
+
+    const browserUsage = await browserLink.client.rpc('bot', { endpoint: 'usage', payload: {} })
+    assert.equal(browserUsage.ok, true)
+    if (ownWindow) {
+      assert.deepEqual(browserUsage.value.owners.map(o => o.key), ['agent:a1', 'm1', 'agent:a2', 'room:r1'])
+      assert.equal(browserUsage.value.rows.length, 4)
+    } else {
+      assert.deepEqual(browserUsage.value.owners.map(o => o.key), ['m1', 'room:r1'])
+      assert.deepEqual(browserUsage.value.rows, sanitized.rows)
+      assert.equal(JSON.stringify(browserUsage.value).includes('Secret Classic Agent'), false)
+    }
+
+    const phoneUsage = await phoneLink.client.rpc('bot', { endpoint: 'usage', payload: {} })
+    assert.equal(phoneUsage.ok, true)
+    assert.deepEqual(phoneUsage.value.owners.map(o => o.key), ['agent:a1', 'm1', 'agent:a2', 'room:r1'])
+    assert.equal(phoneUsage.value.rows.length, 4)
+
+    await browserLink.client.close()
+    await phoneLink.client.close()
+  }
 })

@@ -3,8 +3,9 @@
 import { dateLocale, t } from './i18n.js'
 import { resolvedMentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 
-export { stripToolCallTags }
+export { LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripToolCallTags }
 
 export const MENTION_ORIGIN = 'https://bots.local/'
 
@@ -345,8 +346,6 @@ export function reminderPrompts(text) {
 // cannot import the host module, so both sides carry the one-line contract verbatim.
 const SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/
 export const isScheduleChangeText = text => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? '').trimStart())
-export const LIVE_VOICE_HEADER_RE = /^\[Live voice · [^\r\n]*\]\r?\n/
-export const stripLiveVoiceHeader = text => String(text ?? '').replace(LIVE_VOICE_HEADER_RE, '')
 export const stripHeader = text => text.replace(HEADER, '')
 
 // Of the Bots in a conversation, the one whose memory changed last, by the host's

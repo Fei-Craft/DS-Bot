@@ -9,6 +9,7 @@ import { buildLiveContextPayload } from './context-collector.js'
 
 const GEMINI_LIVE_WS = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained'
 const OPENAI_REALTIME_URL = 'https://api.openai.com/v1/realtime'
+const DEFAULT_CONNECT_TIMEOUT_MS = 20_000
 const isDesktopShell = () => {
   const scope = typeof window === 'undefined' ? globalThis : window
   return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
@@ -62,6 +63,7 @@ export function createRealtimeLiveSession({
   getWorkspaceContext,
   getAttachWorkspace,
   getInitialMuted,
+  connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
   onState,
   onCaption,
   onLevel,
@@ -85,8 +87,36 @@ export function createRealtimeLiveSession({
   let decodeChain = Promise.resolve()
   let sessionCtl = null
   let cancelHandshake = null
+  let connectTimer = null
   let geminiTurnInFlight = false
   let silencedGeminiTurn = false
+
+  const clearConnectTimer = () => {
+    if (connectTimer !== null) {
+      clearTimeout(connectTimer)
+      connectTimer = null
+    }
+  }
+
+  const safeDcSend = (channel, payload) => {
+    if (!channel || channel.readyState !== 'open') return false
+    try {
+      channel.send(typeof payload === 'string' ? payload : JSON.stringify(payload))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const safeWsSend = (socket, payload) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false
+    try {
+      socket.send(typeof payload === 'string' ? payload : JSON.stringify(payload))
+      return true
+    } catch {
+      return false
+    }
+  }
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -106,6 +136,7 @@ export function createRealtimeLiveSession({
     connected = false
     geminiTurnInFlight = false
     silencedGeminiTurn = false
+    clearConnectTimer()
     sessionCtl?.abort()
     sessionCtl = null
     const rejectHandshake = cancelHandshake
@@ -114,9 +145,24 @@ export function createRealtimeLiveSession({
     cancelAnimationFrame(levelFrame)
     levelFrame = 0
     clearGeminiAudio()
-    try { dc?.close() } catch {}
-    try { pc?.close() } catch {}
-    try { ws?.close() } catch {}
+    const prevDc = dc
+    const prevPc = pc
+    const prevWs = ws
+    dc = null
+    pc = null
+    ws = null
+    if (prevDc) {
+      prevDc.onopen = prevDc.onmessage = prevDc.onclose = prevDc.onerror = null
+      try { prevDc.close() } catch {}
+    }
+    if (prevPc) {
+      prevPc.ontrack = prevPc.onconnectionstatechange = null
+      try { prevPc.close() } catch {}
+    }
+    if (prevWs) {
+      prevWs.onopen = prevWs.onmessage = prevWs.onclose = prevWs.onerror = null
+      try { prevWs.close() } catch {}
+    }
     if (remoteAudio) {
       remoteAudio.pause()
       remoteAudio.srcObject = null
@@ -128,10 +174,21 @@ export function createRealtimeLiveSession({
     decodeChain = Promise.resolve()
     capture?.close()
     capture = null
-    dc = null
-    pc = null
-    ws = null
     onLevel?.(0)
+  }
+
+  const armConnectTimeout = (ownStart, label) => {
+    clearConnectTimer()
+    const ms = Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0 ? connectTimeoutMs : DEFAULT_CONNECT_TIMEOUT_MS
+    connectTimer = setTimeout(() => {
+      connectTimer = null
+      if (!active || ownStart !== startGen || connected) return
+      startGen += 1
+      teardownTransport()
+      muted = true
+      onNote?.(`${label} connection timed out`)
+      emitPhase('muted')
+    }, ms)
   }
 
   const executeBridgeTool = async (name, rawArgs) => {
@@ -218,6 +275,7 @@ export function createRealtimeLiveSession({
     capture = opened
     if (muted || suspendedByReadAloud) capture.setMuted(true)
     startLevelMeter()
+    armConnectTimeout(ownStart, 'OpenAI Realtime')
 
     let sessionInfo = null
     const peer = new RTCPeerConnection()
@@ -227,11 +285,17 @@ export function createRealtimeLiveSession({
     audioEl.muted = muted || suspendedByReadAloud
     remoteAudio = audioEl
     peer.ontrack = (event) => {
-      if (remoteAudio === audioEl) audioEl.srcObject = event.streams[0]
+      if (remoteAudio !== audioEl) return
+      const stream = event?.streams?.[0]
+        ?? (event?.track && typeof MediaStream === 'function' ? new MediaStream([event.track]) : null)
+      if (!stream) return
+      audioEl.srcObject = stream
+      void Promise.resolve(audioEl.play?.()).catch(() => {})
     }
     peer.onconnectionstatechange = () => {
-      if (!active || ownStart !== startGen) return
+      if (!active || ownStart !== startGen || pc !== peer) return
       if (peer.connectionState === 'failed' || peer.connectionState === 'closed' || peer.connectionState === 'disconnected') {
+        startGen += 1
         teardownTransport()
         muted = true
         onNote?.('Realtime session disconnected')
@@ -242,10 +306,21 @@ export function createRealtimeLiveSession({
 
     const channel = peer.createDataChannel('oai-events')
     dc = channel
+    const handleOpenAiChannelDrop = (message) => {
+      if (!active || ownStart !== startGen || dc !== channel) return
+      startGen += 1
+      teardownTransport()
+      muted = true
+      onNote?.(message)
+      emitPhase('muted')
+    }
+    channel.onclose = () => handleOpenAiChannelDrop('Realtime session disconnected')
+    channel.onerror = () => handleOpenAiChannelDrop('Realtime connection error')
     channel.onopen = () => {
       if (!active || ownStart !== startGen || dc !== channel) return
+      clearConnectTimer()
       connected = true
-      channel.send(JSON.stringify({
+      const sent = safeDcSend(channel, {
         type: 'session.update',
         session: {
           instructions: sessionInfo?.instructions,
@@ -253,7 +328,11 @@ export function createRealtimeLiveSession({
           turn_detection: { type: 'server_vad', create_response: true, interrupt_response: true },
           input_audio_transcription: { model: 'gpt-4o-mini-transcribe' },
         },
-      }))
+      })
+      if (!sent) {
+        handleOpenAiChannelDrop('Realtime connection error')
+        return
+      }
       emitPhase(muted ? 'muted' : 'listening')
     }
     channel.onmessage = (event) => {
@@ -280,13 +359,12 @@ export function createRealtimeLiveSession({
           })
           .then((result) => {
             if (!active || ownStart !== startGen) return
-            if (dc && dc.readyState === 'open') {
-              dc.send(JSON.stringify({
-                type: 'conversation.item.create',
-                item: { type: 'function_call_output', call_id: msg.call_id, output: JSON.stringify(result) },
-              }))
-              dc.send(JSON.stringify({ type: 'response.create' }))
-            } else if (phase === 'thinking') {
+            const sentOutput = safeDcSend(dc, {
+              type: 'conversation.item.create',
+              item: { type: 'function_call_output', call_id: msg.call_id, output: JSON.stringify(result) },
+            })
+            const sentCreate = sentOutput && safeDcSend(dc, { type: 'response.create' })
+            if (!sentCreate && phase === 'thinking') {
               emitPhase(muted ? 'muted' : 'listening')
             }
           })
@@ -358,18 +436,19 @@ export function createRealtimeLiveSession({
     const opened = await openLiveAudioCapture({
       preRollMs: 0,
       onPcm16: (pcmBytes) => {
-        if (!active || !setupReady || muted || suspendedByReadAloud || !ws || ws.readyState !== WebSocket.OPEN) return
-        ws.send(JSON.stringify({
+        if (!active || !setupReady || muted || suspendedByReadAloud) return
+        safeWsSend(ws, {
           realtimeInput: {
             mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: base64Of(pcmBytes) }],
           },
-        }))
+        })
       },
     })
     if (!active || ownStart !== startGen) { opened.close(); return }
     capture = opened
     if (muted || suspendedByReadAloud) capture.setMuted(true)
     startLevelMeter()
+    armConnectTimeout(ownStart, 'Gemini Live')
 
     // Per `@google/genai` (dist/node/index.cjs): ephemeral `auth_tokens/...` tokens MUST
     // connect to `BidiGenerateContentConstrained` using `access_token=<token>` (whereas
@@ -390,6 +469,7 @@ export function createRealtimeLiveSession({
         let msg
         try { msg = JSON.parse(raw) } catch { return }
         if (msg.setupComplete) {
+          clearConnectTimer()
           setupReady = true
           connected = true
           emitPhase(muted ? 'muted' : 'listening')
@@ -431,8 +511,10 @@ export function createRealtimeLiveSession({
             name: call.name,
             response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
           }))).then((responses) => {
-            if (!active || ownStart !== startGen || ws !== socket || socket.readyState !== WebSocket.OPEN) return
-            socket.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+            if (!active || ownStart !== startGen || ws !== socket) return
+            if (!safeWsSend(socket, { toolResponse: { functionResponses: responses } }) && phase === 'thinking') {
+              emitPhase(muted ? 'muted' : 'listening')
+            }
           })
         }
       }).catch(() => {})
@@ -440,6 +522,7 @@ export function createRealtimeLiveSession({
 
     socket.onclose = () => {
       if (!active || ownStart !== startGen || ws !== socket) return
+      startGen += 1
       teardownTransport()
       muted = true
       onNote?.('Realtime session disconnected')
@@ -468,7 +551,7 @@ export function createRealtimeLiveSession({
     })
     if (!active || ownStart !== startGen) { teardownTransport(); return }
 
-    socket.send(JSON.stringify({
+    if (!safeWsSend(socket, {
       setup: {
         model: tokenInfo.model || 'models/gemini-2.5-flash-native-audio-preview-12-2025',
         generationConfig: {
@@ -477,7 +560,9 @@ export function createRealtimeLiveSession({
         systemInstruction: { parts: [{ text: tokenInfo.instructions }] },
         tools: [{ functionDeclarations: REALTIME_BRIDGE_TOOLS }],
       },
-    }))
+    })) {
+      throw new Error('Gemini Live setup send failed')
+    }
   }
 
   const cancelOpenAiOutput = () => {
@@ -572,23 +657,25 @@ export function createRealtimeLiveSession({
     notifyWorkEvent(summary) {
       if (!active || muted || suspendedByReadAloud || !connected || !summary) return
       if (dc?.readyState === 'open') {
-        dc.send(JSON.stringify({
+        if (safeDcSend(dc, {
           type: 'conversation.item.create',
           item: {
             type: 'message',
             role: 'user',
             content: [{ type: 'input_text', text: `[Background work update] ${summary}. Briefly report this to the user aloud.` }],
           },
-        }))
-        dc.send(JSON.stringify({ type: 'response.create' }))
+        })) {
+          safeDcSend(dc, { type: 'response.create' })
+        }
       } else if (ws?.readyState === 'open') {
-        silencedGeminiTurn = false
-        ws.send(JSON.stringify({
+        if (safeWsSend(ws, {
           clientContent: {
             turns: [{ role: 'user', parts: [{ text: `[Background work update] ${summary}. Briefly report this to the user aloud.` }] }],
             turnComplete: true,
           },
-        }))
+        })) {
+          silencedGeminiTurn = false
+        }
       }
     },
     stop() {

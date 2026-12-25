@@ -453,3 +453,28 @@ test('earlierJumpStep steers paging until the target mounts or history ends', ()
   assert.equal(earlierJumpStep({ ...base, failed: true }, { messageId: 'line:42', pages: 1, retried: true }), 'error')
   assert.equal(earlierJumpStep(base, { messageId: 'line:42', pages: 20, retried: false }), 'capped')
 })
+
+test('P1-23: EarlierUser defensively strips Live voice headers and drops shifted mentionRefs', () => {
+  const header = '[Live voice · Live voice mode: reply short. Visible workspace: file=/secret/a.js:9]\n'
+  const seen = []
+  const items = [{
+    kind: 'user',
+    text: `${header}Ask @Alpha to review`,
+    mentionRefs: [{ start: header.length + 4, end: header.length + 10, botId: 'a' }],
+    time: MINUTE,
+  }]
+  const rows = [...ChatRows({
+    items,
+    sessionId: 'b',
+    roster: { ...roster, bots: [{ id: 'a', name: 'Alpha' }], byId: { a: { id: 'a', name: 'Alpha' } } },
+    actions: {},
+    renderUserText: (args) => { seen.push(args); return args.text },
+  })]
+  const earlierUser = rows[0]
+  assert.equal(earlierUser.type.name, 'EarlierUser')
+  earlierUser.type(earlierUser.props)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].text, 'Ask @Alpha to review')
+  assert.equal(seen[0].fullText, 'Ask @Alpha to review')
+  assert.equal(seen[0].mentionRefs, undefined, 'shifted mentionRefs must be dropped when Live voice header is stripped')
+})

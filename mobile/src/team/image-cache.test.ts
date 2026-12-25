@@ -164,3 +164,66 @@ test('fetchMarkdownImage decodes base64 UTF-8 image/svg+xml payloads with multi-
   assert.equal(entry?.objectUrl, false)
   clearAllImageCaches()
 })
+
+test('P2-16: fetchMarkdownImage reassembles multi-chunk image/svg+xml before UTF-8 decoding (binary & base64 JSON)', async () => {
+  clearAllImageCaches()
+  const expectedSvg = `<svg xmlns="http://www.w3.org/2000/svg"><text>架构图 · café 🚀 ${'x'.repeat(200)}</text></svg>`
+  const fullBytes = new TextEncoder().encode(expectedSvg)
+  // Cut deliberately inside the multi-byte UTF-8 sequence for "架构图" so decoding chunk 0 alone would corrupt it.
+  const cut1 = expectedSvg.indexOf('构') + 2
+  const cut2 = cut1 + 50
+  const chunks = [
+    fullBytes.slice(0, cut1),
+    fullBytes.slice(cut1, cut2),
+    fullBytes.slice(cut2),
+  ]
+
+  // 1. Binary chunked SVG
+  const binaryOffsets: (number | undefined)[] = []
+  const callBinary = async (_endpoint: string, payload: unknown) => {
+    const p = payload as { offset?: number }
+    binaryOffsets.push(p.offset)
+    if (p.offset === undefined) {
+      return { value: { mime: 'image/svg+xml', rev: 'big-svg-1', size: fullBytes.byteLength, nextOffset: cut1, done: false } as never, binary: chunks[0] }
+    }
+    if (p.offset === cut1) {
+      return { value: { mime: 'image/svg+xml', rev: 'big-svg-1', size: fullBytes.byteLength, nextOffset: cut2, done: false } as never, binary: chunks[1] }
+    }
+    assert.equal(p.offset, cut2)
+    return { value: { mime: 'image/svg+xml', rev: 'big-svg-1', size: fullBytes.byteLength, nextOffset: fullBytes.byteLength, done: true } as never, binary: chunks[2] }
+  }
+  const binEntry = await fetchMarkdownImage(
+    async () => { throw new Error('expected binary') },
+    callBinary,
+    { sessionId: 's-svg-bin', path: './big.svg', preview: false },
+    's-svg-bin::./big.svg',
+  )
+  assert.deepEqual(binaryOffsets, [undefined, cut1, cut2])
+  assert.equal(binEntry?.mime, 'image/svg+xml')
+  assert.equal(binEntry?.svg, expectedSvg)
+  assert.equal(binEntry?.rev, 'big-svg-1')
+
+  // 2. Base64 JSON chunked SVG
+  const jsonOffsets: (number | undefined)[] = []
+  const callJson = async (_endpoint: string, payload: unknown) => {
+    const p = payload as { offset?: number }
+    jsonOffsets.push(p.offset)
+    if (p.offset === undefined) {
+      return { mime: 'image/svg+xml', rev: 'big-svg-2', bytes: Buffer.from(chunks[0]).toString('base64'), size: fullBytes.byteLength, nextOffset: cut1, done: false }
+    }
+    if (p.offset === cut1) {
+      return { mime: 'image/svg+xml', rev: 'big-svg-2', bytes: Buffer.from(chunks[1]).toString('base64'), size: fullBytes.byteLength, nextOffset: cut2, done: false }
+    }
+    return { mime: 'image/svg+xml', rev: 'big-svg-2', bytes: Buffer.from(chunks[2]).toString('base64'), size: fullBytes.byteLength, nextOffset: fullBytes.byteLength, done: true }
+  }
+  const jsonEntry = await fetchMarkdownImage(
+    callJson,
+    undefined,
+    { sessionId: 's-svg-json', path: './big-json.svg', preview: false },
+    's-svg-json::./big-json.svg',
+  )
+  assert.deepEqual(jsonOffsets, [undefined, cut1, cut2])
+  assert.equal(jsonEntry?.mime, 'image/svg+xml')
+  assert.equal(jsonEntry?.svg, expectedSvg)
+  clearAllImageCaches()
+})

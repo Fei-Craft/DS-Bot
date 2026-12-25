@@ -364,3 +364,24 @@ test('plugin user-message Copy masks tokens, URL passwords, and PEM keys by defa
   assert.equal(clipboardWrites[1].includes(urlPass), false, 'Copy keeps unrevealed URL password masked')
   assert.equal(clipboardWrites[1].includes(pemBody), false, 'Copy keeps unrevealed PEM masked')
 })
+
+test('P1-23: UserMessageCell strips Live voice headers in both DSH modes without exposing workspace metadata', () => {
+  const header = '[Live voice · Live voice mode: reply short. Visible workspace: file=/secret/app.js:12]\n'
+  const full = `${header}Check @Writer please`
+
+  // Current DSH (HostContent)
+  fresh()
+  const { props: curProps, drawn } = hostProps([{ type: 'text', text: full }])
+  const curTree = render(current, curProps)
+  assert.equal(drawn[0].input.content.text, 'Check @Writer please')
+  const [copyCur] = find(curTree, node => node.type?.name === 'CopyButton')
+  assert.equal(copyCur.props.text, 'Check @Writer please')
+
+  // Legacy DSH (ProjectedContent)
+  fresh()
+  const { props: oldProps } = hostProps([{ type: 'text', text: full }])
+  const oldTree = render(older, oldProps)
+  assert.doesNotMatch(words(oldTree), /Live voice/)
+  assert.match(words(oldTree), /Check/)
+  assert.equal(find(oldTree, node => node.props?.className === 'bt-umention').length, 1)
+})

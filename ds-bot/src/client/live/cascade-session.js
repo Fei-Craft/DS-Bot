@@ -3,12 +3,15 @@
 // adaptive VAD + 300ms pre-roll + barge-in), streaming sentence-level TTS with
 // 1-chunk prefetch, mid-work `steer` interruption, and verbal status updates.
 import { speechCatalog, transcribeWave } from '../speech.js'
-import { createSentenceSplitter, createStreamingSpeechQueue, plainSpeakableText, replyVoice, speechController } from '../speech-playback.js'
+import { createSentenceSplitter, createStreamingSpeechQueue, plainSpeakableText, replyVoice, speechController, splitSpeech } from '../speech-playback.js'
 import { createAdaptiveVad, isLikelyEcho, openLiveAudioCapture } from './audio-engine.js'
 import { buildLiveContextPayload } from './context-collector.js'
 
 const speechApi = () => (typeof window !== 'undefined' ? (window.SpeechRecognition ?? window.webkitSpeechRecognition) : undefined)
 const SILENT_SENTINEL = /^\s*\[PASS\]\s*$/i
+const ECHO_TAIL_MS = 1000
+const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now())
+const canonicalSpoken = text => (text ? splitSpeech(text, 800).join(' ') : '')
 const isDesktopShell = () => {
   const scope = typeof window === 'undefined' ? globalThis : window
   return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
@@ -44,6 +47,7 @@ export function createCascadeLiveSession({
   let streamOff = null
   let speechQueue = null
   let spokenWindow = ''
+  let lastSpokeAt = 0
   let pendingAnnounce = []
   let activeReplyTurn = false
   let streamInFlight = false
@@ -62,6 +66,7 @@ export function createCascadeLiveSession({
   let streamedCoverText = ''
   let streamedCoverSeq = null
   let browserBargeIn = false
+  let browserUtteranceAt = 0
   let recordingUtterance = false
   let utteranceStart = 0
   let bargeActive = false
@@ -82,10 +87,12 @@ export function createCascadeLiveSession({
   // Require exact equality or a substantive prefix/substring (>= 12 chars) so a
   // single aborted token like "I" or "好的" can never swallow an unrelated future reply.
   const matchesRetiredCover = (cover, candidate) => {
-    if (!cover || !candidate) return false
-    if (candidate === cover) return true
-    if (cover.length >= 12 && candidate.startsWith(cover)) return true
-    if (candidate.length >= 12 && cover.includes(candidate)) return true
+    const c1 = canonicalSpoken(cover)
+    const c2 = canonicalSpoken(candidate)
+    if (!c1 || !c2) return false
+    if (c2 === c1) return true
+    if (c1.length >= 12 && c2.startsWith(c1)) return true
+    if (c2.length >= 12 && c1.includes(c2)) return true
     return false
   }
 
@@ -100,6 +107,9 @@ export function createCascadeLiveSession({
     // from the stopped queue can never re-enter flushAnnouncement() and orphan a live queue.
     queueCycle += 1
     const prev = speechQueue
+    if (phase === 'speaking' || prev?.isBusy?.()) {
+      lastSpokeAt = nowMs()
+    }
     speechQueue = null
     prev?.stop()
     if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText))) {
@@ -132,6 +142,7 @@ export function createCascadeLiveSession({
     try { browserRec?.abort() } catch {}
     browserRec = null
     browserBargeIn = false
+    browserUtteranceAt = 0
     recordingUtterance = false
     vad.reset()
   }
@@ -143,6 +154,7 @@ export function createCascadeLiveSession({
       suspendedByReadAloud = true
       recordingUtterance = false
       browserBargeIn = false
+      browserUtteranceAt = 0
       capture?.setMuted(true)
       vad.reset()
       try { browserRec?.stop() } catch {}
@@ -179,6 +191,7 @@ export function createCascadeLiveSession({
       onState: (status, text) => {
         if (!active || speechQueue !== created) return
         if (status === 'speaking') {
+          lastSpokeAt = nowMs()
           spokenWindow = `${spokenWindow} ${text}`.slice(-260)
           onCaption?.({ role: 'bot', text })
           // Do not clobber 'hearing' while the user is actively recording a steering utterance.
@@ -195,6 +208,7 @@ export function createCascadeLiveSession({
             emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
           }
         } else if (status === 'idle') {
+          if (spokenWindow) lastSpokeAt = nowMs()
           activeMessageSeq = null
           if (phase === 'speaking' && !recordingUtterance) {
             emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
@@ -228,10 +242,12 @@ export function createCascadeLiveSession({
     })
   }
 
-  const submitSpoken = async (text, { fromBargeIn = false } = {}) => {
+  const submitSpoken = async (text, { fromBargeIn = false, triggeredAt = null } = {}) => {
     const clean = String(text ?? '').trim()
     if (!clean || !active) return
-    if (fromBargeIn && isLikelyEcho(clean, spokenWindow)) {
+    const refTime = triggeredAt ?? nowMs()
+    const recentlySpoke = lastSpokeAt > 0 && refTime - lastSpokeAt >= 0 && refTime - lastSpokeAt <= ECHO_TAIL_MS
+    if ((fromBargeIn || recentlySpoke) && isLikelyEcho(clean, spokenWindow)) {
       if (!recordingUtterance && (phase === 'transcribing' || phase === 'hearing')) {
         emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
         flushAnnouncement()
@@ -250,6 +266,7 @@ export function createCascadeLiveSession({
     onCaption?.({ role: 'user', text: clean })
     splitter.reset()
     spokenWindow = ''
+    lastSpokeAt = 0
     lastStreamRaw = ''
     streamedCoverText = ''
     streamedCoverSeq = null
@@ -391,7 +408,7 @@ export function createCascadeLiveSession({
         }
         if (!replySilenced && !awaitingNewAttempt && !turnTtsFailed && !muted && !suspendedByReadAloud && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush()
-          streamedCoverText = plainSpeakableText(lastStreamRaw)
+          streamedCoverText = splitter.spokenSoFar()
           streamedCoverSeq = null
           activeReplyTurn = false
           splitter.reset()
@@ -452,9 +469,14 @@ export function createCascadeLiveSession({
     }
     if (event === 'message' && data.item?.kind === 'user') {
       // A new user message committed to the transcript expires any stale one-shot
-      // zero-text silence debt from an earlier aborted attempt so a subsequent
+      // zero-text silence debt or leftover replySilenced latch (when no stream is
+      // currently in flight) from an earlier aborted attempt so a subsequent
       // non-streamed reply is never swallowed.
       pendingZeroTextSilence = false
+      if (!streamInFlight) {
+        replySilenced = false
+        awaitingNewAttempt = false
+      }
       return
     }
     if (event === 'message' && data.item?.kind === 'bot') {
@@ -486,11 +508,12 @@ export function createCascadeLiveSession({
         return
       }
       const cleanPreview = text && !SILENT_SENTINEL.test(text) ? plainSpeakableText(text) : ''
+      const canonicalPreview = canonicalSpoken(cleanPreview)
       // Never match a retired attempt against the currently active or just-streamed reply.
       const activeClean = activeReplyTurn ? plainSpeakableText(lastStreamRaw) : ''
       const belongsToCurrent = Boolean(cleanPreview) && (
         (activeClean && (cleanPreview.startsWith(activeClean) || activeClean.includes(cleanPreview)))
-        || (streamedCoverText && (streamedCoverText.includes(cleanPreview) || cleanPreview.startsWith(streamedCoverText)))
+        || (streamedCoverText && (streamedCoverText.includes(canonicalPreview) || canonicalPreview.startsWith(streamedCoverText)))
       )
       if (cleanPreview && !belongsToCurrent) {
         for (const [retiredId, retiredCover] of retiredAttempts) {
@@ -589,6 +612,7 @@ export function createCascadeLiveSession({
         return
       }
       const cleanBlock = plainSpeakableText(text)
+      const canonicalBlock = canonicalSpoken(cleanBlock)
       if (silencedCoverText && cleanBlock && matchesRetiredCover(silencedCoverText, cleanBlock)) {
         // Late settled message belonging to the silenced/interrupted Turn 1 after stream end.
         if (msgSeq !== null) silencedMessageSeq = msgSeq
@@ -606,36 +630,36 @@ export function createCascadeLiveSession({
       let remaining = []
       if (activeReplyTurn) {
         remaining = splitter.flush(text)
-        streamedCoverText = cleanBlock
+        streamedCoverText = splitter.spokenSoFar()
         streamedCoverSeq = msgSeq
         activeReplyTurn = false
         activeAttemptId = null
         splitter.reset()
       } else if (
-        cleanBlock
+        canonicalBlock
         && streamedCoverText
         && (streamedCoverSeq === null || (msgSeq !== null && msgSeq === streamedCoverSeq))
-        && streamedCoverText.includes(cleanBlock)
+        && streamedCoverText.includes(canonicalBlock)
       ) {
         // Already spoken in full by the streaming path (scoped to this single settled message).
         // Advance streamedCoverText past this block so subsequent blocks in the same multi-block
         // turn align cleanly against the remaining streamed cover prefix.
-        const idx = streamedCoverText.indexOf(cleanBlock)
-        const leftover = streamedCoverText.slice(idx + cleanBlock.length).trim()
+        const idx = streamedCoverText.indexOf(canonicalBlock)
+        const leftover = streamedCoverText.slice(idx + canonicalBlock.length).trim()
         streamedCoverText = leftover
         streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null
         if (!leftover) activeAttemptId = null
         remaining = []
       } else if (
-        cleanBlock
+        canonicalBlock
         && streamedCoverText
         && (streamedCoverSeq === null || (msgSeq !== null && msgSeq === streamedCoverSeq))
-        && cleanBlock.startsWith(streamedCoverText)
+        && canonicalBlock.startsWith(streamedCoverText)
       ) {
         // Partial stream ended early before full settled text arrived: speak only the unspoken
         // suffix on a clean boundary; if cut mid-word (e.g. "suc" / "ceeded."), back up to the
         // start of the interrupted sentence so TTS never speaks a broken word fragment.
-        const rawSuffix = cleanBlock.slice(streamedCoverText.length)
+        const rawSuffix = canonicalBlock.slice(streamedCoverText.length)
         const midWordSplit = /[A-Za-z0-9_]$/.test(streamedCoverText) && /^[A-Za-z0-9_]/.test(rawSuffix)
         let tailToSpeak = rawSuffix.trim()
         if (midWordSplit) {
@@ -644,7 +668,7 @@ export function createCascadeLiveSession({
           for (let m = boundaryRe.exec(streamedCoverText); m !== null; m = boundaryRe.exec(streamedCoverText)) {
             sentenceStart = m.index + m[0].length
           }
-          tailToSpeak = cleanBlock.slice(sentenceStart).trim()
+          tailToSpeak = canonicalBlock.slice(sentenceStart).trim()
         }
         streamedCoverText = ''
         streamedCoverSeq = null
@@ -690,7 +714,7 @@ export function createCascadeLiveSession({
     }
   }
 
-  const finishRecordedUtterance = async ({ fromBargeIn = false } = {}) => {
+  const finishRecordedUtterance = async ({ fromBargeIn = false, triggeredAt = null } = {}) => {
     if (!active || !capture || !speech || !catalog) return
     const own = turnGen
     const maxSec = Math.max(1, (catalog.maxDurationSeconds ?? 120) - 1)
@@ -717,7 +741,7 @@ export function createCascadeLiveSession({
         const text = await transcribePromise
         if (!active || own !== turnGen || ctl.signal.aborted) return
         if (text) {
-          await submitSpoken(text, { fromBargeIn })
+          await submitSpoken(text, { fromBargeIn, triggeredAt })
         } else if (!recordingUtterance && activeTranscribes.size <= 1) {
           emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
           flushAnnouncement()
@@ -764,16 +788,18 @@ export function createCascadeLiveSession({
           emitPhase('hearing')
         } else if (recordingUtterance && now - utteranceStart >= limitMs) {
           const wasBarge = bargeActive
+          const startedAt = utteranceStart
           bargeActive = false
           recordingUtterance = false
           vad.reset()
-          void finishRecordedUtterance({ fromBargeIn: wasBarge })
+          void finishRecordedUtterance({ fromBargeIn: wasBarge, triggeredAt: startedAt })
         }
       } else if (state === 'done' && recordingUtterance) {
         const wasBarge = bargeActive
+        const startedAt = utteranceStart
         bargeActive = false
         recordingUtterance = false
-        void finishRecordedUtterance({ fromBargeIn: wasBarge })
+        void finishRecordedUtterance({ fromBargeIn: wasBarge, triggeredAt: startedAt })
       }
     }
   }
@@ -814,14 +840,17 @@ export function createCascadeLiveSession({
         const text = res[0]?.transcript ?? ''
         if (res.isFinal) {
           const fromBargeIn = browserBargeIn || phase === 'speaking'
+          const triggeredAt = browserUtteranceAt || nowMs()
           browserBargeIn = false
+          browserUtteranceAt = 0
           if (phase === 'speaking') stopPlayback({ silenceCurrent: true })
-          void submitSpoken(text, { fromBargeIn })
+          void submitSpoken(text, { fromBargeIn, triggeredAt })
         } else {
           interim += text
         }
       }
       if (interim.trim()) {
+        if (!browserUtteranceAt) browserUtteranceAt = nowMs()
         if (phase === 'speaking') {
           browserBargeIn = true
           stopPlayback({ silenceCurrent: true })
@@ -836,6 +865,7 @@ export function createCascadeLiveSession({
         try { rec.abort() } catch {}
         if (browserRec === rec) browserRec = null
         browserBargeIn = false
+        browserUtteranceAt = 0
         muted = true
         onNote?.('Microphone access is blocked')
         emitPhase('muted')
@@ -843,6 +873,7 @@ export function createCascadeLiveSession({
     }
     rec.onend = () => {
       browserBargeIn = false
+      browserUtteranceAt = 0
       if (active && !muted && !suspendedByReadAloud && browserRec === rec) {
         try { rec.start() } catch {}
       }
@@ -877,6 +908,8 @@ export function createCascadeLiveSession({
     silencedMessageSeq = null
     silencedCoverText = ''
     pendingZeroTextSilence = false
+    spokenWindow = ''
+    lastSpokeAt = 0
     utteranceStart = 0
     bargeActive = false
     turnTtsFailed = false
@@ -965,9 +998,13 @@ export function createCascadeLiveSession({
         // trailing settled messages from an interrupted or streaming turn are never
         // replayed if running flips false right before message delivery.
         if (replySilenced) {
+          const wasInFlight = streamInFlight
           streamInFlight = false
           activeReplyTurn = false
-          if (silencedCoverText) replySilenced = false
+          if (silencedCoverText || !wasInFlight) {
+            replySilenced = false
+            pendingZeroTextSilence = false
+          }
           awaitingNewAttempt = false
         } else if (!streamInFlight) {
           awaitingNewAttempt = false
@@ -984,6 +1021,7 @@ export function createCascadeLiveSession({
       muted = true
       turnGen += 1
       browserBargeIn = false
+      browserUtteranceAt = 0
       recordingUtterance = false
       for (const ctl of activeTranscribes) ctl.abort()
       activeTranscribes.clear()

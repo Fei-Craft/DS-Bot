@@ -30,10 +30,13 @@ export function plainSpeakableText(text) {
   // Unclosed trailing fence (mid-stream)
   const openFence = s.indexOf('```')
   if (openFence !== -1) s = s.slice(0, openFence)
-  // Markdown tables (header + separator + rows)
+  // Markdown tables (complete rows + unclosed trailing table row mid-stream)
   s = s.replace(/^\s*\|.*\|\s*$/gm, ' ')
+  s = s.replace(/(?:^|\r?\n)[ \t]*\|[^\r\n]*$/, '')
   // Markdown links & images: keep readable label for links, drop image syntax
+  // (including unclosed trailing image syntax mid-stream so '!'/alt text is never spoken)
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+  s = s.replace(/!\[[^\r\n]*$/, '')
   s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
   // Bare URLs
   s = s.replace(/https?:\/\/\S+/g, ' ')
@@ -153,10 +156,58 @@ function endsWithNonTerminalDot(piece) {
 // markdown snapshots (or deltas) and emits each completed spoken sentence as
 // soon as a stable boundary lands, holding back unfinished tails & open fences.
 export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
-  let emittedChunks = []
+  let baselineChunks = []
+  let spokenChunks = []
   let rawBuffer = ''
   let lastClean = ''
-  let emittedText = ''
+
+  const normChunk = chunk => String(chunk ?? '').replace(/[[\]()!|`*_~]+/g, '').replace(/\s+/g, ' ').trim()
+
+  // Align `all` against the previously committed `baselineChunks`. Tracks stable
+  // prefixes and handles shrinking/rewritten cleaned markdown (e.g. a multi-line
+  // image or link closing mid-stream) so subsequent sentences are never silenced
+  // while already-spoken chunks are never replayed.
+  const diffChunks = (baseline, all) => {
+    if (all.length === 0) return { fresh: [], nextBaseline: [] }
+    let b = 0
+    let a = 0
+    while (b < baseline.length && a < all.length) {
+      if (baseline[b] === all[a]) {
+        b += 1
+        a += 1
+        continue
+      }
+      const nb = normChunk(baseline[b])
+      const na = normChunk(all[a])
+      if (nb !== '' && nb === na) {
+        b += 1
+        a += 1
+        continue
+      }
+      let skippedB = -1
+      for (let j = b + 1; j < baseline.length; j += 1) {
+        if (baseline[j] === all[a] || (na !== '' && normChunk(baseline[j]) === na)) {
+          skippedB = j
+          break
+        }
+      }
+      if (skippedB !== -1) {
+        b = skippedB + 1
+        a += 1
+        continue
+      }
+      if (all[a].length > baseline[b].length && all[a].startsWith(baseline[b])) {
+        const tail = all[a].slice(baseline[b].length).trim()
+        const fresh = [
+          ...(tail ? splitSpeech(tail, limit) : []),
+          ...all.slice(a + 1),
+        ]
+        return { fresh, nextBaseline: all }
+      }
+      return { fresh: all.slice(a), nextBaseline: all }
+    }
+    return { fresh: all.slice(a), nextBaseline: all }
+  }
 
   const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
     const ready = []
@@ -176,12 +227,13 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         if (isLastPiece && !endsSentence && !overLimit) continue
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue
         // Also hold a single trailing '.' when the stream might still be typing a
-        // decimal or version (e.g. "v0." before "4") unless trailing whitespace arrived.
-        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !hasTrailingSpace) continue
+        // decimal or version (e.g. "v0." before "4") unless trailing whitespace or
+        // subsequent stripped syntax (unclosed fence/image/table) already arrived.
+        if (isLastPiece && piece.endsWith('.') && !piece.endsWith('..') && !hasTrailingSpace) continue
         const chunks = splitSpeech(piece, limit)
         // When an unpunctuated tail crosses `limit`, emit only the already-full
         // leading chunk(s) and keep the unfinished trailing chunk buffered so
-        // subsequent tokens appended to it are never skipped by emittedChunks.
+        // subsequent tokens appended to it are never skipped by baselineChunks.
         const emitChunks = isLastPiece && !endsSentence && overLimit
           ? chunks.slice(0, -1)
           : chunks
@@ -198,47 +250,39 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       rawBuffer = cumulative ? String(raw ?? '') : `${rawBuffer}${String(raw ?? '')}`
       const clean = plainSpeakableText(rawBuffer)
       lastClean = clean
-      if (!clean) return []
-      const all = extractComplete(clean, { hasTrailingSpace: /\s$/.test(rawBuffer) })
-      if (all.length <= emittedChunks.length) return []
-      const fresh = all.slice(emittedChunks.length)
-      emittedChunks = all
-      emittedText = all.join(' ')
+      if (!clean) {
+        baselineChunks = []
+        return []
+      }
+      const hasTrailingSpace = /\s$/.test(rawBuffer)
+        || !rawBuffer.trimEnd().endsWith('.')
+        || /(?:```[^\r\n]*|(?:^|\r?\n)[ \t]*\|[^\r\n]*|!\[[^\r\n]*)$/.test(rawBuffer)
+      const all = extractComplete(clean, { hasTrailingSpace })
+      const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
+      baselineChunks = nextBaseline
+      if (fresh.length > 0) spokenChunks.push(...fresh)
       return fresh
     },
     flush(finalRaw) {
       if (finalRaw !== undefined) rawBuffer = String(finalRaw)
       const clean = finalRaw !== undefined ? plainSpeakableText(rawBuffer) : lastClean
       lastClean = clean
-      if (!clean) return []
+      if (!clean) {
+        baselineChunks = []
+        return []
+      }
       const all = splitSpeech(clean, limit)
-      if (all.length > emittedChunks.length) {
-        const fresh = all.slice(emittedChunks.length)
-        emittedChunks = all
-        emittedText = all.join(' ')
-        return fresh
-      }
-      // Safety net: if a previously emitted tail chunk merged with newly arrived text
-      // under markdown/abbreviation re-tokenization, emit the unspoken suffix so no
-      // trailing content is silently dropped.
-      if (emittedChunks.length > 0 && all.length === emittedChunks.length) {
-        const prevLast = emittedChunks[emittedChunks.length - 1]
-        const nextLast = all[all.length - 1]
-        if (nextLast.length > prevLast.length && nextLast.startsWith(prevLast)) {
-          const tail = nextLast.slice(prevLast.length).trim()
-          emittedChunks = all
-          emittedText = all.join(' ')
-          return tail ? splitSpeech(tail, limit) : []
-        }
-      }
-      return []
+      const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
+      baselineChunks = nextBaseline
+      if (fresh.length > 0) spokenChunks.push(...fresh)
+      return fresh
     },
-    spokenSoFar() { return emittedText },
+    spokenSoFar() { return spokenChunks.join(' ') },
     reset() {
-      emittedChunks = []
+      baselineChunks = []
+      spokenChunks = []
       rawBuffer = ''
       lastClean = ''
-      emittedText = ''
     },
   }
 }

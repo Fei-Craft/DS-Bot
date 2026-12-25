@@ -403,27 +403,40 @@ export function fetchMarkdownImage(
     }
 
     const mime = meta.mime ?? 'image/png'
+    // If a full-res copy is already cached and this was only a preview request with same rev,
+    // reuse it without leaking a Blob URL or reading remaining chunks unnecessarily.
+    if (
+      params.preview
+      && cached !== undefined
+      && cached.isPreview === false
+      && (cached.uri !== undefined || cached.svg !== undefined)
+      && (meta.rev === undefined || cached.rev === meta.rev)
+    ) {
+      cached.at = Date.now()
+      return cached
+    }
+
+    let fullBytes: Uint8Array | undefined
+    if (meta.done === false && typeof meta.nextOffset === 'number') {
+      fullBytes = await readRemainingImageChunks('markdown-image', 'bytes', basePayload, meta, rawBinary, call, callBinary)
+    }
+
     if (mime === 'image/svg+xml') {
-      const svg = rawBinary instanceof Uint8Array
-        ? new TextDecoder().decode(rawBinary)
-        : typeof meta.bytes === 'string' && meta.bytes !== ''
-          ? new TextDecoder().decode(base64ToBytes(meta.bytes))
-          : undefined
-      if (svg === undefined) return null
+      const svgBytes = fullBytes
+        ?? (rawBinary instanceof Uint8Array
+          ? rawBinary
+          : typeof meta.bytes === 'string' && meta.bytes !== ''
+            ? base64ToBytes(meta.bytes)
+            : undefined)
+      if (svgBytes === undefined) return null
+      const svg = new TextDecoder().decode(svgBytes)
       const entry: CachedImage = { svg, mime, rev: meta.rev, isPreview: false, bytes: svg.length, objectUrl: false, at: Date.now() }
       markdownImageCache.set(cacheKey, entry)
       return entry
     }
 
-    // If a full-res copy is already cached and this was only a preview request with same rev, reuse it without leaking a Blob URL.
-    if (params.preview && cached !== undefined && cached.isPreview === false && cached.uri !== undefined && (meta.rev === undefined || cached.rev === meta.rev)) {
-      cached.at = Date.now()
-      return cached
-    }
-
     let encoded: { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } | undefined
-    if (meta.done === false && typeof meta.nextOffset === 'number') {
-      const fullBytes = await readRemainingImageChunks('markdown-image', 'bytes', basePayload, meta, rawBinary, call, callBinary)
+    if (fullBytes !== undefined) {
       if (fullBytes.byteLength > 0) encoded = bytesToImageUri(fullBytes, mime)
     } else if (rawBinary instanceof Uint8Array && rawBinary.byteLength > 0) {
       encoded = bytesToImageUri(rawBinary, mime)

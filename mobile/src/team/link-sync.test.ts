@@ -8,9 +8,11 @@ import { createStreamingStore } from '../screens/chat/streaming-store.ts'
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
 let errorTextFn: (error: unknown) => string
-let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean) => number
+let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean, random?: () => number) => number
 let authRetryMs = 30_000
 let rateLimitRetryMs = 15_000
+let rateLimitMaxRetryMs = 60_000
+let rateLimitJitter = 0.2
 let bgDisconnectMs = 15_000
 let foregroundProbeMs = 5_000
 let resumeConnectMs = 4_000
@@ -74,6 +76,8 @@ before(async () => {
   reconnectDelayMsFn = mod.reconnectDelayMs
   authRetryMs = mod.AUTH_RETRY_MS
   rateLimitRetryMs = mod.RATE_LIMIT_RETRY_MS
+  rateLimitMaxRetryMs = mod.RATE_LIMIT_MAX_RETRY_MS
+  rateLimitJitter = mod.RATE_LIMIT_JITTER
   bgDisconnectMs = mod.BACKGROUND_DISCONNECT_MS
   foregroundProbeMs = mod.FOREGROUND_PROBE_MS
   resumeConnectMs = mod.RESUME_CONNECT_MS
@@ -2066,8 +2070,19 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   assert.equal(errorTextFn(Object.assign(new Error('HOST_BUSY'), { code: 'HOST_BUSY' })), 'The computer has too many remote connections right now. Please try again shortly.')
   assert.equal(errorTextFn(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' })), 'The relay connection was interrupted by heavy traffic. Please try again shortly.')
   assert.equal(errorTextFn(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })), 'Too many calls at once.')
-  assert.equal(reconnectDelayMsFn(true, 0, false, true), rateLimitRetryMs)
-  assert.equal(reconnectDelayMsFn(false, 0, false, true), rateLimitRetryMs)
+  assert.equal(reconnectDelayMsFn(true, 0, false, true, () => 0.5), rateLimitRetryMs)
+  assert.equal(reconnectDelayMsFn(false, 0, false, true, () => 0.5), rateLimitRetryMs)
+  // Capped exponential backoff (15s -> 30s -> 60s -> 60s) with ±20% jitter.
+  assert.equal(reconnectDelayMsFn(true, 0, false, true, () => 0), Math.round(rateLimitRetryMs * (1 - rateLimitJitter)))
+  assert.equal(reconnectDelayMsFn(true, 0, false, true, () => 1), Math.round(rateLimitRetryMs * (1 + rateLimitJitter)))
+  assert.equal(reconnectDelayMsFn(true, 1, false, true, () => 0.5), rateLimitRetryMs * 2)
+  assert.equal(reconnectDelayMsFn(true, 2, false, true, () => 0.5), rateLimitMaxRetryMs)
+  assert.equal(reconnectDelayMsFn(true, 5, false, true, () => 0.5), rateLimitMaxRetryMs)
+  assert.equal(reconnectDelayMsFn(true, 5, false, true, () => 0), Math.round(rateLimitMaxRetryMs * (1 - rateLimitJitter)))
+  assert.equal(reconnectDelayMsFn(true, 5, false, true, () => 1), Math.round(rateLimitMaxRetryMs * (1 + rateLimitJitter)))
+
+  const inJitterRange = (ms: number, base: number) =>
+    ms >= Math.round(base * (1 - rateLimitJitter)) && ms <= Math.round(base * (1 + rateLimitJitter))
 
   const scheduled: { id: number; ms: number; run: () => void }[] = []
   const origSetTimeout = globalThis.setTimeout
@@ -2089,12 +2104,12 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
     globalThis.clearTimeout = origClearTimeout
   })
 
-  // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off.
+  // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off (~15s ±20%).
   let openAttempts = 0
   const h = mountUseTeamLink({
     async onOpen(attempt) {
       openAttempts = attempt
-      if (attempt === 2) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
+      if (attempt >= 2) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
     },
     async onStateCall() {
       return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
@@ -2109,16 +2124,24 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   const dropped = h.render()
   assert.equal(dropped.online, false)
   assert.equal(dropped.error, 'The relay server is busy right now due to high traffic. Please try again later.')
-  const dropRetry = scheduled.find(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared)
-  assert.ok(dropRetry, 'mid-session RATE_LIMITED drop must schedule rate-limit backoff instead of 0ms reconnect')
+  const dropRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(dropRetry, 'mid-session RATE_LIMITED drop must schedule jittered ~15s backoff instead of 0ms reconnect')
 
-  // 2. Subsequent dial rejection with RATE_LIMITED keeps the friendly error and backoff.
+  // 2. Subsequent dial rejection with RATE_LIMITED escalates to ~30s ±20%, then caps at ~60s ±20%.
   scheduled.length = 0
   dropRetry.run()
   await new Promise(resolve => origSetTimeout(resolve, 20))
   assert.equal(openAttempts, 2)
   assert.equal(h.render().error, 'The relay server is busy right now due to high traffic. Please try again later.')
-  assert.ok(scheduled.some(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared), 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
+  const secondRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs * 2) && !timers.get(entry.id)?.cleared)
+  assert.ok(secondRetry, 'second consecutive RATE_LIMITED failure must back off to ~30s ±20%')
+
+  scheduled.length = 0
+  secondRetry.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(openAttempts, 3)
+  const thirdRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitMaxRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(thirdRetry, 'third consecutive RATE_LIMITED failure must back off to capped ~60s ±20%')
 })
 
 test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {

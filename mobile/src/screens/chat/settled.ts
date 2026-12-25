@@ -1,5 +1,6 @@
 import { failureReasonText, t } from '../../ui/i18n.ts'
 import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import { stripLiveVoiceHeader } from '../../../../ds-bot/src/shared/live-voice-header.js'
 import type { ChatItem } from './items.tsx'
 
 export interface SettledQuestionData {
@@ -29,7 +30,7 @@ export const stripLongNote = (text: string) => text.replace(/^\[A long message: 
 // "[Browser handoff] …" or "[Answer to question card] …" for compaction context.
 export function cleanPreview(raw?: string): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined
-  const text = stripLongNote(raw).trim()
+  const text = stripLongNote(stripLiveVoiceHeader(raw)).trim()
   const handoff = /^\[Browser handoff\]\s*([^\s—]+)(?:\s*—\s*(.+?))?\s+Answer:\s*\S+$/s.exec(text)
   if (handoff !== null) {
     const title = handoffTitleOf(handoff[1])
