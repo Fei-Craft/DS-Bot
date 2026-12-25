@@ -3903,6 +3903,12 @@ export function install(rt) {
         entry.usage = undefined
         entry.suppressedSubagent = false
         entry.suppressedToolJobs = false
+        if (entry.pendingSuppressedDispatchedReceipt === true) {
+          entry.pendingSuppressedDispatchedReceipt = false
+          entry.suppressedSubagent = true
+          markExchangeTurn(id, entry.turn)
+          cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
+        }
         entry.switched = false
         entry.lastSwitched = false
         entry.askedBackWork = undefined
@@ -4024,10 +4030,6 @@ export function install(rt) {
           const receiptBody = textOf(event.data?.content)
           const settledRecord = settleDispatchedSession(id, matchedDispatched.childKey, { outcome: 'receipt', notify: false })
           if (settledRecord?.workId) {
-            // Preserve the owning workId on every verified receipt turn (even when sibling
-            // dispatched sessions remain open) so follow-up `create_session` calls bind to it.
-            if (entry.turn === undefined) entry.pendingDispatchedWorkId = settledRecord.workId
-            else entry.dispatchedWorkId = settledRecord.workId
             const alreadyRunningThisWork = entry.turn !== undefined
               && (entry.info?.coordWorkId === settledRecord.workId || rt.workOf?.(entry.info) === settledRecord.workId)
             // Adopt `#W` whenever a verified dispatched-session receipt opens an idle/unclaimed
@@ -4065,9 +4067,15 @@ export function install(rt) {
                 dispatchedReceiptAdopted = true
               }
             }
+            // Only stamp `dispatchedWorkId` when this turn actually owns `settledRecord.workId`,
+            // never onto an unrelated foreground user turn or another work's turn.
+            if (alreadyRunningThisWork || dispatchedReceiptAdopted) {
+              if (entry.turn === undefined) entry.pendingDispatchedWorkId = settledRecord.workId
+              else entry.dispatchedWorkId = settledRecord.workId
+            }
             if (!dispatchedReceiptAdopted && !alreadyRunningThisWork) {
-              // Receipt arrived during a concurrent user or other-work turn: persist into SQLite
-              // inbox (`wake: true` when last sibling, `wake: false` while siblings remain).
+              // Receipt arrived during a concurrent user/other-work turn, or adoption was
+              // declined (e.g. startup hold / paused work): persist into SQLite inbox.
               rt.onDispatchedSessionEnded?.(id, {
                 workId: settledRecord.workId,
                 childSessionId: settledRecord.childSessionId,
@@ -4076,6 +4084,18 @@ export function install(rt) {
                 label: settledRecord.label,
                 receiptText: receiptBody,
               })
+              if (canAdoptTurn) {
+                // An idle turn opened purely for this receipt cannot be allowed to run unowned
+                // in user-visible chat or duplicate execution once the persisted inbox item runs.
+                if (entry.turn === undefined) {
+                  entry.pendingSuppressedDispatchedReceipt = true
+                } else {
+                  entry.suppressedSubagent = true
+                  markExchangeTurn(id, entry.turn)
+                  cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
+                }
+                break
+              }
             }
           }
         }
@@ -5251,7 +5271,12 @@ export function install(rt) {
     const id = agent?.id
     if (id !== undefined && dispatchedSessionParent.has(id)) {
       const parent = dispatchedSessionParent.get(id)
-      settleDispatchedSession(parent, id, { outcome: 'aborted', notify: true })
+      const record = dispatchedSessionsByParent.get(parent)?.get(id)
+      // If normal `turn/end` already armed `graceTimer` to await an in-flight receipt,
+      // do not short-circuit it into a false `aborted` wake when the ephemeral child disposes.
+      if (record?.graceTimer == null) {
+        settleDispatchedSession(parent, id, { outcome: 'aborted', notify: true })
+      }
     }
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionTurn(id)
   })

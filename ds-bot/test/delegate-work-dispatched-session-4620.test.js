@@ -940,3 +940,97 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   grp.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(grp.rt.hasDispatchedSessions('gb'), false, 'group member session must not leak into dispatchedSessions')
 })
+
+test('#4620-R5: unadopted receipt never leaks dispatchedWorkId to user turns, refused adoption cancels/hides unowned turn, and agent/disposed preserves graceTimer', async (t) => {
+  const { rt, ctx, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // R4-P1-1: receipt arriving during a concurrent foreground user turn must NOT leak workId onto subsequent user create_session calls.
+  await tool('delegate_work', { to: 'Writer', goal: 'No user-turn workId leak', deliver_to: 'me' }, 'a')
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-lk', name: 'create_session', arguments: '{"title":"lk-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-lk', content: [{ type: 'text', text: '{"session_id":"lk-child"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on lk-child.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'User task: spawn helper' }], source: { kind: 'user', rpcId: 'u-lk' } })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'lk-child done' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'lk-child' },
+  })
+  // During the same user turn, Writer calls create_session for the user's own task.
+  emit('b', 'tool/call', { callId: 'c-user-own', name: 'create_session', arguments: '{"title":"user-own"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-user-own', content: [{ type: 'text', text: '{"session_id":"user-own-child"}' }] } })
+  emit('b', 'assistant/message', assistantText('Started user-own helper.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'user-own create_session must NOT bind to unrelated #W1')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions, undefined)
+  await settled(() => followupsOf('b').length >= 2)
+  const w1Wake = followupsOf('b')[1]
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: w1Wake.content, source: w1Wake.source })
+  emit('b', 'assistant/message', assistantText('Finished W1 cleanly.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // R4-P1-2: queued work adopts receipt cleanly; paused/held work cancels & hides unowned idle receipt turn.
+  await tool('delegate_work', { to: 'Writer', goal: 'Queued adoption + refused suppression', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 3)
+  const w2Msg = followupsOf('b')[2]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-qad', name: 'create_session', arguments: '{"title":"q-adopt"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-qad', content: [{ type: 'text', text: '{"session_id":"q-adopt-child"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on q-adopt-child.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  // Pause w2 so adoptDispatchedSessionContinuation declines -> idle receipt turn must be hidden & cancelled.
+  rt.coordDb.pauseWork(w2Id, { status: 'paused', reason: 'test_hold' })
+  const cancelsBefore = agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'q-adopt-child late receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'q-adopt-child' },
+  })
+  assert.ok((rt.state.exchangeTurns?.b ?? []).includes(5), 'refused idle receipt turn must be marked hidden')
+  assert.ok(agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBefore, 'refused idle receipt turn must be cancelled')
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'aborted' } })
+  await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
+
+  // R4-P2-1: agent/disposed during post-turn/end graceTimer must NOT misclassify child as aborted before receipt lands.
+  rt.configureDispatchedSessions({ timeoutMs: 60_000, settleGraceMs: 500 })
+  await tool('delegate_work', { to: 'Writer', goal: 'Grace window across agent/disposed', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 4)
+  const w3Msg = followupsOf('b')[3]
+  const w3Id = w3Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 6 })
+  emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  emit('b', 'tool/call', { callId: 'c-gr', name: 'create_session', arguments: '{"title":"grace-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-gr', content: [{ type: 'text', text: '{"session_id":"grace-child"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on grace-child.'))
+  emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+
+  emit('grace-child', 'turn/start', { turn: 1 })
+  emit('grace-child', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // Ephemeral child disposes immediately after normal turn/end while receipt is in flight.
+  for (const listener of ctx.listeners.get('agent/disposed') ?? []) {
+    listener({ agent: { id: 'grace-child' } })
+  }
+  assert.equal(rt.hasDispatchedSessions('b', w3Id), true, 'agent/disposed during graceTimer must keep wait open for in-flight receipt')
+  assert.equal(rt.coordDb.getWork(w3Id).status, 'waiting')
+
+  emit('b', 'turn/start', { turn: 7 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'grace-child real receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'grace-child' },
+  })
+  emit('b', 'assistant/message', assistantText('Settled with grace-child receipt.'))
+  emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w3Id).status === 'done')
+})

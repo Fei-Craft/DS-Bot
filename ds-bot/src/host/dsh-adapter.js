@@ -3445,7 +3445,7 @@ export function install(rt) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || coordDb.readonly) return undefined
     const work = coordDb.getWork(workId)
-    if (!work || work.status !== 'waiting' || work.kind === 'foreground') return undefined
+    if (!work || (work.status !== 'waiting' && work.status !== 'queued') || work.kind === 'foreground') return undefined
     if (rt.startupDispatchHoldReason?.(work) !== undefined) return undefined
     const existingForWork = activeWorkClaims.get(workId)
     if (existingForWork !== undefined && pruneStaleActiveClaim(existingForWork) !== undefined) return undefined
