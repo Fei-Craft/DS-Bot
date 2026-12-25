@@ -13,7 +13,6 @@ import { t } from './i18n.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
-import { FILLS } from './settings-look.js'
 import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
 export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
 
@@ -73,35 +72,6 @@ function partAt(box) {
   return found.dataset.part
 }
 
-// How tall the window would be with all of the page in view, or the rail when that is longer.
-// The page scrolls inside the window, so its own height says nothing: the lowest child does.
-function useFit(frameRef, mainRef, onFit, pageKey) {
-  useLayoutEffect(() => {
-    const main = mainRef.current
-    if (!onFit || !main || typeof ResizeObserver !== 'function') return undefined
-    const lowest = (box, over) => Math.max(0, ...[...box.children].map(node => node.offsetTop + node.offsetHeight - (node.offsetParent === box ? 0 : over)))
-    const measure = () => {
-      const scroll = main.querySelector('.bt-settings-scroll:not([data-off])')
-      if (!scroll) return
-      if (scroll.querySelector(`.bt-dsh-section${FILLS}`)) { onFit(Number.MAX_SAFE_INTEGER); return }
-      const pad = Number.parseFloat(getComputedStyle(scroll).paddingBottom) || 0
-      const nav = frameRef.current?.querySelector('.bt-settings-nav')
-      const page = scroll.offsetTop + lowest(scroll, scroll.offsetTop) + pad
-      onFit(Math.ceil(Math.max(page, nav ? lowest(nav, 0) + 12 : 0)))
-    }
-    const sizes = new ResizeObserver(measure)
-    const watch = () => {
-      sizes.disconnect()
-      for (const node of main.querySelectorAll('.bt-settings-scroll:not([data-off])>*')) sizes.observe(node)
-      measure()
-    }
-    watch()
-    const tree = new MutationObserver(watch)
-    for (const node of [main, ...main.querySelectorAll('.bt-settings-scroll')]) tree.observe(node, { childList: true })
-    return () => { sizes.disconnect(); tree.disconnect() }
-  }, [pageKey, onFit])
-}
-
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 // Parts whose own top section heading already titles the part (promoted directly to
@@ -115,9 +85,8 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
  * @param {object | null} [props.arrival] - the hit the input opened the pages on, or sent them to
  * @param {boolean} [props.covered] - what the input found lies over the page
  * @param {() => void} [props.onMove] - every trip to a page, so the input lets go of its words
- * @param {(height: number) => void} [props.onFit] - how tall the page in view is with all of it shown
  */
-export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, onFit, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   // Warm host and client local-agent quota caches as soon as Settings opens so Models →
   // Local agents and Usage show readings with zero wait. The proxy below passes
   // `providers` through unchanged, so the host's own reference keys the effect.
@@ -230,9 +199,9 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     queryList.addEventListener?.('change', sync)
     return () => queryList.removeEventListener?.('change', sync)
   }, [])
-  const run = promise => Promise.resolve(promise)
+  const run = useCallback(promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
-    .catch(failure => { setError(failure?.message ?? String(failure)); return false })
+    .catch(failure => { setError(failure?.message ?? String(failure)); return false }), [])
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined
@@ -645,13 +614,23 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
       observer?.disconnect()
     }
   }, [shown, pageKey, jump])
+  const scrollSpyRaf = useRef(0)
+  useEffect(() => () => {
+    if (scrollSpyRaf.current && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollSpyRaf.current)
+  }, [])
   const onPartsScroll = () => {
-    const next = partAt(scrollRef.current)
-    if (heading.current !== null) {
-      if (next !== heading.current) return
-      heading.current = null
+    if (scrollSpyRaf.current) return
+    const check = () => {
+      scrollSpyRaf.current = 0
+      const next = partAt(scrollRef.current)
+      if (heading.current !== null) {
+        if (next !== heading.current) return
+        heading.current = null
+      }
+      if (next) setSpied(prev => (prev === next ? prev : next))
     }
-    if (next && next !== spied) setSpied(next)
+    if (typeof requestAnimationFrame === 'function') scrollSpyRaf.current = requestAnimationFrame(check)
+    else check()
   }
   const takeOver = () => {
     userScrolled.current = true
@@ -729,7 +708,6 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   if (shown === 'usage' && !usageOpened) setUsageOpened(true)
   // Over a domain's parts the error stays at the top of the view, whichever part failed.
   const mainRef = useRef(null)
-  useFit(dialogRef, mainRef, onFit, `${pageKey}|${shown}`)
   const errorLine = error
     ? h('div', { className: domainPages ? 'bt-error bt-set-error-pin' : 'bt-error', role: 'alert', style: domainPages ? undefined : { padding: 0 } },
       h('span', null, error))
