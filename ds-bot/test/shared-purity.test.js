@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { parseModule, walkAst } from '../scripts/lib/acorn.mjs'
+import { parseModule, unwrapExpr, walkAst } from '../scripts/lib/acorn.mjs'
 import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
@@ -14,6 +14,21 @@ function staticSpecifier(node) {
   if (!node) return null
   if (node.type === 'Literal' && typeof node.value === 'string') return node.value
   if (node.type === 'TemplateLiteral' && node.quasis.length === 1) return node.quasis[0].value.cooked ?? null
+  return null
+}
+
+function staticPropertyName(memberNode) {
+  if (!memberNode || memberNode.type !== 'MemberExpression') return null
+  if (!memberNode.computed && memberNode.property.type === 'Identifier') return memberNode.property.name
+  if (memberNode.computed) return staticSpecifier(memberNode.property)
+  return null
+}
+
+function calleeName(callee) {
+  const target = unwrapExpr(callee)
+  if (!target) return null
+  if (target.type === 'Identifier') return target.name
+  if (target.type === 'MemberExpression') return staticPropertyName(target)
   return null
 }
 
@@ -32,11 +47,17 @@ function assertPlatformPure(source, file) {
         assert.ok(spec !== 'react' && !spec.startsWith('react/'), `${file}: no react (${spec})`)
       }
     }
-    if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+    if (node.type === 'CallExpression' && calleeName(node.callee) === 'require') {
       assert.fail(`${file}: pure ESM (found require())`)
     }
     if (node.type === 'Identifier' && DOM_GLOBALS.has(node.name)) {
       assert.fail(`${file}: no DOM globals (found ${node.name})`)
+    }
+    if (node.type === 'MemberExpression' && node.computed) {
+      const prop = staticSpecifier(node.property)
+      if (prop !== null && DOM_GLOBALS.has(prop)) {
+        assert.fail(`${file}: no DOM globals (found ${prop})`)
+      }
     }
   })
 }
@@ -83,6 +104,22 @@ test('assertPlatformPure ignores strings, comments and regex literals while catc
     /no DOM globals/,
   )
   assert.throws(
+    () => assertPlatformPure(`export const w = globalThis['window']`, 'computed-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const d = globalThis['document']`, 'computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure('export const c = globalThis[`CSS`]', 'computed-css.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const w = globalThis?.['window']`, 'optional-computed-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
     () => assertPlatformPure(`import fs from 'node:fs'; export { fs }`, 'node-import.js'),
     /no node builtins/,
   )
@@ -100,6 +137,18 @@ test('assertPlatformPure ignores strings, comments and regex literals while catc
   )
   assert.throws(
     () => assertPlatformPure(`export const x = require('fs')`, 'cjs-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis.require('fs')`, 'member-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis['require']('fs')`, 'computed-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis?.require?.('fs')`, 'optional-member-require.js'),
     /pure ESM/,
   )
 })
