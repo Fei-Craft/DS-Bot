@@ -225,6 +225,7 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
 const ANTIGRAVITY_TOKEN_CANDIDATES = ['antigravity-oauth-token', 'acp_token.json']
 const ANTIGRAVITY_TOKEN_MAX_BYTES = 64 * 1024
 const ANTIGRAVITY_STAGED_ROOT_PREFIX = 'dsb-agy-quota-staged'
+const ANTIGRAVITY_FALLBACK_ROOT_RE = /^dsb-agy-quota-staged-([1-9]\d{0,9})-(?:s([0-9a-f]{12})-)?([A-Za-z0-9_-]{6,32})$/
 const ANTIGRAVITY_STAGED_PREFIX = 'dsb-agy-quota-'
 const ANTIGRAVITY_STAGED_DIR_RE = /^dsb-agy-quota-([1-9]\d{0,9})-(?:s([0-9a-f]{12})-)?([0-9a-f]{16})$/
 export const ANTIGRAVITY_STAGED_MARKER = '.ds-bot-agy-quota-staged.json'
@@ -853,6 +854,7 @@ function resolveDefaultStagingRoot({
   uid = currentEffectiveUid(),
   env = process.env,
   lstat = lstatSync,
+  getProcessStart,
 } = {}) {
   const leaf = platform !== 'win32' && uid !== null
     ? `${ANTIGRAVITY_STAGED_ROOT_PREFIX}-${uid}`
@@ -882,23 +884,29 @@ function resolveDefaultStagingRoot({
   // On multi-user hosts without XDG_RUNTIME_DIR, another local user may squat
   // the predictable <tmpdir>/dsb-agy-quota-staged-<uid> name. Fall back to a
   // process-private mkdtempSync root owned by this UID with 0o700 permissions
-  // (tracked for empty-dir cleanup on exit) instead of permanently failing probes.
+  // (tracked for empty-dir cleanup on exit and safely rediscoverable across
+  // restarts via its strict PID + optional startTag prefix) instead of
+  // permanently failing probes.
   const fallbackKey = `${fallbackBase}\0${platform}\0${uid ?? 'none'}`
   const existing = privateFallbackStagingRoots.get(fallbackKey)
   if (existing !== undefined) {
-    const existingCheck = classifySafeOwnedStagedDir(existing.path, {
+    const existingCheck = classifySafePrivateFallbackRoot(existing.path, {
       platform,
       uid,
       expectedInodeKey: existing.inodeKey,
       lstat,
     })
-    if (existingCheck.status === 'ok' && (platform === 'win32' || (existingCheck.stat.mode & 0o077) === 0)) {
+    if (existingCheck.status === 'ok') {
       return existing.path
     }
     privateFallbackStagingRoots.delete(fallbackKey)
   }
 
-  const fresh = mkdtempSync(join(fallbackBase, `${ANTIGRAVITY_STAGED_ROOT_PREFIX}-${process.pid}-`))
+  const startTag = selfStagedStartTag(platform, getProcessStart)
+  const fallbackPrefix = startTag !== null
+    ? `${ANTIGRAVITY_STAGED_ROOT_PREFIX}-${process.pid}-s${startTag}-`
+    : `${ANTIGRAVITY_STAGED_ROOT_PREFIX}-${process.pid}-`
+  const fresh = mkdtempSync(join(fallbackBase, fallbackPrefix))
   try {
     const verified = ensureStagingRoot(fresh, {
       platform,
@@ -911,8 +919,13 @@ function resolveDefaultStagingRoot({
     if (freshCheck.status !== 'ok') {
       throw freshCheck.error ?? new Error('private fallback staging root disappeared')
     }
+    let realPath = null
+    try {
+      realPath = realpathSync(verified)
+    } catch {}
     privateFallbackStagingRoots.set(fallbackKey, {
       path: verified,
+      realPath,
       platform,
       uid,
       inodeKey: inodeKeyOf(freshCheck.stat),
@@ -922,6 +935,19 @@ function resolveDefaultStagingRoot({
   } catch (error) {
     try { rmdirSync(fresh) } catch {}
     throw error ?? lastError
+  }
+}
+
+function parseFallbackRootName(name) {
+  if (typeof name !== 'string') return null
+  const match = ANTIGRAVITY_FALLBACK_ROOT_RE.exec(name)
+  if (match === null) return null
+  const pid = Number(match[1])
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null
+  return {
+    pid,
+    startTag: match[2] ?? null,
+    suffix: match[3],
   }
 }
 
@@ -1066,9 +1092,99 @@ function classifySafeOwnedStagedDir(target, {
   return { status: 'ok', stat }
 }
 
+function classifySafePrivateFallbackRoot(target, {
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+  expectedInodeKey = null,
+  lstat = lstatSync,
+} = {}) {
+  const check = classifySafeOwnedStagedDir(target, { platform, uid, expectedInodeKey, lstat })
+  if (check.status !== 'ok') return check
+  if (platform !== 'win32' && (check.stat.mode & 0o077) !== 0) {
+    return { status: 'unsafe' }
+  }
+  return check
+}
+
 function isSafeOwnedStagedDir(target, { platform = process.platform, uid = currentEffectiveUid(), lstat = lstatSync } = {}) {
   const check = classifySafeOwnedStagedDir(target, { platform, uid, lstat })
   return check.status === 'ok' ? check.stat : null
+}
+
+function isTrackedFallbackRoot(candidate, stat) {
+  if (privateFallbackStagingRoots.size === 0) return false
+  const resolved = resolve(candidate)
+  const inodeKey = inodeKeyOf(stat)
+  let realPath = null
+  try {
+    realPath = realpathSync(resolved)
+  } catch {}
+  for (const fallback of privateFallbackStagingRoots.values()) {
+    const fallbackResolved = resolve(fallback.path)
+    if (fallback.path === candidate || fallbackResolved === resolved) return true
+    if (inodeKey !== null && fallback.inodeKey !== null && fallback.inodeKey === inodeKey) return true
+    if (realPath !== null && (fallback.realPath === realPath || fallbackResolved === realPath)) return true
+  }
+  return false
+}
+
+function hasTrackedStagedHomesUnder(resolvedBase, realBase) {
+  for (const entry of activeStagedHomes.values()) {
+    if (parentMatchesBase(entry.path, resolvedBase, realBase)) return true
+  }
+  for (const entry of pendingCleanupStagedHomes.values()) {
+    if (parentMatchesBase(entry.path, resolvedBase, realBase)) return true
+  }
+  return false
+}
+
+function isProcessProvenDead(pid, startTag, { isPidAlive, cachedStartOf }) {
+  if (pid === process.pid) return true
+  if (!isPidAlive(pid)) return true
+  if (startTag !== null) {
+    // Owner PID is alive: never reap on age alone. Only reap when kernel
+    // process identity proves the original owner exited (zombie or PID reuse).
+    const liveStart = cachedStartOf(pid)
+    if (liveStart === null) return true
+    if (typeof liveStart === 'string' && liveStart !== '') {
+      const liveTag = processStartTag(liveStart)
+      if (liveTag !== null && liveTag !== startTag) return true
+    }
+  }
+  return false
+}
+
+function discoverPrivateFallbackStagingRoots(tmpBase, {
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+  lstat = lstatSync,
+} = {}) {
+  const resolvedBase = resolve(tmpBase)
+  let names
+  try {
+    names = readdirSync(resolvedBase)
+  } catch {
+    return []
+  }
+  const found = []
+  for (const name of names) {
+    try {
+      const parsed = parseFallbackRootName(name)
+      if (parsed === null) continue
+      const candidate = join(resolvedBase, name)
+      const check = classifySafePrivateFallbackRoot(candidate, { platform, uid, lstat })
+      if (check.status !== 'ok') continue
+      found.push({
+        path: resolve(candidate),
+        parsed,
+        stat: check.stat,
+        inodeKey: inodeKeyOf(check.stat),
+      })
+    } catch {
+      // One unreadable/racing entry must never abort discovering remaining roots.
+    }
+  }
+  return found
 }
 
 function registerActiveStagedHome(tmpHome, initialStat, { meta, platform, uid } = {}) {
@@ -1347,12 +1463,17 @@ function parentMatchesBase(entryPath, resolvedBase, realBase) {
 function sweepSingleStagingRoot(resolvedBase, {
   isPidAlive = isProcessAlive,
   getProcessStart,
+  cachedStartOf: sharedCachedStartOf,
   rm = rmSync,
   lstat = lstatSync,
   platform = process.platform,
   uid = currentEffectiveUid(),
+  requirePosixPrivateMode = false,
 } = {}) {
-  if (isSafeOwnedStagedDir(resolvedBase, { platform, uid, lstat }) === null) return 0
+  const rootCheck = requirePosixPrivateMode
+    ? classifySafePrivateFallbackRoot(resolvedBase, { platform, uid, lstat })
+    : classifySafeOwnedStagedDir(resolvedBase, { platform, uid, lstat })
+  if (rootCheck.status !== 'ok') return 0
   let realBase = null
   try {
     realBase = realpathSync(resolvedBase)
@@ -1392,14 +1513,16 @@ function sweepSingleStagingRoot(resolvedBase, {
   } catch {
     return removed
   }
-  const resolveStart = getProcessStart ?? (pid => probeStagedProcessStart(pid, { platform }))
-  const startCache = new Map()
-  const cachedStartOf = (pid) => {
-    if (startCache.has(pid)) return startCache.get(pid)
-    const value = resolveStart(pid)
-    startCache.set(pid, value)
-    return value
-  }
+  const cachedStartOf = sharedCachedStartOf ?? (() => {
+    const resolveStart = getProcessStart ?? (pid => probeStagedProcessStart(pid, { platform }))
+    const startCache = new Map()
+    return (pid) => {
+      if (startCache.has(pid)) return startCache.get(pid)
+      const value = resolveStart(pid)
+      startCache.set(pid, value)
+      return value
+    }
+  })()
   for (const name of entries) {
     try {
       const parsed = parseStagedDirName(name)
@@ -1418,22 +1541,8 @@ function sweepSingleStagingRoot(resolvedBase, {
       if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) continue
       if (!verifyStagedOwnershipMarker(candidate, parsed, { platform, uid, lstat })) continue
 
-      let orphan = false
-      if (parsed.pid === process.pid || !isPidAlive(parsed.pid)) {
-        // Active probes belonging to THIS process were already skipped above.
-        orphan = true
-      } else if (parsed.startTag !== null) {
-        // Owner PID is alive: never reap on age alone. Only reap when kernel
-        // process identity proves the original owner exited (zombie or PID reuse).
-        const liveStart = cachedStartOf(parsed.pid)
-        if (liveStart === null) {
-          orphan = true
-        } else if (typeof liveStart === 'string' && liveStart !== '') {
-          const liveTag = processStartTag(liveStart)
-          if (liveTag !== null && liveTag !== parsed.startTag) orphan = true
-        }
-      }
-      if (!orphan) continue
+      // Active probes belonging to THIS process were already skipped above.
+      if (!isProcessProvenDead(parsed.pid, parsed.startTag, { isPidAlive, cachedStartOf })) continue
       const outcome = tryCleanupStagedHomeOnce(candidate, {
         rm,
         lstat,
@@ -1452,15 +1561,60 @@ function sweepSingleStagingRoot(resolvedBase, {
   return removed
 }
 
+function tryRemoveEmptyDeadFallbackRoot(candidate, {
+  parsed,
+  stat,
+  inodeKey,
+  isPidAlive,
+  cachedStartOf,
+  platform,
+  uid,
+  lstat,
+}) {
+  if (parsed === null || parsed === undefined) return false
+  if (isTrackedFallbackRoot(candidate, stat)) return false
+  let realBase = null
+  try {
+    realBase = realpathSync(candidate)
+  } catch {}
+  if (hasTrackedStagedHomesUnder(candidate, realBase)) return false
+  if (!isProcessProvenDead(parsed.pid, parsed.startTag, { isPidAlive, cachedStartOf })) return false
+  const recheck = classifySafePrivateFallbackRoot(candidate, {
+    platform,
+    uid,
+    expectedInodeKey: inodeKey,
+    lstat,
+  })
+  if (recheck.status !== 'ok') return false
+  try {
+    // Strictly empty-only removal: any foreign or uncleaned entry causes
+    // ENOTEMPTY and leaves the directory untouched.
+    rmdirSync(candidate)
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Removes staged Antigravity HOME directories abandoned by an abnormal exit
-// (`SIGKILL`, crash, power loss) inside the dedicated DS Bot staging root.
+// (`SIGKILL`, crash, power loss) inside DS Bot's dedicated staging roots.
+// When `baseDir` is omitted (startup and default pre-probe sweeps), checks:
+// 1. Both fixed defaults (verified private XDG_RUNTIME_DIR root when present
+//    AND fixed OS temp root, so switching between XDG and /tmp across restarts
+//    never leaves orphans behind).
+// 2. Any in-memory tracked private fallback roots for this process.
+// 3. Prior process-private mkdtemp fallback roots rediscovered under `tmpBaseDir`
+//    (default `os.tmpdir()`), strictly gated on the fallback root naming format,
+//    non-symlink / non-reparse-point directory, UID ownership, and POSIX 0o700
+//    permissions.
 // Never scans arbitrary os.tmpdir() siblings and never deletes on name prefix
-// or age alone: every candidate must live in a verified non-symlink staging root,
-// match the strict PID + 16-hex nonce naming format, carry a verified ownership
-// marker matching the directory name, belong to this UID, and be proven orphaned
-// by process liveness / kernel process start identity (never reaping live peers).
+// or age alone: every staged HOME candidate must match the strict PID + 16-hex
+// nonce naming format, carry a verified ownership marker matching the directory
+// name, belong to this UID, and be proven orphaned by process liveness / kernel
+// process start identity (never reaping live peers).
 export function sweepOrphanStagedAntigravityHomes({
   baseDir,
+  tmpBaseDir,
   isPidAlive = isProcessAlive,
   getProcessStart,
   rm = rmSync,
@@ -1469,33 +1623,145 @@ export function sweepOrphanStagedAntigravityHomes({
   uid = currentEffectiveUid(),
   env = process.env,
 } = {}) {
-  const roots = new Set()
-  if (baseDir !== undefined) {
-    roots.add(resolve(baseDir))
-  } else {
-    roots.add(resolve(defaultAntigravityStagingRoot({ platform, uid, env, lstat })))
-    for (const fallback of privateFallbackStagingRoots.values()) {
-      if ((fallback.platform ?? process.platform) === platform && (fallback.uid ?? null) === uid) {
-        roots.add(resolve(fallback.path))
-      }
-    }
+  const resolveStart = getProcessStart ?? (pid => probeStagedProcessStart(pid, { platform }))
+  const startCache = new Map()
+  const cachedStartOf = (pid) => {
+    if (startCache.has(pid)) return startCache.get(pid)
+    const value = resolveStart(pid)
+    startCache.set(pid, value)
+    return value
   }
+  if (baseDir !== undefined) {
+    return sweepSingleStagingRoot(resolve(baseDir), {
+      isPidAlive,
+      getProcessStart,
+      cachedStartOf,
+      rm,
+      lstat,
+      platform,
+      uid,
+    })
+  }
+
+  const leaf = platform !== 'win32' && uid !== null
+    ? `${ANTIGRAVITY_STAGED_ROOT_PREFIX}-${uid}`
+    : ANTIGRAVITY_STAGED_ROOT_PREFIX
+  const fallbackBase = resolve(tmpBaseDir ?? tmpdir())
+  let realFallbackBase = null
+  try {
+    realFallbackBase = realpathSync(fallbackBase)
+  } catch {}
+
+  const fixedRoots = new Set()
+  const xdg = verifiedPrivateXdgRuntimeDir({ platform, uid, env, lstat })
+  if (xdg !== null) fixedRoots.add(resolve(join(xdg, leaf)))
+  fixedRoots.add(resolve(join(fallbackBase, leaf)))
+
+  const seenPaths = new Set()
+  const seenInodes = new Set()
   let removed = 0
-  for (const root of roots) {
-    removed += sweepSingleStagingRoot(root, { isPidAlive, getProcessStart, rm, lstat, platform, uid })
+
+  for (const root of fixedRoots) {
+    if (seenPaths.has(root)) continue
+    seenPaths.add(root)
+    const rootCheck = classifySafeOwnedStagedDir(root, { platform, uid, lstat })
+    if (rootCheck.status !== 'ok') continue
+    const rootInode = inodeKeyOf(rootCheck.stat)
+    if (rootInode !== null) {
+      if (seenInodes.has(rootInode)) continue
+      seenInodes.add(rootInode)
+    }
+    removed += sweepSingleStagingRoot(root, {
+      isPidAlive,
+      getProcessStart,
+      cachedStartOf,
+      rm,
+      lstat,
+      platform,
+      uid,
+    })
+  }
+
+  const fallbackCandidates = []
+  for (const fallback of privateFallbackStagingRoots.values()) {
+    if ((fallback.platform ?? process.platform) !== platform || (fallback.uid ?? null) !== uid) continue
+    if (tmpBaseDir !== undefined && !parentMatchesBase(fallback.path, fallbackBase, realFallbackBase)) continue
+    const resolvedPath = resolve(fallback.path)
+    const check = classifySafePrivateFallbackRoot(resolvedPath, {
+      platform,
+      uid,
+      expectedInodeKey: fallback.inodeKey,
+      lstat,
+    })
+    if (check.status !== 'ok') continue
+    fallbackCandidates.push({
+      path: resolvedPath,
+      parsed: null,
+      stat: check.stat,
+      inodeKey: inodeKeyOf(check.stat),
+      tracked: true,
+    })
+  }
+  for (const discovered of discoverPrivateFallbackStagingRoots(fallbackBase, { platform, uid, lstat })) {
+    fallbackCandidates.push({ ...discovered, tracked: false })
+  }
+
+  for (const candidate of fallbackCandidates) {
+    if (seenPaths.has(candidate.path)) continue
+    if (candidate.inodeKey !== null && seenInodes.has(candidate.inodeKey)) continue
+    seenPaths.add(candidate.path)
+    if (candidate.inodeKey !== null) seenInodes.add(candidate.inodeKey)
+    removed += sweepSingleStagingRoot(candidate.path, {
+      isPidAlive,
+      getProcessStart,
+      cachedStartOf,
+      rm,
+      lstat,
+      platform,
+      uid,
+      requirePosixPrivateMode: true,
+    })
+    if (!candidate.tracked) {
+      tryRemoveEmptyDeadFallbackRoot(candidate.path, {
+        parsed: candidate.parsed,
+        stat: candidate.stat,
+        inodeKey: candidate.inodeKey,
+        isPidAlive,
+        cachedStartOf,
+        platform,
+        uid,
+        lstat,
+      })
+    }
   }
   return removed
 }
 
-function maybeSweepOrphanStagedHomes(baseDir, { platform = process.platform, uid = currentEffectiveUid(), lstat = lstatSync } = {}) {
-  const key = resolve(baseDir)
+function maybeSweepOrphanStagedHomes(baseDir, {
+  isDefaultRoot = false,
+  tmpBaseDir,
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+  env = process.env,
+  lstat = lstatSync,
+  getProcessStart,
+} = {}) {
+  const resolvedBase = resolve(baseDir)
+  const xdgKey = typeof env?.XDG_RUNTIME_DIR === 'string' ? env.XDG_RUNTIME_DIR.trim() : ''
+  const key = isDefaultRoot
+    ? `default\0${resolve(tmpBaseDir ?? tmpdir())}\0${xdgKey}\0${platform}\0${uid ?? 'none'}`
+    : `explicit\0${resolvedBase}`
   const currentTime = Date.now()
   const last = lastOrphanSweepAt.get(key) ?? 0
   if (currentTime - last < ORPHAN_SWEEP_INTERVAL_MS) return
   if (lastOrphanSweepAt.size >= 64) lastOrphanSweepAt.clear()
   lastOrphanSweepAt.set(key, currentTime)
   try {
-    sweepOrphanStagedAntigravityHomes({ baseDir: key, platform, uid, lstat })
+    if (isDefaultRoot) {
+      sweepOrphanStagedAntigravityHomes({ tmpBaseDir, platform, uid, env, lstat, getProcessStart })
+    } else {
+      sweepOrphanStagedAntigravityHomes({ baseDir: resolvedBase, platform, uid, lstat, getProcessStart })
+    }
   } catch {}
 }
 
@@ -1569,6 +1835,7 @@ export async function probeAntigravityQuota(path, {
               uid: effectiveUid,
               env: stagingEnv,
               lstat: stagingLstat,
+              getProcessStart,
             })
           : ensureStagingRoot(stagingBaseDir, {
               platform,
@@ -1577,7 +1844,15 @@ export async function probeAntigravityQuota(path, {
               enforcePosixPrivateMode: false,
               lstat: stagingLstat,
             })
-        maybeSweepOrphanStagedHomes(resolvedStagingBase, { platform, uid: effectiveUid, lstat: stagingLstat })
+        maybeSweepOrphanStagedHomes(resolvedStagingBase, {
+          isDefaultRoot,
+          tmpBaseDir: stagingTmpDir,
+          platform,
+          uid: effectiveUid,
+          env: stagingEnv,
+          lstat: stagingLstat,
+          getProcessStart,
+        })
         const startTag = selfStagedStartTag(platform, getProcessStart)
         const created = createStagedHomeDir(resolvedStagingBase, { pid: process.pid, startTag })
         tmpHome = created.path

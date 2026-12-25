@@ -215,6 +215,48 @@ test('profile route parsing, validation, env isolation, and sign-in hints', asyn
     'transient EBUSY read error reports unknown instead of signed out',
   )
   assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), true)
+  if (process.platform !== 'win32') {
+    // A saved symlinked config folder (accepted by validateProfile + ensureProfileDir)
+    // must still classify sign-in accurately instead of falsely reporting signed out.
+    const linkedTarget = join(home, 'external-disk', 'agy-work-real')
+    const linkedProfile = join(home, 'cli-profiles', 'agy-work-link')
+    mkdirSync(join(linkedTarget, 'antigravity-acp'), { recursive: true })
+    symlinkSync(linkedTarget, linkedProfile)
+    const validatedLinked = validateProfile(
+      { baseRoute: 'local-antigravity', name: 'Linked Work', configDir: linkedProfile },
+      { userHome: home, env: {} },
+    )
+    assert.equal(validatedLinked.configDir, linkedProfile, 'validateProfile preserves the configured symlink path')
+    assert.doesNotThrow(() => ensureProfileDir(linkedProfile, { managed: false }))
+    const linkedSpec = engineOf('local-antigravity@linked-work', [], [validatedLinked], { home })
+    assert.equal(await probeSignIn('/usr/bin/agy', linkedSpec.signedIn, { isolated: true }), false, 'signed-out linked folder still reports false')
+    writeFileSync(join(linkedTarget, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+      token: { access_token: 'at-linked', refresh_token: 'rt-linked', token_type: 'Bearer' },
+    }))
+    assert.equal(await probeSignIn('/usr/bin/agy', linkedSpec.signedIn, { isolated: true }), true, 'signed-in linked folder must report true, not false')
+
+    // Dangling config-folder symlink has no target directory -> confirmed missing (false).
+    const danglingLink = join(home, 'cli-profiles', 'agy-dangling-link')
+    symlinkSync(join(home, 'does-not-exist-target'), danglingLink)
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: danglingLink }, { isolated: true }), false)
+
+    // Internal symlinks (antigravity-acp or token file) and oversized token files are
+    // neither followed nor treated as confirmed sign-out (return null so chat is not blocked).
+    const internalLinkProfile = join(home, 'cli-profiles', 'agy-internal-link')
+    mkdirSync(internalLinkProfile, { recursive: true })
+    symlinkSync(join(linkedTarget, 'antigravity-acp'), join(internalLinkProfile, 'antigravity-acp'))
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: internalLinkProfile }, { isolated: true }), null, 'symlinked antigravity-acp must return unknown instead of false')
+
+    const tokenLinkProfile = join(home, 'cli-profiles', 'agy-token-link')
+    mkdirSync(join(tokenLinkProfile, 'antigravity-acp'), { recursive: true })
+    symlinkSync(join(linkedTarget, 'antigravity-acp', 'antigravity-oauth-token'), join(tokenLinkProfile, 'antigravity-acp', 'antigravity-oauth-token'))
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: tokenLinkProfile }, { isolated: true }), null, 'symlinked token file must return unknown instead of false')
+
+    const oversizedProfile = join(home, 'cli-profiles', 'agy-oversized')
+    mkdirSync(join(oversizedProfile, 'antigravity-acp'), { recursive: true })
+    writeFileSync(join(oversizedProfile, 'antigravity-acp', 'antigravity-oauth-token'), `{"refresh_token":"${'x'.repeat(65 * 1024)}"}`)
+    assert.equal(await probeSignIn('/usr/bin/agy', { antigravityProfileDir: oversizedProfile }, { isolated: true }), null, 'oversized token file must return unknown instead of false')
+  }
   assert.throws(() => validateProfile({ baseRoute: 'local-antigravity', name: 'GlobalAgy', configDir: join(homedir(), '.gemini') }), /default global directory/)
   assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevin', configDir: '/srv/u/.local/share/devin' }, { platform: 'darwin', userHome: '/srv/u', env: {} }), /default global directory/)
   assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevinWin', configDir: 'C:\\Users\\u\\AppData\\Roaming\\devin' }, { platform: 'win32', userHome: 'C:\\Users\\u', env: {} }), /default global directory/)

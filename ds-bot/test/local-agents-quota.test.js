@@ -2292,3 +2292,256 @@ test('Antigravity default staging root prefers verified private XDG_RUNTIME_DIR 
   assert.deepEqual(explicitDenied, { status: 'error', error: 'probe-failed' }, 'explicit stagingBaseDir owned by another user must fail closed')
   assert.equal(existsSync(cli.capture), false)
 })
+
+test('restart orphan sweep cleans dead staged homes across XDG, fixed temp, and rediscovered private fallback roots while protecting foreign, symlinked, and live roots', async t => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX UID/mode/SIGKILL staging root semantics')
+    return
+  }
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsbot-agy-restart-sweep-'))
+  t.after(() => {
+    flushStagedHomesOnExit()
+    rmSync(sandbox, { recursive: true, force: true })
+  })
+  const uid = typeof process.geteuid === 'function' ? process.geteuid() : process.getuid()
+  const profileDir = agyProfileDir(t)
+  const privateXdg = join(sandbox, 'xdg-private')
+  const fakeTmp = join(sandbox, 'tmp')
+  mkdirSync(privateXdg, { mode: 0o700 })
+  chmodSync(privateXdg, 0o700)
+  mkdirSync(fakeTmp, { mode: 0o755 })
+
+  const plantStagedHome = (rootDir, { pid, startTag = null, nonce }) => {
+    const dirName = startTag !== null
+      ? `dsb-agy-quota-${pid}-s${startTag}-${nonce}`
+      : `dsb-agy-quota-${pid}-${nonce}`
+    const stagedHome = join(rootDir, dirName)
+    mkdirSync(join(stagedHome, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(stagedHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN, { mode: 0o600 })
+    writeFileSync(join(stagedHome, ANTIGRAVITY_STAGED_MARKER), JSON.stringify({
+      owner: 'ds-bot',
+      purpose: 'antigravity-quota-staged-home',
+      version: 1,
+      pid,
+      startTag,
+      nonce,
+      createdAt: Date.now() - 10_000,
+    }), { mode: 0o600 })
+    return stagedHome
+  }
+
+  // 1. Real child-process crash (SIGKILL) while staging credentials in a private
+  // mkdtemp fallback root under a squatted fixed temp root. The parent process
+  // has zero in-memory registry entries for the child's fallback root (true restart).
+  const squattedFixedTmpRoot = join(fakeTmp, `dsb-agy-quota-staged-${uid}`)
+  mkdirSync(squattedFixedTmpRoot, { mode: 0o700 })
+  chmodSync(squattedFixedTmpRoot, 0o700)
+
+  const readyFile = join(sandbox, 'crashed-child-ready.json')
+  const hangingAgy = fakeCli(t, 'agy-hang-crash', `
+import { writeFileSync } from 'node:fs'
+writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify({ home: process.env.HOME }))
+setInterval(() => {}, 60_000)
+`)
+  const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
+  const crashRunner = join(sandbox, 'crash-runner.mjs')
+  writeFileSync(crashRunner, `
+import { lstatSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { probeAntigravityQuota } from ${JSON.stringify(quotaModuleUrl)}
+const squatted = resolve(${JSON.stringify(squattedFixedTmpRoot)})
+const uid = typeof process.geteuid === 'function' ? process.geteuid() : process.getuid()
+const squatLstat = (target, options) => {
+  const st = lstatSync(target, options)
+  if (st !== undefined && resolve(target) === squatted) {
+    return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { uid: uid + 1 })
+  }
+  return st
+}
+await probeAntigravityQuota(${JSON.stringify(hangingAgy.path)}, {
+  profileDir: ${JSON.stringify(profileDir)},
+  version: 'agy 1.6.4',
+  stagingTmpDir: ${JSON.stringify(fakeTmp)},
+  stagingEnv: {},
+  stagingLstat: squatLstat,
+})
+`)
+
+  const crashingChild = spawn(process.execPath, [crashRunner], { stdio: 'ignore' })
+  t.after(() => { try { crashingChild.kill('SIGKILL') } catch {} })
+  const deadline = Date.now() + 10_000
+  while (!existsSync(readyFile)) {
+    if (crashingChild.exitCode !== null || Date.now() > deadline) {
+      throw new Error('crashing child did not stage credentials before timeout')
+    }
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const crashedStagedHome = JSON.parse(readFileSync(readyFile, 'utf8')).home
+  const crashedFallbackRoot = resolve(dirname(crashedStagedHome))
+  assert.equal(resolve(dirname(crashedFallbackRoot)), resolve(fakeTmp))
+  assert.equal(existsSync(join(crashedStagedHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')), true)
+
+  const crashedExited = new Promise(resolveExit => crashingChild.once('exit', resolveExit))
+  crashingChild.kill('SIGKILL')
+  await crashedExited
+  assert.equal(existsSync(crashedStagedHome), true, 'SIGKILL leaves staged credential directory on disk')
+  assert.equal(existsSync(crashedFallbackRoot), true, 'SIGKILL leaves private fallback root on disk')
+
+  // 2. Real live peer process whose fallback roots (both populated AND empty) MUST survive.
+  const livePeer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })
+  t.after(() => { try { livePeer.kill('SIGKILL') } catch {} })
+  const livePeerStart = probeStagedProcessStart(livePeer.pid)
+  const livePeerTag = typeof livePeerStart === 'string' && livePeerStart !== ''
+    ? createHash('sha256').update(livePeerStart).digest('hex').slice(0, 12)
+    : null
+
+  const livePopulatedFallback = join(fakeTmp, livePeerTag !== null
+    ? `dsb-agy-quota-staged-${livePeer.pid}-s${livePeerTag}-live01`
+    : `dsb-agy-quota-staged-${livePeer.pid}-live01`)
+  mkdirSync(livePopulatedFallback, { mode: 0o700 })
+  chmodSync(livePopulatedFallback, 0o700)
+  const liveStagedHome = plantStagedHome(livePopulatedFallback, {
+    pid: livePeer.pid,
+    startTag: livePeerTag,
+    nonce: '1111222233334444',
+  })
+
+  const liveEmptyFallback = join(fakeTmp, livePeerTag !== null
+    ? `dsb-agy-quota-staged-${livePeer.pid}-s${livePeerTag}-live02`
+    : `dsb-agy-quota-staged-${livePeer.pid}-live02`)
+  mkdirSync(liveEmptyFallback, { mode: 0o700 })
+  chmodSync(liveEmptyFallback, 0o700)
+
+  // 3. Dead staged homes in BOTH fixed roots (XDG runtime root AND fixed OS temp root)
+  // plus legacy (no startTag) and PID-reused (mismatched startTag) private fallback roots.
+  const deadPid = crashingChild.pid
+  const xdgFixedRoot = join(privateXdg, `dsb-agy-quota-staged-${uid}`)
+  mkdirSync(xdgFixedRoot, { mode: 0o700 })
+  chmodSync(xdgFixedRoot, 0o700)
+  const xdgDeadHome = plantStagedHome(xdgFixedRoot, { pid: deadPid, nonce: 'aaaa1111bbbb2222' })
+  const fixedTmpDeadHome = plantStagedHome(squattedFixedTmpRoot, { pid: deadPid, nonce: 'cccc3333dddd4444' })
+
+  const legacyFallbackRoot = join(fakeTmp, `dsb-agy-quota-staged-${deadPid}-leg001`)
+  mkdirSync(legacyFallbackRoot, { mode: 0o700 })
+  chmodSync(legacyFallbackRoot, 0o700)
+  const legacyDeadHome = plantStagedHome(legacyFallbackRoot, { pid: deadPid, nonce: 'eeee5555ffff6666' })
+
+  const staleTag = livePeerTag === '000000000000' ? '111111111111' : '000000000000'
+  let reusedPidFallbackRoot = null
+  let reusedPidDeadHome = null
+  if (livePeerTag !== null) {
+    reusedPidFallbackRoot = join(fakeTmp, `dsb-agy-quota-staged-${livePeer.pid}-s${staleTag}-reuse1`)
+    mkdirSync(reusedPidFallbackRoot, { mode: 0o700 })
+    chmodSync(reusedPidFallbackRoot, 0o700)
+    reusedPidDeadHome = plantStagedHome(reusedPidFallbackRoot, {
+      pid: livePeer.pid,
+      startTag: staleTag,
+      nonce: '7777888899990000',
+    })
+  }
+
+  // 4. Unsafe / foreign fallback roots that MUST NEVER be swept or removed:
+  // - Symlinked fallback root pointing to a victim directory
+  const victimDir = join(sandbox, 'victim-dir')
+  mkdirSync(victimDir, { mode: 0o700 })
+  const victimDeadHome = plantStagedHome(victimDir, { pid: deadPid, nonce: '1234123412341234' })
+  const symlinkFallbackRoot = join(fakeTmp, `dsb-agy-quota-staged-${deadPid}-link01`)
+  symlinkSync(victimDir, symlinkFallbackRoot)
+
+  // - Group/world-accessible (0o755) fallback root
+  const wideFallbackRoot = join(fakeTmp, `dsb-agy-quota-staged-${deadPid}-wide01`)
+  mkdirSync(wideFallbackRoot, { mode: 0o755 })
+  chmodSync(wideFallbackRoot, 0o755)
+  const wideDeadHome = plantStagedHome(wideFallbackRoot, { pid: deadPid, nonce: '2345234523452345' })
+
+  // - Foreign-UID fallback root (simulated via custom lstat)
+  const foreignUidFallbackRoot = join(fakeTmp, `dsb-agy-quota-staged-${deadPid}-fuid01`)
+  mkdirSync(foreignUidFallbackRoot, { mode: 0o700 })
+  chmodSync(foreignUidFallbackRoot, 0o700)
+  const foreignUidDeadHome = plantStagedHome(foreignUidFallbackRoot, { pid: deadPid, nonce: '3456345634563456' })
+
+  // - Dead 0o700 fallback root carrying a foreign user file alongside a dead staged home:
+  //   the verified dead staged home is swept, while the foreign file and dir stay intact.
+  const mixedFallbackRoot = join(fakeTmp, `dsb-agy-quota-staged-${deadPid}-keep01`)
+  mkdirSync(mixedFallbackRoot, { mode: 0o700 })
+  chmodSync(mixedFallbackRoot, 0o700)
+  const mixedDeadHome = plantStagedHome(mixedFallbackRoot, { pid: deadPid, nonce: '4567456745674567' })
+  writeFileSync(join(mixedFallbackRoot, 'user-notes.txt'), 'do-not-delete')
+
+  const foreignUidLstat = (target, options) => {
+    const st = lstatSync(target, options)
+    if (st !== undefined && resolve(target) === resolve(foreignUidFallbackRoot)) {
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { uid: uid + 1 })
+    }
+    return st
+  }
+
+  // Run startup-equivalent default sweep with XDG_RUNTIME_DIR valid: must sweep XDG
+  // fixed root, fixed OS temp root, AND rediscovered private fallback roots in one pass.
+  const removed = sweepOrphanStagedAntigravityHomes({
+    tmpBaseDir: fakeTmp,
+    env: { XDG_RUNTIME_DIR: privateXdg },
+    uid,
+    lstat: foreignUidLstat,
+  })
+  const expectedRemoved = 5 + (reusedPidDeadHome !== null ? 1 : 0)
+  assert.equal(removed, expectedRemoved, 'must sweep dead homes across XDG, fixed temp, and all safe dead fallback roots')
+
+  // Cleaned dead staged homes + cleaned empty dead fallback roots
+  assert.equal(existsSync(crashedStagedHome), false, 'SIGKILLed child staged HOME must be removed')
+  assert.equal(existsSync(crashedFallbackRoot), false, 'now-empty dead private fallback root must be removed')
+  assert.equal(existsSync(xdgDeadHome), false, 'XDG fixed root dead staged HOME must be removed')
+  assert.equal(existsSync(fixedTmpDeadHome), false, 'fixed temp root dead staged HOME must be removed even when XDG is valid')
+  assert.equal(existsSync(legacyDeadHome), false, 'legacy dead fallback root staged HOME must be removed')
+  assert.equal(existsSync(legacyFallbackRoot), false, 'now-empty legacy dead fallback root must be removed')
+  if (reusedPidDeadHome !== null) {
+    assert.equal(existsSync(reusedPidDeadHome), false, 'PID-reused staged HOME with mismatched startTag must be removed')
+    assert.equal(existsSync(reusedPidFallbackRoot), false, 'PID-reused dead fallback root must be removed')
+  }
+  assert.equal(existsSync(mixedDeadHome), false, 'dead staged HOME inside mixed fallback root must be removed')
+  assert.equal(readFileSync(join(mixedFallbackRoot, 'user-notes.txt'), 'utf8'), 'do-not-delete', 'foreign file in fallback root must survive')
+  assert.equal(existsSync(mixedFallbackRoot), true, 'non-empty fallback root must never be recursively deleted')
+
+  // Fixed roots themselves stay in place (only empty dead fallback roots are rmdir'd)
+  assert.equal(existsSync(xdgFixedRoot), true)
+  assert.equal(existsSync(squattedFixedTmpRoot), true)
+
+  // Protected live peer, symlink, wide-mode, and foreign-UID roots stay 100% untouched
+  assert.equal(existsSync(liveStagedHome), true, 'live peer staged HOME in fallback root must survive')
+  assert.equal(existsSync(livePopulatedFallback), true)
+  assert.equal(existsSync(liveEmptyFallback), true, 'live peer empty fallback root must not be removed')
+  assert.equal(lstatSync(symlinkFallbackRoot).isSymbolicLink(), true)
+  assert.equal(existsSync(victimDeadHome), true, 'symlinked fallback root target must never be swept')
+  assert.equal(existsSync(wideDeadHome), true, '0o755 fallback root must never be swept')
+  assert.equal(existsSync(foreignUidDeadHome), true, 'foreign-UID fallback root must never be swept')
+
+  // 5. Pre-probe default sweep also cleans prior dead private fallback roots while
+  // keeping the probe's own newly created fallback root intact.
+  const preProbeTmp = join(sandbox, 'pre-probe-tmp')
+  mkdirSync(preProbeTmp, { mode: 0o755 })
+  const preProbeSquatted = join(preProbeTmp, `dsb-agy-quota-staged-${uid}`)
+  mkdirSync(preProbeSquatted, { mode: 0o700 })
+  const priorDeadFallback = join(preProbeTmp, `dsb-agy-quota-staged-${deadPid}-prior1`)
+  mkdirSync(priorDeadFallback, { mode: 0o700 })
+  chmodSync(priorDeadFallback, 0o700)
+  const priorDeadHome = plantStagedHome(priorDeadFallback, { pid: deadPid, nonce: '5678567856785678' })
+
+  const preProbeSquatLstat = (target, options) => {
+    const st = lstatSync(target, options)
+    if (st !== undefined && resolve(target) === resolve(preProbeSquatted)) {
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { uid: uid + 1 })
+    }
+    return st
+  }
+  const cli = capturingAgy(t)
+  const probeView = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingTmpDir: preProbeTmp,
+    stagingEnv: {},
+    stagingLstat: preProbeSquatLstat,
+  })
+  assert.equal(probeView.status, 'ok', 'default probe must succeed while pre-probe sweep runs')
+  assert.equal(existsSync(priorDeadHome), false, 'pre-probe default sweep must reap dead staged HOME in prior private fallback root')
+  assert.equal(existsSync(priorDeadFallback), false, 'pre-probe default sweep must remove now-empty dead private fallback root')
+})

@@ -555,3 +555,195 @@ console.log(${JSON.stringify(JSON.stringify(okPayload))})
   assert.equal(signedOut.unsupportedReason, 'not-signed-in')
   assert.equal(spawnCount(), 2, 'genuinely missing token must skip spawning agy')
 })
+
+test('saved symlinked Antigravity profile folder stays routable for chat while quota staging keeps its non-symlink guard', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs elevated privileges on Windows')
+    return
+  }
+  const { rt } = await localHost(t)
+  const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { QuotaFailoverPool } = await import('../src/host/local-agents/failover.js')
+  const { probeAntigravityQuota } = await import('../src/host/local-agents/quota.js')
+
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsbot-agy-linked-route-'))
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }))
+  const home = join(sandbox, 'bot-home')
+  const realWorkDir = join(sandbox, 'other-disk', 'agy-work-real')
+  const linkedWorkDir = join(sandbox, 'agy-work-link')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(join(realWorkDir, 'antigravity-acp'), { recursive: true })
+  writeFileSync(join(realWorkDir, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+    token: { access_token: 'at-work', refresh_token: 'rt-work', token_type: 'Bearer' },
+    auth_method: 'oauth-personal',
+    id_token_email: 'work@example.invalid',
+  }))
+  symlinkSync(realWorkDir, linkedWorkDir)
+  rt.home = home
+
+  const agyScript = join(sandbox, 'agy.mjs')
+  const spawnCountPath = join(sandbox, 'spawns.txt')
+  writeFileSync(agyScript, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(spawnCountPath)}, '1\\n')
+console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }))
+`, { mode: 0o755 })
+  const spawnCount = () => (existsSync(spawnCountPath) ? readFileSync(spawnCountPath, 'utf8').trim().split('\n').filter(Boolean).length : 0)
+
+  const route = 'local-antigravity'
+  const profileRouteName = 'local-antigravity@work'
+  ENGINES[route] = {
+    ...ENGINES[route],
+    command: agyScript,
+    commands: [agyScript],
+    quota: {
+      ...ENGINES[route].quota,
+      probe: (path, options) => probeAntigravityQuota(path, options),
+    },
+  }
+
+  install(rt, {
+    probeVersion: async () => ({ ok: true, version: 'agy 1.6.4' }),
+    probeSignIn: async (path, check, options) => (check?.antigravityProfileDir !== undefined ? realProbeSignIn(path, check, options) : false),
+  })
+
+  const added = await rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: route,
+    id: 'work',
+    name: 'Work',
+    configDir: linkedWorkDir,
+  })
+  assert.equal(added.route, profileRouteName)
+  assert.equal(added.configDir, linkedWorkDir, 'saved profile retains the linked config folder path')
+  assert.equal(added.signedIn, true, 'signed-in linked profile folder must not be marked signed out')
+
+  // Chat routing with a signed-out global sibling must pick the requested linked account
+  // directly (never switching away or failing with allExhausted).
+  const agents = await rt.localAgentsEndpoint('local-agents', {})
+  const globalSignedIn = agents.detected.find(entry => entry.route === route)?.signedIn ?? null
+  const workSignedIn = agents.profiles.find(entry => entry.route === profileRouteName)?.signedIn ?? null
+  assert.equal(globalSignedIn, false)
+  assert.equal(workSignedIn, true)
+
+  const pool = new QuotaFailoverPool()
+  const signInState = candidate => (candidate === profileRouteName ? workSignedIn : globalSignedIn)
+  const routed = pool.selectRoute(profileRouteName, {
+    candidates: [profileRouteName, route],
+    signInState,
+  })
+  assert.equal(routed.route, profileRouteName, 'selectRoute must keep the signed-in linked account eligible for chat')
+  assert.equal(routed.switched, false)
+  assert.equal(routed.allExhausted, false)
+
+  // Even when the global account IS signed in and eligible, requesting Work must stay on Work.
+  const routedWithGlobal = pool.selectRoute(profileRouteName, {
+    candidates: [profileRouteName, route],
+    signInState: candidate => (candidate === profileRouteName ? workSignedIn : true),
+  })
+  assert.equal(routedWithGlobal.route, profileRouteName, 'chat must not silently fall back to global when Work is a linked folder')
+  assert.equal(routedWithGlobal.switched, false)
+
+  // Quota probing still enforces its strict non-symlink path guard without spawning agy,
+  // and does not flip sign-in state or block subsequent chat routing.
+  const quotaView = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName, refresh: true })
+  assert.equal(quotaView.status, 'unsupported')
+  assert.equal(quotaView.unsupportedReason, 'not-signed-in')
+  assert.equal(spawnCount(), 0, 'quota staging must still refuse symlinked profileDir without spawning agy')
+
+  const routedAfterQuota = pool.selectRoute(profileRouteName, {
+    candidates: [profileRouteName, route],
+    signInState,
+    peekQuota: candidate => (candidate === profileRouteName ? quotaView : null),
+  })
+  assert.equal(routedAfterQuota.route, profileRouteName, 'unsupported quota on a linked folder must not block chat routing')
+  assert.equal(routedAfterQuota.allExhausted, false)
+
+  // Verify LocalAgentAdapter.stream routes directly onto the linked Work account
+  // instead of switching to global or throwing LOCAL_AGENT_QUOTA.
+  const spawnedRoutes = []
+  const records = new Map()
+  const chatAdapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => rt.state.localAgents.profiles,
+    customAgents: () => [],
+    findExecutable: () => agyScript,
+    spawnEngine: (_kind, spawnedRoute) => {
+      spawnedRoutes.push(spawnedRoute)
+      return {
+        async open() {
+          const events = []
+          const waiters = []
+          const push = (event) => {
+            const waiter = waiters.shift()
+            if (waiter !== undefined) waiter(event)
+            else events.push(event)
+          }
+          return {
+            acpSessionId: `${spawnedRoute}-cli-1`,
+            resumed: false,
+            dead: false,
+            push,
+            next: () => (events.length > 0 ? Promise.resolve(events.shift()) : new Promise(resolve => waiters.push(resolve))),
+          }
+        },
+        async prompt(session) {
+          session.push({ type: 'text', text: `reply-from-${spawnedRoute}` })
+          session.push({ type: 'done' })
+        },
+        async closeSession(session) { session.dead = true },
+        async close() {},
+        forget() {},
+        abortSession() {},
+      }
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: [profileRouteName, route],
+      signInState,
+      peekQuota: candidate => (candidate === profileRouteName ? quotaView : null),
+    }),
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => sandbox,
+    probeCwd: () => sandbox,
+    toolsFor: () => [],
+  })
+  t.after(() => chatAdapter.dispose())
+  let streamedText = ''
+  for await (const chunk of chatAdapter.stream({
+    sessionId: 'sess-linked-work',
+    provider: profileRouteName,
+    model: 'default',
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  })) {
+    if (chunk.type === 'text-delta') streamedText += chunk.text
+  }
+  assert.equal(streamedText, `reply-from-${profileRouteName}`, 'LocalAgentAdapter must run chat on the linked Work account')
+  assert.deepEqual(spawnedRoutes, [profileRouteName])
+
+  // Internal antigravity-acp symlink: sign-in reports unknown (null), not false, so chat
+  // remains routable while quota staging still refuses without spawning.
+  const internalLinkDir = join(sandbox, 'agy-internal-link')
+  mkdirSync(internalLinkDir, { recursive: true })
+  symlinkSync(join(realWorkDir, 'antigravity-acp'), join(internalLinkDir, 'antigravity-acp'))
+  const addedInternal = await rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: route,
+    id: 'work-inner',
+    name: 'Work Inner',
+    configDir: internalLinkDir,
+  })
+  assert.equal(addedInternal.signedIn, null, 'symlinked antigravity-acp must report unknown, not signed out')
+  const routedInner = pool.selectRoute('local-antigravity@work-inner', {
+    candidates: ['local-antigravity@work-inner', route],
+    signInState: candidate => (candidate === 'local-antigravity@work-inner' ? addedInternal.signedIn : false),
+  })
+  assert.equal(routedInner.route, 'local-antigravity@work-inner', 'unknown sign-in on internal symlink must not block chat')
+  assert.equal(routedInner.allExhausted, false)
+  const innerQuota = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-antigravity@work-inner', refresh: true })
+  assert.equal(innerQuota.status, 'unsupported')
+  assert.equal(spawnCount(), 0)
+})
