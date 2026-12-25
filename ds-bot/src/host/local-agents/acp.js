@@ -1113,9 +1113,11 @@ export class AcpEngine {
     if (this.engine?.fingerprintedMcpAlias !== true || session?.mcpAttached !== true || session?._mcp === undefined) {
       return undefined
     }
+    const expectedAliases = normalizeExpectedAliases(session._mcpAliases)
+    if (expectedAliases === undefined) return undefined
     const allowedTools = session._mcp.exposedToolNames?.()
     if (allowedTools === undefined || allowedTools.size === 0) return undefined
-    return { allowFingerprintedAlias: true, allowedTools }
+    return { expectedAliases, allowedTools }
   }
 
   // Agent → client requests: permission prompts bridge to the approval tool;
@@ -1418,6 +1420,7 @@ export class AcpEngine {
       session._peer = peer
       session.mcpAttached = false
       session._mcp = undefined
+      session._mcpAliases = undefined
       const readConfigOrder = captureConfigOrder(session)
       let reply
       let loaded = false
@@ -1454,6 +1457,10 @@ export class AcpEngine {
       session.acpSessionId = reply?.sessionId ?? resumeId
       session.mcpAttached = mcpAttached === true
       session._mcp = session.mcpAttached ? mcp : undefined
+      // ACP handshakes do not advertise the CLI-assigned alias for colliding
+      // `dsbot` servers, so fingerprinted aliases stay unbound and fail closed
+      // unless explicitly bound for this session (#2786).
+      session._mcpAliases = undefined
       if (session.acpSessionId !== undefined && (resumeId === undefined || session.acpSessionId !== resumeId)) {
         session._generation = this.bumpSessionGeneration(peer, session.acpSessionId)
       }
@@ -3430,48 +3437,84 @@ function serversFor(mcp, mode = 'http') {
 
 // ACP has no standard field for the MCP server of a call, so each CLI marks it
 // differently: provider/server fields in input/_meta, permissionRule, or name prefixes.
-// Antigravity suffixes duplicate `dsbot` server configs with an 8-hex fingerprint
-// (`dsbot_<8hex>`). Fingerprinted aliases are strictly opt-in for Antigravity
-// sessions with an attached LoopbackMcp and fail closed unless the extracted tool
-// name belongs to that session's currently exposed DS Bot tool set (#2786).
+// Antigravity suffixes colliding `dsbot` server configs with an 8-hex fingerprint
+// (`dsbot_<8hex>`). Because ACP handshakes do not announce the assigned alias and
+// the fingerprint depends on CLI-internal server config serialization, fingerprinted
+// alias matching never accepts arbitrary `dsbot_<8hex>` names: it requires exact
+// membership in this session's bound `expectedAliases` set AND that the target
+// tool belongs to that session's live LoopbackMcp exposed tool set, failing
+// closed otherwise (#2786).
 const LITERAL_COGNITION_PREFIX_RE = new RegExp(`^mcp__${MCP_SERVER}__[^\\r\\n]+$`)
 const LITERAL_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__${MCP_SERVER}__|mcp_${MCP_SERVER}_(?![0-9a-fA-F]{8}_)|${MCP_SERVER}(?:__|:|/))[^\\r\\n]+$`)
 const FINGERPRINTED_SERVER_PATTERN = `${MCP_SERVER}_[0-9a-fA-F]{8}`
 const FINGERPRINTED_SERVER_RE = new RegExp(`^${FINGERPRINTED_SERVER_PATTERN}$`)
-const FINGERPRINTED_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__${FINGERPRINTED_SERVER_PATTERN}__|mcp_${FINGERPRINTED_SERVER_PATTERN}_|${FINGERPRINTED_SERVER_PATTERN}(?:__|:|/))([^\\r\\n]+)$`)
+const FINGERPRINTED_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__(${FINGERPRINTED_SERVER_PATTERN})__|mcp_(${FINGERPRINTED_SERVER_PATTERN})_|(${FINGERPRINTED_SERVER_PATTERN})(?:__|:|/))([^\\r\\n]+)$`)
 const isFingerprintedServer = value => typeof value === 'string' && FINGERPRINTED_SERVER_RE.test(value)
+const rawNonEmpty = (...values) => values.find(value => typeof value === 'string' && value !== '')
+const normalizeExpectedAliases = (expectedAliases) => {
+  if (expectedAliases === undefined || expectedAliases === null) return undefined
+  const items = expectedAliases instanceof Set ? expectedAliases : Array.isArray(expectedAliases) ? expectedAliases : undefined
+  if (items === undefined) return undefined
+  const exact = new Set()
+  for (const alias of items) {
+    if (isFingerprintedServer(alias)) exact.add(alias)
+  }
+  return exact.size > 0 ? exact : undefined
+}
 const hasAllowedTool = (allowedTools, toolName) => {
   if (typeof toolName !== 'string' || toolName === '') return false
   if (allowedTools instanceof Set) return allowedTools.has(toolName)
   if (Array.isArray(allowedTools)) return allowedTools.includes(toolName)
   return false
 }
-const isLiteralOwnCall = (call, input, args, name) => input.providerIdentifier === MCP_SERVER
-  || input.serverName === MCP_SERVER
-  || input.mcpServer === MCP_SERVER
-  || call?._meta?.mcpServer === MCP_SERVER
-  || call?._meta?.serverName === MCP_SERVER
-  || LITERAL_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/toolName'] ?? ''))
-  || LITERAL_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/permissionRule'] ?? ''))
-  || LITERAL_TOOL_PREFIX_RE.test(name)
-  || (name === 'call_mcp_tool' && (input.ServerName === MCP_SERVER || args.ServerName === MCP_SERVER))
+const secondaryServerNames = (call, input) => [
+  input.providerIdentifier,
+  input.serverName,
+  input.mcpServer,
+  call?._meta?.mcpServer,
+  call?._meta?.serverName,
+].filter(value => typeof value === 'string' && value.trim() !== '')
+const explicitCallMcpServerNames = (input, args) => [input.ServerName, args.ServerName]
+  .filter(value => typeof value === 'string' && value.trim() !== '')
 
-const isFingerprintedOwnCall = (call, input, args, name, allowedTools) => {
+const isLiteralOwnCall = (call, input, args, name) => {
+  if (name === 'call_mcp_tool') {
+    const serverNames = explicitCallMcpServerNames(input, args)
+    if (serverNames.length > 0) return serverNames.every(value => value === MCP_SERVER)
+  }
+  return input.providerIdentifier === MCP_SERVER
+    || input.serverName === MCP_SERVER
+    || input.mcpServer === MCP_SERVER
+    || call?._meta?.mcpServer === MCP_SERVER
+    || call?._meta?.serverName === MCP_SERVER
+    || LITERAL_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/toolName'] ?? ''))
+    || LITERAL_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/permissionRule'] ?? ''))
+    || LITERAL_TOOL_PREFIX_RE.test(name)
+}
+
+const isFingerprintedOwnCall = (call, input, args, name, expectedAliases, allowedTools) => {
+  const isExpectedAlias = value => typeof value === 'string' && expectedAliases.has(value)
   const prefixed = FINGERPRINTED_TOOL_PREFIX_RE.exec(name)
-  if (prefixed !== null) return hasAllowedTool(allowedTools, prefixed[1])
-  if (name === 'call_mcp_tool' && (isFingerprintedServer(input.ServerName) || isFingerprintedServer(args.ServerName))) {
-    const target = firstText(input.ToolName, input.toolName, args.ToolName, args.toolName)
+  if (prefixed !== null) {
+    const serverName = prefixed[1] ?? prefixed[2] ?? prefixed[3]
+    const target = prefixed[4]
+    if (!isExpectedAlias(serverName)) return false
+    const secondary = secondaryServerNames(call, input)
+    if (secondary.some(value => value !== serverName)) return false
     return hasAllowedTool(allowedTools, target)
   }
-  const hasFingerprintedServer = isFingerprintedServer(input.providerIdentifier)
-    || isFingerprintedServer(input.serverName)
-    || isFingerprintedServer(input.mcpServer)
-    || isFingerprintedServer(call?._meta?.mcpServer)
-    || isFingerprintedServer(call?._meta?.serverName)
-  if (!hasFingerprintedServer) return false
+  if (name === 'call_mcp_tool') {
+    const serverNames = explicitCallMcpServerNames(input, args)
+    if (serverNames.length > 0) {
+      const target = rawNonEmpty(input.ToolName, input.toolName, args.ToolName, args.toolName)
+      return serverNames.every(isExpectedAlias) && hasAllowedTool(allowedTools, target)
+    }
+  }
+  const serverNames = secondaryServerNames(call, input)
+  if (serverNames.length === 0 || !serverNames.every(isExpectedAlias)) return false
   const target = name === 'call_mcp_tool'
-    ? firstText(input.ToolName, input.toolName, args.ToolName, args.toolName)
-    : firstText(name, input.toolName, input.ToolName)
+    ? rawNonEmpty(input.ToolName, input.toolName, args.ToolName, args.toolName)
+    : rawNonEmpty(name, input.toolName, input.ToolName)
   return hasAllowedTool(allowedTools, target)
 }
 
@@ -3479,28 +3522,26 @@ const isFingerprintedOwnCall = (call, input, args, name, allowedTools) => {
 // server named `dsbot_deadbeef` or `dsbot_evil`) must emit `team: false` so
 // adapter.js's text-based `localTeamCall()` fallback never hides its activity.
 const EXPLICIT_SERVER_PREFIX_RE = new RegExp(`^(?:mcp__[^\\s:/]+__|mcp_${FINGERPRINTED_SERVER_PATTERN}_|[^\\s:/]+(?:__|:|/))`)
+const NON_LITERAL_DSBOT_TITLE_RE = new RegExp(`^(?:mcp__${MCP_SERVER}_[^_\\s:/][^\\s:/]*__|mcp_${FINGERPRINTED_SERVER_PATTERN}_|${MCP_SERVER}_[^_\\s:/][^\\s:/]*(?:__|:|/))`, 'i')
 const hasExplicitExternalServer = (call) => {
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
   const name = String(call?.name ?? call?.toolName ?? '')
+  const titleHead = String(call?.title ?? '').trim().split(/\s+/)[0] ?? ''
   return EXPLICIT_SERVER_PREFIX_RE.test(name)
-    || firstText(
-      input.providerIdentifier,
-      input.serverName,
-      input.mcpServer,
-      call?._meta?.mcpServer,
-      call?._meta?.serverName,
-    ) !== undefined
-    || (name === 'call_mcp_tool' && firstText(input.ServerName, args.ServerName) !== undefined)
+    || NON_LITERAL_DSBOT_TITLE_RE.test(titleHead)
+    || secondaryServerNames(call, input).length > 0
+    || (name === 'call_mcp_tool' && explicitCallMcpServerNames(input, args).length > 0)
 }
 
-export const ownToolCall = (call, { allowFingerprintedAlias = false, allowedTools } = {}) => {
+export const ownToolCall = (call, { expectedAliases, allowedTools } = {}) => {
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
   const name = String(call?.name ?? call?.toolName ?? '')
   if (isLiteralOwnCall(call, input, args, name)) return true
-  if (!allowFingerprintedAlias) return false
-  return isFingerprintedOwnCall(call, input, args, name, allowedTools)
+  const exactAliases = normalizeExpectedAliases(expectedAliases)
+  if (exactAliases === undefined) return false
+  return isFingerprintedOwnCall(call, input, args, name, exactAliases, allowedTools)
 }
 const ANONYMOUS_MCP_TITLE = /^mcp(?:\s*:\s*tool)?$/i
 // Cursor opens an MCP call as an empty placeholder (`MCP: tool`) and names the

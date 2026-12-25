@@ -145,8 +145,9 @@ const CLIS = {
     cwdPerProcess: true,
     // A shared agy process can route a session's team tool through another bridge.
     sessionPerProcess: true,
-    // Antigravity fingerprints duplicate `dsbot` loopback MCP configs as
-    // `dsbot_<8hex>` across sessions and reconnects (#2786).
+    // Antigravity suffixes colliding `dsbot` loopback MCP configs as `dsbot_<8hex>`
+    // (#2786). Matching requires an exact session-bound alias and fails closed when
+    // unbound; `sessionPerProcess: true` keeps fresh sessions uncollided as `dsbot`.
     fingerprintedMcpAlias: true,
     supportsSecretEnv: true,
     modes: {

@@ -507,6 +507,7 @@ export class LoopbackMcp {
   // Tool names currently exposed by this loopback server (live team tools plus
   // progressive-disclosure meta tools when the schema budget defers entries).
   exposedToolNames() {
+    if (this.closed) return new Set()
     const listed = this.liveTools()
     const names = new Set()
     for (const tool of listed) {

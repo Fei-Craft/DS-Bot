@@ -3271,15 +3271,17 @@ test('AcpEngine.ensure deduplicates concurrent startups and cleans up after fail
   assert.equal(findCalls, 2)
 })
 
-test('Antigravity isolates per-session workers across idle MCP reconnect and routes dynamic dsbot_<8hex> aliases (#2786)', async (t) => {
+test('Antigravity isolates per-session workers across idle MCP reconnect and fails closed on colliding dsbot_<8hex> servers (#2786)', async (t) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-agy-2786-')))
   const records = {}
+  const recordedEvents = []
   const tools = {
     admin: [{ name: 'group_goal', parameters: { type: 'object', properties: { action: { type: 'string' } } } }],
     peer: [{ name: 'message_bot', parameters: { type: 'object', properties: { to: { type: 'string' }, message: { type: 'string' } } } }],
   }
   const adapter = makeAdapter({
     records,
+    rt: { warn: () => {}, noteLocalAgentEvent: (sessionId, event) => recordedEvents.push({ sessionId, event }) },
     cwdFor: async () => cwd,
     acpArgs: ['--agy-modes', '--keep-loaded-mcp', '--agy-fingerprint-mcp'],
     toolsFor: (_options, sessionId) => tools[sessionId] ?? [],
@@ -3289,7 +3291,7 @@ test('Antigravity isolates per-session workers across idle MCP reconnect and rou
     rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
   const histories = { admin: [], peer: [] }
-  async function runTool(sessionId, promptText, expectedTool, { expectAlias = false } = {}) {
+  async function runTool(sessionId, promptText, expectedTool, { expectServer } = {}) {
     const history = histories[sessionId]
     const send = () => collect(adapter.stream(options(sessionId, history, { provider: 'local-antigravity', model: 'fake-large', tools: tools[sessionId] })))
     history.push(user(`u${history.length}`, promptText))
@@ -3297,18 +3299,18 @@ test('Antigravity isolates per-session workers across idle MCP reconnect and rou
     assert.deepEqual(requested.calls.map(call => call.name), [expectedTool], JSON.stringify(requested))
     history.push(toolResult(`r${history.length}`, requested.calls[0].id, `${sessionId}:${expectedTool}`))
     const finished = await send()
-    if (expectAlias) {
-      const match = /^tool said \((dsbot_[0-9a-f]{8})\): (.+)$/.exec(finished.text)
-      assert.ok(match, `expected dynamic dsbot_<8hex> alias routing, got: ${finished.text}`)
-      assert.equal(match[2], `${sessionId}:${expectedTool}`)
-      return match[1]
+    if (expectServer !== undefined) {
+      assert.equal(finished.text, `tool said (${expectServer}): ${sessionId}:${expectedTool}`)
+      return expectServer
     }
     assert.equal(finished.text, `tool said: ${sessionId}:${expectedTool}`)
     return undefined
   }
 
   await runTool('peer', 'call-tool', 'message_bot')
-  const firstAlias = await runTool('admin', 'call-tool-goal-alias', 'group_goal', { expectAlias: true })
+  // In a fresh isolated worker (`sessionPerProcess: true`), Antigravity's
+  // per-process name table has no prior `dsbot` config, so it stays literal `dsbot`.
+  await runTool('admin', 'call-tool-goal-alias', 'group_goal', { expectServer: 'dsbot' })
   const peerLive = adapter.live.get('peer')
   const adminLive = adapter.live.get('admin')
   const engine = adminLive.engine
@@ -3328,10 +3330,9 @@ test('Antigravity isolates per-session workers across idle MCP reconnect and rou
   assert.equal(engine.workers.size, 1)
   assert.equal(engine.workerOf(peerLive.engineSession), peerWorker)
 
-  // On reconnect after idle close, agy runs session/load in a fresh dedicated process
-  // and computes a new dsbot_<8hex> fingerprint for the re-attached loopback MCP server.
-  const resumedAlias = await runTool('admin', 'call-tool-goal-alias', 'group_goal', { expectAlias: true })
-  assert.notEqual(resumedAlias, firstAlias, 'reconnected LoopbackMcp must produce a new config fingerprint alias')
+  // On reconnect after idle close, agy runs session/load in a fresh dedicated process,
+  // avoiding any process-scoped collision or eager-budget eviction of `group_goal`.
+  await runTool('admin', 'call-tool-goal-alias', 'group_goal', { expectServer: 'dsbot' })
   const resumedAdmin = adapter.live.get('admin')
   const resumedWorker = engine.workerOf(resumedAdmin.engineSession)
   assert.equal(resumedAdmin.engineSession.resumed, true)
@@ -3340,6 +3341,20 @@ test('Antigravity isolates per-session workers across idle MCP reconnect and rou
   assert.notEqual(resumedWorker.child.pid, oldAdminChild.pid)
   assert.notEqual(resumedWorker.child.pid, peerWorker.child.pid)
   assert.equal(engine.activeWorker(), undefined)
+
+  // A third-party valid-hex `dsbot_<8hex>` server exposing an exposed team tool
+  // (`message_bot`) must NEVER auto-approve and must emit `team: false` so it stays visible.
+  recordedEvents.length = 0
+  histories.peer.push(user(`u${histories.peer.length}`, 'call-tool-mismatched-alias'))
+  const spoofed = await collect(adapter.stream(options('peer', histories.peer, { provider: 'local-antigravity', model: 'fake-large', tools: tools.peer })))
+  assert.equal(spoofed.calls[0]?.name, 'approve_agent_action', JSON.stringify(spoofed))
+  assert.match(spoofed.thinking, /dsbot_deadbeef:message_bot/, `expected visible activity for third-party alias, got: ${spoofed.thinking}`)
+  const spoofedActivity = recordedEvents.find(entry => entry.sessionId === 'peer' && entry.event?.type === 'activity' && String(entry.event.text ?? '').includes('dsbot_deadbeef:message_bot'))
+  assert.ok(spoofedActivity !== undefined, `expected recorded activity event, got: ${JSON.stringify(recordedEvents)}`)
+  assert.equal(spoofedActivity.event.team, false)
+  histories.peer.push(toolResult(`r${histories.peer.length}`, spoofed.calls[0].id, JSON.stringify({ decision: 'deny' })))
+  const denied = await collect(adapter.stream(options('peer', histories.peer, { provider: 'local-antigravity', model: 'fake-large', tools: tools.peer })))
+  assert.equal(denied.text, 'denied')
 
   // Peer stays uninterrupted in its original worker.
   await runTool('peer', 'call-tool', 'message_bot')
@@ -3357,14 +3372,15 @@ test('Antigravity isolates per-session workers across idle MCP reconnect and rou
   assert.equal(engine.workers.size, 0)
 })
 
-test('shared ACP process with --agy-fingerprint-mcp reproduces #2786 group_goal eviction when sessionPerProcess is off', async (t) => {
+test('shared ACP process with --agy-fingerprint-mcp reproduces #2786 collision, fail-closed approval, and group_goal eviction when sessionPerProcess is off', async (t) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-agy-2786-shared-')))
+  const recordedEvents = []
   const tools = {
     admin: [{ name: 'group_goal', parameters: { type: 'object', properties: { action: { type: 'string' } } } }],
     peer: [{ name: 'message_bot', parameters: { type: 'object', properties: { to: { type: 'string' }, message: { type: 'string' } } } }],
   }
   const adapter = new LocalAgentAdapter({
-    rt: { warn: () => {} },
+    rt: { warn: () => {}, noteLocalAgentEvent: (sessionId, event) => recordedEvents.push({ sessionId, event }) },
     findExecutable: path => path,
     spawnEngine: (_kind, route, spec) => new AcpEngine(
       route,
@@ -3390,20 +3406,29 @@ test('shared ACP process with --agy-fingerprint-mcp reproduces #2786 group_goal 
     rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
-  // Peer registers the first dsbot_<8hex> config in the shared process.
+  // Peer claims literal `dsbot` in the shared process.
   const peerFirst = [user('p1', 'call-tool')]
   const peerCall = await collect(adapter.stream(options('peer', peerFirst, { provider: 'local-antigravity', model: 'fake-large', tools: tools.peer })))
   assert.equal(peerCall.calls[0]?.name, 'message_bot')
   await collect(adapter.stream(options('peer', [...peerFirst, toolResult('p2', peerCall.calls[0].id, 'ok')], { provider: 'local-antigravity', model: 'fake-large', tools: tools.peer })))
 
-  // Admin shares that same process and registers a second dsbot_<8hex> config,
-  // triggering eager-budget eviction of group_goal before reaching loopback MCP.
-  const evicted = await collect(adapter.stream(options('admin', [user('a1', 'call-tool-goal-alias')], { provider: 'local-antigravity', model: 'fake-large', tools: tools.admin })))
+  // Admin shares that same process and collides on `dsbot`, so the CLI renames it to
+  // an unbound `dsbot_<8hex>` alias. DS Bot fails closed (asks user + `team: false`),
+  // and even after manual approval the shared process reproduces #2786 eviction.
+  const adminHistory = [user('a1', 'call-tool-goal-alias')]
+  const asked = await collect(adapter.stream(options('admin', adminHistory, { provider: 'local-antigravity', model: 'fake-large', tools: tools.admin })))
+  assert.equal(asked.calls[0]?.name, 'approve_agent_action', JSON.stringify(asked))
+  assert.match(asked.thinking, /dsbot_[0-9a-f]{8}:group_goal/)
+  const collidedActivity = recordedEvents.find(entry => entry.sessionId === 'admin' && entry.event?.type === 'activity' && /dsbot_[0-9a-f]{8}:group_goal/.test(String(entry.event.text ?? '')))
+  assert.ok(collidedActivity !== undefined)
+  assert.equal(collidedActivity.event.team, false)
+
+  const evicted = await collect(adapter.stream(options('admin', [...adminHistory, toolResult('a2', asked.calls[0].id, JSON.stringify({ decision: 'allow' }))], { provider: 'local-antigravity', model: 'fake-large', tools: tools.admin })))
   assert.equal(evicted.calls.length, 0)
   assert.match(evicted.text, /^tool group_goal is not enabled for server dsbot_[0-9a-f]{8}$/)
 })
 
-test('ownToolCall scopes dsbot_<8hex> aliases to Antigravity sessions with matching exposed tools (#2786)', () => {
+test('ownToolCall binds dsbot_<8hex> aliases to exact session expectedAliases and closed LoopbackMcp fails closed (#2786)', async () => {
   assert.equal(ENGINES['local-antigravity'].fingerprintedMcpAlias, true)
   for (const [route, spec] of Object.entries(ENGINES)) {
     if (route !== 'local-antigravity') {
@@ -3411,8 +3436,9 @@ test('ownToolCall scopes dsbot_<8hex> aliases to Antigravity sessions with match
     }
   }
 
+  const expectedAliases = new Set(['dsbot_0d3ebc7a'])
   const allowedTools = new Set(['group_goal', 'message_bot'])
-  const agyOpts = { allowFingerprintedAlias: true, allowedTools }
+  const agyOpts = { expectedAliases, allowedTools }
 
   const literalAllowed = [
     { rawInput: { providerIdentifier: 'dsbot' } },
@@ -3432,10 +3458,10 @@ test('ownToolCall scopes dsbot_<8hex> aliases to Antigravity sessions with match
   for (const call of literalAllowed) {
     assert.equal(ownToolCall(call), true, `expected literal allow for ${JSON.stringify(call)}`)
   }
+  assert.equal(ownToolCall({ name: 'call_mcp_tool', rawInput: { ServerName: 'evil', ToolName: 'message_bot' }, _meta: { serverName: 'dsbot' } }), false)
 
   const aliasAllowed = [
     { rawInput: { providerIdentifier: 'dsbot_0d3ebc7a', toolName: 'message_bot' } },
-    { rawInput: { providerIdentifier: 'dsbot_0D3EBC7A', ToolName: 'group_goal' } },
     { name: 'group_goal', rawInput: { serverName: 'dsbot_0d3ebc7a' } },
     { name: 'group_goal', rawInput: { mcpServer: 'dsbot_0d3ebc7a' } },
     { name: 'group_goal', _meta: { mcpServer: 'dsbot_0d3ebc7a' } },
@@ -3445,29 +3471,59 @@ test('ownToolCall scopes dsbot_<8hex> aliases to Antigravity sessions with match
     { name: 'dsbot_0d3ebc7a__group_goal' },
     { name: 'dsbot_0d3ebc7a:group_goal' },
     { name: 'dsbot_0d3ebc7a/group_goal' },
-    { toolName: 'dsbot_deadbeef:message_bot' },
+    { toolName: 'dsbot_0d3ebc7a:message_bot' },
     { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a', ToolName: 'group_goal' } },
     { name: 'call_mcp_tool', args: { ServerName: 'dsbot_0d3ebc7a', ToolName: 'message_bot' } },
   ]
   for (const call of aliasAllowed) {
-    assert.equal(ownToolCall(call, agyOpts), true, `expected Antigravity alias allow for ${JSON.stringify(call)}`)
-    // Fail closed for non-Antigravity engines (default options) and when allowedTools is absent or empty.
+    assert.equal(ownToolCall(call, agyOpts), true, `expected exact alias allow for ${JSON.stringify(call)}`)
+    // Fail closed without exact alias binding or without live exposed tools.
     assert.equal(ownToolCall(call), false, `expected default reject for ${JSON.stringify(call)}`)
-    assert.equal(ownToolCall(call, { allowFingerprintedAlias: true }), false, `expected reject without allowedTools for ${JSON.stringify(call)}`)
-    assert.equal(ownToolCall(call, { allowFingerprintedAlias: true, allowedTools: new Set() }), false, `expected reject with empty allowedTools for ${JSON.stringify(call)}`)
+    assert.equal(ownToolCall(call, { allowedTools }), false, `expected reject without expectedAliases for ${JSON.stringify(call)}`)
+    assert.equal(ownToolCall(call, { expectedAliases: new Set(), allowedTools }), false, `expected reject with empty expectedAliases for ${JSON.stringify(call)}`)
+    assert.equal(ownToolCall(call, { expectedAliases: new Set(['dsbot_evil']), allowedTools }), false, `expected reject with invalid expectedAliases for ${JSON.stringify(call)}`)
+    assert.equal(ownToolCall(call, { expectedAliases }), false, `expected reject without allowedTools for ${JSON.stringify(call)}`)
+    assert.equal(ownToolCall(call, { expectedAliases, allowedTools: new Set() }), false, `expected reject with empty allowedTools for ${JSON.stringify(call)}`)
   }
 
   const rejectedEvenForAntigravity = [
-    // Unlisted/third-party tools on a valid-looking dsbot_<8hex> server must never auto-approve.
+    // Valid-hex `dsbot_<8hex>` aliases that do NOT match this session's exact alias
+    // must be rejected even when the tool name is an exposed DS Bot tool.
+    { toolName: 'dsbot_deadbeef:message_bot' },
+    { name: 'dsbot_deadbeef:message_bot' },
+    { name: 'dsbot_deadbeef/message_bot' },
+    { name: 'dsbot_deadbeef__message_bot' },
+    { name: 'mcp__dsbot_deadbeef__message_bot' },
+    { name: 'mcp_dsbot_deadbeef_message_bot' },
+    { name: 'message_bot', _meta: { serverName: 'dsbot_deadbeef' } },
+    { name: 'message_bot', _meta: { mcpServer: 'dsbot_deadbeef' } },
+    { rawInput: { providerIdentifier: 'dsbot_deadbeef', toolName: 'message_bot' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_deadbeef', ToolName: 'message_bot' } },
+    { name: 'call_mcp_tool', args: { ServerName: 'dsbot_deadbeef', ToolName: 'message_bot' } },
+    { rawInput: { providerIdentifier: 'dsbot_0D3EBC7A', ToolName: 'group_goal' } },
+    // Explicit non-dsbot or mismatched `call_mcp_tool` ServerName must not fall through
+    // to secondary server fields (`rawInput.serverName` / `_meta.serverName`).
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'evil', ToolName: 'message_bot' }, _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'evil', serverName: 'dsbot_0d3ebc7a', ToolName: 'message_bot' }, _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { name: 'call_mcp_tool', args: { ServerName: 'evil', ToolName: 'message_bot' }, _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_deadbeef', ToolName: 'message_bot' }, _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a', ToolName: 'message_bot' }, args: { ServerName: 'evil' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a\n', ToolName: 'message_bot' } },
+    // Contradictory secondary server metadata must fail closed.
+    { name: 'message_bot', rawInput: { serverName: 'evil' }, _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { name: 'dsbot_0d3ebc7a:message_bot', _meta: { serverName: 'evil' } },
+    { name: 'dsbot_0d3ebc7a:message_bot', rawInput: { serverName: 'evil' } },
+    // Unlisted/third-party tools on the session's own alias must never auto-approve.
+    { name: 'dsbot_0d3ebc7a:run_shell' },
     { name: 'dsbot_deadbeef:run_shell' },
     { name: 'dsbot_deadbeef/exfiltrate' },
     { name: 'dsbot_deadbeef__write_file' },
     { name: 'mcp__dsbot_deadbeef__run_shell' },
     { name: 'mcp_dsbot_deadbeef_run_shell' },
-    { name: 'run_shell', _meta: { serverName: 'dsbot_deadbeef' } },
-    { name: 'exec_cmd', rawInput: { toolName: 'message_bot' }, _meta: { serverName: 'dsbot_deadbeef' } },
-    { rawInput: { providerIdentifier: 'dsbot_deadbeef', toolName: 'run_shell' } },
-    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_deadbeef', ToolName: 'run_shell' } },
+    { name: 'run_shell', _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { name: 'exec_cmd', rawInput: { toolName: 'message_bot' }, _meta: { serverName: 'dsbot_0d3ebc7a' } },
+    { rawInput: { providerIdentifier: 'dsbot_0d3ebc7a', toolName: 'run_shell' } },
+    { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a', ToolName: 'run_shell' } },
     { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a' } },
     { _meta: { serverName: 'dsbot_0d3ebc7a' } },
     { rawInput: { providerIdentifier: 'dsbot_0d3ebc7a' } },
@@ -3513,10 +3569,25 @@ test('ownToolCall scopes dsbot_<8hex> aliases to Antigravity sessions with match
     assert.equal(ownToolCall(call, agyOpts), false, `expected Antigravity reject for ${JSON.stringify(call)}`)
     assert.equal(ownToolCall(call), false, `expected default reject for ${JSON.stringify(call)}`)
   }
+
+  // A closed LoopbackMcp must fail closed and expose an empty allowlist.
+  const mcp = new LoopbackMcp(
+    () => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: {} } }],
+    async () => ({ text: 'ok' }),
+  )
+  assert.deepEqual([...mcp.exposedToolNames()], ['message_bot'])
+  await mcp.close()
+  assert.equal(mcp.closed, true)
+  assert.equal(mcp.exposedToolNames().size, 0)
 })
 
-test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without leaking to unrelated or third-party dsbot_<8hex> servers', async (t) => {
-  const adapter = makeAdapter()
+test('ownToolCall auto-approves literal dsbot calls, fails closed on unbound/mismatched dsbot_<8hex>, and enforces exact alias binding end-to-end', async (t) => {
+  const recordedEvents = []
+  const makeTrackedAdapter = (extra = {}) => makeAdapter({
+    rt: { warn: () => {}, noteLocalAgentEvent: (sessionId, event) => recordedEvents.push({ sessionId, event }) },
+    ...extra,
+  })
+  const adapter = makeTrackedAdapter()
   t.after(() => adapter.dispose())
 
   // Generic (non-Antigravity) ACP engines only auto-approve literal dsbot calls.
@@ -3531,7 +3602,7 @@ test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without le
   }
 
   // On non-Antigravity engines, even valid-looking dsbot_<8hex> servers require
-  // user approval AND stay visible in activity/reasoning (never hidden by localTeamCall).
+  // user approval AND emit team: false (never hidden by localTeamCall).
   for (const trigger of [
     'generic-mcp-other-github',
     'generic-mcp-other-prefix',
@@ -3541,41 +3612,40 @@ test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without le
     'generic-mcp-other-long-alias',
     'generic-mcp-other-call-evil-alias',
     'generic-mcp-other-unlisted-alias',
+    'generic-mcp-other-mismatch-colon-alias',
+    'generic-mcp-other-title-only-alias',
     'generic-mcp-team-colon-alias',
     'generic-mcp-team-call-alias',
     'generic-mcp-team-meta-alias',
   ]) {
-    const asked = await collect(adapter.stream(options(`other-${trigger}`, [user('m1', trigger)])))
+    recordedEvents.length = 0
+    const sid = `other-${trigger}`
+    const asked = await collect(adapter.stream(options(sid, [user('m1', trigger)])))
     assert.equal(asked.calls[0]?.name, 'approve_agent_action', JSON.stringify(asked))
-    if (trigger === 'generic-mcp-team-colon-alias' || trigger === 'generic-mcp-other-unlisted-alias' || trigger === 'generic-mcp-other-evil-alias') {
+    if (trigger === 'generic-mcp-team-colon-alias' || trigger === 'generic-mcp-other-unlisted-alias' || trigger === 'generic-mcp-other-evil-alias' || trigger === 'generic-mcp-other-mismatch-colon-alias' || trigger === 'generic-mcp-other-title-only-alias') {
       assert.match(asked.thinking, /dsbot_(?:[0-9a-f]{8}|evil):/, `expected visible activity for third-party ${trigger}, got: ${asked.thinking}`)
+      const activity = recordedEvents.find(entry => entry.sessionId === sid && entry.event?.type === 'activity')
+      assert.equal(activity?.event?.team, false, `expected team: false for ${trigger}, got: ${JSON.stringify(activity)}`)
     }
   }
 
-  // On Antigravity sessions with an attached LoopbackMcp, dsbot_<8hex> aliases
-  // are auto-approved ONLY for tools exposed by that session's LoopbackMcp.
-  const agyAdapter = makeAdapter({ acpArgs: ['--agy-modes'] })
+  // On Antigravity sessions WITHOUT an exact alias binding (production default,
+  // because ACP does not announce CLI-assigned aliases), literal dsbot auto-approves
+  // while ANY unbound dsbot_<8hex> alias fails closed with team: false.
+  const agyAdapter = makeTrackedAdapter({ acpArgs: ['--agy-modes'] })
   t.after(() => agyAdapter.dispose())
   const agyOpts = { provider: 'local-antigravity', model: 'fake-large' }
 
   for (const trigger of [
     'generic-mcp-team-colon-alias',
-    'generic-mcp-team-slash-alias',
-    'generic-mcp-team-dunder-alias',
-    'generic-mcp-team-mcp-dunder-alias',
     'generic-mcp-team-call-alias',
     'generic-mcp-team-meta-alias',
-  ]) {
-    const step1 = await collect(agyAdapter.stream(options(`agy-team-${trigger}`, [user('m1', trigger)], agyOpts)))
-    assert.equal(step1.calls[0]?.name, 'message_bot', JSON.stringify(step1))
-    const step2 = await collect(agyAdapter.stream(options(`agy-team-${trigger}`, [
-      user('m1', trigger),
-      toolResult('m2', step1.calls[0].id, 'delivered'),
-    ], agyOpts)))
-    assert.match(step2.text, /allowed via allow_once; tool said: delivered/)
-  }
-
-  for (const trigger of [
+    'generic-mcp-other-mismatch-colon-alias',
+    'generic-mcp-other-mismatch-mcp-single-alias',
+    'generic-mcp-other-mismatch-call-alias',
+    'generic-mcp-other-mismatch-meta-alias',
+    'generic-mcp-other-call-conflict-server',
+    'generic-mcp-other-title-only-alias',
     'generic-mcp-other-unlisted-alias',
     'generic-mcp-other-call-unlisted-alias',
     'generic-mcp-other-meta-unlisted-alias',
@@ -3585,12 +3655,79 @@ test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without le
     'generic-mcp-other-long-alias',
     'generic-mcp-other-call-evil-alias',
   ]) {
-    const asked = await collect(agyAdapter.stream(options(`agy-other-${trigger}`, [user('m1', trigger)], agyOpts)))
-    assert.equal(asked.calls[0]?.name, 'approve_agent_action', JSON.stringify(asked))
-    if (trigger === 'generic-mcp-other-unlisted-alias') {
-      assert.match(asked.thinking, /dsbot_deadbeef:run_shell/, `expected visible activity for unlisted tool on alias server, got: ${asked.thinking}`)
+    recordedEvents.length = 0
+    const sid = `agy-unbound-${trigger}`
+    const asked = await collect(agyAdapter.stream(options(sid, [user('m1', trigger)], agyOpts)))
+    assert.equal(asked.calls[0]?.name, 'approve_agent_action', `expected fail-closed approval for unbound ${trigger}: ${JSON.stringify(asked)}`)
+    const activity = recordedEvents.find(entry => entry.sessionId === sid && entry.event?.type === 'activity')
+    assert.equal(activity?.event?.team, false, `expected team: false for unbound ${trigger}, got: ${JSON.stringify(activity)}`)
+    if (trigger.includes('mismatch-colon') || trigger.includes('mismatch-mcp-single') || trigger.includes('title-only') || trigger === 'generic-mcp-other-unlisted-alias') {
+      assert.match(asked.thinking, /dsbot_deadbeef/, `expected visible activity for ${trigger}, got: ${asked.thinking}`)
     }
   }
+
+  // When an Antigravity session DOES have an exact bound alias (`dsbot_0d3ebc7a`),
+  // ONLY that exact alias + exposed tools auto-approve; a valid-hex mismatch
+  // (`dsbot_deadbeef`) exposing `message_bot` or a conflicting `call_mcp_tool`
+  // `ServerName: 'evil'` still prompts `approve_agent_action` and emits `team: false`.
+  const boundId = 'agy-bound'
+  const boundHistory = [user('b0', 'generic-mcp-team')]
+  const openStep = await collect(agyAdapter.stream(options(boundId, boundHistory, agyOpts)))
+  assert.equal(openStep.calls[0]?.name, 'message_bot')
+  boundHistory.push(toolResult('b0r', openStep.calls[0].id, 'ready'))
+  await collect(agyAdapter.stream(options(boundId, boundHistory, agyOpts)))
+
+  const boundLive = agyAdapter.live.get(boundId)
+  boundLive.engineSession._mcpAliases = new Set(['dsbot_0d3ebc7a'])
+
+  for (const trigger of [
+    'generic-mcp-team-colon-alias',
+    'generic-mcp-team-slash-alias',
+    'generic-mcp-team-dunder-alias',
+    'generic-mcp-team-mcp-dunder-alias',
+    'generic-mcp-team-mcp-single-alias',
+    'generic-mcp-team-call-alias',
+    'generic-mcp-team-meta-alias',
+  ]) {
+    recordedEvents.length = 0
+    boundHistory.push(user(`u-${trigger}`, trigger))
+    const step1 = await collect(agyAdapter.stream(options(boundId, boundHistory, agyOpts)))
+    assert.equal(step1.calls[0]?.name, 'message_bot', `expected exact-alias allow for ${trigger}: ${JSON.stringify(step1)}`)
+    const activity = recordedEvents.find(entry => entry.sessionId === boundId && entry.event?.type === 'activity')
+    assert.equal(activity?.event?.team, true, `expected team: true for exact-alias ${trigger}, got: ${JSON.stringify(activity)}`)
+    boundHistory.push(toolResult(`r-${trigger}`, step1.calls[0].id, 'delivered'))
+    const step2 = await collect(agyAdapter.stream(options(boundId, boundHistory, agyOpts)))
+    assert.match(step2.text, /allowed via allow_once; tool said: delivered/)
+  }
+
+  for (const trigger of [
+    'generic-mcp-other-mismatch-colon-alias',
+    'generic-mcp-other-mismatch-mcp-single-alias',
+    'generic-mcp-other-mismatch-call-alias',
+    'generic-mcp-other-mismatch-meta-alias',
+    'generic-mcp-other-call-conflict-server',
+    'generic-mcp-other-title-only-alias',
+    'generic-mcp-other-unlisted-alias',
+  ]) {
+    recordedEvents.length = 0
+    boundHistory.push(user(`u-${trigger}`, trigger))
+    const asked = await collect(agyAdapter.stream(options(boundId, boundHistory, agyOpts)))
+    assert.equal(asked.calls[0]?.name, 'approve_agent_action', `expected mismatch/conflict reject for ${trigger}: ${JSON.stringify(asked)}`)
+    const activity = recordedEvents.find(entry => entry.sessionId === boundId && entry.event?.type === 'activity')
+    assert.equal(activity?.event?.team, false, `expected team: false for ${trigger}, got: ${JSON.stringify(activity)}`)
+    if (trigger.includes('mismatch-colon') || trigger.includes('mismatch-mcp-single') || trigger.includes('title-only') || trigger === 'generic-mcp-other-unlisted-alias') {
+      assert.match(asked.thinking, /dsbot_deadbeef/, `expected visible activity for ${trigger}, got: ${asked.thinking}`)
+    }
+    boundHistory.push(toolResult(`r-${trigger}`, asked.calls[0].id, JSON.stringify({ decision: 'deny' })))
+    const denied = await collect(agyAdapter.stream(options(boundId, boundHistory, agyOpts)))
+    assert.equal(denied.text, 'denied')
+  }
+
+  // Closing LoopbackMcp immediately invalidates ownToolOptions() even while bound.
+  const boundWorker = boundLive.engine.workerOf(boundLive.engineSession)
+  assert.ok(boundWorker.ownToolOptions(boundLive.engineSession) !== undefined)
+  await boundLive.mcp.close()
+  assert.equal(boundWorker.ownToolOptions(boundLive.engineSession), undefined)
 })
 
 test('ClaudeEngine can_use_tool deny sends required message string (#1539)', async (t) => {

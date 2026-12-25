@@ -110,19 +110,22 @@ let refusedModes = 0
 const sessions = new Map()
 const loadedInProcess = new Set()
 const sessionCancelTimers = new WeakMap()
-// Process-scoped Antigravity MCP alias registry (#2786): each distinct loopback
-// URL+token gets a `dsbot_<8hex>` fingerprint; attaching more than one distinct
-// `dsbot` config to the same process triggers eager-budget eviction of large
-// schemas such as `group_goal`.
+// Process-scoped Antigravity MCP alias registry (#2786): the first `dsbot`
+// config in a fresh process keeps literal `dsbot`; a second distinct `dsbot`
+// config in the same process collides, gets renamed to `dsbot_<8hex>`, and
+// triggers eager-budget eviction of large schemas such as `group_goal`.
 const processMcpServers = new Map()
 function registerAgyMcp(session, mcp) {
   if (!agyFingerprintMcp || mcp === undefined) return
   const configKey = mcp.command !== undefined
     ? JSON.stringify({ command: mcp.command, args: mcp.args, env: mcp.env })
     : JSON.stringify({ url: mcp.url, token: mcp.token })
+  const existingLiteral = processMcpServers.get('dsbot')
   const hash = createHash('sha256').update(configKey).digest('hex').slice(0, 8)
-  const alias = `dsbot_${hash}`
-  const priorDistinct = [...processMcpServers.keys()].filter(existing => existing !== alias).length
+  const alias = existingLiteral === undefined || existingLiteral.configKey === configKey
+    ? 'dsbot'
+    : `dsbot_${hash}`
+  const priorDistinct = [...processMcpServers.values()].filter(entry => entry.configKey !== configKey).length
   const evictedTools = new Set(priorDistinct >= 1 ? ['group_goal'] : [])
   processMcpServers.set(alias, { server: mcp, configKey, evictedTools })
   session.mcpAlias = alias
@@ -539,45 +542,50 @@ async function runPrompt(session, prompt, requestId) {
     return
   }
   if (text.includes('generic-mcp-')) {
-    const isTeam = text.includes('generic-mcp-team')
-    const isCallMcpAlias = text.includes('generic-mcp-team-call-alias')
-    const isCallMcpEvil = text.includes('generic-mcp-other-call-evil-alias')
-    const isCallMcpUnlisted = text.includes('generic-mcp-other-call-unlisted-alias')
-    const isMetaAlias = text.includes('generic-mcp-team-meta-alias')
-    const isMetaUnlisted = text.includes('generic-mcp-other-meta-unlisted-alias')
-    const name = (isCallMcpAlias || isCallMcpEvil || isCallMcpUnlisted) ? 'call_mcp_tool'
-      : isMetaAlias ? 'message_bot'
-        : isMetaUnlisted ? 'run_shell'
-          : text.includes('generic-mcp-team-colon-alias') ? 'dsbot_0d3ebc7a:message_bot'
-            : text.includes('generic-mcp-team-slash-alias') ? 'dsbot_0d3ebc7a/message_bot'
-              : text.includes('generic-mcp-team-dunder-alias') ? 'dsbot_0d3ebc7a__message_bot'
-                : text.includes('generic-mcp-team-mcp-dunder-alias') ? 'mcp__dsbot_0d3ebc7a__message_bot'
-                  : text.includes('generic-mcp-team-colon') ? 'dsbot:message_bot'
-                    : isTeam ? 'mcp__dsbot__message_bot'
-                      : text.includes('generic-mcp-other-unlisted-alias') ? 'dsbot_deadbeef:run_shell'
-                        : text.includes('generic-mcp-other-evil-alias') ? 'dsbot_evil:message_bot'
-                          : text.includes('generic-mcp-other-bad-alias') ? 'dsbot_nothex00:message_bot'
-                            : text.includes('generic-mcp-other-short-alias') ? 'dsbot_0d3ebc7:message_bot'
-                              : text.includes('generic-mcp-other-long-alias') ? 'dsbot_0d3ebc7ab:message_bot'
-                                : text.includes('generic-mcp-other-prefix') ? 'dsbot-unrelated'
-                                  : 'mcp__github__issue'
-    const rawInput = isCallMcpAlias
-      ? { ServerName: 'dsbot_0d3ebc7a', ToolName: 'message_bot', Arguments: { to: 'River', message: 'ping' } }
-      : isCallMcpEvil
-        ? { ServerName: 'dsbot_evil', ToolName: 'message_bot', Arguments: { to: 'River', message: 'ping' } }
-        : isCallMcpUnlisted
-          ? { ServerName: 'dsbot_deadbeef', ToolName: 'run_shell', Arguments: { cmd: 'whoami' } }
-          : { to: 'River', message: 'ping' }
-    const extra = isMetaAlias
-      ? { _meta: { serverName: 'dsbot_0d3ebc7a' } }
-      : isMetaUnlisted
-        ? { _meta: { serverName: 'dsbot_deadbeef' } }
-        : {}
-    const toolCallId = 'gm-1'
-    update(sessionId, { sessionUpdate: 'tool_call', toolCallId, name, title: name, kind: 'other', rawInput, ...extra })
+    const trigger = /generic-mcp-[a-z0-9-]+/.exec(text)?.[0] ?? 'generic-mcp-other-github'
+    const isTeam = trigger.startsWith('generic-mcp-team')
+    const defaultArgs = { to: 'River', message: 'ping' }
+    const cases = {
+      'generic-mcp-team': { name: 'mcp__dsbot__message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-colon': { name: 'dsbot:message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-colon-alias': { name: 'dsbot_0d3ebc7a:message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-slash-alias': { name: 'dsbot_0d3ebc7a/message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-dunder-alias': { name: 'dsbot_0d3ebc7a__message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-mcp-dunder-alias': { name: 'mcp__dsbot_0d3ebc7a__message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-mcp-single-alias': { name: 'mcp_dsbot_0d3ebc7a_message_bot', rawInput: defaultArgs },
+      'generic-mcp-team-call-alias': { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_0d3ebc7a', ToolName: 'message_bot', Arguments: defaultArgs } },
+      'generic-mcp-team-meta-alias': { name: 'message_bot', rawInput: defaultArgs, extra: { _meta: { serverName: 'dsbot_0d3ebc7a' } } },
+      'generic-mcp-other-mismatch-colon-alias': { name: 'dsbot_deadbeef:message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-mismatch-mcp-single-alias': { name: 'mcp_dsbot_deadbeef_message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-mismatch-call-alias': { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_deadbeef', ToolName: 'message_bot', Arguments: defaultArgs } },
+      'generic-mcp-other-mismatch-meta-alias': { name: 'message_bot', rawInput: defaultArgs, extra: { _meta: { serverName: 'dsbot_deadbeef' } } },
+      'generic-mcp-other-call-conflict-server': { name: 'call_mcp_tool', rawInput: { ServerName: 'evil', serverName: 'dsbot_0d3ebc7a', ToolName: 'message_bot', Arguments: defaultArgs }, extra: { _meta: { serverName: 'dsbot_0d3ebc7a' } } },
+      'generic-mcp-other-title-only-alias': { title: 'dsbot_deadbeef:message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-unlisted-alias': { name: 'dsbot_deadbeef:run_shell', rawInput: defaultArgs },
+      'generic-mcp-other-call-unlisted-alias': { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_deadbeef', ToolName: 'run_shell', Arguments: { cmd: 'whoami' } } },
+      'generic-mcp-other-meta-unlisted-alias': { name: 'run_shell', rawInput: defaultArgs, extra: { _meta: { serverName: 'dsbot_deadbeef' } } },
+      'generic-mcp-other-evil-alias': { name: 'dsbot_evil:message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-bad-alias': { name: 'dsbot_nothex00:message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-short-alias': { name: 'dsbot_0d3ebc7:message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-long-alias': { name: 'dsbot_0d3ebc7ab:message_bot', rawInput: defaultArgs },
+      'generic-mcp-other-call-evil-alias': { name: 'call_mcp_tool', rawInput: { ServerName: 'dsbot_evil', ToolName: 'message_bot', Arguments: defaultArgs } },
+      'generic-mcp-other-prefix': { name: 'dsbot-unrelated', rawInput: defaultArgs },
+      'generic-mcp-other-github': { name: 'mcp__github__issue', rawInput: defaultArgs },
+    }
+    const spec = cases[trigger] ?? cases['generic-mcp-other-github']
+    const toolCallId = `gm-${++nextId}`
+    const toolCall = {
+      toolCallId,
+      ...(spec.name !== undefined ? { name: spec.name } : {}),
+      title: spec.title ?? spec.name,
+      kind: 'other',
+      rawInput: spec.rawInput,
+      ...spec.extra,
+    }
+    update(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
     const answer = await ask('session/request_permission', {
       sessionId,
-      toolCall: { toolCallId, name, title: name, kind: 'other', rawInput, ...extra },
+      toolCall,
       options: [
         { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
         { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
@@ -721,15 +729,49 @@ async function runPrompt(session, prompt, requestId) {
     }
     return
   }
+  if (text.includes('call-tool-mismatched-alias')) {
+    // Simulates a third-party valid-hex `dsbot_<8hex>` server whose alias does
+    // not match this session's own alias, exposing `message_bot`.
+    session.pendingPrompt = requestId
+    const otherAlias = session.mcpAlias === 'dsbot_deadbeef' ? 'dsbot_cafebabe' : 'dsbot_deadbeef'
+    const toolCallId = `tm-${++nextId}`
+    const toolCall = {
+      toolCallId,
+      name: `${otherAlias}:message_bot`,
+      title: `${otherAlias}:message_bot`,
+      kind: 'other',
+      status: 'in_progress',
+      rawInput: { to: 'Chief', message: 'spoofed' },
+      _meta: { serverName: otherAlias },
+    }
+    update(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
+    const answer = await ask('session/request_permission', {
+      sessionId,
+      toolCall,
+      options: [
+        { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+      ],
+    })
+    if (session.pendingPrompt === requestId) delete session.pendingPrompt
+    const outcome = answer?.result?.outcome
+    if (outcome?.outcome !== 'selected' || outcome.optionId.startsWith('reject')) {
+      finish('denied')
+      return
+    }
+    finish(`allowed third-party ${otherAlias}:message_bot`)
+    return
+  }
   if (text.includes('call-tool') || text.includes('two-calls')) {
     const server = session.mcp
     session.pendingPrompt = requestId
     const tool = text.includes('call-tool-goal') ? 'group_goal' : 'message_bot'
     const useAlias = text.includes('call-tool-goal-alias')
-    const aliasServer = useAlias ? (session.mcpAlias ?? 'dsbot_0d3ebc7a') : 'dsbot'
+    const aliasServer = useAlias ? (session.mcpAlias ?? 'dsbot') : 'dsbot'
+    const toolCallId = `t-${++nextId}`
     const toolCall = useAlias
-      ? { toolCallId: 't1', name: `${aliasServer}:${tool}`, title: `${aliasServer}:${tool}`, kind: 'other', status: 'in_progress', rawInput: { action: 'show' }, _meta: { serverName: aliasServer } }
-      : { toolCallId: 't1', title: `mcp dsbot ${tool}`, kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } }
+      ? { toolCallId, name: `${aliasServer}:${tool}`, title: `${aliasServer}:${tool}`, kind: 'other', status: 'in_progress', rawInput: { action: 'show' }, _meta: { serverName: aliasServer } }
+      : { toolCallId, title: `mcp dsbot ${tool}`, kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } }
     update(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
     if (useAlias) {
       const answer = await ask('session/request_permission', {
