@@ -2654,6 +2654,10 @@ var init_phone = __esm({
       "The Server address must start with ws:// or wss://": "服务器地址必须以 ws:// 或 wss:// 开头",
       "The browser runs the page the Server sends. Only use a Server you trust.": "浏览器运行服务器发来的网页。请只使用你信任的服务器。",
       "The code works once. It stops working in {count} min.": "这个码只能用一次，{count} 分钟后失效。",
+      "The computer has too many remote connections right now. Please try again shortly.": "电脑当前远控连接过多，请稍后再试。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "中转服务器流量紧张或网络拥塞，连接已中断，请稍后再试。",
+      "The relay server is busy right now due to high traffic. Please try again later.": "中转服务器当前资源紧张，请稍后再试。",
+      "The relay server is currently at capacity. Please try again later.": "中转服务器当前负载已满，请稍后再试。",
       "This phone is not paired": "这台手机没有配对",
       "Turn on & pair": "开启并配对",
       "Turn on phone access first": "请先打开手机访问",
@@ -7039,6 +7043,10 @@ var init_phone2 = __esm({
       "The Server address must start with ws:// or wss://": "サーバーのアドレスは ws:// または wss:// で始める必要があります",
       "The browser runs the page the Server sends. Only use a Server you trust.": "ブラウザーはサーバーから送信されたページを実行します。信頼できるサーバーのみを使用してください。",
       "The code works once. It stops working in {count} min.": "このコードは 1 回だけ使えます。{count} 分後に無効になります。",
+      "The computer has too many remote connections right now. Please try again shortly.": "このコンピューターへのリモート接続が多すぎます。しばらくしてから再試行してください。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "トラフィックの集中によりリレー接続が中断されました。しばらくしてから再試行してください。",
+      "The relay server is busy right now due to high traffic. Please try again later.": "現在リレーサーバーのアクセスが集中しています。しばらくしてから再試行してください。",
+      "The relay server is currently at capacity. Please try again later.": "現在リレーサーバーが満員です。しばらくしてから再試行してください。",
       "This phone is not paired": "このスマートフォンはペアリングされていません",
       "Turn on & pair": "オンにしてペアリング",
       "Turn on phone access first": "先にスマートフォンからのアクセスをオンにしてください",
@@ -11881,6 +11889,10 @@ var init_phone3 = __esm({
       "The Server address must start with ws:// or wss://": "서버 주소는 ws:// 또는 wss://로 시작해야 합니다",
       "The browser runs the page the Server sends. Only use a Server you trust.": "브라우저는 서버가 보낸 페이지를 실행합니다. 신뢰하는 서버만 사용하세요.",
       "The code works once. It stops working in {count} min.": "이 코드는 한 번만 사용할 수 있으며 {count}분 후에 만료됩니다.",
+      "The computer has too many remote connections right now. Please try again shortly.": "컴퓨터의 원격 연결이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "트래픽 혼잡으로 릴레이 연결이 중단되었습니다. 잠시 후 다시 시도해 주세요.",
+      "The relay server is busy right now due to high traffic. Please try again later.": "트래픽이 많아 릴레이 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+      "The relay server is currently at capacity. Please try again later.": "릴레이 서버 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
       "This phone is not paired": "이 휴대폰은 페어링되어 있지 않습니다",
       "Turn on & pair": "켜고 페어링",
       "Turn on phone access first": "먼저 휴대폰 접근을 켜세요",
@@ -16724,6 +16736,10 @@ var init_phone4 = __esm({
       "The Server address must start with ws:// or wss://": "La dirección del servidor debe empezar por ws:// o wss://",
       "The browser runs the page the Server sends. Only use a Server you trust.": "El navegador ejecuta la página que envía el servidor. Usa solo un servidor de confianza.",
       "The code works once. It stops working in {count} min.": "El código sirve una sola vez. Caduca en {count} min.",
+      "The computer has too many remote connections right now. Please try again shortly.": "El equipo tiene demasiadas conexiones remotas en este momento. Inténtalo de nuevo en breve.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La conexión de retransmisión se interrumpió debido al alto tráfico. Inténtalo de nuevo en breve.",
+      "The relay server is busy right now due to high traffic. Please try again later.": "El servidor de retransmisión está saturado en este momento. Inténtalo de nuevo más tarde.",
+      "The relay server is currently at capacity. Please try again later.": "El servidor de retransmisión está al límite de su capacidad. Inténtalo de nuevo más tarde.",
       "This phone is not paired": "Este teléfono no está vinculado",
       "Turn on & pair": "Activar y vincular",
       "Turn on phone access first": "Activa primero el acceso desde el teléfono",
@@ -21567,6 +21583,10 @@ var init_phone5 = __esm({
       "The Server address must start with ws:// or wss://": "L’adresse du serveur doit commencer par ws:// ou wss://",
       "The browser runs the page the Server sends. Only use a Server you trust.": "Le navigateur exécute la page envoyée par le serveur. Utilisez uniquement un serveur de confiance.",
       "The code works once. It stops working in {count} min.": "Le code ne sert qu’une fois. Il expire dans {count} min.",
+      "The computer has too many remote connections right now. Please try again shortly.": "L'ordinateur a trop de connexions à distance en ce moment. Veuillez réessayer sous peu.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La connexion relais a été interrompue en raison d'un trafic élevé. Veuillez réessayer sous peu.",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Le serveur relais est actuellement surchargé. Veuillez réessayer plus tard.",
+      "The relay server is currently at capacity. Please try again later.": "Le serveur relais a atteint sa capacité maximale. Veuillez réessayer plus tard.",
       "This phone is not paired": "Ce téléphone n’est pas associé",
       "Turn on & pair": "Activer et associer",
       "Turn on phone access first": "Activez d’abord l’accès depuis le téléphone",
@@ -26409,6 +26429,10 @@ var init_phone6 = __esm({
       "The Server address must start with ws:// or wss://": "Die Serveradresse muss mit ws:// oder wss:// beginnen",
       "The browser runs the page the Server sends. Only use a Server you trust.": "Der Browser führt die vom Server gesendete Seite aus. Verwende nur einen Server, dem du vertraust.",
       "The code works once. It stops working in {count} min.": "Der Code funktioniert einmal. Er läuft in {count} Min. ab.",
+      "The computer has too many remote connections right now. Please try again shortly.": "Der Computer hat derzeit zu viele Fernverbindungen. Bitte versuche es in Kürze erneut.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "Die Relay-Verbindung wurde wegen hoher Auslastung unterbrochen. Bitte versuche es in Kürze erneut.",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Der Relay-Server ist derzeit stark ausgelastet. Bitte versuche es später erneut.",
+      "The relay server is currently at capacity. Please try again later.": "Der Relay-Server ist derzeit voll ausgelastet. Bitte versuche es später erneut.",
       "This phone is not paired": "Dieses Telefon ist nicht gekoppelt",
       "Turn on & pair": "Aktivieren und koppeln",
       "Turn on phone access first": "Schalte zuerst den Telefonzugriff ein",
@@ -97863,8 +97887,20 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+var CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === "string" ? phone.error : "";
+  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
+  return hostText(raw);
+}
 function statusText3(phone, mode) {
-  if (phone.error) return hostText(phone.error);
+  if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
@@ -122880,13 +122916,14 @@ var NOOP = () => {
 var isTeamSession = (snap, sessionId) => Boolean(
   sessionId !== void 0 && (snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0)
 );
-function installBotConversationActive({ uiConversation, sessions: sessions2, roster }) {
+function installBotConversationActive({ uiConversation, sessions: sessions2, uiSession, roster }) {
   if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function" || typeof sessions2?.binding !== "function") {
     return NOOP;
   }
   let disposed = false;
   const activated = /* @__PURE__ */ new WeakSet();
   const sessionUnsubs = /* @__PURE__ */ new Map();
+  const retainUnsubs = /* @__PURE__ */ new Map();
   const disposeView = uiConversation.views.register({
     target: BOT_ACTIVE_VIEW_TARGET,
     create: () => ({
@@ -122901,6 +122938,13 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (entry !== void 0) {
       sessionUnsubs.delete(sessionId);
       entry.off();
+    }
+  };
+  const stopWatchingRetain = (sessionId) => {
+    const off = retainUnsubs.get(sessionId);
+    if (off !== void 0) {
+      retainUnsubs.delete(sessionId);
+      off();
     }
   };
   const activateIfBlank = (sessionId, row) => {
@@ -122953,18 +122997,29 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (!rosterSnap?.ready) return;
     const byId = sessions2.list?.getSnapshot?.()?.byId ?? {};
     const candidateIds = /* @__PURE__ */ new Set();
+    const retainCandidateIds = /* @__PURE__ */ new Set();
     for (const row of Object.values(byId)) {
-      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id);
+      if (isTeamSession(rosterSnap, row?.id)) {
+        candidateIds.add(row.id);
+        if (row.blank === true) retainCandidateIds.add(row.id);
+      }
     }
     for (const bot of rosterSnap.bots ?? []) {
       const id = currentPart(bot);
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     for (const room2 of rosterSnap.rooms ?? []) {
       const id = room2?.sessionId ?? room2?.id;
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     const activeIds = /* @__PURE__ */ new Set();
+    const wantedRetainIds = /* @__PURE__ */ new Set();
     for (const id of candidateIds) {
       let binding;
       try {
@@ -122972,9 +123027,25 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       } catch {
         continue;
       }
-      if (binding === void 0) continue;
+      if (binding === void 0) {
+        if (retainCandidateIds.has(id) && typeof sessions2.retainInfo === "function") {
+          wantedRetainIds.add(id);
+          if (!retainUnsubs.has(id)) {
+            try {
+              const off = sessions2.retainInfo(id)?.subscribe?.(sync2);
+              if (typeof off === "function") retainUnsubs.set(id, off);
+            } catch {
+            }
+          }
+        }
+        continue;
+      }
+      stopWatchingRetain(id);
       activeIds.add(id);
       activateIfBlank(id, byId[id]);
+    }
+    for (const id of Array.from(retainUnsubs.keys())) {
+      if (!wantedRetainIds.has(id)) stopWatchingRetain(id);
     }
     for (const id of Array.from(sessionUnsubs.keys())) {
       if (!activeIds.has(id)) stopWatchingSession(id);
@@ -122982,12 +123053,15 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
   };
   const offList = sessions2.list?.subscribe?.(sync2) ?? NOOP;
   const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync2) ?? NOOP;
   sync2();
   return () => {
     if (disposed) return;
     disposed = true;
     offList();
     offRoster();
+    offCurrent();
+    for (const id of Array.from(retainUnsubs.keys())) stopWatchingRetain(id);
     for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id);
     disposeView();
   };
@@ -134226,7 +134300,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installCompiledStyles(ANNOTATION_CSS, "text-annotation"),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
