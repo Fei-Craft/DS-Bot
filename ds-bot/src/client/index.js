@@ -47,6 +47,7 @@ import { HANDOFF_CSS } from './handoff-card.js'
 import { COMPUTER_CSS } from './computer.js'
 import { PluginTail } from './plugin-tail.js'
 import { installHeaderNavigation } from './header-navigation.js'
+import { installBotConversationActive } from './bot-conversation-active.js'
 import { AssistantCell, TriggerCell, ProfileUpdateCell, TurnProcessCell, Nothing, CellEmpty, TurnTailCell, ToolCell } from './cells.js'
 import { SaveFileAction } from './file-save.js'
 import { fileMentionSource } from './mention-source.js'
@@ -116,7 +117,7 @@ import { agentSessionToReuse, singleFlight } from './agent-new.js'
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
-import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember } from './host-service.js'
+import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember, resolveServiceInjectKeys } from './host-service.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout']
 
@@ -194,9 +195,9 @@ export function apply(ctx) {
   // A navigation this plugin started: the surface effect trusts the id it lands on.
   let expected = null
   const setPlain = (plain) => surface.set(state => (state.plain === plain ? state : { ...state, plain }))
-  // A DSH Agent Session shows the plain conversation: the Bot details and browser
-  // panels would follow it and report it is not on the team, so they close.
-  const dropPanels = () => ui.set(state => (state.details || state.renaming ? { ...state, details: null, view: 'details', renaming: false, tab: null } : state))
+  // A DSH Agent Session shows the plain conversation: the Bot details, browser
+  // panels, and any active Live voice session close so nothing reopens on return.
+  const dropPanels = () => ui.set(state => (state.details || state.renaming || state.voice ? { ...state, details: null, view: 'details', renaming: false, tab: null, voice: null } : state))
   // Unread marks, reactions, visits and rescued drafts stay synced across windows and pagehide.
   ctx.effect(() => store.attachWindowListeners(window), 'ds-bot: follow other windows and visits')
   const refreshed = new Set()
@@ -764,7 +765,7 @@ export function apply(ctx) {
         cancelMessageJump = null
         clearEarlierJump()
         const fromInbox = ui.getSnapshot().inbox === true
-        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
+        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
         setPlain(true)
         show(sessionId)
       },
@@ -888,11 +889,11 @@ export function apply(ctx) {
         if (controller === undefined || span === undefined) return
         controller.toggleSource(CHATS_SOURCE, { trigger: '@', query: '', quoted: false, position: 'inline', span })
       },
-      speech: () => ctx.get('remote.speech') ?? undefined,
+      speech: () => readServiceMember(ctx, 'remote', 'speech') ?? undefined,
       voiceSetup: (providerId) => {
         const navigation = ctx.get('pluginNavigation')
         if (navigation !== undefined) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) }
-        const speech = ctx.get('remote.speech')
+        const speech = readServiceMember(ctx, 'remote', 'speech')
         return speech === undefined || typeof providerId !== 'string' || providerId.trim() === '' ? null : { prepare: () => requestPreparation(speech, providerId) }
       },
       closingReply: (sessionId, turn) => {
@@ -922,6 +923,110 @@ export function apply(ctx) {
           const conversation = ctx.uiConversation.binding(binding)
           const offChat = conversation.target('chat').subscribe(listener)
           const offOpen = conversation.openTurn.subscribe(listener)
+          return () => { offChat(); offOpen() }
+        } catch {
+          return () => {}
+        }
+      },
+      watchStream: (sessionId, listener) => {
+        try {
+          const binding = ctx.sessions.binding(sessionId)
+          if (binding === undefined || typeof listener !== 'function') return () => {}
+          const conversation = ctx.uiConversation.binding(binding)
+          let streamGen = 0
+          let activeAttempt = null
+          let lastStreamText = ''
+          let lastOpenTurn = null
+          // Baseline existing closed turns at subscribe time so historical replies
+          // are never spuriously spoken aloud when opening Live voice on an old chat.
+          let lastClosedTurn = -1
+          {
+            const initSnap = conversation.target('chat').getSnapshot()
+            const initOpen = conversation.openTurn.getSnapshot()
+            const initTurns = initSnap?.timeline?.turns
+            if (initTurns) {
+              for (const key of initTurns.keys()) {
+                if (Number.isInteger(key) && key !== initOpen && key > lastClosedTurn) {
+                  lastClosedTurn = key
+                }
+              }
+            }
+          }
+          const notify = () => {
+            const snap = conversation.target('chat').getSnapshot()
+            const openTurn = conversation.openTurn.getSnapshot()
+            const turns = snap?.timeline?.turns
+            if (!turns) return
+            if (Number.isInteger(openTurn)) {
+              if (openTurn !== lastOpenTurn) {
+                if (activeAttempt !== null) {
+                  listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                  activeAttempt = null
+                }
+                lastOpenTurn = openTurn
+                lastStreamText = ''
+              }
+              const loc = turns.get(openTurn)
+              const liveText = (loc?.data?.get('turn-tail')?.closing?.blocks ?? [])
+                .filter(b => b.kind === 'text' && typeof b.text === 'string')
+                .map(b => b.text)
+                .join('\n\n')
+              if (!liveText) {
+                // Closing text cleared between steps (e.g. tool call or mid-turn steer);
+                // close the previous generation so the next step mints a fresh attemptId.
+                if (activeAttempt !== null) {
+                  listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                  activeAttempt = null
+                  lastStreamText = ''
+                }
+                return
+              }
+              if (liveText !== lastStreamText) {
+                const resetGeneration = activeAttempt === null || (lastStreamText !== '' && !liveText.startsWith(lastStreamText))
+                if (resetGeneration) {
+                  if (activeAttempt !== null) {
+                    listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                  }
+                  activeAttempt = `turn:${openTurn}:gen:${++streamGen}`
+                  listener('stream', { sessionId, attemptId: activeAttempt, phase: 'start' })
+                }
+                lastStreamText = liveText
+                listener('stream', { sessionId, attemptId: activeAttempt, text: liveText, cumulative: true })
+              }
+            } else {
+              let maxTurn = -1
+              for (const key of turns.keys()) if (Number.isInteger(key) && key > maxTurn) maxTurn = key
+              let emittedSettled = false
+              if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
+                const closed = closingReplyText(snap, maxTurn)
+                if (typeof closed === 'string' && closed !== '') {
+                  const settledAttempt = activeAttempt
+                  lastClosedTurn = maxTurn
+                  lastOpenTurn = null
+                  lastStreamText = ''
+                  activeAttempt = null
+                  emittedSettled = true
+                  // Deliver settled reply BEFORE ending the attempt so Cascade reconciles
+                  // any extra closing tokens against the active splitter without re-reading,
+                  // and include the active attemptId so retired zero-text turns match directly.
+                  listener('message', {
+                    sessionId,
+                    item: { kind: 'bot', text: closed, turn: maxTurn, ...(settledAttempt ? { attemptId: settledAttempt } : {}) },
+                  })
+                  if (settledAttempt !== null) {
+                    listener('stream', { sessionId, attemptId: settledAttempt, phase: 'end' })
+                  }
+                }
+              }
+              if (!emittedSettled && activeAttempt !== null) {
+                listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                activeAttempt = null
+                lastStreamText = ''
+              }
+            }
+          }
+          const offChat = conversation.target('chat').subscribe(notify)
+          const offOpen = conversation.openTurn.subscribe(notify)
           return () => { offChat(); offOpen() }
         } catch {
           return () => {}
@@ -1109,13 +1214,30 @@ export function apply(ctx) {
         offDirectMounted = null
         off?.()
       }
-      const mountedFiber = scope.inject(['sidebarRight.mounted'], (mountedScope) => {
-        mountedScope.effect(() => {
+      let activeMounted = null
+      let offInjectedMounted = null
+      const injectedMounted = new Map()
+      const rebindInjectedMounted = () => {
+        const next = injectedMounted.get('sidebarRight:mounted') ?? injectedMounted.get('sidebarRight.mounted') ?? null
+        if (next === activeMounted) return
+        offInjectedMounted?.()
+        offInjectedMounted = null
+        activeMounted = next
+        if (activeMounted && typeof activeMounted.subscribe === 'function') {
           releaseDirectMounted()
-          const off = mountedScope['sidebarRight.mounted']?.subscribe?.(() => switchWindow.moved())
-          return () => { off?.() }
-        }, 'ds-bot: sidebarRight.mounted')
-      })
+          offInjectedMounted = activeMounted.subscribe(() => switchWindow.moved()) ?? null
+        }
+      }
+      const mountedFibers = resolveServiceInjectKeys(scope, 'sidebarRight', 'mounted').map(key => scope.inject([key], (mountedScope) => {
+        mountedScope.effect(() => {
+          injectedMounted.set(key, mountedScope[key] ?? null)
+          rebindInjectedMounted()
+          return () => {
+            injectedMounted.delete(key)
+            rebindInjectedMounted()
+          }
+        }, `ds-bot: ${key}`)
+      }))
       if (!hasContextProperty(scope, 'sidebarRight.mounted')) {
         offDirectMounted = scope.sidebarRight?.mounted?.subscribe?.(() => switchWindow.moved()) ?? null
       }
@@ -1125,7 +1247,17 @@ export function apply(ctx) {
         if (next && !drawer && drawerOpened(rightColumnOpen(document)) === 'collapse-column') collapseColumn()
         drawer = next
       })
-      return () => { clearTimeout(switchTimer); observer.disconnect(); releaseDirectMounted(); mountedFiber.dispose(); offUi() }
+      return () => {
+        clearTimeout(switchTimer)
+        observer.disconnect()
+        releaseDirectMounted()
+        offInjectedMounted?.()
+        offInjectedMounted = null
+        activeMounted = null
+        injectedMounted.clear()
+        for (const fiber of mountedFibers) fiber?.dispose?.()
+        offUi()
+      }
     }, 'ds-bot: one right panel')
   })
 
@@ -1298,6 +1430,15 @@ export function apply(ctx) {
     return () => { settingsShell?.dispose(); settingsShell = null; offStyles() }
   }, 'ds-bot: settings shell')
   const sidebarInject = () => ({ actions, hooks: { ...face().hooks, botCompletions } })
+  // Plugin mode delegates shortcuts to DSH and never runs in its own window, so pass an
+  // explicit `dsh` object when Overlays falls back to rendering SettingsDialog directly.
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null,
+  })
+  const overlayFace = () => ({ ...face(), dsh: PLUGIN_DSH })
   const installShell = () => [
     () => { shellSheets += 1; return () => { shellSheets -= 1 } },
     ...SHELL_SHEETS.map(([text, tag]) => () => installCompiledStyles(text, tag)),
@@ -1317,7 +1458,7 @@ export function apply(ctx) {
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow('settings.launcher', { priority: BOT_PRIORITY, inject: face }, AccountLauncher),
-    () => shadow('shell.overlay', { id: 'bot', order: 50, inject: face }, Overlays),
+    () => shadow('shell.overlay', { id: 'bot', order: 50, inject: overlayFace }, Overlays),
     () => shadow('shell.overlay', { id: 'bot-signin', order: 55, inject: face }, DeepSeekSignIn),
     () => shadow('shell.overlay', { id: 'bot-toast', order: 60, inject: face }, ErrorToast),
   ]
@@ -1329,6 +1470,7 @@ export function apply(ctx) {
     () => installCompiledStyles(ANNOTATION_CSS, 'text-annotation'),
     () => installMentions(),
     () => installAtMenu(),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow('conversation.chat.text-interaction', { key: 'quote', priority: BOT_PRIORITY, locale: 'messageQuotes', inject: face }, TextSelectionAction),
     () => shadow('conversation.chat.node', { key: 'assistant-step', priority: BOT_PRIORITY, locale: 'chat', inject: assistantFace }, AssistantCell),

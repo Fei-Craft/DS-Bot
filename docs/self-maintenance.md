@@ -199,7 +199,7 @@ Use this checklist when inspecting live Bot behavior, compaction, tools, channel
 9. **Other Host Subsystems to Check (`api/`, `plugins/`, `code-mode/`, `phone-transports.js`, `session-pool.js`, `approval-review.js`, `telemetry.js`):**
    - **Local API & MCP (`src/host/api/`):** off by default (`127.0.0.1:17830`), Bearer tokens hashed in `api-tokens.json`, audit log in `api-audit.jsonl`.
    - **Plugins (`src/host/plugins/`):** consent fingerprints (`ui-plugin-consent.json`) and offline-first kill-list (`plugin-kill-list.json`) gate activation before `setBundleEnabled(true)`.
-   - **Code Mode v2 (`code-mode.js`, `src/host/code-mode/`, `script-schedules.js`):** opt-in (`config.codeMode.enabled: true`), executes scripts in `sandbox-worker.mjs`.
+   - **Code Mode (`code-mode.js`, `src/host/code-mode/`, `script-schedules.js`):** on by default (`config.codeMode.enabled: false` turns it off for Bots without a mode of their own), executes scripts in `sandbox-worker.mjs`.
    - **Remote Transports & Cloud Auth (`phone-transports.js`, `cloud-auth.js`):** supports Relay (`wss://relay.dsbot.app/v1/link`) plus direct LAN / Tailscale / SSH tunnel transports.
    - **Session Pool, Auto-Approval & Telemetry (`session-pool.js`, `approval-review.js`, `telemetry.js`):** idle session recycling, optional risk-driven auto-approval review, and opt-in telemetry gated on `noticeAccepted` + `DS_BOT_TELEMETRY_DISABLED` / `DO_NOT_TRACK`.
 
