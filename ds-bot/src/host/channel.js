@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -819,6 +820,8 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  const liveVoiceLifetime = new AbortController()
+  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1184,10 +1187,22 @@ export function install(rt) {
         }
         // A long Bot post's file (attachLong), for the group chat's "Show all".
         case 'file-text': {
-          if (typeof body.file?.attachmentId !== 'string') return fail('No file named', 'bot/invalid')
+          if (typeof body.file?.attachmentId !== 'string' || body.file.attachmentId.trim() === '') return fail('No file named', 'bot/invalid')
           await rt.load()
           await rt.loadSecrets()
-          const read = await rt.fileText(body.file, undefined, rt.roomFileTextMask())
+          // Remote callers must never pass an unverified attachmentId (or spoof a team
+          // sessionId) to read attachments belonging to isolated Classic Agents or
+          // unadopted standalone DSH sessions. Resolve the server-owned attachment record
+          // strictly within the caller's authorized sessions before reading bytes.
+          const resolvedFile = remote
+            ? (typeof rt.mobileEndpoint === 'function'
+                ? await rt.mobileEndpoint('file-text-resolve', body, {
+                    allowAgents: meta?.browser === true ? meta?.allowBrowserAgents === true : true,
+                  })
+                : undefined)
+            : body.file
+          if (resolvedFile === undefined) return fail('This file cannot be read here', 'bot/unavailable')
+          const read = await rt.fileText(resolvedFile, undefined, rt.roomFileTextMask())
           return read === undefined ? fail('This file cannot be read here', 'bot/unavailable') : ok(read)
         }
         case 'earlier':
@@ -1551,6 +1566,7 @@ export function install(rt) {
             typeof body.parentSessionId === 'string' && body.parentSessionId !== '' ? body.parentSessionId : undefined,
           ))
         case 'dismiss-question':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.questions, body.sessionId) !== undefined) {
             const card = state.questions[body.sessionId]
@@ -1567,6 +1583,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'dismiss-view':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]
@@ -1823,6 +1840,8 @@ export function install(rt) {
               ...(entry.name ? { name: entry.name } : {}),
             })))
             const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+            const liveHeader = formatLiveContextHeader(body.liveContext)
+            const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
             delivered = await rt.sendUser({
               sessionId: body.sessionId,
               requestId,
@@ -1832,7 +1851,7 @@ export function install(rt) {
               mode,
               ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
               content: [
-                ...(text === '' ? [] : [{ type: 'text', text }]),
+                ...(promptText === '' ? [] : [{ type: 'text', text: promptText }]),
                 ...imageBlocks,
               ],
               ...(files.length > 0 ? { files } : {}),
@@ -3627,6 +3646,7 @@ export function install(rt) {
     // next owner.
     return () => {
       disposed = true
+      liveVoiceLifetime.abort()
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       stagedUploads.disposeSync()
       staged.clear()

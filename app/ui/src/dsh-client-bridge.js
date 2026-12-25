@@ -1214,7 +1214,8 @@ export function createDshClientLoader({
   const mountedMetaSheets = new Set()
   let detachGlobalLoader = null
 
-  const clearMountedMetaSheets = (ownerId) => {
+  const clearPluginStyles = (ownerId) => {
+    removeOwnedPluginStyles(ownerId)
     const prefix = `${ownerId}:`
     for (const key of Array.from(mountedMetaSheets)) {
       if (key.startsWith(prefix)) mountedMetaSheets.delete(key)
@@ -1473,8 +1474,7 @@ export function createDshClientLoader({
       return exportsObj
     } catch (error) {
       claimStyles(ownerId, before)
-      removeOwnedPluginStyles(ownerId)
-      clearMountedMetaSheets(ownerId)
+      clearPluginStyles(ownerId)
       throw error
     } finally {
       materializing.delete(key)
@@ -1496,8 +1496,7 @@ export function createDshClientLoader({
     if (DEFAULT_SEED_DESCRIPTORS.has(normalized)) {
       seedsPromise = null
     }
-    removeOwnedPluginStyles(normalized)
-    clearMountedMetaSheets(normalized)
+    clearPluginStyles(normalized)
   }
 
   // One theme registry per loader: every plugin context shares the same themes and
@@ -1564,15 +1563,16 @@ export function createDshClientLoader({
     const resolveService = (name) => {
       if (name === 'layout') return resolveLayout()
       if (localServices.has(name)) return localServices.get(name)
-      if (typeof name === 'string' && name.startsWith('remote.')) {
+      if (typeof name === 'string' && (name.startsWith('remote.') || name.startsWith('remote:'))) {
         const ns = name.slice('remote.'.length)
         if (ns === '' || ns === '__proto__' || Object.hasOwn(Object.prototype, ns)) return undefined
         return remote[ns]
       }
-      if (typeof name === 'string' && name.startsWith('uiSession.')) {
+      if (typeof name === 'string' && (name.startsWith('uiSession.') || name.startsWith('uiSession:'))) {
         const prop = name.slice('uiSession.'.length)
         if (prop === '' || prop === '__proto__' || Object.hasOwn(Object.prototype, prop)) return undefined
-        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        const altName = name.includes(':') ? `uiSession.${prop}` : `uiSession:${prop}`
+        const direct = ctx.get?.(name) ?? runtime?.get?.(name) ?? ctx.get?.(altName) ?? runtime?.get?.(altName)
         if (direct !== undefined) return direct
         const sessionService = resolveService('uiSession')
         if (sessionService && typeof sessionService === 'object' && Object.hasOwn(sessionService, prop)) {
@@ -1612,8 +1612,11 @@ export function createDshClientLoader({
       get layout() { return resolveLayout() },
       get uiSession() { return resolveService('uiSession') },
       get 'uiSession.adapter'() { return resolveService('uiSession.adapter') },
+      get 'uiSession:adapter'() { return resolveService('uiSession:adapter') },
       get 'uiSession.sessionStatus'() { return resolveService('uiSession.sessionStatus') },
+      get 'uiSession:sessionStatus'() { return resolveService('uiSession:sessionStatus') },
       get 'uiSession.pendingInteractions'() { return resolveService('uiSession.pendingInteractions') },
+      get 'uiSession:pendingInteractions'() { return resolveService('uiSession:pendingInteractions') },
       get sessions() { return resolveService('sessions') },
       get workspaces() { return resolveService('workspaces') },
       logger,
@@ -1639,7 +1642,7 @@ export function createDshClientLoader({
       },
       inject: (deps, callback) => {
         const fn = typeof deps === 'function' ? deps : callback
-        if (typeof fn !== 'function') return { dispose: () => {} }
+        if (typeof fn !== 'function' || requiresConfigForms(deps)) return { dispose: () => {} }
         let disposed = false
         let cleanup = null
         const result = runIsolated('inject', fn, dshCtx)
@@ -1654,9 +1657,9 @@ export function createDshClientLoader({
         return { dispose }
       },
       plugin: (subPlugin, subConfig) => {
-        const applyFn = resolvePluginApply(subPlugin)
-        if (!applyFn) return { dispose: () => {} }
-        const result = runIsolated('plugin', applyFn, dshCtx, subConfig)
+        const plugin = resolveClientPlugin(subPlugin)
+        if (!plugin || plugin.needsForms) return { dispose: () => {} }
+        const result = runIsolated('plugin', plugin.apply, dshCtx, subConfig)
         const dispose = typeof result === 'function' ? result : (typeof result?.dispose === 'function' ? () => result.dispose() : () => {})
         ctx.effect(() => dispose)
         return { dispose }
@@ -1714,17 +1717,18 @@ export function createDshClientLoader({
     }
 
     const mod = materialize(ownerId, ownerId, seeds)
-    const applyFn = resolvePluginApply(mod)
-    if (!applyFn) {
-      throw new TypeError(`DSH client plugin "${ownerId}" did not export an apply function`)
+    const plugin = resolveClientPlugin(mod)
+    if (!plugin || plugin.needsForms) {
+      // The factory may have installed styles, but other clients can still require its exports.
+      clearPluginStyles(ownerId)
+      if (!plugin) throw new TypeError(`DSH client plugin "${ownerId}" did not export an apply function`)
+      throw new Error(`DSH client plugin "${ownerId}" requires configForms, which is unavailable in DS Bot Desktop`)
     }
 
+    const applyFn = plugin.apply
     return (ctx) => {
       const dshCtx = createDshContext(ctx, runtime, ownerId)
-      ctx.effect(() => () => {
-        removeOwnedPluginStyles(ownerId)
-        clearMountedMetaSheets(ownerId)
-      })
+      ctx.effect(() => () => clearPluginStyles(ownerId))
       return applyFn(dshCtx, {})
     }
   }
@@ -1740,16 +1744,20 @@ export function createDshClientLoader({
   }
 }
 
-function resolvePluginApply(mod) {
-  if (typeof mod === 'function') return mod
-  if (mod && typeof mod === 'object') {
-    if (typeof mod.apply === 'function') return mod.apply
-    if (typeof mod.default === 'function') return mod.default
-    if (mod.default && typeof mod.default === 'object' && typeof mod.default.apply === 'function') {
-      return mod.default.apply
-    }
+// Desktop has no owner-scoped form service. Only Cordis service declarations
+// require it; dsh.client.inject lists package dependencies, even for optional users.
+function requiresConfigForms(deps) {
+  return deps != null && typeof deps === 'object' && Object.hasOwn(Cordis.Inject.resolve(deps), 'configForms')
+}
+
+function resolveClientPlugin(mod) {
+  const plugin = typeof mod === 'function' || typeof mod?.apply === 'function' ? mod : mod?.default
+  const apply = typeof plugin === 'function' ? plugin : plugin?.apply
+  if (typeof apply !== 'function') return null
+  return {
+    apply,
+    needsForms: requiresConfigForms(mod.inject) || (plugin !== mod && requiresConfigForms(plugin.inject)),
   }
-  return null
 }
 
 let defaultBridge = null
