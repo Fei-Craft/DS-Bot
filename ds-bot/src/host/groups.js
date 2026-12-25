@@ -634,6 +634,8 @@ export function install(rt) {
     laterPosts.delete(roomId)
     stoppedFinishing.delete(roomId)
     roomStopGen.delete(roomId)
+    roomRoundSeq.delete(roomId)
+    forgetRoomSessionOwners(roomId)
     inFlightRoomDrains.delete(roomId)
     pendingSessionHandovers.delete(roomId)
     sessionClaimedSeqs.delete(roomId)
@@ -4808,6 +4810,8 @@ export function install(rt) {
   const warnInvite = (error) => rt.warn('ds-bot: external group delegation projection failed: %s', error?.message ?? error)
   rt.onRoomDelete?.(roomId => {
     clearRoomScanCaches(roomId)
+    roomRoundSeq.delete(roomId)
+    forgetRoomSessionOwners(roomId)
     try {
       existingWritableDb()?.deleteExternalGroupInvites?.(roomId)
     } catch (error) {
@@ -5336,6 +5340,18 @@ export function install(rt) {
   const roomStopGen = new Map()
   const roomRoundSeq = new Map()
   const sessionTurnSeq = new Map()
+  const roomSessionOwners = new Map()
+  const trackRoomSessionOwner = (room, sessionId = rt.sessionOfRoom?.(room)) => {
+    if (typeof room?.id !== 'string' || room.id === '') return
+    const sid = (typeof sessionId === 'string' && sessionId !== '') ? sessionId : rt.sessionOfRoom?.(room)
+    if (typeof sid === 'string' && sid !== '') roomSessionOwners.set(sid, room.id)
+  }
+  const forgetRoomSessionOwners = (roomId) => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    for (const [sid, ownerRoomId] of roomSessionOwners) {
+      if (ownerRoomId === roomId) roomSessionOwners.delete(sid)
+    }
+  }
   const bumpRoomStopGen = (roomId) => {
     if (typeof roomId === 'string' && roomId !== '') {
       roomStopGen.set(roomId, (roomStopGen.get(roomId) ?? 0) + 1)
@@ -8738,6 +8754,7 @@ export function install(rt) {
         })
       }
       if (unhandled.length === 0) {
+        trackRoomSessionOwner(room, liveSession?.id)
         liveHeadCleanCache.set(room.id, {
           session: asWeakRef(liveSession),
           sessionSeq: hasSessionSeq ? liveSession.seq : undefined,
@@ -8802,6 +8819,7 @@ export function install(rt) {
         return true
       }
       if (!usedDynamicBypass && (records.length > 0 || (room.log?.length ?? 0) === 0)) {
+        trackRoomSessionOwner(room, liveSession?.id)
         liveHeadCleanCache.set(room.id, {
           session: asWeakRef(liveSession),
           sessionSeq: hasSessionSeq ? liveSession.seq : undefined,
@@ -9211,6 +9229,7 @@ export function install(rt) {
     strippedPreStepByTurn.clear()
     roomRoundSeq.clear()
     sessionTurnSeq.clear()
+    roomSessionOwners.clear()
     for (const waiters of sessionTurnWaiters.values()) {
       for (const wake of [...waiters]) wake()
     }
@@ -9309,6 +9328,7 @@ export function install(rt) {
       ...(anchor !== undefined ? { anchor } : {}),
     }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
+    trackRoomSessionOwner(room)
     roomRoundSeq.set(room.id, (roomRoundSeq.get(room.id) ?? 0) + 1)
     rt.roomProgress.set(key, holder)
     rt.publishFeed?.('live', {})
@@ -12816,6 +12836,7 @@ export function install(rt) {
                 && Number.isInteger(sessionSeqBefore)
                 && sessionSeqBefore === eventsLenBefore
                 && idleRoomSession.seq === sessionSeqBefore
+              trackRoomSessionOwner(room, idleRoomSession?.id ?? roomSidBefore)
               cleanLiveRoomScans.set(room.id, {
                 session: asWeakRef(idleRoomSession),
                 sessionSeq: stampSessionSeq ? sessionSeqBefore : undefined,
@@ -13712,29 +13733,117 @@ export function install(rt) {
   }
   rt.recoverPendingRoomLedgerDispatches = recoverPendingRoomLedgerDispatches
 
-  const roomIdForAgent = (agent) => {
-    const id = agent?.id ?? agent?.session?.id
+  const PERMANENT_RETIRE_REASONS = new Set([
+    'room-deleted',
+    'bot-deleted',
+    'part-switched',
+    'group-new-part',
+    'task-archived',
+    'task-pruned',
+    'agent-archived',
+    'agent-removed',
+    'archived',
+    'released',
+  ])
+
+  const roomIdForSession = (sessionId, agent) => {
+    const id = (typeof sessionId === 'string' && sessionId !== '')
+      ? sessionId
+      : (agent?.id ?? agent?.session?.id)
     if (typeof id !== 'string' || id === '') return undefined
     const direct = rt.roomOf(id)
     if (direct !== undefined) return direct.id
     const past = rt.pastOwners?.get?.(id)
     if (past !== undefined && past.botId === undefined && typeof past.roomId === 'string') return past.roomId
-    return undefined
+    return roomSessionOwners.get(id)
   }
-  ctx.effect(() => {
-    const off = ctx.on('agent/disposed', ({ agent } = {}) => {
-      const roomId = roomIdForAgent(agent)
-      if (roomId !== undefined) {
-        clearRoomScanCaches(roomId)
+  const roomIdForAgent = agent => roomIdForSession(agent?.id ?? agent?.session?.id, agent)
+
+  const clearRoomScanCachesForSession = (roomId, sessionId, session, { force = false } = {}) => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    const room = rt.roomOf(roomId)
+    if (force || room === undefined || rt.sessionOfRoom?.(room) === sessionId) {
+      clearRoomScanCaches(roomId)
+      return
+    }
+    const cleanCached = cleanLiveRoomScans.get(roomId)
+    if (cleanCached !== undefined) {
+      const cachedSession = derefWeakRef(cleanCached.session)
+      if (cachedSession === undefined || cachedSession.id === sessionId || (session !== undefined && cachedSession === session)) {
+        cleanLiveRoomScans.delete(roomId)
       }
-      if (agent?.session !== null && typeof agent?.session === 'object') {
-        unhandledTurnScanCache.delete(agent.session)
+    }
+    const headCached = liveHeadCleanCache.get(roomId)
+    if (headCached !== undefined) {
+      const cachedSession = derefWeakRef(headCached.session)
+      if (cachedSession === undefined || cachedSession.id === sessionId || (session !== undefined && cachedSession === session)) {
+        liveHeadCleanCache.delete(roomId)
+      }
+    }
+  }
+
+  // An idle unload (or live Agent disposal) only drops volatile in-memory guards and
+  // scan caches. `sessionTurnSeq` and `roomRoundSeq` stay intact so stop-scope
+  // monotonicity and active round / receipt reconciliation never regress on reload.
+  const releaseVolatileGroupSession = (sessionId, agent) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    rewakeAfterStrippedPreStep.delete(sessionId)
+    strippedPreStepByTurn.delete(sessionId)
+    const session = agent?.session ?? liveSessionOf(sessionId)
+    if (session !== null && typeof session === 'object') {
+      unhandledTurnScanCache.delete(session)
+    }
+    const roomId = roomIdForSession(sessionId, agent)
+    if (roomId !== undefined) {
+      clearRoomScanCachesForSession(roomId, sessionId, session)
+    }
+    wakeSessionTurnWaiters(sessionId)
+  }
+
+  const forgetGroupSessionPermanently = (sessionId, agent, reason = 'released') => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const roomId = roomIdForSession(sessionId, agent)
+    releaseVolatileGroupSession(sessionId, agent)
+    sessionTurnSeq.delete(sessionId)
+    forgetHeldSteps(sessionId)
+    roomSessionOwners.delete(sessionId)
+    if (roomId === undefined) return
+    const room = rt.roomOf(roomId)
+    const roomGone = room === undefined
+    const isCurrentRoomSession = !roomGone && rt.sessionOfRoom?.(room) === sessionId
+    const isRoomPartRollover = reason === 'part-switched' || reason === 'group-new-part' || reason === 'bot-deleted'
+    const canRetireRoom = reason === 'room-deleted'
+      || roomGone
+      || (isCurrentRoomSession
+        && !isRoomPartRollover
+        && PERMANENT_RETIRE_REASONS.has(reason)
+        && !rt.roomActive(roomId)
+        && !isStoppingRoom(roomId)
+        && !hasPendingRoomLedgerWork(room))
+    if (canRetireRoom) {
+      clearRoomScanCaches(roomId)
+      roomRoundSeq.delete(roomId)
+      forgetRoomSessionOwners(roomId)
+    }
+  }
+
+  ctx.effect(() => {
+    const offDisposed = ctx.on('agent/disposed', ({ agent } = {}) => {
+      const sid = agent?.id ?? agent?.session?.id
+      releaseVolatileGroupSession(sid, agent)
+    })
+    const offReleased = rt.onSessionReleased?.((sessionId, { agent, reason = 'released' } = {}) => {
+      if (reason === 'idle-unload') {
+        releaseVolatileGroupSession(sessionId, agent)
+      } else {
+        forgetGroupSessionPermanently(sessionId, agent, reason)
       }
     })
     return () => {
-      try { off?.() } catch { /* already disposed */ }
+      try { offDisposed?.() } catch { /* already disposed */ }
+      try { offReleased?.() } catch { /* already disposed */ }
     }
-  }, 'ds-bot: clean room scan cache on agent dispose')
+  }, 'ds-bot: clean group session state on release or dispose')
 
   const reconstructOrphanedLedgerDispatch = (room, post, agent) => {
     if (room === undefined || post === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) return undefined
@@ -13967,6 +14076,7 @@ export function install(rt) {
           const stampSessionSeq = Number.isInteger(sessionSeqBefore)
             && sessionSeqBefore === events.length
             && agent.session?.seq === sessionSeqBefore
+          trackRoomSessionOwner(room, agent.session?.id ?? roomSidBefore)
           cleanLiveRoomScans.set(room.id, {
             session: asWeakRef(agent.session),
             sessionSeq: stampSessionSeq ? sessionSeqBefore : undefined,
