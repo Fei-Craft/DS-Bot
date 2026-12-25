@@ -300,13 +300,17 @@ function stampOneFast(el, tracker, dirtyScrollers, dirtyGroups, deferTail) {
   }
   if (el.getAttribute('data-slot') === 'conversation.chat.node') {
     const isEmptied = el.hasAttribute('data-bt-emptied')
-    if (isEmptied) {
-      const item = el.parentElement
-      if (isElement(item) && isFlowItemClass(classOf(item))) setAttrIfChanged(item, 'data-bt-emptied', '')
+    const item = el.parentElement
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, 'data-bt-emptied', isEmptied)
     }
     const group = el.closest?.('[data-step-process]')
     if (group && dirtyGroups && (isEmptied || group.hasAttribute('data-bt-emptied'))) {
       dirtyGroups.add(group)
+    }
+  } else if (isFlowItemClass(cls) && el.hasAttribute('data-bt-emptied')) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, 'data-bt-emptied')
     }
   }
   if (hasScroll) {
@@ -329,12 +333,16 @@ function stampFlowNodeFast(el, dirtyGroups) {
   }
   if (el.getAttribute('data-slot') === 'conversation.chat.node') {
     const isEmptied = el.hasAttribute('data-bt-emptied')
-    if (isEmptied) {
-      const item = el.parentElement
-      if (isElement(item) && isFlowItemClass(classOf(item))) setAttrIfChanged(item, 'data-bt-emptied', '')
+    const item = el.parentElement
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, 'data-bt-emptied', isEmptied)
     }
     const group = el.closest?.('[data-step-process]')
     if (group && dirtyGroups && (isEmptied || group.hasAttribute('data-bt-emptied'))) dirtyGroups.add(group)
+  } else if (isFlowItemClass(classOf(el)) && el.hasAttribute('data-bt-emptied')) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, 'data-bt-emptied')
+    }
   }
 }
 
@@ -485,6 +493,11 @@ export function installDshAdapter(doc = document, subscribeCovered) {
           if (target.hasAttribute(name)) setAttrIfChanged(target, mirrored, target.getAttribute(name) ?? '')
           else removeAttrIfPresent(target, mirrored)
           if (name === 'data-slot') {
+            const item = target.parentElement
+            if (isElement(item) && isFlowItemClass(classOf(item)) && (target.getAttribute('data-slot') === 'conversation.chat.node' || item.hasAttribute('data-bt-emptied'))) {
+              const hasEmptied = item.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') !== null
+              setBoolFlag(item, 'data-bt-emptied', hasEmptied)
+            }
             const group = target.closest?.('[data-step-process]')
             if (group && (target.getAttribute('data-slot') === 'conversation.chat.node' || group.hasAttribute('data-bt-emptied'))) {
               dirtyGroups.add(group)
@@ -549,10 +562,17 @@ export function installDshAdapter(doc = document, subscribeCovered) {
         }
       }
       if (record.removedNodes.length > 0) {
+        const targetIsFlowItem = target !== null && isFlowItemClass(classOf(target)) && target.hasAttribute('data-bt-emptied')
         for (const removed of record.removedNodes) {
           if (!isElement(removed)) continue
           hadRemoved = true
-          if (parentGroup && (removed.getAttribute('data-slot') === 'conversation.chat.node' || (removed.firstElementChild !== null && removed.querySelector?.(CHAT_NODE_SLOT_SELECTOR) !== null))) {
+          const isChatNode = removed.getAttribute('data-slot') === 'conversation.chat.node'
+          if (targetIsFlowItem && isChatNode) {
+            if (target.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+              removeAttrIfPresent(target, 'data-bt-emptied')
+            }
+          }
+          if (parentGroup && (isChatNode || (removed.firstElementChild !== null && removed.querySelector?.(CHAT_NODE_SLOT_SELECTOR) !== null))) {
             dirtyGroups.add(parentGroup)
           }
         }

@@ -851,3 +851,119 @@ test('4586 review fixes: _toBottomSlot class tweak keeps unpinned tail, self-att
     env.cleanupAll()
   }
 })
+
+test('4586 round-2 review fixes: stale _flowItem data-bt-emptied clears on resync/replacement/removal, useRowEntrances survives adapter-dsh remount order, and useRunningHost tracks multi-flow migration and data-bt-flow removal', async () => {
+  // 1. Stale data-bt-emptied on _flowItem clears on adapter resync, slot replacement, and slot removal.
+  {
+    const env = createEnv(`<!doctype html><body>
+      <div class="x_flowItem" id="staleItem" data-bt-emptied="">
+        <div data-slot="conversation.chat.node" id="visibleSlot"><span>content</span></div>
+      </div>
+      <div data-chat-flow="" id="flow">
+        <div class="x_flowItem" id="replaceItem" data-bt-emptied="">
+          <div data-slot="conversation.chat.node" data-bt-emptied="" id="oldSlot"></div>
+        </div>
+        <div class="x_flowItem" id="removeItem" data-bt-emptied="">
+          <div data-slot="conversation.chat.node" data-bt-emptied="" id="goneSlot"></div>
+        </div>
+      </div>
+    </body>`)
+    const { document, exports } = env
+    const stop = exports.installDshAdapter(document)
+    try {
+      const staleItem = document.getElementById('staleItem')
+      assert.equal(staleItem.hasAttribute('data-bt-emptied'), false, 'resync clears stale data-bt-emptied on _flowItem when slot is no longer emptied')
+
+      const replaceItem = document.getElementById('replaceItem')
+      assert.equal(replaceItem.hasAttribute('data-bt-emptied'), true)
+      const replacement = document.createElement('div')
+      replacement.setAttribute('data-slot', 'conversation.chat.node')
+      document.getElementById('oldSlot').replaceWith(replacement)
+      await tick()
+      assert.equal(replaceItem.hasAttribute('data-bt-emptied'), false, 'replacing emptied slot with visible slot clears _flowItem data-bt-emptied')
+
+      const removeItem = document.getElementById('removeItem')
+      assert.equal(removeItem.hasAttribute('data-bt-emptied'), true)
+      document.getElementById('goneSlot').remove()
+      await tick()
+      assert.equal(removeItem.hasAttribute('data-bt-emptied'), false, 'removing emptied slot clears _flowItem data-bt-emptied')
+    } finally {
+      stop()
+      env.cleanupAll()
+    }
+  }
+
+  // 2. useRowEntrances detects newly appended rows even when adapter-dsh's observer is created AFTER it (shell remount).
+  {
+    let nowMs = 1000
+    const FakeDate = class extends Date { static now() { return nowMs } }
+    const env = createEnv('<!doctype html><body><div data-chat-flow id="flow" data-bt-flow=""><div data-chat-flow-key="r0" data-bt-flow-key="r0"></div></div></body>', { dateClass: FakeDate })
+    const { document, exports } = env
+    const flow = document.getElementById('flow')
+    Object.defineProperty(flow.children[0], 'offsetHeight', { configurable: true, get: () => 40 })
+    exports.ActivityIndicator({
+      sessionId: 'b1',
+      useRoster: fn => fn({ byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }),
+      useSessionStatus: fn => fn(new Map([['b1', { running: true }]])),
+      useLive: fn => fn({}),
+      useWork: fn => fn({ turns: { b1: 1000 } }),
+      actions: { clearLive() {} },
+    })
+    env.flushEffects()
+    env.flushRaf()
+
+    // Install adapter-dsh AFTER useRowEntrances so adapter-dsh's MO runs AFTER useRowEntrances's MO.
+    const stopAdapter = exports.installDshAdapter(document)
+    try {
+      nowMs += 1500
+      const next = document.createElement('div')
+      next.setAttribute('data-chat-flow-key', 'r1')
+      next.setAttribute('data-chat-flow-kind', 'assistant-step')
+      Object.defineProperty(next, 'offsetHeight', { configurable: true, get: () => 40 })
+      flow.appendChild(next)
+      await tick()
+      env.flushRaf()
+      assert.equal(next.getAttribute('data-bt-flow-key'), 'r1')
+      assert.equal(next.dataset.btEnter, 'new', 'row appended with only data-chat-flow-key must still animate when adapter-dsh observer runs second')
+    } finally {
+      stopAdapter()
+      env.cleanupAll()
+    }
+  }
+
+  // 3. useRunningHost migrates to a sibling [data-bt-flow] when [data-bt-running] mounts there,
+  //    and re-queries if data-bt-flow is removed from the current host.
+  {
+    const env = createEnv(`<!doctype html><body>
+      <div data-bt-scroll id="sc">
+        <div data-bt-flow id="flow1"></div>
+        <div data-bt-flow id="flow2"></div>
+      </div>
+    </body>`)
+    const { document, exports } = env
+    exports.ActivityIndicator({
+      sessionId: 'b1',
+      useRoster: fn => fn({ byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }),
+      useSessionStatus: fn => fn(new Map([['b1', { running: true }]])),
+      useLive: fn => fn({}),
+      useWork: fn => fn({ turns: { b1: 1000 } }),
+      actions: { clearLive() {} },
+    })
+    env.flushEffects()
+    env.flushRaf()
+    assert.equal(env.getLastState()?.id, 'flow1')
+
+    const run = document.createElement('div')
+    run.setAttribute('data-bt-running', '')
+    document.getElementById('flow2').appendChild(run)
+    await tick()
+    env.flushRaf()
+    assert.equal(env.getLastState()?.id, 'flow2', 'must migrate to sibling flow once [data-bt-running] appears there')
+
+    document.getElementById('flow2').removeAttribute('data-bt-flow')
+    await tick()
+    env.flushRaf()
+    assert.equal(env.getLastState()?.id, 'flow1', 'must fall back when current host loses data-bt-flow')
+    env.cleanupAll()
+  }
+})

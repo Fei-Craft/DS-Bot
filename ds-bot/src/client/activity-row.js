@@ -99,6 +99,7 @@ function useRunningHost(active) {
     let watchMode = ''
     const hasValidSlot = () => Boolean(
       currentHost?.isConnected
+      && currentHost.hasAttribute('data-bt-flow')
       && currentSlot?.isConnected
       && currentSlot.hasAttribute('data-bt-running')
       && currentHost.contains(currentSlot),
@@ -117,14 +118,14 @@ function useRunningHost(active) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: watchMode === 'host-subtree' ? ['data-bt-running'] : ['data-bt-flow', 'data-bt-running'],
+        attributeFilter: ['data-bt-flow', 'data-bt-running'],
       })
       if (watchMode === 'host-subtree') observeAncestors(rootNode)
     }
     const attachNarrow = (node, slot) => {
       watchMode = 'narrow'
       observer.disconnect()
-      observer.observe(node, { childList: true })
+      observer.observe(node, { childList: true, attributes: true, attributeFilter: ['data-bt-flow'] })
       observeAncestors(node)
       observer.observe(slot, { attributes: true, attributeFilter: ['data-bt-running'] })
       for (let cur = slot.parentElement; cur && cur !== node; cur = cur.parentElement) {
@@ -134,10 +135,13 @@ function useRunningHost(active) {
     const syncObserver = () => {
       if (hasValidSlot()) {
         attachNarrow(currentHost, currentSlot)
-      } else if (currentHost?.isConnected) {
+        return
+      }
+      const scrollRoot = document.querySelector('[data-bt-scroll]') ?? document.body
+      if (currentHost?.isConnected && scrollRoot?.querySelectorAll?.('[data-bt-flow]').length === 1) {
         attachSubtree(currentHost)
       } else {
-        attachSubtree(document.querySelector('[data-bt-scroll]') ?? document.body)
+        attachSubtree(scrollRoot)
       }
     }
     const find = () => {
@@ -157,10 +161,15 @@ function useRunningHost(active) {
       if (watchMode === 'host-subtree' || watchMode === 'global-subtree') {
         const selector = watchMode === 'host-subtree' ? '[data-bt-running]' : '[data-bt-flow],[data-bt-running]'
         let relevant = false
+        let ancestorChanged = false
         for (const record of records) {
           if (record.type === 'attributes') { relevant = true; break }
           if (currentHost && !currentHost.isConnected) { relevant = true; break }
-          if (watchMode === 'host-subtree' && !currentHost?.contains?.(record.target)) { relevant = true; break }
+          if (watchMode === 'host-subtree' && !currentHost?.contains?.(record.target)) {
+            relevant = true
+            ancestorChanged = true
+            break
+          }
           for (const added of record.addedNodes) {
             if (nodeMatchesOrContains(added, selector)) { relevant = true; break }
           }
@@ -173,6 +182,7 @@ function useRunningHost(active) {
           }
         }
         if (!relevant) return
+        if (ancestorChanged) syncObserver()
       } else if (watchMode === 'narrow') {
         syncObserver()
       }
@@ -291,6 +301,9 @@ function useRowEntrances(replacing) {
       }
       for (const item of pendingAdded) {
         if (!item.isConnected || item.parentElement !== column) continue
+        // Filter by `data-bt-flow-key` inside rAF (after adapter-dsh's observer flushes)
+        // so observer creation order never drops newly appended rows.
+        if (!item.hasAttribute('data-bt-flow-key')) continue
         if (seen.has(item)) continue
         candidates.add(item)
       }
@@ -350,7 +363,7 @@ function useRowEntrances(replacing) {
       } else if (column) {
         for (const record of records) {
           for (const added of record.addedNodes) {
-            if (added.nodeType === 1 && added.hasAttribute?.('data-bt-flow-key')) pendingAdded.add(added)
+            if (added.nodeType === 1 && !added.classList?.contains('bt-typing')) pendingAdded.add(added)
           }
           for (const removed of record.removedNodes) {
             if (removed.nodeType !== 1) continue

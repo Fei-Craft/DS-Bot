@@ -52155,13 +52155,17 @@ function stampOneFast(el, tracker, dirtyScrollers, dirtyGroups, deferTail) {
   }
   if (el.getAttribute("data-slot") === "conversation.chat.node") {
     const isEmptied = el.hasAttribute("data-bt-emptied");
-    if (isEmptied) {
-      const item = el.parentElement;
-      if (isElement(item) && isFlowItemClass(classOf(item))) setAttrIfChanged(item, "data-bt-emptied", "");
+    const item = el.parentElement;
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, "data-bt-emptied", isEmptied);
     }
     const group = el.closest?.("[data-step-process]");
     if (group && dirtyGroups && (isEmptied || group.hasAttribute("data-bt-emptied"))) {
       dirtyGroups.add(group);
+    }
+  } else if (isFlowItemClass(cls) && el.hasAttribute("data-bt-emptied")) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, "data-bt-emptied");
     }
   }
   if (hasScroll) {
@@ -52183,12 +52187,16 @@ function stampFlowNodeFast(el, dirtyGroups) {
   }
   if (el.getAttribute("data-slot") === "conversation.chat.node") {
     const isEmptied = el.hasAttribute("data-bt-emptied");
-    if (isEmptied) {
-      const item = el.parentElement;
-      if (isElement(item) && isFlowItemClass(classOf(item))) setAttrIfChanged(item, "data-bt-emptied", "");
+    const item = el.parentElement;
+    if (isElement(item) && isFlowItemClass(classOf(item))) {
+      setBoolFlag(item, "data-bt-emptied", isEmptied);
     }
     const group = el.closest?.("[data-step-process]");
     if (group && dirtyGroups && (isEmptied || group.hasAttribute("data-bt-emptied"))) dirtyGroups.add(group);
+  } else if (isFlowItemClass(classOf(el)) && el.hasAttribute("data-bt-emptied")) {
+    if (el.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+      removeAttrIfPresent(el, "data-bt-emptied");
+    }
   }
 }
 function syncDshAncestors(node) {
@@ -52332,6 +52340,11 @@ function installDshAdapter(doc = document, subscribeCovered) {
           if (target2.hasAttribute(name)) setAttrIfChanged(target2, mirrored, target2.getAttribute(name) ?? "");
           else removeAttrIfPresent(target2, mirrored);
           if (name === "data-slot") {
+            const item = target2.parentElement;
+            if (isElement(item) && isFlowItemClass(classOf(item)) && (target2.getAttribute("data-slot") === "conversation.chat.node" || item.hasAttribute("data-bt-emptied"))) {
+              const hasEmptied = item.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') !== null;
+              setBoolFlag(item, "data-bt-emptied", hasEmptied);
+            }
             const group = target2.closest?.("[data-step-process]");
             if (group && (target2.getAttribute("data-slot") === "conversation.chat.node" || group.hasAttribute("data-bt-emptied"))) {
               dirtyGroups.add(group);
@@ -52383,10 +52396,17 @@ function installDshAdapter(doc = document, subscribeCovered) {
         }
       }
       if (record.removedNodes.length > 0) {
+        const targetIsFlowItem = target !== null && isFlowItemClass(classOf(target)) && target.hasAttribute("data-bt-emptied");
         for (const removed of record.removedNodes) {
           if (!isElement(removed)) continue;
           hadRemoved = true;
-          if (parentGroup && (removed.getAttribute("data-slot") === "conversation.chat.node" || removed.firstElementChild !== null && removed.querySelector?.(CHAT_NODE_SLOT_SELECTOR) !== null)) {
+          const isChatNode = removed.getAttribute("data-slot") === "conversation.chat.node";
+          if (targetIsFlowItem && isChatNode) {
+            if (target.querySelector?.(':scope > [data-slot="conversation.chat.node"][data-bt-emptied]') === null) {
+              removeAttrIfPresent(target, "data-bt-emptied");
+            }
+          }
+          if (parentGroup && (isChatNode || removed.firstElementChild !== null && removed.querySelector?.(CHAT_NODE_SLOT_SELECTOR) !== null)) {
             dirtyGroups.add(parentGroup);
           }
         }
@@ -85912,7 +85932,7 @@ function useRunningHost(active) {
     let currentSlot = null;
     let watchMode = "";
     const hasValidSlot = () => Boolean(
-      currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)
+      currentHost?.isConnected && currentHost.hasAttribute("data-bt-flow") && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)
     );
     const observeAncestors = (node) => {
       for (let cur = node.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
@@ -85928,14 +85948,14 @@ function useRunningHost(active) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: watchMode === "host-subtree" ? ["data-bt-running"] : ["data-bt-flow", "data-bt-running"]
+        attributeFilter: ["data-bt-flow", "data-bt-running"]
       });
       if (watchMode === "host-subtree") observeAncestors(rootNode);
     };
     const attachNarrow = (node, slot) => {
       watchMode = "narrow";
       observer2.disconnect();
-      observer2.observe(node, { childList: true });
+      observer2.observe(node, { childList: true, attributes: true, attributeFilter: ["data-bt-flow"] });
       observeAncestors(node);
       observer2.observe(slot, { attributes: true, attributeFilter: ["data-bt-running"] });
       for (let cur = slot.parentElement; cur && cur !== node; cur = cur.parentElement) {
@@ -85945,10 +85965,13 @@ function useRunningHost(active) {
     const syncObserver = () => {
       if (hasValidSlot()) {
         attachNarrow(currentHost, currentSlot);
-      } else if (currentHost?.isConnected) {
+        return;
+      }
+      const scrollRoot = document.querySelector("[data-bt-scroll]") ?? document.body;
+      if (currentHost?.isConnected && scrollRoot?.querySelectorAll?.("[data-bt-flow]").length === 1) {
         attachSubtree(currentHost);
       } else {
-        attachSubtree(document.querySelector("[data-bt-scroll]") ?? document.body);
+        attachSubtree(scrollRoot);
       }
     };
     const find = () => {
@@ -85968,6 +85991,7 @@ function useRunningHost(active) {
       if (watchMode === "host-subtree" || watchMode === "global-subtree") {
         const selector = watchMode === "host-subtree" ? "[data-bt-running]" : "[data-bt-flow],[data-bt-running]";
         let relevant = false;
+        let ancestorChanged = false;
         for (const record of records) {
           if (record.type === "attributes") {
             relevant = true;
@@ -85979,6 +86003,7 @@ function useRunningHost(active) {
           }
           if (watchMode === "host-subtree" && !currentHost?.contains?.(record.target)) {
             relevant = true;
+            ancestorChanged = true;
             break;
           }
           for (const added of record.addedNodes) {
@@ -85999,6 +86024,7 @@ function useRunningHost(active) {
           }
         }
         if (!relevant) return;
+        if (ancestorChanged) syncObserver();
       } else if (watchMode === "narrow") {
         syncObserver();
       }
@@ -86121,6 +86147,7 @@ function useRowEntrances(replacing) {
       }
       for (const item of pendingAdded) {
         if (!item.isConnected || item.parentElement !== column) continue;
+        if (!item.hasAttribute("data-bt-flow-key")) continue;
         if (seen.has(item)) continue;
         candidates.add(item);
       }
@@ -86185,7 +86212,7 @@ function useRowEntrances(replacing) {
       } else if (column) {
         for (const record of records) {
           for (const added of record.addedNodes) {
-            if (added.nodeType === 1 && added.hasAttribute?.("data-bt-flow-key")) pendingAdded.add(added);
+            if (added.nodeType === 1 && !added.classList?.contains("bt-typing")) pendingAdded.add(added);
           }
           for (const removed of record.removedNodes) {
             if (removed.nodeType !== 1) continue;
