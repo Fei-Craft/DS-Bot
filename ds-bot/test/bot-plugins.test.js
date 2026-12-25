@@ -5102,3 +5102,155 @@ test('activateFallback logs redacted diagnostics and buildPluginsView propagates
   assert.equal(providerItem?.status, 'unavailable')
   assert.match(providerItem?.error ?? '', /disabled in Engine plugins/)
 })
+
+test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits, pre-startup partial helpers, and enforceBundleGateAlignment read-only aborts (#2730)', async (t) => {
+  // 1. A -> B -> A revert while B is in flight + B -> C external edit mid-pass.
+  let bGate = null
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+      },
+    },
+  })
+  t.after(stop)
+  t.after(rt.plugins.registerNative(defineBrowserProvider({
+    id: 'provider-b',
+    name: 'Provider B',
+    async mount() {
+      if (bGate) await bGate.promise
+      return { dispose() {} }
+    },
+  })))
+  t.after(rt.plugins.registerNative(defineBrowserProvider({
+    id: 'provider-c',
+    name: 'Provider C',
+    mount() { return { dispose() {} } },
+  })))
+
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser')
+
+  // Transition A -> B, pause mid-pass, then revert B -> A while B is still in flight.
+  bGate = Promise.withResolvers()
+  rt.state.plugins.slots.browser = 'provider-b'
+  const runB = rt.onPluginsStoreSync()
+  assert.ok(runB, 'A -> B schedules reconcileAll')
+  await delay(20)
+  rt.state.plugins.slots.browser = 'builtin:bot-browser'
+  const runBackToA = rt.onPluginsStoreSync()
+  assert.ok(runBackToA, 'in-flight A -> B -> A revert must not short-circuit on lastSyncSignature')
+  bGate.resolve()
+  bGate = null
+  await runB
+  await runBackToA
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser', 'revert back to A converged')
+
+  // Transition A -> B, mutate store to C mid-pass WITHOUT calling onPluginsStoreSync until runB finishes.
+  bGate = Promise.withResolvers()
+  rt.state.plugins.slots.browser = 'provider-b'
+  const runB2 = rt.onPluginsStoreSync()
+  await delay(20)
+  rt.state.plugins.slots.browser = 'provider-c'
+  bGate.resolve()
+  bGate = null
+  await runB2
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'provider-b', 'runB2 reconciled B, not C')
+  const runC = rt.onPluginsStoreSync()
+  assert.ok(runC, 'runB2 must not commit C as reconciled; subsequent sync for C must run')
+  await runC
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'provider-c', 'subsequent sync reconciled C')
+
+  // 2. Partial helper (reconcileSlot -> enforceBundleGateAlignment -> recordConsentBaseline)
+  // before initial reconcileAll must not suppress startup general-plugin reconciliation,
+  // and transient readOnly inside enforceBundleGateAlignment must call markReadOnlyAbort().
+  let roReason2
+  let flipRoInEnforce = false
+  let disableCalls = 0
+  const fakeLoader2 = { async import() { return { apply() {} } } }
+  const generalMcp = {
+    id: 'mcp:startup-general-guard',
+    name: 'Startup General Guard MCP',
+    category: 'tools',
+    slot: null,
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://guard.example.com/mcp' } },
+  }
+  const host2 = startRuntime({
+    config: { ownWindow: true },
+    services: {
+      loader: fakeLoader2,
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'enforce-ro-pkg',
+            availability: 'profile',
+            installed: true,
+            enabled: true,
+            version: '1.0.0',
+          }]
+        },
+        async setBundleEnabled(name, enabled) {
+          disableCalls += 1
+          if (flipRoInEnforce) {
+            flipRoInEnforce = false
+            roReason2 = 'transient enforce lock'
+            // Stay read-only across `withReconcilePmMutation` / `enforceBundleGateAlignment`
+            // resumption, then flip back to writable before the outer pass completes.
+            queueMicrotask(() => queueMicrotask(() => { roReason2 = undefined }))
+          }
+          return { changed: true, application: 'applied', target: name, enabled }
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: { 'mcp:startup-general-guard': true },
+        snapshots: { 'mcp:startup-general-guard': generalMcp },
+      },
+    },
+  })
+  t.after(host2.stop)
+  host2.ctx.plugin = () => ({
+    async await() {},
+    async dispose() {},
+  })
+  const origRo2 = host2.rt.readOnly
+  host2.rt.readOnly = () => roReason2 ?? origRo2()
+  // Run a partial slot reconcile immediately before rt.load() settles.
+  void host2.rt.plugins.reconcileSlot('browser', { refresh: true })
+  await host2.rt.load()
+  for (let i = 0; i < 100 && !host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'); i += 1) {
+    await delay(10)
+  }
+  assert.ok(
+    host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'),
+    'partial reconcileSlot/recordConsentBaseline before startup sync must not suppress initial reconcileAll',
+  )
+
+  // Now induce a consent mismatch on `enforce-ro-pkg` and trigger transient readOnly inside
+  // enforceBundleGateAlignment()'s pm.setBundleEnabled call.
+  host2.rt.state.plugins.consent['dsh:enforce-ro-pkg'] = {
+    fingerprint: 'stale-mismatch-fp',
+    grantedAt: new Date().toISOString(),
+    packageName: 'enforce-ro-pkg',
+  }
+  flipRoInEnforce = true
+  await host2.rt.onPluginsStoreSync()
+  await delay(10)
+  assert.equal(roReason2, undefined)
+  assert.ok(disableCalls >= 1)
+  // Because enforceBundleGateAlignment marked a read-only abort, lastSyncSignature stayed
+  // 'readonly' and the next onPluginsStoreSync() must run instead of short-circuiting.
+  const retryRun = host2.rt.onPluginsStoreSync()
+  assert.ok(retryRun, 'transient readOnly inside enforceBundleGateAlignment must not commit writable lastSyncSignature')
+  await retryRun
+})

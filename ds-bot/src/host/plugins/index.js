@@ -701,6 +701,10 @@ export function install(rt) {
   let pendingAbortEpoch = 0
   let syncScheduleSeq = 0
   let pendingSyncToken = 0
+  let activeReconcileAllDepth = 0
+  let activeReconcileAllSig = null
+  let activeReconcileAllDesiredSig = null
+  let activeReconcileAllAbortEpoch = 0
   let reconcileQueue = Promise.resolve()
   let enforcementPassGeneration = 0
   let verifiedCleanBundlesInLastPass = new Set()
@@ -709,6 +713,35 @@ export function install(rt) {
   const markReadOnlyAbort = () => {
     readOnlyAbortEpoch += 1
     lastSyncSignature = 'readonly'
+  }
+  const checkStoppedOrReadOnly = () => {
+    if (stopped) return true
+    if (!isReadOnly()) return false
+    markReadOnlyAbort()
+    return true
+  }
+  const desiredConfigSignature = (store = pluginStore()) => fingerprint({
+    slots: store.slots,
+    enabled: store.enabled,
+    offFor: store.offFor,
+    custom: store.custom,
+    sources: store.sources,
+    slotsSuspended: store.slotsSuspended === true,
+  })
+  const syncSignatureAfterStoreWrite = (store = pluginStore()) => {
+    if (isReadOnly()) return
+    if (activeReconcileAllDepth > 0) {
+      if (
+        activeReconcileAllSig !== null
+        && readOnlyAbortEpoch === activeReconcileAllAbortEpoch
+        && desiredConfigSignature(store) === activeReconcileAllDesiredSig
+      ) {
+        activeReconcileAllSig = fingerprint(store)
+      }
+      return
+    }
+    if (lastSyncSignature === null || lastSyncSignature === 'readonly') return
+    lastSyncSignature = fingerprint(store)
   }
   // True only when DS Bot owns the running DSH profile itself (the standalone Electron
   // desktop app). When running as a DSH plugin inside a shared host (DSH Desktop, DSH
@@ -1119,7 +1152,7 @@ export function install(rt) {
       }
       if (maskPruned) rt.reapplyToolMasks?.()
       if (pruned && !isReadOnly()) {
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         void rt.save().catch(() => {})
       }
     } catch (error) {
@@ -2486,8 +2519,9 @@ function oversizedConsentMessage(hashError) {
       ...(packageName ? { packageName } : {}),
     }
     // Baseline recording mutates the store outside user mutations; keep the sync
-    // signature accurate so this never re-triggers reconciliation in a loop.
-    lastSyncSignature = fingerprint(store)
+    // signature accurate without prematurely promoting null/'readonly' or clobbering
+    // an active reconcileAll() pass.
+    syncSignatureAfterStoreWrite(store)
     if (!isReadOnly()) void rt.save().catch(() => {})
   }
 
@@ -3981,7 +4015,7 @@ function oversizedConsentMessage(hashError) {
     // Reapply masks immediately from in-memory denial state so a transient
     // save failure cannot leave active Bot sessions unmasked.
     rt.reapplyToolMasks?.()
-    lastSyncSignature = fingerprint(store)
+    syncSignatureAfterStoreWrite(store)
     if (!stopped && !isReadOnly()) await rt.save()
   }
 
@@ -4054,17 +4088,17 @@ function oversizedConsentMessage(hashError) {
   // were enabled then; enforcement guarantees no FURTHER activation and no execution
   // after the next restart when the disable succeeds.
   async function enforceBundleGateAlignment() {
-    if (stopped || isReadOnly()) return
+    if (checkStoppedOrReadOnly()) return
     const pm = pluginManager()
     if (!pm || typeof pm.setBundleEnabled !== 'function') return
     await killListStore.load()
-    if (stopped || isReadOnly()) return
+    if (checkStoppedOrReadOnly()) return
     const catalogEntries = peekCatalog().entries
     const store = pluginStore()
     const verifiedCleanThisPass = new Set()
     const clearStaleMaskIfVerifiedClean = async (bundleObj, extraKeys = []) => {
       const pkgName = bundleObj?.name
-      if (!pkgName || stopped || isReadOnly()) return
+      if (!pkgName || checkStoppedOrReadOnly()) return
       if (!bundleObj.error) {
         const isNativeKey = k => nativePlugins.has(k) || Boolean(resolveIsolatedNativeDescriptor(k))
         for (const key of [fallbackBundleKeyFor(pkgName, catalogEntries), ...extraKeys]) {
@@ -4083,12 +4117,12 @@ function oversizedConsentMessage(hashError) {
       if (hasBlockedRuntimeStatus(pkgName, catalogEntries, extraKeys)) return
       if (clearLiveEnableMaskState(pkgName)) {
         rt.reapplyToolMasks?.()
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
     }
     for (const bundle of cachedBundles.values()) {
-      if (stopped || isReadOnly()) return
+      if (checkStoppedOrReadOnly()) return
       if (!bundle?.name || isSystemBundle(bundle, catalogEntries)) continue
       if (!isManagedBundle(bundle, catalogEntries)) continue
       const resolvedSpecs = resolvedSpecsForBundle(bundle.name, bundle, catalogEntries)
@@ -4119,7 +4153,7 @@ function oversizedConsentMessage(hashError) {
             requireInstalledDir: hostTrusted,
             requireDir: !hostTrusted,
           })
-          if (stopped || isReadOnly()) return
+          if (checkStoppedOrReadOnly()) return
           if (hashed.hashError) {
             unverifiableError = hashed.hashError
             unverifiableShipped = bundle?.availability === 'installation' || isAsarPath(hashed.dir)
@@ -4153,13 +4187,13 @@ function oversizedConsentMessage(hashError) {
           const error = unverifiableError
             ? unverifiableMessage(unverifiableError, { shippedWithApp: unverifiableShipped })
             : (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
-          if (bundle.enabled && !stopped && !isReadOnly()) {
+          if (bundle.enabled && !checkStoppedOrReadOnly()) {
             enforcementDisabled.delete(bundle.name)
             try {
               const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, false))
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
               const current = (await refreshBundles()).get(bundle.name)
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
               if ((res?.application !== 'applied' && res?.application !== 'restart-required') || current?.enabled) {
                 rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, res?.error?.diagnostic ?? res?.error?.code
                   ?? (current?.enabled ? 'still enabled in the profile' : res?.application ?? 'unknown error'))
@@ -4181,7 +4215,7 @@ function oversizedConsentMessage(hashError) {
               if (stopped) return
               rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, disableError?.message ?? disableError)
             }
-          } else if (pendingRestartPackages.has(bundle.name) && !stopped && !isReadOnly()) {
+          } else if (pendingRestartPackages.has(bundle.name) && !checkStoppedOrReadOnly()) {
             const pending = pendingRestartPackages.get(bundle.name)
             const { storeMutated } = recordRestartRequiredDisableMaskState(bundle.name, {
               action: pending?.action ?? 'disable',
@@ -4192,9 +4226,9 @@ function oversizedConsentMessage(hashError) {
             })
             if (storeMutated) {
               rt.reapplyToolMasks?.()
-              lastSyncSignature = fingerprint(store)
+              syncSignatureAfterStoreWrite(store)
               await rt.save()
-              if (stopped) return
+              if (checkStoppedOrReadOnly()) return
             }
           }
           for (const { key, spec } of resolvedSpecs) {
@@ -4236,15 +4270,15 @@ function oversizedConsentMessage(hashError) {
             }
           }
           if (prunedStaleConsent) {
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             if (!isReadOnly()) void rt.save().catch(() => {})
           }
         }
         if (bundle.enabled === true) {
           await clearStaleMaskIfVerifiedClean(bundle, matchedKeys)
-          if (stopped) return
+          if (checkStoppedOrReadOnly()) return
         }
-        if (enforcementDisabled.has(bundle.name) && bundle.enabled === false && !stopped && !isReadOnly()) {
+        if (enforcementDisabled.has(bundle.name) && bundle.enabled === false && !checkStoppedOrReadOnly()) {
           // In a shared DSH host, emergency kill-list intervention on an unmanaged
           // external third-party bundle is strictly disable-only: once the kill
           // condition lifts, clear the session marker and leave re-enablement to the
@@ -4281,7 +4315,7 @@ function oversizedConsentMessage(hashError) {
             try {
               const beforeTools = snapshotHostToolNames()
               const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, true))
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
               let maskStateChanged = false
               let discoveredChanged = false
               let liveEnabled = false
@@ -4290,10 +4324,10 @@ function oversizedConsentMessage(hashError) {
                 clearBlockedStatusForKeys(matchedKeys)
                 setPendingEnableRestart(bundle.name, res.restartReason)
                 await refreshBundles()
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
               } else if (res?.application === 'applied') {
                 const current = (await refreshBundles()).get(bundle.name)
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
                 if (current?.enabled === true) {
                   liveEnabled = true
                   enforcementDisabled.delete(bundle.name)
@@ -4306,27 +4340,27 @@ function oversizedConsentMessage(hashError) {
                 // spin forever against a persistent pre-write failure.
                 enforcementDisabled.delete(bundle.name)
                 await refreshBundles()
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
               } else {
                 await refreshBundles()
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
               }
               if (maskStateChanged) rt.reapplyToolMasks?.()
               if (maskStateChanged || discoveredChanged) {
-                lastSyncSignature = fingerprint(store)
+                syncSignatureAfterStoreWrite(store)
                 if (!isReadOnly()) await rt.save()
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
               }
               if (liveEnabled) {
                 for (const slot of new Set([...slotDefaults.keys(), ...Object.keys(store.slots)])) {
                   const desiredId = desiredSlotTarget(slot)
                   if (!desiredId || packageForTarget(desiredId, catalogEntries) !== bundle.name) continue
                   await reconcileSlotInner(slot)
-                  if (stopped || isReadOnly()) return
+                  if (checkStoppedOrReadOnly()) return
                 }
-                if (!stopped && !isReadOnly() && nativeIdsForPackage(bundle.name).some(id => !nativePlugins.get(id)?.slot)) {
+                if (!checkStoppedOrReadOnly() && nativeIdsForPackage(bundle.name).some(id => !nativePlugins.get(id)?.slot)) {
                   await reconcileGeneralPluginsInner({ onlyPackage: bundle.name })
-                  if (stopped || isReadOnly()) return
+                  if (checkStoppedOrReadOnly()) return
                 }
               }
             } catch (reenableError) {
@@ -4354,10 +4388,10 @@ function oversizedConsentMessage(hashError) {
         const list = []
         invalidManifestError = null
         for (const { key, spec } of resolvedSpecs) {
-          if (stopped || isReadOnly()) return null
+          if (checkStoppedOrReadOnly()) return null
           try {
             const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill })
-            if (stopped || isReadOnly()) return null
+            if (checkStoppedOrReadOnly()) return null
             if (!inputs || inputs.kind === 'builtin') continue
             if (inputs.kind === 'invalid') {
               if (!invalidManifestError) {
@@ -4372,7 +4406,7 @@ function oversizedConsentMessage(hashError) {
         return list
       }
       let evaluations = await evaluateResolvedSpecs()
-      if (!evaluations || stopped || isReadOnly()) return
+      if (!evaluations || checkStoppedOrReadOnly()) return
       if (evaluations.length === 0 && !invalidManifestError) continue
       let unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
       // During package-manager directory relayout (pnpm link/move), a non-asar bundle
@@ -4384,9 +4418,9 @@ function oversizedConsentMessage(hashError) {
         const firstUnverifiable = evaluations.find(e => e.inputs.hashError === unverifiableError)?.inputs ?? null
         if (firstUnverifiable?.shippedWithApp !== true) {
           await new Promise(resolve => setTimeout(resolve, 50))
-          if (stopped || isReadOnly()) return
+          if (checkStoppedOrReadOnly()) return
           const retried = await evaluateResolvedSpecs()
-          if (!retried || stopped || isReadOnly()) return
+          if (!retried || checkStoppedOrReadOnly()) return
           if (retried.length > 0) {
             evaluations = retried
             unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
@@ -4445,13 +4479,13 @@ function oversizedConsentMessage(hashError) {
               : oversizedUnconsented
                 ? oversizedConsentMessage(oversizedError)
                 : 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
-        if (bundle.enabled && !stopped && !isReadOnly()) {
+        if (bundle.enabled && !checkStoppedOrReadOnly()) {
           enforcementDisabled.delete(bundle.name)
           try {
             const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, false))
-            if (stopped || isReadOnly()) return
+            if (checkStoppedOrReadOnly()) return
             const current = (await refreshBundles()).get(bundle.name)
-            if (stopped || isReadOnly()) return
+            if (checkStoppedOrReadOnly()) return
             if ((res?.application !== 'applied' && res?.application !== 'restart-required') || current?.enabled) {
               rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, res?.error?.diagnostic ?? res?.error?.code
                 ?? (current?.enabled ? 'still enabled in the profile' : res?.application ?? 'unknown error'))
@@ -4484,7 +4518,7 @@ function oversizedConsentMessage(hashError) {
             if (stopped) return
             rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, error?.message ?? error)
           }
-        } else if (pendingRestartPackages.has(bundle.name) && !stopped && !isReadOnly()) {
+        } else if (pendingRestartPackages.has(bundle.name) && !checkStoppedOrReadOnly()) {
           const pending = pendingRestartPackages.get(bundle.name)
           const { storeMutated } = recordRestartRequiredDisableMaskState(bundle.name, {
             action: pending?.action ?? 'disable',
@@ -4495,9 +4529,9 @@ function oversizedConsentMessage(hashError) {
           })
           if (storeMutated) {
             rt.reapplyToolMasks?.()
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
-            if (stopped) return
+            if (checkStoppedOrReadOnly()) return
           }
         }
         for (const { key, spec } of resolvedSpecs) {
@@ -4532,12 +4566,12 @@ function oversizedConsentMessage(hashError) {
       }
       if (bundle.enabled === true) {
         await clearStaleMaskIfVerifiedClean(bundle, matchedKeys)
-        if (stopped) return
+        if (checkStoppedOrReadOnly()) return
       }
       // Auto-re-enable only what enforcement itself disabled this session, once its
       // bytes are covered by a valid approval again — and never for a slot-bound bundle
       // the user has since switched away from.
-      if (consented && enforcementDisabled.has(bundle.name) && bundle.enabled === false && !stopped && !isReadOnly()) {
+      if (consented && enforcementDisabled.has(bundle.name) && bundle.enabled === false && !checkStoppedOrReadOnly()) {
         const slotBoundKeys = evaluated
           .filter(({ key, inputs }) => Boolean(inputs?.slot || findKnownEntry(key, catalogEntries)?.slot || nativePlugins.get(key)?.slot || slotOfTarget(key)))
           .map(({ key }) => key)
@@ -4560,7 +4594,7 @@ function oversizedConsentMessage(hashError) {
           try {
             const beforeTools = snapshotHostToolNames()
             const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, true))
-            if (stopped || isReadOnly()) return
+            if (checkStoppedOrReadOnly()) return
             let maskStateChanged = false
             let discoveredChanged = false
             let liveEnabled = false
@@ -4571,12 +4605,12 @@ function oversizedConsentMessage(hashError) {
               // the current masked state until then instead of unmasking early.
               setPendingEnableRestart(bundle.name, res.restartReason)
               await refreshBundles()
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
             } else if (res?.application === 'applied') {
               // Only treat as live enable when the refreshed bundle state confirms it is
               // actually enabled; `overridden` or non-live results keep masks intact.
               const current = (await refreshBundles()).get(bundle.name)
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
               if (current?.enabled === true) {
                 liveEnabled = true
                 enforcementDisabled.delete(bundle.name)
@@ -4587,16 +4621,16 @@ function oversizedConsentMessage(hashError) {
             } else if (res?.application === 'failed' || res?.application === 'cancelled') {
               enforcementDisabled.delete(bundle.name)
               await refreshBundles()
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
             } else {
               await refreshBundles()
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
             }
             if (maskStateChanged) rt.reapplyToolMasks?.()
             if (maskStateChanged || discoveredChanged) {
-              lastSyncSignature = fingerprint(store)
+              syncSignatureAfterStoreWrite(store)
               if (!isReadOnly()) await rt.save()
-              if (stopped || isReadOnly()) return
+              if (checkStoppedOrReadOnly()) return
             }
             // The slot and general passes at the top of this reconcile saw the bundle
             // disabled or pending. After a confirmed live re-enable, reconcile matching
@@ -4606,11 +4640,11 @@ function oversizedConsentMessage(hashError) {
                 const desiredId = desiredSlotTarget(slot)
                 if (!desiredId || packageForTarget(desiredId, catalogEntries) !== bundle.name) continue
                 await reconcileSlotInner(slot)
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
               }
-              if (!stopped && !isReadOnly() && nativeIdsForPackage(bundle.name).some(id => !nativePlugins.get(id)?.slot)) {
+              if (!checkStoppedOrReadOnly() && nativeIdsForPackage(bundle.name).some(id => !nativePlugins.get(id)?.slot)) {
                 await reconcileGeneralPluginsInner({ onlyPackage: bundle.name })
-                if (stopped || isReadOnly()) return
+                if (checkStoppedOrReadOnly()) return
               }
             }
           } catch (error) {
@@ -4625,9 +4659,10 @@ function oversizedConsentMessage(hashError) {
     // loads them enabled and kill-list checks confirm them clean.
     const standaloneMaskedPkgs = [...new Set([...Object.keys(store.knownPrefixes), ...Object.keys(store.knownTools)])]
       .filter(pkg => !cachedBundles.has(pkg) && !pendingRestartPackages.has(pkg) && !SYSTEM_BUNDLES.has(pkg))
-    if (standaloneMaskedPkgs.length > 0 && typeof pm.listPlugins === 'function' && !stopped && !isReadOnly()) {
+    if (standaloneMaskedPkgs.length > 0 && typeof pm.listPlugins === 'function' && !checkStoppedOrReadOnly()) {
       const livePlugins = await Promise.resolve(pm.listPlugins()).catch(() => [])
-      if (!stopped && !isReadOnly() && Array.isArray(livePlugins) && livePlugins.length > 0) {
+      if (checkStoppedOrReadOnly()) return
+      if (Array.isArray(livePlugins) && livePlugins.length > 0) {
         let standaloneCleared = false
         for (const pkg of standaloneMaskedPkgs) {
           const rows = livePlugins.filter((r) => {
@@ -4655,7 +4690,7 @@ function oversizedConsentMessage(hashError) {
         }
         if (standaloneCleared) {
           rt.reapplyToolMasks?.()
-          lastSyncSignature = fingerprint(store)
+          syncSignatureAfterStoreWrite(store)
           await rt.save()
         }
       }
@@ -4731,7 +4766,7 @@ function oversizedConsentMessage(hashError) {
   }
 
   async function disableDshSlotBundle(pkgName, { entry = null, excludeSlot = null, saveStore = false, warnOnStartup = false, forceManaged = false, allowHostTrustedRemovable = false, trackReconcileWrite = false } = {}) {
-    if (!pkgName || stopped || isReadOnly()) return false
+    if (!pkgName || checkStoppedOrReadOnly()) return false
     const pm = pluginManager()
     if (!pm || typeof pm.setBundleEnabled !== 'function') return false
     const catalogEntries = peekCatalog().entries
@@ -4763,7 +4798,7 @@ function oversizedConsentMessage(hashError) {
       const res = trackReconcileWrite
         ? await withReconcilePmMutation(() => pm.setBundleEnabled(pkgName, false))
         : await pm.setBundleEnabled(pkgName, false)
-      if (stopped || isReadOnly()) return false
+      if (checkStoppedOrReadOnly()) return false
       if (res?.application === 'failed' || res?.application === 'cancelled') {
         rt.warn?.('ds-bot: failed to disable inactive slot bundle %s: %s', pkgName, res.error?.diagnostic || res.error?.code || 'unknown error')
         return false
@@ -4818,8 +4853,9 @@ function oversizedConsentMessage(hashError) {
         if (!staleCodeRestartSetFor().has(pkgName)) pendingRestartPackages.delete(pkgName)
       }
       await refreshBundles()
-      if (mutatedStore && saveStore && !stopped && !isReadOnly()) {
-        lastSyncSignature = fingerprint(store)
+      if (checkStoppedOrReadOnly()) return false
+      if (mutatedStore && saveStore) {
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
       return true
@@ -4850,7 +4886,7 @@ function oversizedConsentMessage(hashError) {
   // Disable any slot-bound DSH bundle that is still enabled in DSH even though another
   // plugin now owns its slot (e.g. left behind across a restart or after catalog removal).
   async function disableInactiveSlotBundles(onlySlot = null) {
-    if (stopped || isReadOnly() || slotsSuspended()) return
+    if (checkStoppedOrReadOnly() || slotsSuspended()) return
     const pm = pluginManager()
     if (!pm || typeof pm.setBundleEnabled !== 'function') return
     const store = pluginStore()
@@ -4869,9 +4905,9 @@ function oversizedConsentMessage(hashError) {
     const checkedPkgs = new Set()
     let changed = false
     for (const entry of candidates) {
-      if (stopped || isReadOnly() || slotsSuspended()) return
+      if (checkStoppedOrReadOnly() || slotsSuspended()) return
       for (const bundle of installedBundlesForEntry(entry)) {
-        if (stopped || isReadOnly() || slotsSuspended()) return
+        if (checkStoppedOrReadOnly() || slotsSuspended()) return
         if (!bundle?.name || !bundle.enabled) continue
         if (checkedPkgs.has(bundle.name)) continue
         checkedPkgs.add(bundle.name)
@@ -4973,6 +5009,18 @@ function oversizedConsentMessage(hashError) {
         markReadOnlyAbort()
         await unmountAll()
       }
+      const abortPassIfReadOnly = async () => {
+        if (stopped) return true
+        if (isReadOnly()) {
+          await handleReadOnly()
+          return true
+        }
+        if (readOnlyAbortEpoch !== abortEpochAtStart) {
+          lastSyncSignature = 'readonly'
+          return true
+        }
+        return false
+      }
       if (isReadOnly()) {
         await handleReadOnly()
         return
@@ -4982,59 +5030,57 @@ function oversizedConsentMessage(hashError) {
         return
       }
       let completed = false
+      activeReconcileAllDepth += 1
+      activeReconcileAllAbortEpoch = abortEpochAtStart
+      activeReconcileAllSig = null
+      activeReconcileAllDesiredSig = null
       try {
         const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load()])
-        if (stopped) return
-        if (isReadOnly()) { await handleReadOnly(); return }
+        if (await abortPassIfReadOnly()) return
         // Kill state lands before any activation gate evaluates, inside the same pass —
         // record both the kill-list generation and the installed catalog-inputs signature
         // so later view reads know whether newer kills or catalog changes need reconcile.
         await applyCatalogKillLists(snapshot)
-        if (stopped) return
-        if (isReadOnly()) { await handleReadOnly(); return }
+        if (await abortPassIfReadOnly()) return
         const reconciledKillGen = killListGeneration
         const liveCatalogEntries = peekCatalog().entries
         const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
         if (reconcileIsolatedBundleKeys(liveCatalogEntries)) {
           await rt.save()
-          if (stopped) return
-          if (isReadOnly()) { await handleReadOnly(); return }
+          if (await abortPassIfReadOnly()) return
         }
+        // Snapshot the store state this pass is about to reconcile so concurrent
+        // external edits (B -> C or B -> A) landing mid-pass are never falsely committed
+        // as reconciled.
+        activeReconcileAllSig = fingerprint(pluginStore())
+        activeReconcileAllDesiredSig = desiredConfigSignature(pluginStore())
         if (!slotsSuspended()) {
           const slots = new Set([...slotDefaults.keys(), ...Object.keys(pluginStore().slots)])
           for (const slot of slots) {
-            if (stopped) return
-            if (isReadOnly()) { await handleReadOnly(); return }
+            if (await abortPassIfReadOnly()) return
             await reconcileSlotInner(slot)
+            if (await abortPassIfReadOnly()) return
           }
         }
-        if (stopped) return
-        if (isReadOnly()) { await handleReadOnly(); return }
+        if (await abortPassIfReadOnly()) return
         await reconcileGeneralPluginsInner()
-        if (stopped) return
-        if (isReadOnly()) { await handleReadOnly(); return }
+        if (await abortPassIfReadOnly()) return
         const verifiedClean = await enforceBundleGateAlignment()
-        if (stopped) return
-        if (isReadOnly()) { await handleReadOnly(); return }
+        if (await abortPassIfReadOnly()) return
         await disableInactiveSlotBundles()
-        if (stopped) return
-        if (isReadOnly()) { await handleReadOnly(); return }
-        // If a transient read-only abort happened anywhere inside this pass (even if write
-        // access returned before this pass finished), keep `'readonly'` so recovery syncs
-        // never short-circuit and skip remounting aborted slots/plugins.
-        if (readOnlyAbortEpoch !== abortEpochAtStart) {
-          lastSyncSignature = 'readonly'
-          return
-        }
+        if (await abortPassIfReadOnly()) return
         if (verifiedClean instanceof Set) {
           verifiedCleanBundlesInLastPass = verifiedClean
           enforcementPassGeneration += 1
         }
         lastReconciledCatalogInputsSig = catalogInputsSig
         lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
-        lastSyncSignature = fingerprint(pluginStore())
+        lastSyncSignature = activeReconcileAllSig
         completed = true
       } finally {
+        activeReconcileAllDepth -= 1
+        activeReconcileAllSig = null
+        activeReconcileAllDesiredSig = null
         if (!completed && !stopped && !isReadOnly() && readOnlyAbortEpoch === abortEpochAtStart) {
           lastSyncSignature = null
         }
@@ -5050,7 +5096,7 @@ function oversizedConsentMessage(hashError) {
     if (stopped) return undefined
     const ro = isReadOnly()
     const sig = ro ? 'readonly' : fingerprint(pluginStore())
-    if (sig === lastSyncSignature) return undefined
+    if (pendingSyncSignature === null && sig === lastSyncSignature) return undefined
     if (sig === pendingSyncSignature && pendingAbortEpoch === readOnlyAbortEpoch) return undefined
     const token = ++syncScheduleSeq
     pendingSyncSignature = sig
@@ -5920,6 +5966,7 @@ function oversizedConsentMessage(hashError) {
     let mutatedSelfCall = false
     try {
       const res = await fn()
+      if (!stopped && isReadOnly()) markReadOnlyAbort()
       mutatedSelfCall = pmMutationEmitsChange(res)
       return res
     } finally {
@@ -5955,7 +6002,7 @@ function oversizedConsentMessage(hashError) {
       await Promise.all([refreshBundles(), loadCatalogFresh()])
       const store = pluginStore()
       if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
       id = normalizePromotedBundleTargetId(id)
@@ -6118,7 +6165,7 @@ function oversizedConsentMessage(hashError) {
           ...(pendingSlotConsentUpgrade.packageName ? { packageName: pendingSlotConsentUpgrade.packageName } : {}),
         }
       }
-      lastSyncSignature = fingerprint(store)
+      syncSignatureAfterStoreWrite(store)
       try {
         await rt.save()
       } catch (saveError) {
@@ -6130,7 +6177,7 @@ function oversizedConsentMessage(hashError) {
           if (prevConsentRecord === undefined) delete store.consent[pendingSlotConsentUpgrade.key]
           else store.consent[pendingSlotConsentUpgrade.key] = prevConsentRecord
         }
-        lastSyncSignature = prevSig
+        if (lastSyncSignature !== null && lastSyncSignature !== 'readonly') lastSyncSignature = prevSig
         throw saveError
       }
       if (isolatedNativeOnSlot) await reconcileAll()
@@ -6459,7 +6506,7 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     const catalogEntries = peekCatalog().entries
     if (reconcileIsolatedBundleKeys(catalogEntries)) {
-      lastSyncSignature = fingerprint(store)
+      syncSignatureAfterStoreWrite(store)
       await rt.save()
     }
     const targetIdParam = id ? normalizePromotedBundleTargetId(id, catalogEntries) : id
@@ -6488,7 +6535,7 @@ function oversizedConsentMessage(hashError) {
       } else {
         store.enabled[existingEntry.id] = true
       }
-      lastSyncSignature = fingerprint(store)
+      syncSignatureAfterStoreWrite(store)
       await rt.save()
       await reconcileAll()
       return { result: { application: 'applied', target: existingEntry.id }, view: await buildPluginsView() }
@@ -6814,7 +6861,7 @@ function oversizedConsentMessage(hashError) {
       delete store.trustedOfficialBundles[actualPkg]
     }
     markManagedBundle(actualPkg, installedBundleNow)
-    lastSyncSignature = fingerprint(store)
+    syncSignatureAfterStoreWrite(store)
     await rt.save()
 
     // Installations land disabled by design so unapproved bytes never execute inside
@@ -6888,7 +6935,7 @@ function oversizedConsentMessage(hashError) {
                   const discoveredChanged = recordDiscoveredBundleTools(actualPkg, beforeTools, { reapply: false })
                   if (maskCleared || discoveredChanged) {
                     rt.reapplyToolMasks?.()
-                    lastSyncSignature = fingerprint(store)
+                    syncSignatureAfterStoreWrite(store)
                     await rt.save()
                   }
                 }
@@ -6939,7 +6986,7 @@ function oversizedConsentMessage(hashError) {
       await Promise.all([refreshBundles(), loadCatalogFresh()])
       const store = pluginStore()
       if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
       targetId = normalizePromotedBundleTargetId(targetId)
@@ -6973,7 +7020,7 @@ function oversizedConsentMessage(hashError) {
         if (fallback && fallback !== targetId) return setSlotInternal(toggleSlot, fallback)
         delete store.slots[toggleSlot]
         delete store.slotPackages[toggleSlot]
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
         await reconcileSlot(toggleSlot)
         return { view: await buildPluginsView(), result: { changed: true, application: 'applied' } }
@@ -6982,7 +7029,7 @@ function oversizedConsentMessage(hashError) {
       if (entry?.kind === 'mcp' || isolatedNative || resolveBoundNativeDescriptor(targetId, entry)) {
         const changed = Boolean(store.enabled[targetId]) !== Boolean(enabled)
         store.enabled[targetId] = Boolean(enabled)
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
         await reconcileAll()
         return { view: await buildPluginsView(), result: { changed, application: 'applied' } }
@@ -7054,7 +7101,7 @@ function oversizedConsentMessage(hashError) {
           if (targetId === `dsh:${bundle.name}`) promoteIsolatedBundleId(store, bundle.name)
         }
         markManagedBundle(pkgName, bundle)
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
       if (!enabled) {
@@ -7072,7 +7119,7 @@ function oversizedConsentMessage(hashError) {
           })
           rt.reapplyToolMasks?.()
           if (storeMutated) {
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
           }
         }
@@ -7087,7 +7134,7 @@ function oversizedConsentMessage(hashError) {
           const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
           if (maskCleared || discoveredChanged) {
             rt.reapplyToolMasks?.()
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
           }
         }
@@ -7111,7 +7158,7 @@ function oversizedConsentMessage(hashError) {
       await Promise.all([refreshBundles(), hydrateCatalog()])
       const store = pluginStore()
       if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
       targetId = normalizePromotedBundleTargetId(targetId)
@@ -7273,7 +7320,7 @@ function oversizedConsentMessage(hashError) {
         }
       }
 
-      lastSyncSignature = fingerprint(store)
+      syncSignatureAfterStoreWrite(store)
       await rt.save()
       await reconcileAll()
       return { view: await buildPluginsView(), result: removalResult }
@@ -7298,7 +7345,7 @@ function oversizedConsentMessage(hashError) {
     await rt.load()
     await Promise.all([refreshBundles(), loadCatalogFresh()])
     if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
-      lastSyncSignature = fingerprint(pluginStore())
+      syncSignatureAfterStoreWrite(pluginStore())
       await rt.save()
     }
     targetId = normalizePromotedBundleTargetId(targetId)
@@ -7393,7 +7440,7 @@ function oversizedConsentMessage(hashError) {
             if (own(store.customRegistries, bundle.name) !== prevCustom
               || own(store.managedBundles, bundle.name) !== prevManaged
               || fingerprint(own(store.trustedOfficialBundles, bundle.name)) !== fingerprint(prevTrusted)) {
-              lastSyncSignature = fingerprint(store)
+              syncSignatureAfterStoreWrite(store)
               await rt.save()
             }
           } catch (regError) {
@@ -7425,7 +7472,7 @@ function oversizedConsentMessage(hashError) {
                 if (maskCleared || discoveredChanged) {
                   rt.reapplyToolMasks?.()
                   const store = pluginStore()
-                  lastSyncSignature = fingerprint(store)
+                  syncSignatureAfterStoreWrite(store)
                   if (!stopped && !isReadOnly()) await rt.save()
                 }
               }
@@ -7509,7 +7556,7 @@ function oversizedConsentMessage(hashError) {
       if (own(store.customRegistries, bundle.name) !== prevCustom
         || own(store.managedBundles, bundle.name) !== prevManaged
         || fingerprint(own(store.trustedOfficialBundles, bundle.name)) !== fingerprint(prevTrusted)) {
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
     }
@@ -7540,7 +7587,7 @@ function oversizedConsentMessage(hashError) {
               if (maskCleared || discoveredChanged) {
                 rt.reapplyToolMasks?.()
                 const store = pluginStore()
-                lastSyncSignature = fingerprint(store)
+                syncSignatureAfterStoreWrite(store)
                 if (!stopped && !isReadOnly()) await rt.save()
               }
             }
@@ -7572,7 +7619,7 @@ function oversizedConsentMessage(hashError) {
                 packageName: bundle.name,
               }
               markManagedBundle(bundle.name, updatedBundle)
-              lastSyncSignature = fingerprint(store)
+              syncSignatureAfterStoreWrite(store)
               await rt.save()
               const finalInputs = await ensureHashInputsBeforeEnable(targetId, updatedSpec, inputs, { packageName: bundle.name })
               const lateBlock = syncKillBlockBeforeEnable(targetId, updatedSpec, finalInputs, { packageName: bundle.name })
@@ -7610,7 +7657,7 @@ function oversizedConsentMessage(hashError) {
     else current.add(targetBot)
     if (current.size === 0) delete store.offFor[id]
     else store.offFor[id] = [...current]
-    lastSyncSignature = fingerprint(store)
+    syncSignatureAfterStoreWrite(store)
     await rt.save()
     rt.reapplyToolMasks?.()
     return buildPluginsView()
@@ -7733,7 +7780,7 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
-    lastSyncSignature = fingerprint(store)
+    syncSignatureAfterStoreWrite(store)
     await rt.save()
     await reconcileAll()
     return { entry: publicEntry, view: await buildPluginsView() }
@@ -7754,7 +7801,7 @@ function oversizedConsentMessage(hashError) {
       // so approval can never start a freshly revoked plugin.
       await loadCatalogFresh()
       if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
-        lastSyncSignature = fingerprint(pluginStore())
+        syncSignatureAfterStoreWrite(pluginStore())
         await rt.save()
       }
       targetId = normalizePromotedBundleTargetId(targetId)
@@ -7813,7 +7860,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (prunedConsent) {
-          lastSyncSignature = fingerprint(store)
+          syncSignatureAfterStoreWrite(store)
           await rt.save()
         }
         if (!shouldEnableBundle) {
@@ -7846,7 +7893,7 @@ function oversizedConsentMessage(hashError) {
                 const maskCleared = clearLiveEnableMaskState(pkg)
                 const discoveredChanged = recordDiscoveredBundleTools(pkg, beforeTools)
                 if (maskCleared || discoveredChanged) {
-                  lastSyncSignature = fingerprint(store)
+                  syncSignatureAfterStoreWrite(store)
                   if (!stopped && !isReadOnly()) await rt.save()
                 }
               }
@@ -7943,7 +7990,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
       }
-      lastSyncSignature = fingerprint(store)
+      syncSignatureAfterStoreWrite(store)
       await rt.save()
       clearBlockedStatusForKeys(clearedKeys)
       // Approval re-enables what enforcement disabled for general plugins or the currently
@@ -7990,7 +8037,7 @@ function oversizedConsentMessage(hashError) {
                 const maskCleared = clearLiveEnableMaskState(bundle.name)
                 const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools)
                 if (maskCleared || discoveredChanged) {
-                  lastSyncSignature = fingerprint(store)
+                  syncSignatureAfterStoreWrite(store)
                   if (!stopped && !isReadOnly()) await rt.save()
                 }
               }
@@ -8023,7 +8070,7 @@ function oversizedConsentMessage(hashError) {
         enabled: true,
       })
     }
-    lastSyncSignature = fingerprint(store)
+    syncSignatureAfterStoreWrite(store)
     await rt.save()
     return buildPluginsView({ refreshCatalog: true })
   }
@@ -8033,7 +8080,7 @@ function oversizedConsentMessage(hashError) {
     await rt.load()
     const store = pluginStore()
     store.sources = store.sources.filter(s => s.id !== sourceId)
-    lastSyncSignature = fingerprint(store)
+    syncSignatureAfterStoreWrite(store)
     await rt.save()
     return buildPluginsView({ refreshCatalog: true })
   }
@@ -8682,7 +8729,7 @@ function oversizedConsentMessage(hashError) {
           }
           if (shouldReapply) rt.reapplyToolMasks?.()
           if (storeMutated) {
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
           }
         }
@@ -8955,7 +9002,7 @@ function oversizedConsentMessage(hashError) {
                 if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
                 if (maskCleared || discoveredChanged) {
                   const store = pluginStore()
-                  lastSyncSignature = fingerprint(store)
+                  syncSignatureAfterStoreWrite(store)
                   await rt.save()
                 }
               }
@@ -9115,7 +9162,7 @@ function oversizedConsentMessage(hashError) {
           extraTools: Array.isArray(beforeSurface?.tools) ? beforeSurface.tools : [],
         })
         rt.reapplyToolMasks?.()
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
         return { masked: true }
       }
@@ -9143,7 +9190,7 @@ function oversizedConsentMessage(hashError) {
               bundleWide: false,
             })
             rt.reapplyToolMasks?.()
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
             return { masked: true }
           }
@@ -9158,7 +9205,7 @@ function oversizedConsentMessage(hashError) {
             }
           }
           if (storeMutated) {
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
           }
         }
@@ -9191,7 +9238,7 @@ function oversizedConsentMessage(hashError) {
           })
         }
         rt.reapplyToolMasks?.()
-        lastSyncSignature = fingerprint(store)
+        syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
       return discoveredChanged
@@ -9327,7 +9374,7 @@ function oversizedConsentMessage(hashError) {
               store,
             })
             rt.reapplyToolMasks?.()
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
           } else {
             setPendingEnableRestart(cleanPkg, res.restartReason)
@@ -9346,7 +9393,7 @@ function oversizedConsentMessage(hashError) {
             const maskCleared = clearLiveEnableMaskState(cleanPkg)
             if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
             if (maskCleared || discoveredChanged) {
-              lastSyncSignature = fingerprint(store)
+              syncSignatureAfterStoreWrite(store)
               await rt.save()
             }
             return { maskCleared, discoveredChanged }
@@ -9363,7 +9410,7 @@ function oversizedConsentMessage(hashError) {
               })
             }
             rt.reapplyToolMasks?.()
-            lastSyncSignature = fingerprint(store)
+            syncSignatureAfterStoreWrite(store)
             await rt.save()
             return { maskCleared: false, discoveredChanged: true }
           }
@@ -9383,7 +9430,7 @@ function oversizedConsentMessage(hashError) {
             bundleWide: effectiveBundleWide,
           })
           rt.reapplyToolMasks?.()
-          lastSyncSignature = fingerprint(store)
+          syncSignatureAfterStoreWrite(store)
           await rt.save()
         } else if (app === 'applied') {
           enforcementDisabled.delete(cleanPkg)
