@@ -1601,6 +1601,13 @@ test('combined overflow parsers handle Anthropic, OpenAI/OpenRouter/DeepSeek, an
       input: 804_619,
       reserve: 384_000,
     },
+    {
+      name: 'Gateway text-input/output breakdown',
+      msg: "This endpoint's maximum context length is 131072 tokens. However, you requested about 135000 tokens (120000 of text input, 15000 in the output).",
+      limit: 131_072,
+      input: 120_000,
+      reserve: 15_000,
+    },
   ]
 
   for (const c of cases) {
@@ -1720,6 +1727,8 @@ test('rate/quota/periodic limits, standalone output-config errors, and unrecover
     'This model configuration accepts at most 128000 combined input and output tokens. However, your request has 120 input tokens and asks for 200000 output tokens.',
     'This model configuration accepts at most 128000 combined input and output tokens. However, your request has 120 input tokens and asks for 127500 output tokens.',
     'input length and `max_tokens` exceed context limit: 100 + 200000 > 200000',
+    'max_tokens: 65536 > 64000, which is the maximum allowed number of output tokens for claude-sonnet-4',
+    "max_tokens is 16384; max_tokens must be <= 8192. This model's maximum context length is 128000 tokens and your request has 120000 input tokens",
   ]
 
   const ctx = fakeContext()

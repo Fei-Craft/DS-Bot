@@ -277,8 +277,8 @@ const COMBINED_SUBJECT_EXCEED = new RegExp(
   'i',
 )
 
-const OUTPUT_CONFIG_LIMIT = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}\b(?:too\s+(?:large|high|big)|exceed(?:s|ed)?|must\s+be\s+(?:at\s+most|less|<=)|invalid|out\s+of\s+range|greater\s+than|limit|>\s*\d)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?|\b(?:output|completion)\s+tokens?\s+(?:limit|exceed(?:s|ed)?|too\s+large)\b/i
-const STRICT_OUTPUT_PARAM_INVALID = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}\b(?:must\s+be\s+(?:at\s+most|less|<=)|invalid|out\s+of\s+range)\b|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?/i
+const OUTPUT_CONFIG_LIMIT = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}(?:\b(?:too\s+(?:large|high|big)|exceed(?:s|ed)?|must\s+be\s+(?:at\s+most|less|<=)|invalid|out\s+of\s+range|greater\s+than|limit)|>\s*\d)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?|\b(?:output|completion)\s+tokens?\s+(?:limit|exceed(?:s|ed)?|too\s+large)\b/i
+const STRICT_OUTPUT_PARAM_INVALID = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}\b(?:must\s+be\s+(?:(?:at\s+most|less)\b|<=)|(?:invalid|out\s+of\s+range)\b)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?/i
 const BYTE_PAYLOAD_LIMIT = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\blength\s+limit\s+exceeded\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b/i
 
 const RATE_UNIT_AFTER = /^\s*(?:tokens?\s+)?(?:per\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)|\/\s*(?:min|minute|sec|second|s|m|h|hr|hour|day|week|month|year)\b|\b(?:tpm|rpm|tpd|rpd)\b)/i
@@ -305,7 +305,7 @@ const CONTEXT_WINDOW_LIMIT_PATTERNS = [
 ]
 
 const ANTHROPIC_COMBINED_SUM = /\b(?:input(?:\s+(?:length|tokens?))?|prompt(?:\s+(?:length|tokens?))?)\s+(?:and|\+|plus)\s+[`'"]?(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)[`'"]?[^.\n;]{0,50}\bcontext(?:\s+(?:length|window|size|tokens?))?(?:\s+limit)?\s*(?:is|of|:|=|\()?\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*([\d,]+)/gi
-const OPENAI_COMBINED_BREAKDOWN = /\(\s*([\d,]+)\s+(?:in\s+the\s+)?(?:messages?|prompt|input(?:\s+tokens?)?)\s*,\s*([\d,]+)\s+(?:in\s+the\s+)?(?:completion|output(?:\s+tokens?)?)\s*\)/gi
+const OPENAI_COMBINED_BREAKDOWN = /\(\s*([\d,]+)\s+(?:(?:in\s+the|of(?:\s+text)?)\s+)?(?:messages?|prompt|input(?:\s+tokens?)?)\s*,\s*([\d,]+)\s+(?:(?:in\s+the|of)\s+)?(?:completion|output(?:\s+tokens?)?)\s*\)/gi
 const REQUEST_INPUT_COUNT = /\b(?:your\s+)?(?:request|messages?|prompt)\s+(?:has|have|had|contains?|uses?|used|resulted\s+in|consists?\s+of|sent|provided|received|counted)\s+([\d,]+)\s+(?:input|prompt)\s+tokens?\b/gi
 const REQUESTED_OUTPUT_TOKENS = /\b(?:asks?\s+for|requested|requesting)\s+([\d,]+)\s+(?:output|completion)\s+tokens?\b/gi
 const COMBINED_MAX_TOKENS_VALUE = /[`'"]?(?:max[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens)[`'"]?(?:\s+or\s+[`'"]?(?:max[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens)[`'"]?)?\s*(?:is\s+too\s+(?:large|high|big)\s*[:=(]?|is|of|:|=|\()\s*([\d,]+)/gi
