@@ -413,11 +413,15 @@ describe('memory.js async writeText rejection logging', () => {
     const ctx = makeMinimalCtx()
     const warnings = []
     let leaseBehavior = 'ok'
+    let inFreshView = false
+    let onAsyncLeaseCheck = null
+    let onInFlightPrune = null
+    let chatOfCalls = 0
+    let releaseStartupLoad
+    const startupLoadGate = new Promise((resolve) => { releaseStartupLoad = resolve })
     const bot = { id: 'bot-1', sessionId: 'sess-other', name: 'MemBot' }
     const snapshotsDir = join(home, 'memory', 'snapshots')
     mkdirSync(snapshotsDir, { recursive: true })
-    writeFileSync(join(snapshotsDir, 'sess-mem-1.md'), 'stale')
-    writeFileSync(join(snapshotsDir, 'sess-mem-2.md'), 'stale')
     const rt = {
       ctx,
       home,
@@ -426,20 +430,36 @@ describe('memory.js async writeText rejection logging', () => {
       state: { bots: { 'bot-1': bot }, rooms: {}, prefs: {} },
       warn: (...args) => warnings.push(format(...args)),
       readOnly: () => undefined,
-      load: async () => {},
+      // Hold startup pruneInBackground() until teardown so it never races with explicit pruneMemorySnapshots().
+      load: () => startupLoadGate,
       save: async () => {},
       botOf: id => (id === 'bot-1' ? bot : undefined),
       botBySession: sid => (sid === 'sess-mem-1' || sid === 'sess-mem-2' ? bot : undefined),
       selfOf: sid => (sid === 'sess-mem-1' || sid === 'sess-mem-2' ? bot.id : undefined),
       isMain: () => false,
       isPrivate: () => false,
-      chatOf: () => 'sess-other',
+      chatOf: () => {
+        chatOfCalls += 1
+        // pruneSnapshotsAsync calls collectLiveSnapshotIds() once before queueing and once inside
+        // queueSnapshotOp(stem, ...) while `snapshotOps.has(stem)` is guaranteed to be true.
+        if (onInFlightPrune !== null && chatOfCalls === 2) {
+          const trigger = onInFlightPrune
+          onInFlightPrune = null
+          trigger()
+        }
+        return 'sess-other'
+      },
       groupSessionsOf: () => [],
       groupOwners: new Map(),
       pastOwners: new Map(),
       roomOf: () => undefined,
       teamWriteLease: () => ({ id: 'lease-1' }),
       assertTeamWriteLease: () => {
+        if (!inFreshView && onAsyncLeaseCheck !== null) {
+          const done = onAsyncLeaseCheck
+          onAsyncLeaseCheck = null
+          done()
+        }
         if (leaseBehavior === 'ioerr') throw new Error('EIO: simulated async disk write failure')
         if (leaseBehavior === 'locklost') throw Object.assign(new Error('lost lease'), { code: 'ELOCKLOST' })
       },
@@ -447,32 +467,45 @@ describe('memory.js async writeText rejection logging', () => {
 
     installMemory(rt)
     try {
-      // Queue a pruneMemorySnapshots op so `snapshotOps.has('sess-mem-1')` is true when freshMemoryView -> markSeen
-      // runs, exercising the queued async `writeText(seenPath(sessionId), time).catch(...)` path.
-      const pruneRun = rt.pruneMemorySnapshots()
-      await new Promise(resolve => setImmediate(resolve))
-      leaseBehavior = 'ioerr'
-      rt.freshMemoryView('sess-mem-1')
-      await pruneRun
-      await new Promise(resolve => setTimeout(resolve, 100))
+      const runWithInFlightPrune = async (sessionId, behavior) => {
+        for (const sid of ['sess-mem-1', 'sess-mem-2']) {
+          rmSync(join(snapshotsDir, `${sid}.md`), { force: true })
+        }
+        writeFileSync(join(snapshotsDir, `${sessionId}.md`), 'stale')
+        leaseBehavior = 'ok'
+        chatOfCalls = 0
+        let triggered = false
+        let resolveAsyncWrite
+        const asyncWriteChecked = new Promise((resolve) => { resolveAsyncWrite = resolve })
+        onAsyncLeaseCheck = resolveAsyncWrite
+        onInFlightPrune = () => {
+          triggered = true
+          leaseBehavior = behavior
+          inFreshView = true
+          try {
+            rt.freshMemoryView(sessionId)
+          } finally {
+            inFreshView = false
+          }
+        }
+        await rt.pruneMemorySnapshots()
+        assert.equal(triggered, true, `expected in-flight prune hook to run for ${sessionId}`)
+        await asyncWriteChecked
+        // Let the queued writeText().catch(...) microtask complete before asserting warnings.
+        await new Promise(resolve => setImmediate(resolve))
+      }
 
+      // Exercise the queued async `writeText(seenPath(sessionId), time).catch(...)` path on unexpected EIO.
+      await runWithInFlightPrune('sess-mem-1', 'ioerr')
       assert.equal(
         warnings.some(msg => msg.includes('saving memory place for sess-mem-1 failed: EIO: simulated async disk write failure')),
         true,
         `expected async writeText warning, got: ${JSON.stringify(warnings)}`,
       )
 
-      // Now verify expected ELOCKLOST stays silent on the async writeText path.
+      // Now verify expected ELOCKLOST actually enters the async writeText path and stays silent.
       warnings.length = 0
-      leaseBehavior = 'ok'
-      writeFileSync(join(snapshotsDir, 'sess-mem-2.md'), 'stale')
-      const pruneRun2 = rt.pruneMemorySnapshots()
-      await new Promise(resolve => setImmediate(resolve))
-      leaseBehavior = 'locklost'
-      rt.freshMemoryView('sess-mem-2')
-      await pruneRun2
-      await new Promise(resolve => setTimeout(resolve, 100))
-
+      await runWithInFlightPrune('sess-mem-2', 'locklost')
       assert.equal(
         warnings.some(msg => msg.includes('saving memory place for sess-mem-2 failed')),
         false,
@@ -480,6 +513,7 @@ describe('memory.js async writeText rejection logging', () => {
       )
     } finally {
       await ctx.disposeAll()
+      releaseStartupLoad()
     }
   })
 })
