@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from "react";
-import { Coordinates, Mafs, Plot, Point, Polygon, Text, Vector, useMovablePoint } from "mafs";
+import { Coordinates, Mafs, Plot, Point, Polygon, Text, Vector, useMovablePoint, useTransformContext } from "mafs";
 import { compileFormula, evaluate, isName } from "../core/index.js";
 import { isRecord } from "../contracts.js";
+import { axisLabel, axisStep } from "./math-axis.js";
 import { english } from "./ui.jsx";
 const DEFAULT_DOMAIN = [-10, 10];
 const DEFAULT_RANGE = [-10, 10];
@@ -33,13 +34,6 @@ function mathBounds(domain, range) {
     return a < b ? [a, b] : [b, a];
   };
   return { x: read(domain, DEFAULT_DOMAIN), y: read(range, DEFAULT_RANGE) };
-}
-// About eight labels per axis whatever the range, on 1/2/5 steps.
-function axisLines([from, to]) {
-  const rough = (to - from) / 8;
-  const base = 10 ** Math.floor(Math.log10(rough));
-  const lines = [1, 2, 5, 10].map((k) => k * base).find((step) => step >= rough * 0.999) ?? rough;
-  return { lines, labels: (value) => String(Number(value.toPrecision(6))) };
 }
 const DEFAULT_PARAMETER = [0, 2 * Math.PI];
 function compileCurves(curves) {
@@ -169,6 +163,12 @@ function useBoundPoint(point, lookup, setInput) {
 function EditableMathPoint({ point, lookup, setInput }) {
   return useBoundPoint(point, lookup, setInput).element;
 }
+function Axes() {
+  const { viewTransform } = useTransformContext();
+  const step = axisStep(Math.abs(viewTransform[0]));
+  const axis = { lines: step, labels: (value) => axisLabel(value, step) };
+  return <Coordinates.Cartesian xAxis={axis} yAxis={axis} />;
+}
 function MathView({ node, lookup, setInput, t = english, editable = true }) {
   const safe = safeLookup(lookup);
   const bounds = mathBounds(node.domain, node.range);
@@ -189,7 +189,7 @@ function MathView({ node, lookup, setInput, t = english, editable = true }) {
   return <figure className="dvui-math">
     <div className="dvui-math-plot">
       <Mafs height={320} pan={node.panZoom === true} zoom={node.panZoom === true} viewBox={{ x: bounds.x, y: viewY, padding: 0 }}>
-        <Coordinates.Cartesian xAxis={axisLines(bounds.x)} yAxis={axisLines(bounds.y)} />
+        <Axes />
         {intervals.map((interval, index) => <g key={`interval-${index}`}>
           <Polygon points={[[interval.from, viewY[0]], [interval.to, viewY[0]], [interval.to, viewY[1]], [interval.from, viewY[1]]]} color={curveColor(index)} fillOpacity={0.16} />
           {typeof interval.label === "string" && interval.label !== "" ? <Text x={(interval.from + interval.to) / 2} y={bounds.y[1]} attach="s" attachDistance={8} color={curveColor(index)}>{interval.label}</Text> : null}

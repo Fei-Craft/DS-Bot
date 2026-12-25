@@ -3,11 +3,14 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { VIEW_KEYS } from '../src/deep-view/view-keys.js'
 import { uiEn, uiZh } from '../src/deep-view/copy.js'
+import { axisLabel, axisStep, LABEL_GAP } from '../src/deep-view/react/math-axis.js'
 import { mathStyles } from '../src/deep-view/react/math-styles.js'
 import { richStyles } from '../src/deep-view/react/rich-styles.js'
 import { themeStyles } from '../src/deep-view/react/theme-styles.js'
 import { viewStyles } from '../src/deep-view/react/view-styles.js'
 import { ZH } from '../src/client/locales/zh.js'
+import { chartInks } from '../src/client/themes.js'
+import { ACCENT_INKS, INKS } from '../src/shared/inks.js'
 
 // Deep View cards sit in the conversation next to every other card, so they take their
 // colours from the app theme and stay still once drawn (docs/design/ui-standard.md).
@@ -36,4 +39,26 @@ test('every string the Deep View engine draws has English and Chinese copy', () 
     return !(uiEn[id] && uiZh[id]) && !ZH[key]
   })
   assert.deepEqual(missing, [])
+})
+
+test('math labels keep their distance at any scale and never repeat', () => {
+  for (const pixelsPerUnit of [1e-6, 0.03, 1, 6.7, 14, 250, 32000, 1e9]) {
+    const step = axisStep(pixelsPerUnit)
+    assert.ok(step * pixelsPerUnit >= LABEL_GAP, `${pixelsPerUnit}: ${step}`)
+    assert.ok(step * pixelsPerUnit <= LABEL_GAP * 2.5 + 1e-6, `${pixelsPerUnit}: ${step}`)
+  }
+  assert.equal(axisLabel(0.1 + 0.2, 0.1), '0.3')
+  assert.deepEqual([1_000_000, 1_000_002, 1_000_004].map(value => axisLabel(value, 2)), ['1000000', '1000002', '1000004'])
+  assert.deepEqual([-0.004, -0.002].map(value => axisLabel(value, 0.002)), ['-0.004', '-0.002'])
+})
+
+test('no chart series takes the color of the accent', () => {
+  for (const [side, dark] of [[0, false], [1, true]]) {
+    for (const ink of [...ACCENT_INKS, 'green', 'yellow', 'violet', 'orange']) {
+      const series = chartInks(INKS[ink][side], dark)
+      assert.equal(new Set(series).size, 7, ink)
+      assert.ok(!series.includes(`var(--bt-ink-${ink})`), ink)
+    }
+  }
+  assert.equal(chartInks(INKS.tangerine[0], false)[0], 'var(--bt-ink-green)')
 })

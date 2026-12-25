@@ -751,7 +751,7 @@ function WidgetChart({ node, lookup, selected: selectedProp, setInput, editable 
     </div> : null}
   </div>;
   const scatterStatus = isScatter ? selectedList.length > 0 ? t("{n} selected: {values}", { n: selectedList.length, values: selectedList.map(asText).join(", ") }) : editable ? t("Click points to select; double-click to clear") : null : null;
-  return <figure ref={box} className="dvui-chart" data-kind={kind}>
+  return <figure ref={box} className="dvui-chart" data-kind={kind} data-dvui-table={asTable ? "" : void 0}>
     <span id={labelId} hidden>{label}</span>
     {asTable ? <ChartTable data={data} t={t} ask={ask} /> : isDonut ? <div className={legendBeside ? "dvui-chart-donut dvui-chart-donut-beside" : "dvui-chart-donut"} onPointerLeave={() => setActive(null)}>{plot}{legend}</div> : <Fragment>{legend}{plot}</Fragment>}
     {asTable ? <div hidden>{plot}</div> : null}

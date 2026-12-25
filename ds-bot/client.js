@@ -42946,6 +42946,14 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
+function chartInks(accent, dark) {
+  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  return [
+    ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
+    ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
+  ];
+}
 function themeVars(mode, dark, accent = mode.accent) {
   const tokens = derivePaletteTokens(mode, dark, accent);
   return {
@@ -42968,7 +42976,8 @@ function themeVars(mode, dark, accent = mode.accent) {
     "--bt-tag-bg": tokens.tagBg,
     "--bt-tag-ink": tokens.tagInk,
     "--bt-warn": tokens.warn,
-    "--bt-danger-ink": tokens.dangerInk
+    "--bt-danger-ink": tokens.dangerInk,
+    ...Object.fromEntries(chartInks(tokens.accent, dark).map((color, index) => [`--bt-chart-${index + 2}`, color]))
   };
 }
 var declarations = (vars) => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(";");
@@ -55694,15 +55703,15 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 var toneTokens = (name, source) => `
   --dvui-${name}-fg:${source}; --dvui-${name}-bg:color-mix(in srgb,${source} 8%,transparent); --dvui-${name}-border:color-mix(in srgb,${source} 30%,transparent);`;
 var toneInk = (state) => `color-mix(in srgb,var(--dsw-alias-state-${state}-primary) 60%,var(--dsw-alias-label-primary))`;
-var CHART_SERIES = ["tangerine", "green", "violet", "sky", "rose", "yellow", "cyan"];
-var FALLBACK_INKS = ["#f97316", "#16a34a", "#7c3aed", "#0284c7", "#e11d48", "#ca8a04", "#0891b2"];
+var CHART_SERIES = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
+var FALLBACK_INKS = ["#f97316", "#16a34a", "#7c3aed", "#0284c7", "#e11d48", "#ca8a04", "#9a6b44"];
 var themeStyles = `
 .dvui-root {
   color-scheme: light;${toneTokens("accent", "var(--dsw-alias-state-business-primary)")}${toneTokens("info", "var(--dsw-alias-state-business-primary)")}${toneTokens("good", "var(--dsw-alias-state-success-primary)")}${toneTokens("warn", "var(--dsw-alias-state-warn-primary)")}${toneTokens("bad", "var(--dsw-alias-state-error-primary)")}
   --dvui-good-ink:${toneInk("success")}; --dvui-warn-ink:${toneInk("warn")};
   --dvui-neutral-fg:var(--dsw-alias-label-tertiary); --dvui-neutral-bg:var(--dsw-alias-bg-layer-2); --dvui-neutral-border:var(--dsw-alias-border-l2);
   --dvui-chart-1:var(--dsw-alias-state-business-primary);
-  ${CHART_SERIES.map((name, index) => `--dvui-chart-${index + 2}:var(--bt-ink-${name},var(--dv-ink-${name},${FALLBACK_INKS[index]}));`).join(" ")}
+  ${CHART_SERIES.map((name, index) => `--dvui-chart-${index + 2}:var(--bt-chart-${index + 2},var(--bt-ink-${name},var(--dv-ink-${name},${FALLBACK_INKS[index]})));`).join(" ")}
   --dvui-radius-card:16px; --dvui-radius-ctl:10px;
   --dvui-ease-out:cubic-bezier(.16,1,.3,1);
   --dvui-dur-fast:120ms; --dvui-dur:200ms;
@@ -55978,8 +55987,8 @@ var viewStyles = `
 .dvui-root .dvui-view.dvui-bare-inline { animation: none; }
 .dvui-root .dvui-view[data-dvui-streaming] .dvui-stack > *,.dvui-root .dvui-view[data-dvui-streaming] .dvui-row > * { animation: dvui-in var(--dvui-dur) ease-out backwards; }
 .dvui-root .dvui-skeleton { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 8px; min-width: 0; padding: 10px 12px; overflow: hidden; border-radius: var(--dvui-radius-ctl); background: var(--dsw-alias-bg-layer-2); }
-.dvui-root .dvui-skeleton::after { content: ""; position: absolute; inset: 0; width: 42%; background: linear-gradient(90deg,transparent,var(--dsw-alias-bg-layer-2),transparent); animation: dvui-shimmer 1.4s ease-in-out infinite; pointer-events: none; }
-.dvui-root .dvui-skeleton-bar { display: block; flex: none; height: 10px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); }
+.dvui-root .dvui-skeleton::after { content: ""; position: absolute; inset: 0; width: 42%; background: linear-gradient(90deg,transparent,color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent),transparent); animation: dvui-shimmer 1.4s ease-in-out infinite; pointer-events: none; }
+.dvui-root .dvui-skeleton-bar { display: block; flex: none; height: 10px; border-radius: 999px; background: color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent); }
 .dvui-root .dvui-skeleton[data-dvui-skeleton=metric] .dvui-skeleton-bar:last-child { height: 26px; }
 .dvui-root .dvui-skeleton[data-dvui-skeleton=rows] .dvui-skeleton-bar { height: 14px; }
 .dvui-root .dvui-skeleton[data-dvui-skeleton=chart] .dvui-skeleton-bar { flex: 1 1 auto; height: auto; min-height: 100px; border-radius: var(--dsw-radius-sm); }
@@ -64812,7 +64821,7 @@ function WidgetChart({ node, lookup, selected: selectedProp, setInput, editable 
     if (!event.currentTarget.contains(event.relatedTarget)) setActive(null);
   } }, /* @__PURE__ */ import_react34.default.createElement("svg", { ref: svgRef, className: "dvui-chart-svg", width: svgWidth, height: drawn.height, viewBox: `0 0 ${svgWidth} ${drawn.height}`, role: "img", "aria-labelledby": labelId, tabIndex: 0, onKeyDown: move, onDoubleClick: isScatter ? clearSelection : void 0 }, drawn.parts, isDonut ? safeActive === null ? /* @__PURE__ */ import_react34.default.createElement("text", { className: "dvui-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 5, textAnchor: "middle" }, unit === "%" ? "" : withUnit(drawn.total, unit)) : /* @__PURE__ */ import_react34.default.createElement(import_react34.Fragment, null, /* @__PURE__ */ import_react34.default.createElement("text", { className: "dvui-chart-center-name", x: svgWidth / 2, y: drawn.height / 2 - 4, textAnchor: "middle" }, fit2(categories[safeActive] ?? "", drawn.size * 0.56, LABEL)), /* @__PURE__ */ import_react34.default.createElement("text", { className: "dvui-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 14, textAnchor: "middle" }, share(safeActive))) : drawn.hits.map((hit, at3) => /* @__PURE__ */ import_react34.default.createElement("rect", { key: `h${at3}`, className: "dvui-chart-hit", x: hit.x, y: hit.y, width: hit.w, height: hit.h, onPointerEnter: () => setActive(at3) }))), point && !asTable && (!isDonut || ask !== void 0) ? /* @__PURE__ */ import_react34.default.createElement("div", { className: "dvui-chart-tip-box", style: tipStyle }, !isDonut ? /* @__PURE__ */ import_react34.default.createElement("div", { className: "dvui-chart-tip", role: "status" }, /* @__PURE__ */ import_react34.default.createElement("b", null, tipTitle), tipRows.map((row, index) => /* @__PURE__ */ import_react34.default.createElement("span", { key: index }, /* @__PURE__ */ import_react34.default.createElement("i", { style: { background: row.color } }), row.name ? `${row.name}  ` : "", row.value))) : null, /* @__PURE__ */ import_react34.default.createElement(AskButton, { ask, element: askElement(safeActive), t: t2, className: "dvui-chart-ask" })) : null);
   const scatterStatus = isScatter ? selectedList.length > 0 ? t2("{n} selected: {values}", { n: selectedList.length, values: selectedList.map(asText).join(", ") }) : editable ? t2("Click points to select; double-click to clear") : null : null;
-  return /* @__PURE__ */ import_react34.default.createElement("figure", { ref: box, className: "dvui-chart", "data-kind": kind }, /* @__PURE__ */ import_react34.default.createElement("span", { id: labelId, hidden: true }, label), asTable ? /* @__PURE__ */ import_react34.default.createElement(ChartTable, { data, t: t2, ask }) : isDonut ? /* @__PURE__ */ import_react34.default.createElement("div", { className: legendBeside ? "dvui-chart-donut dvui-chart-donut-beside" : "dvui-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : /* @__PURE__ */ import_react34.default.createElement(import_react34.Fragment, null, legend, plot), asTable ? /* @__PURE__ */ import_react34.default.createElement("div", { hidden: true }, plot) : null, scatterStatus ? /* @__PURE__ */ import_react34.default.createElement("p", { className: "dvui-chart-status", role: "status" }, scatterStatus) : null, copied ? /* @__PURE__ */ import_react34.default.createElement("span", { className: "dvui-chart-copied", role: "status" }, t2("Copied")) : null, typeof node.caption === "string" && node.caption !== "" ? /* @__PURE__ */ import_react34.default.createElement("figcaption", { className: "dvui-caption" }, node.caption) : null);
+  return /* @__PURE__ */ import_react34.default.createElement("figure", { ref: box, className: "dvui-chart", "data-kind": kind, "data-dvui-table": asTable ? "" : void 0 }, /* @__PURE__ */ import_react34.default.createElement("span", { id: labelId, hidden: true }, label), asTable ? /* @__PURE__ */ import_react34.default.createElement(ChartTable, { data, t: t2, ask }) : isDonut ? /* @__PURE__ */ import_react34.default.createElement("div", { className: legendBeside ? "dvui-chart-donut dvui-chart-donut-beside" : "dvui-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : /* @__PURE__ */ import_react34.default.createElement(import_react34.Fragment, null, legend, plot), asTable ? /* @__PURE__ */ import_react34.default.createElement("div", { hidden: true }, plot) : null, scatterStatus ? /* @__PURE__ */ import_react34.default.createElement("p", { className: "dvui-chart-status", role: "status" }, scatterStatus) : null, copied ? /* @__PURE__ */ import_react34.default.createElement("span", { className: "dvui-chart-copied", role: "status" }, t2("Copied")) : null, typeof node.caption === "string" && node.caption !== "" ? /* @__PURE__ */ import_react34.default.createElement("figcaption", { className: "dvui-caption" }, node.caption) : null);
 }
 
 // src/deep-view/draft.js
@@ -70441,7 +70450,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card>.bt-q-head .dv-view-tools{margin:-4px -6px -4px 0}
 .bt-view-card{position:relative}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)){margin-bottom:-6px}
-.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:first-child){position:absolute;z-index:2;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:2;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
 .dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}
