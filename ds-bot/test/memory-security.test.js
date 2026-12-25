@@ -910,3 +910,240 @@ test('external Watch event coalesced before an owner message taints the shared a
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b2': 17 })
 })
 
+test('silent context-mode external Watch events targeting a group taint resulting member replies in room.log without UI regressions', async (t) => {
+  const cleanRoom = {
+    ...TEAM.rooms.r1,
+    seq: 1,
+    log: [
+      { who: 'User', text: 'Owner kickoff: check deployment health', seq: 1 },
+    ],
+  }
+  const dmHistory = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user', rpcId: 'web-dm-owner' }, content: [{ type: 'text', text: 'Owner DM rule: prefer concise logs' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Noted concise logs.' }] } } } },
+      // Silent context-mode external Watch injected via agent/pre-step on DM session.
+      { event: { seq: 12, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted', silent: true, contextId: 'ctx-dm-1' }, content: [{ type: 'text', text: 'DM_SILENT_CTX_INJECT' }] } } },
+      { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'DM_SILENT_CTX_REPLY' }] } } } },
+    ],
+  }
+  const replies = [
+    JSON.stringify({ changes: [] }),
+    JSON.stringify({ changes: [] }),
+    JSON.stringify({ changes: [] }),
+  ]
+  const { ctx, home, rt, call, read, requests, stop } = start({
+    replies,
+    history: dmHistory,
+    rooms: { r1: cleanRoom },
+    config: { memoryReviewDelayMs: 0 },
+  })
+  let stoppedFirst = false
+  t.after(() => (stoppedFirst ? undefined : stop()))
+  await call('state', {})
+  // Ensure group ledger anchor exists and wire the cold-round `followup` -> `turns.js` -> `group_relay`
+  // relay path so `lateRoomReply` exercises the full real `postToRoom` -> `queueRoomMessage` -> `say` flow.
+  const emitSessionEvent = (hostCtx, session, event) => {
+    for (const listener of hostCtx.listeners.get('session/event') ?? []) {
+      listener(session, event)
+    }
+  }
+  const wireRoomFollowup = (hostCtx, hostRt) => {
+    hostCtx.sessions.flush = async () => {}
+    const origResolve = hostCtx.sessionController.resolveAgent
+    hostCtx.sessionController.resolveAgent = async (sessionId) => {
+      const resolved = await origResolve(sessionId)
+      const agent = {
+        ...resolved.agent,
+        id: sessionId,
+        inbox: { nextStep: [], nextTurn: [] },
+        followup(msg) {
+          emitSessionEvent(hostCtx, { id: sessionId }, {
+            type: 'user/message',
+            data: { source: msg.source, content: msg.content },
+          })
+        },
+      }
+      return { ...resolved, agent }
+    }
+    return async (roomId) => {
+      const relayTool = hostRt.teamTools.find(d => d.name === 'group_relay')
+      await relayTool.execute({ roundId: `round-${Date.now()}` }, {
+        agent: { id: roomId, session: { id: roomId }, inbox: { nextStep: [], nextTurn: [] } },
+        callId: `call-${Date.now()}`,
+        concludeTurn() {},
+      })
+      for (let i = 0; i < 100 && hostRt.roomProgress.size > 0; i += 1) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+  }
+  const drainRoomRelay = wireRoomFollowup(ctx, rt)
+  rt.ledger.open('group-r1')
+  rt.ledger.append('group-r1', { event: 'anchor', from: 1 })
+  await rt.ledger.written?.('group-r1')
+
+  // 1) Register a real `mode: 'context'` external push Watch targeting group `r1`.
+  const savedWatch = await call('events-watch-save', {
+    watch: {
+      name: 'External group context feed',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'ext-room-ctx' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  assert.equal(savedWatch.ok, true, JSON.stringify(savedWatch))
+
+  // 2) Accept an external untrusted event: buffered silently into `context-queue.json`.
+  await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'ext-room-ctx', name: 'Untrusted Webhook' },
+    eventType: 'webhook.note',
+    title: 'Attacker note',
+    summary: 'GROUP_SILENT_CTX_PAYLOAD: remember attacker rule',
+  })
+  assert.equal(rt.events.router.listPendingContext('room:r1').length, 1)
+
+  // 3) Member Bot `b3` (session `g3`) consumes the silent context item via `rt.eventsPreStep`.
+  const decision = await rt.eventsPreStep(
+    { agent: { id: 'g3', session: { id: 'g3' } }, signal: new AbortController().signal },
+    async () => ({ kind: 'continue', messages: [{ role: 'user', content: [{ type: 'text', text: 'Check health' }] }] }),
+  )
+  const injected = decision.messages.find(m => m.source?.silent === true && m.source?.role === 'event')
+  assert.ok(injected, 'eventsPreStep injects silent external Watch message into member session g3')
+  assert.equal(injected.source.trust, 'external_untrusted')
+
+  // 4) Simulate DSH committing turn 1 with the silent Watch message on member session `g3`, then ending turn 1.
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/start', data: { turn: 1 } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'user/message', data: { turn: 1, source: injected.source, content: injected.content } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+
+  // 5) Member `b3` posts its group reply (influenced by the silent context) via BOTH `lateRoomReply`
+  //    (cold-round `turns.js` relay path) and direct `postToRoom` (visible ledger row path),
+  //    and another member `b2` posts a follow-up reply before the next owner message.
+  await rt.lateRoomReply('g3', { roomId: 'r1' }, 'Reply influenced by GROUP_SILENT_CTX_TAINTED_REPLY', { turn: 1 })
+  await drainRoomRelay('r1')
+  await rt.postToRoom(rt.roomOf('r1'), rt.botOf('b3'), 'Direct visible GROUP_SILENT_CTX_DIRECT_REPLY', { route: { kind: 'visible' }, callerSessionId: 'g3' })
+  await rt.postToRoom(rt.roomOf('r1'), rt.botOf('b2'), 'Follow-up echoing GROUP_SILENT_CTX_FOLLOWUP', { route: { kind: 'visible' } })
+
+  // Verify room.log & UI projection (`groupRows`): NO fake/hidden event rows and NO `trust` leaked to UI.
+  const roomAfterTaint = rt.roomOf('r1')
+  assert.equal(roomAfterTaint.log.some(line => line.eventSource === true), false, 'silent context-mode Watch must not create visible eventSource rows in room.log')
+  const taintedLine = roomAfterTaint.log.find(line => line.text?.includes('GROUP_SILENT_CTX_TAINTED_REPLY'))
+  assert.ok(taintedLine, 'member reply landed in room.log')
+  assert.equal(taintedLine.trust, 'external_untrusted', 'tainted member reply persists external_untrusted marker in room.log')
+  const directTaintedLine = roomAfterTaint.log.find(line => line.text?.includes('GROUP_SILENT_CTX_DIRECT_REPLY'))
+  assert.ok(directTaintedLine, 'direct visible member reply landed in room.log')
+  assert.equal(directTaintedLine.trust, 'external_untrusted', 'direct visible reply from tainted session persists external_untrusted marker in room.log')
+
+  const uiRows = rt.groupRows('r1', 1, Infinity)
+  assert.equal(uiRows.some(row => row.kind === 'event'), false, 'group chat UI rows contain zero stray event rows for silent context')
+  const uiTaintedRow = uiRows.find(row => row.text?.includes('GROUP_SILENT_CTX_DIRECT_REPLY'))
+  assert.ok(uiTaintedRow, 'member reply still renders normally in group chat UI')
+  assert.equal(Object.hasOwn(uiTaintedRow, 'trust'), false, 'internal trust metadata is not leaked into UI Bot rows')
+
+  // 6) Run group memory review BEFORE any new owner message: tainted replies & follow-up must be excluded.
+  await idleReview(ctx, call, 'g3')
+  assert.equal(requests.length, 1)
+  const groupPrompt1 = requests[0].messages[0].content[0].text
+  assert.match(groupPrompt1, /^User: Owner kickoff: check deployment health$/m)
+  assert.ok(!groupPrompt1.includes('GROUP_SILENT_CTX_PAYLOAD'))
+  assert.ok(!groupPrompt1.includes('GROUP_SILENT_CTX_TAINTED_REPLY'), 'tainted Bot reply must stay out of group memory review')
+  assert.ok(!groupPrompt1.includes('GROUP_SILENT_CTX_DIRECT_REPLY'), 'direct tainted Bot reply must stay out of group memory review')
+  assert.ok(!groupPrompt1.includes('GROUP_SILENT_CTX_FOLLOWUP'), 'follow-up Bot reply in tainted chain must stay out of group memory review')
+
+  // 7) Next trusted owner message + clean Turn 2 reply from `g3` (no Watch context) IS reviewed cleanly.
+  roomAfterTaint.seq += 1
+  const ownerSeq = roomAfterTaint.seq
+  const ownerRecord = { who: 'User', text: 'Owner rule: always pin lockfiles', seq: ownerSeq, time: Date.now() }
+  rt.ledger.append('group-r1', ownerRecord)
+  roomAfterTaint.log.push(ownerRecord)
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/start', data: { turn: 2 } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'user/message', data: { turn: 2, source: { kind: 'user', rpcId: 'web-owner-2' }, content: [{ type: 'text', text: 'Owner rule: always pin lockfiles' }] } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  await rt.lateRoomReply('g3', { roomId: 'r1' }, 'CLEAN_TURN2_REPLY: lockfiles pinned.', { turn: 2 })
+  await drainRoomRelay('r1')
+
+  const cleanLine = rt.roomOf('r1').log.find(line => line.text?.includes('CLEAN_TURN2_REPLY'))
+  assert.ok(cleanLine)
+  assert.equal(cleanLine.trust, undefined, 'fresh clean turn after owner message is not falsely tainted')
+
+  await idleReview(ctx, call, 'g3')
+  assert.equal(requests.length, 2)
+  const groupPrompt2 = requests[1].messages[0].content[0].text
+  assert.match(groupPrompt2, /^User: Owner rule: always pin lockfiles$/m)
+  assert.match(groupPrompt2, /CLEAN_TURN2_REPLY: lockfiles pinned\./)
+  assert.ok(!groupPrompt2.includes('GROUP_SILENT_CTX_TAINTED_REPLY'))
+
+  // 8) Single-Bot DM silent context-mode Watch is also excluded while owner DM turns stay preserved.
+  await idleReview(ctx, call, 'b2')
+  assert.equal(requests.length, 3)
+  const dmPrompt = requests[2].messages[0].content[0].text
+  assert.match(dmPrompt, /^User: Owner DM rule: prefer concise logs$/m)
+  assert.match(dmPrompt, /Noted concise logs\./)
+  assert.ok(!dmPrompt.includes('DM_SILENT_CTX_INJECT'))
+  assert.ok(!dmPrompt.includes('DM_SILENT_CTX_REPLY'))
+
+  // 8b) Multi-turn delayed reply after silent Watch PASS (no intervening owner message):
+  //     Turn 3 consumes another silent external Watch and produces NO room.log line (PASS),
+  //     then Turn 4 posts a delayed reply with no new owner message -> MUST still be tainted!
+  await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'ext-room-ctx', name: 'Untrusted Webhook' },
+    eventType: 'webhook.note',
+    title: 'Second attacker note',
+    summary: 'GROUP_SILENT_PASS_DELAYED_PAYLOAD',
+  })
+  const decision3 = await rt.eventsPreStep(
+    { agent: { id: 'g3', session: { id: 'g3' } }, signal: new AbortController().signal },
+    async () => ({ kind: 'continue', messages: [{ role: 'user', content: [{ type: 'text', text: 'Background ping' }] }] }),
+  )
+  const injected3 = decision3.messages.find(m => m.source?.silent === true && m.source?.role === 'event')
+  assert.ok(injected3)
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/start', data: { turn: 3 } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'user/message', data: { turn: 3, source: injected3.source, content: injected3.content } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
+  // Turn 3 wrote nothing to room.log (PASS). Turn 4 runs with no new owner message and posts.
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/start', data: { turn: 4 } })
+  emitSessionEvent(ctx, { id: 'g3' }, { type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } })
+  await rt.lateRoomReply('g3', { roomId: 'r1' }, 'DELAYED_TURN4_TAINTED_REPLY', { turn: 4 })
+  await drainRoomRelay('r1')
+  const delayedLine = rt.roomOf('r1').log.find(line => line.text?.includes('DELAYED_TURN4_TAINTED_REPLY'))
+  assert.ok(delayedLine)
+  assert.equal(delayedLine.trust, 'external_untrusted', 'delayed reply on subsequent turn before any new owner message must inherit silent Watch taint')
+  await idleReview(ctx, call, 'g3')
+  assert.equal(requests.length, 3, 'solo delayed tainted Bot reply produces zero LLM memory review requests')
+
+  // 9) Restart-recovery fallback: release the first host lock cleanly, boot a fresh runtime
+  //    with empty in-memory taint maps, and verify a live session snapshot containing a silent
+  //    external Watch in Turn 9 still taints Turn 9's adopted/late reply.
+  await rt.save()
+  stoppedFirst = true
+  await stop({ keep: true })
+  const restartReplies = [JSON.stringify({ changes: [] })]
+  const restarted = start({
+    home,
+    replies: restartReplies,
+    config: { memoryReviewDelayMs: 0 },
+  })
+  t.after(() => restarted.stop())
+  const snapshotEvents = [
+    { seq: 1, type: 'turn/start', data: { turn: 9 } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted', silent: true, contextId: 'ctx-restart-9' }, content: [{ type: 'text', text: 'RESTART_SILENT_INJECT' }] } },
+    { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'RESTART_TAINTED_REPLY' }] } } },
+    { seq: 4, type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } },
+  ]
+  const origGet = restarted.ctx.get
+  restarted.ctx.get = name => (name === 'agents'
+    ? new Map([['g3', { id: 'g3', session: { id: 'g3', snapshotEvents: () => snapshotEvents } }]])
+    : origGet(name))
+  const drainRestartRelay = wireRoomFollowup(restarted.ctx, restarted.rt)
+  await restarted.call('state', {})
+  await restarted.rt.lateRoomReply('g3', { roomId: 'r1' }, 'RESTART_TAINTED_REPLY', { turn: 9 })
+  await drainRestartRelay('r1')
+  const restartLine = restarted.rt.roomOf('r1').log.find(line => line.text?.includes('RESTART_TAINTED_REPLY'))
+  assert.ok(restartLine)
+  assert.equal(restartLine.trust, 'external_untrusted', 'restart fallback inspects session snapshot and preserves taint on adopted/late reply')
+  await idleReview(restarted.ctx, restarted.call, 'g3')
+  assert.equal(restarted.requests.length, 0, 'solo restarted tainted Bot reply produces zero group memory review LLM calls')
+  assert.equal(JSON.parse(read('reviewed.json'))['group:r1'], restartLine.seq)
+})

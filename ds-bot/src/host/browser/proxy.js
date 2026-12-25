@@ -1827,8 +1827,9 @@ export async function createBrowserGuardProxy({
           failConnect(`HTTP/1.1 ${line}\r\nConnection: close\r\n\r\n`)
           return
         }
+        let tunnel
         try {
-          const tunnel = await openTunnelForRoute({
+          tunnel = await openTunnelForRoute({
             route: upstreamProxy,
             pinnedUpstream,
             pinnedTarget: pinned,
@@ -1837,19 +1838,31 @@ export async function createBrowserGuardProxy({
             cancelSource: clientSocket,
             isCancelled: isClientGone,
           })
-          await bridgeConnectTunnel(tunnel.socket, tunnel.head)
         } catch (error) {
           if (!isClientGone()) {
             failConnect(`HTTP/1.1 ${connectErrorLine(error)}\r\nConnection: close\r\n\r\n`)
           } else {
             cleanupEarlyConnect()
           }
+          return
+        }
+        try {
+          await bridgeConnectTunnel(tunnel.socket, tunnel.head)
+        } catch (error) {
+          if (!tunnel.socket.destroyed) tunnel.socket.destroy()
+          if (!tunnelEstablished && !isClientGone()) {
+            failConnect(`HTTP/1.1 ${connectErrorLine(error)}\r\nConnection: close\r\n\r\n`)
+          } else {
+            cleanupEarlyConnect()
+            if (!clientSocket.destroyed) clientSocket.destroy()
+          }
         }
         return
       }
 
+      let upstreamSocket
       try {
-        const upstreamSocket = await connectVerifiedTarget({
+        upstreamSocket = await connectVerifiedTarget({
           addresses: pinned.addresses,
           port: target.port,
           fallbackDelayMs: connectFallbackDelayMs,
@@ -1860,12 +1873,23 @@ export async function createBrowserGuardProxy({
           cancelSource: clientSocket,
           isCancelled: isClientGone,
         })
-        await bridgeConnectTunnel(upstreamSocket, null)
       } catch (error) {
         if (!isClientGone()) {
           failConnect(`HTTP/1.1 ${connectErrorLine(error)}\r\nConnection: close\r\n\r\n`)
         } else {
           cleanupEarlyConnect()
+        }
+        return
+      }
+      try {
+        await bridgeConnectTunnel(upstreamSocket, null)
+      } catch (error) {
+        if (!upstreamSocket.destroyed) upstreamSocket.destroy()
+        if (!tunnelEstablished && !isClientGone()) {
+          failConnect(`HTTP/1.1 ${connectErrorLine(error)}\r\nConnection: close\r\n\r\n`)
+        } else {
+          cleanupEarlyConnect()
+          if (!clientSocket.destroyed) clientSocket.destroy()
         }
       }
     } finally {

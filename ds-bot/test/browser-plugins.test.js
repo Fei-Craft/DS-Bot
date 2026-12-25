@@ -3985,3 +3985,81 @@ test('createBrowserGuardProxy returns 502 instead of unhandledRejection on malfo
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.deepEqual(rejections, [], 'proxy must not leak any unhandledRejection')
 })
+
+test('createBrowserGuardProxy CONNECT never writes HTTP 502 after 200 Connection Established if bridgeConnectTunnel throws post-200', async (t) => {
+  const { connect: netConnect } = await import('node:net')
+  const { Duplex } = await import('node:stream')
+  const { createBrowserGuardProxy } = await import('../src/host/browser/proxy.js')
+
+  const rejections = []
+  const onRejection = (error) => { rejections.push(error) }
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+
+  const makeThrowingUpstreamSocket = (onConnect, { socks5Handshake = false } = {}) => {
+    let writeCount = 0
+    const fake = new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback()
+        if (socks5Handshake) {
+          writeCount += 1
+          if (writeCount === 1) {
+            queueMicrotask(() => fake.push(Buffer.from([0x05, 0x00])))
+          } else if (writeCount === 2) {
+            queueMicrotask(() => fake.push(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xbb])))
+          }
+        }
+      },
+    })
+    fake.setNoDelay = () => {}
+    fake.setTimeout = () => {}
+    // `bridgeConnectTunnel` writes `HTTP/1.1 200 Connection Established\r\n\r\n` right before
+    // calling `upstreamSocket.pipe(clientSocket)`: throw synchronously here to simulate a
+    // post-200 bridge failure.
+    fake.pipe = () => { throw new Error('post-200 pipe failure') }
+    queueMicrotask(() => {
+      fake.emit('connect')
+      onConnect?.()
+    })
+    return fake
+  }
+
+  const runConnectCase = async (label, { env, socks5Handshake }) => {
+    let createdUpstream = null
+    const guard = await createBrowserGuardProxy({
+      env,
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      connectSocket: (_opts, onConnect) => {
+        createdUpstream = makeThrowingUpstreamSocket(onConnect, { socks5Handshake })
+        return createdUpstream
+      },
+    })
+    t.after(() => guard.close())
+    const guardPort = Number(new URL(guard.proxy.server).port)
+
+    const received = await new Promise((resolve, reject) => {
+      const sock = netConnect({ host: '127.0.0.1', port: guardPort })
+      let data = ''
+      sock.on('error', (err) => {
+        if (data.length > 0) resolve(data)
+        else reject(err)
+      })
+      sock.on('data', chunk => { data += chunk.toString('latin1') })
+      sock.on('close', () => resolve(data))
+      sock.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
+    })
+
+    assert.equal(received, 'HTTP/1.1 200 Connection Established\r\n\r\n', `${label}: must NOT inject HTTP 502 bytes after 200 Connection Established`)
+    assert.equal(createdUpstream?.destroyed, true, `${label}: upstream socket must be destroyed on post-200 bridge error`)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(guard.activeSocketCount, 0, `${label}: proxy must release client socket FD cleanly`)
+  }
+
+  await runConnectCase('direct CONNECT', { env: {}, socks5Handshake: false })
+  await runConnectCase('upstream-proxy CONNECT', {
+    env: { HTTPS_PROXY: 'socks5://proxy.example:1080' },
+    socks5Handshake: true,
+  })
+  assert.deepEqual(rejections, [], 'post-200 bridge errors must not leak unhandledRejection')
+})
