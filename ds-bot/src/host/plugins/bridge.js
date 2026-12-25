@@ -168,6 +168,17 @@ function formatApprovalCopy(bot, details) {
   }
 }
 
+function unverifiableBridgeMessage(item) {
+  const label = `${item.name} (${item.packageName || item.id})`
+  const detail = item.error ? ` (${item.error})` : ''
+  const shipped = item.removable === false
+    || (typeof item.error === 'string' && item.error.includes('update or reinstall the desktop app'))
+  const recovery = shipped
+    ? 'Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app.'
+    : 'Remove and reinstall it instead.'
+  return `${label} could not be verified safely${detail}. ${recovery}`
+}
+
 function sanitizeBundleRow(bundle, dsBotItem, slots) {
   const { meta: _meta, update: _update, listedByDefault: _listedByDefault, rows, ...rest } = bundle
   const slot = dsBotItem?.slot
@@ -468,7 +479,7 @@ export function installPluginManagerBridge(rt, api) {
         return failResult('operation-error', `${ownerItem.name} (${ownerItem.packageName || ownerItem.id}) changed since last approval; tell the user to approve it in Settings → Plugins before enabling.`)
       }
       if (args.enabled && ownerItem?.status === 'unverifiable') {
-        return failResult('operation-error', `${ownerItem.name} (${ownerItem.packageName || ownerItem.id}) could not be verified safely${ownerItem.error ? ` (${ownerItem.error})` : ''}. Remove and reinstall it instead.`)
+        return failResult('operation-error', unverifiableBridgeMessage(ownerItem))
       }
       if (args.enabled && (ownerItem?.unsupportedPlatform || owningBundle?.error?.code === 'unsupported-platform')) {
         return failResult('unsupported-platform', ownerItem?.error || 'Not supported on this platform.')
@@ -772,7 +783,7 @@ export function installPluginManagerBridge(rt, api) {
         return failResult('operation-error', `${item.name} (${item.packageName || item.id}) changed since last approval; tell the user to approve it in Settings → Plugins before enabling.`)
       }
       if (enabling && item.status === 'unverifiable') {
-        return failResult('operation-error', `${item.name} (${item.packageName || item.id}) could not be verified safely${item.error ? ` (${item.error})` : ''}. Remove and reinstall it instead.`)
+        return failResult('operation-error', unverifiableBridgeMessage(item))
       }
       if (enabling && item.unsupportedPlatform) {
         return failResult('unsupported-platform', item.error || 'Not supported on this platform.')
