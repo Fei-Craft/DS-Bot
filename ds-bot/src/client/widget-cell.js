@@ -390,6 +390,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
 .dv-seg.dv-view-seg{flex-wrap:wrap}
 .dv-seg.dv-view-seg button{flex:0 1 auto;height:auto;min-height:30px;min-width:0;padding-block:5px;white-space:normal;overflow-wrap:anywhere}
+@media (pointer:coarse){.dv-seg.dv-view-seg button{min-height:40px}}
 .dv-widget-stack:has(>.dv-widget-form){gap:8px}
 .dv-widget-stack>.dv-widget-form{display:contents}
 .dv-widget-stack>.dv-widget-form>.dv-q-foot{order:2;padding-top:4px}

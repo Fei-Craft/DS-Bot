@@ -132,7 +132,6 @@ const viewStyles = `
   .dvui-root .dvui-range { height: 32px; }
   .dvui-root .dvui-range::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -9px; }
   .dvui-root .dvui-range::-moz-range-thumb { width: 24px; height: 24px; }
-  .dvui-root .dvui-seg button { min-height: 40px; }
 }
 .dvui-root .dvui-radios,.dvui-root .dvui-checks { display: flex; flex-direction: column; gap: 2px; }
 .dvui-root .dvui-radio,.dvui-root .dvui-check-option { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; margin: 0 -8px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 14px; line-height: 20px; text-align: start; color: inherit; cursor: pointer; transition: background-color var(--dvui-dur-fast) ease-out; }

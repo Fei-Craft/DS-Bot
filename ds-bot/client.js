@@ -55877,7 +55877,6 @@ var viewStyles = `
   .dvui-root .dvui-range { height: 32px; }
   .dvui-root .dvui-range::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -9px; }
   .dvui-root .dvui-range::-moz-range-thumb { width: 24px; height: 24px; }
-  .dvui-root .dvui-seg button { min-height: 40px; }
 }
 .dvui-root .dvui-radios,.dvui-root .dvui-checks { display: flex; flex-direction: column; gap: 2px; }
 .dvui-root .dvui-radio,.dvui-root .dvui-check-option { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; margin: 0 -8px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 14px; line-height: 20px; text-align: start; color: inherit; cursor: pointer; transition: background-color var(--dvui-dur-fast) ease-out; }
@@ -70602,6 +70601,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
 .dv-seg.dv-view-seg{flex-wrap:wrap}
 .dv-seg.dv-view-seg button{flex:0 1 auto;height:auto;min-height:30px;min-width:0;padding-block:5px;white-space:normal;overflow-wrap:anywhere}
+@media (pointer:coarse){.dv-seg.dv-view-seg button{min-height:40px}}
 .dv-widget-stack:has(>.dv-widget-form){gap:8px}
 .dv-widget-stack>.dv-widget-form{display:contents}
 .dv-widget-stack>.dv-widget-form>.dv-q-foot{order:2;padding-top:4px}
