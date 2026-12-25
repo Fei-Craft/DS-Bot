@@ -1284,4 +1284,20 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   assert.equal((rt.state.exchangeTurns?.b ?? []).includes(5), false, 'late stopped receipt must never hide an unrelated live user turn')
   emit('b', 'assistant/message', assistantText('Normal user answer.'))
   emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+
+  // R10-P1: #W-owned turn with userInput===true (user-steered #W turn or REPLY_KIND card continuation) must still bind create_session to #W.
+  await tool('delegate_work', { to: 'Writer', goal: 'Steered #W create_session', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 3)
+  const w3Msg = followupsOf('b')[2]
+  const w3Id = w3Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 6 })
+  emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  // Mid-turn user steer sets entry.userInput = true while entry.info.coordWorkId remains w3Id.
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Please also run a review session' }], source: { kind: 'user', rpcId: 'u-steer-w3' } })
+  emit('b', 'tool/call', { callId: 'c-steer', name: 'create_session', arguments: '{"title":"steer-rev"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-steer', content: [{ type: 'text', text: '{"session_id":"steer-rev-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Dispatched steer-rev-1 after user steer.'))
+  emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  assert.equal(rt.hasDispatchedSessions('b', w3Id), true, 'steered #W turn must still track create_session')
+  assert.equal(rt.coordDb.getWork(w3Id).status, 'waiting', 'steered #W turn must yield to waiting instead of settling done')
 })

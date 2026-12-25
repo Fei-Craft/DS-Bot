@@ -644,12 +644,14 @@ export function install(rt) {
   }
 
   const resolveActiveWorkId = (parentSessionId, parentEntry) => {
-    // A user-opened foreground turn never owns a parked or steered `#W` claim on this session.
-    if (parentEntry?.userInput === true) return undefined
     const entryWorkId = parentEntry?.info !== undefined
       ? (parentEntry.info.coordWorkId ?? rt.workOf?.(parentEntry.info))
       : undefined
-    if (typeof entryWorkId === 'string' && entryWorkId !== '') return entryWorkId
+    if (typeof entryWorkId === 'string' && entryWorkId !== '' && !entryWorkId.startsWith('fg:')) return entryWorkId
+    // A user-opened foreground turn (`entry.info === undefined` or `fg:*`) never owns a parked
+    // `#W` claim on this session, whereas `#W`-owned `REPLY_KIND` continuations and user-steered
+    // `#W` turns already resolved their explicit non-foreground `entryWorkId` above.
+    if (parentEntry?.userInput === true) return undefined
     const claimedWorkId = rt.activeWorkIdOf?.(parentSessionId)
     if (typeof claimedWorkId === 'string' && claimedWorkId !== '') return claimedWorkId
     if (typeof parentEntry?.dispatchedWorkId === 'string' && parentEntry.dispatchedWorkId !== '') {
