@@ -2342,6 +2342,63 @@ export function install(rt) {
     return undefined
   }
 
+  // Fail-closed privacy guard for cross-provider auxiliary steward calls: resolve
+  // ownership across foreground chats, group sessions, background tasks, archived
+  // segments, room sessions, and subagent parentSession chains. Return true ONLY
+  // when ownership is affirmatively proven to be active, non-private, and absent
+  // from state.privateArchives; any deleted, archived-private, or unknown identity
+  // fails closed.
+  function stewardAllowsCrossProvider(agent) {
+    const archivedPrivate = Array.isArray(state.privateArchives) ? state.privateArchives : []
+    const isArchivedPrivateId = id => archivedPrivate.some(entry => entry?.id === id)
+    const isArchivedPrivateSession = sid => archivedPrivate.some(entry =>
+      entry?.id === sid || (Array.isArray(entry?.sessionIds) && entry.sessionIds.includes(sid))
+    )
+    const isProvenNonPrivateBotId = (id) => {
+      if (typeof id !== 'string' || id === '') return false
+      if (isArchivedPrivateId(id)) return false
+      const bot = rt.botOf?.(id)
+      if (bot === undefined) return false
+      return bot.private !== true && rt.isPrivate?.(id) !== true
+    }
+    const isProvenNonPrivateRoom = (roomId) => {
+      if (typeof roomId !== 'string' || roomId === '') return false
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined) return false
+      if (!Array.isArray(room.members) || room.members.length === 0) return false
+      if (!room.members.every(isProvenNonPrivateBotId)) return false
+      if (Object.keys(room.sessions ?? {}).some(isArchivedPrivateId)) return false
+      if (Object.keys(room.segments ?? {}).some(isArchivedPrivateId)) return false
+      if (Array.isArray(room.log) && room.log.some(line => isArchivedPrivateId(line?.botId))) return false
+      return true
+    }
+    const seen = new Set()
+    let cur = agent?.id
+    while (typeof cur === 'string' && cur !== '' && !seen.has(cur) && seen.size < 16) {
+      seen.add(cur)
+      if (isArchivedPrivateSession(cur)) return false
+      const botId = rt.selfOf?.(cur) ?? rt.taskOwners?.get(cur)?.botId ?? rt.pastOwners?.get(cur)?.botId
+      const roomId = rt.groupOwners?.get(cur)?.roomId
+        ?? rt.taskOwners?.get(cur)?.roomId
+        ?? rt.pastOwners?.get(cur)?.roomId
+        ?? rt.roomOwners?.get(cur)
+        ?? placeOf(cur)?.roomId
+      if (botId !== undefined) {
+        if (!isProvenNonPrivateBotId(botId)) return false
+        if (roomId !== undefined && !isProvenNonPrivateRoom(roomId)) return false
+        return true
+      }
+      if (roomId !== undefined) {
+        return isProvenNonPrivateRoom(roomId)
+      }
+      const nextParent = cur === agent?.id
+        ? agent?.session?.header?.parentSession
+        : ctx.sessions?.get?.(cur)?.header?.parentSession
+      cur = typeof nextParent === 'string' && nextParent !== '' ? nextParent : undefined
+    }
+    return false
+  }
+
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
   async function askSteward(agent, { midTurn }) {
@@ -2367,52 +2424,58 @@ export function install(rt) {
     const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
-    const route = own
-    // The decision needs no long thinking: the cheapest level first. A gateway or
-    // adaptive-only model that rejects that ask gets one retry without it — the
-    // steward failing entirely would default the decision blind (#4057).
-    // `plan` is the single object the ask actually sends, shared with the error
-    // judgment below: re-planning beside the call would let the two drift apart —
-    // including nondeterministic effort ordering — so what was judged could differ
-    // from what was sent (#4057 review).
-    const askOnce = async (plan) => {
-      const { effort, limit } = plan
-      const callOptions = {
-        provider: route.provider,
-        model: route.model,
-        ...(effort === undefined ? {} : { reasoningEffort: effort }),
-        system: STEWARD_SYSTEM,
-        messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
-        maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
-        sessionId: session.id,
-        // The steward decides whether and how room is made; it is no compaction
-        // checkpoint itself, so gateways that refuse 'compaction' still answer it,
-        // while its usage stays in the "Compaction and handoff" bucket through the tag.
-        purpose: 'steward',
-        signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+    const auxParsed = splitRef(state.prefs?.auxiliaryModel)
+    const auxAllowed = Boolean(auxParsed?.model)
+      && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
+      && (auxParsed.provider === own.provider || stewardAllowsCrossProvider(agent))
+    const askStewardOn = async (route, timeoutMs = STEWARD_TIMEOUT_MS) => {
+      const askOnce = async (plan) => {
+        const { effort, limit } = plan
+        const callOptions = {
+          provider: route.provider,
+          model: route.model,
+          ...(effort === undefined ? {} : { reasoningEffort: effort }),
+          system: STEWARD_SYSTEM,
+          messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
+          maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
+          sessionId: session.id,
+          // The steward decides whether and how room is made; it is no compaction
+          // checkpoint itself, so gateways that refuse 'compaction' still answer it,
+          // while its usage stays in the "Compaction and handoff" bucket through the tag.
+          purpose: 'steward',
+          signal: AbortSignal.timeout(timeoutMs),
+        }
+        const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+        const finish = assembler.finish
+        if (finish.kind === 'error' || finish.kind === 'aborted') {
+          throw finishFailureError(finish)
+        }
+        return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
       }
-      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
-      const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        throw finishFailureError(finish)
+      const firstPlan = await notePlan(route, { skipOff: false })
+      try {
+        return await askOnce(firstPlan)
+      } catch (error) {
+        if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
+        const retryPlan = await notePlan(route, { skipOff: true })
+        if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
+        rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
+        return askOnce(retryPlan)
       }
-      return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
     }
-    const firstPlan = await notePlan(route, { skipOff: false })
-    try {
-      return await askOnce(firstPlan)
-    } catch (error) {
-      // The retry is owed exactly when the ask that actually went out carried 'off' AND
-      // the refusal accuses the request-level thinking switch AND a positive-level
-      // retry would send something different. A first ask at any other level fails
-      // again byte-for-byte at the same or a missing level, and a bare 400 against
-      // 'off' is the ask's own shape — retrying either heals nothing (#4057 review).
-      if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
-      const retryPlan = await notePlan(route, { skipOff: true })
-      if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
-      rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
-      return askOnce(retryPlan)
+    if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
+      // Cap the optional auxiliary attempt to half the steward budget so a hung
+      // auxiliary provider never doubles total steward latency before fallback.
+      const auxTimeoutMs = Math.min(STEWARD_TIMEOUT_MS, Math.max(5_000, Math.floor(STEWARD_TIMEOUT_MS / 2)))
+      try {
+        const decision = await askStewardOn(auxParsed, auxTimeoutMs)
+        if (decision !== undefined) return decision
+        rt.warn('ds-bot: steward on auxiliary model %s/%s returned unparseable reply, falling back to session model', auxParsed.provider, auxParsed.model)
+      } catch (error) {
+        rt.warn('ds-bot: steward on auxiliary model %s/%s failed, falling back to session model: %s', auxParsed.provider, auxParsed.model, error?.message ?? error)
+      }
     }
+    return askStewardOn(own)
   }
 
   // Structured live signals proving work is still under way on this part. Checking
