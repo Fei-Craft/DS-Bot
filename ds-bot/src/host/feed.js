@@ -194,6 +194,7 @@ export function install(rt) {
       && (eventStep === undefined || entry.step === undefined || entry.step === eventStep)
     )
     const ended = recentEndedAttempts.get(sessionId)
+    // 1. Exact committedSeq match on a recently ended attempt is unambiguous.
     if (ended && seq !== undefined) {
       for (let i = ended.length - 1; i >= 0; i -= 1) {
         if (ended[i].committedSeq === seq) {
@@ -202,30 +203,46 @@ export function install(rt) {
         }
       }
     }
-    let activeMatch = null
-    let activeEntry = null
-    for (const [id, entry] of writing) {
-      if (entry.sessionId === sessionId && compatible(entry) && (entry.matchedSeq === undefined || (seq !== undefined && entry.matchedSeq === seq))) {
-        activeMatch = id
-        activeEntry = entry
+    // 2. Existing matchedSeq match (e.g. subsequent blocks of the same multi-block message).
+    if (seq !== undefined) {
+      for (const [id, entry] of writing) {
+        if (entry.sessionId === sessionId && entry.matchedSeq === seq) return id
+      }
+      if (ended) {
+        for (let i = ended.length - 1; i >= 0; i -= 1) {
+          if (ended[i].matchedSeq === seq) return ended[i].attemptId
+        }
       }
     }
-    if (activeMatch !== null) {
-      if (seq !== undefined) activeEntry.matchedSeq = seq
-      return activeMatch
+    // 3. Collect all unmatched compatible candidates across active `writing` and eligible
+    //    `recentEndedAttempts`. Fail closed (return undefined) if multiple overlapping
+    //    attempts are compatible rather than misattributing to the newest one.
+    const now = Date.now()
+    const candidates = []
+    const seenIds = new Set()
+    for (const [id, entry] of writing) {
+      if (entry.sessionId !== sessionId) continue
+      if (entry.matchedSeq !== undefined) continue
+      if (!compatible(entry)) continue
+      seenIds.add(id)
+      candidates.push({ attemptId: id, entry })
     }
     if (ended) {
-      const now = Date.now()
       for (let i = ended.length - 1; i >= 0; i -= 1) {
         const entry = ended[i]
+        if (seenIds.has(entry.attemptId)) continue
         if (now - entry.endedAt > WRITING_TTL_MS) continue
-        if (entry.committedSeq !== undefined && seq !== undefined && entry.committedSeq !== seq) continue
-        if (entry.matchedSeq !== undefined && (seq === undefined || entry.matchedSeq !== seq)) continue
-        if (!compatible(entry)) continue
+        if (entry.committedSeq !== undefined) continue
+        if (entry.matchedSeq !== undefined) continue
         if (entry.afterUserMessage) continue
-        if (seq !== undefined) entry.matchedSeq = seq
-        return entry.attemptId
+        if (!compatible(entry)) continue
+        seenIds.add(entry.attemptId)
+        candidates.push({ attemptId: entry.attemptId, entry })
       }
+    }
+    if (candidates.length === 1) {
+      if (seq !== undefined) candidates[0].entry.matchedSeq = seq
+      return candidates[0].attemptId
     }
     return undefined
   }
@@ -387,6 +404,7 @@ export function install(rt) {
         const extra = {}
         if (botAttemptId !== undefined && item.attemptId === undefined) extra.attemptId = botAttemptId
         if (item.turn === undefined && Number.isInteger(event?.data?.turn)) extra.turn = event.data.turn
+        if (item.step === undefined && Number.isInteger(event?.data?.step)) extra.step = event.data.step
         if (Object.keys(extra).length > 0) item = { ...item, ...extra }
       }
       publish('message', { botId, sessionId: session.id, item })

@@ -172,7 +172,14 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
     ? Boolean(panelVisible)
     : (ui?.details !== undefined ? Boolean(ui.details) : true)
   const detailsId = typeof ui?.details === 'string' && ui.details.trim() !== '' ? ui.details.trim() : null
-  const panelMatchesTarget = !sessionId || !detailsId || matchesLiveTarget(roster, sessionId, detailsId)
+  const rightPanelSessionId = typeof ui?.rightPanel?.sessionId === 'string' && ui.rightPanel.sessionId.trim() !== ''
+    ? ui.rightPanel.sessionId.trim()
+    : null
+  const subjectId = typeof ui?.subject === 'string' && ui.subject.trim() !== ''
+    ? ui.subject.trim()
+    : null
+  const panelOwnerId = detailsId ?? rightPanelSessionId ?? subjectId
+  const panelMatchesTarget = !sessionId || !panelOwnerId || matchesLiveTarget(roster, sessionId, panelOwnerId)
 
   const isPreviewEntryAllowed = (entry) => {
     if (!entry || typeof entry !== 'object') return false
@@ -238,8 +245,8 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       // DSH Web plugin side-app file tabs (stored on ui.fileTabs[subject]).
       // Mirror BotPanel: only attach a file tab when its owner matches the active live
       // target Bot and its app matches the current ui.view.
-      const ownerId = detailsId
-        ? (resolveRosterBot(roster, detailsId)?.id ?? roster?.roomsById?.[detailsId]?.id ?? detailsId)
+      const ownerId = panelOwnerId
+        ? (resolveRosterBot(roster, panelOwnerId)?.id ?? roster?.roomsById?.[panelOwnerId]?.id ?? panelOwnerId)
         : (sessionId ? (resolveRosterBot(roster, sessionId)?.id ?? sessionId) : null)
       const ownerMatches = !sessionId || (ownerId !== null && matchesLiveTarget(roster, sessionId, ownerId))
       if (!ownerMatches) panelContentAllowed = false
@@ -317,7 +324,7 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
         return false
       }
     }
-    if (sessionId && !detailsId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
+    if (sessionId && !panelOwnerId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
       return false
     }
     return true

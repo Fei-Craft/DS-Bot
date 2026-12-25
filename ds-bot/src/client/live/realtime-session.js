@@ -89,7 +89,11 @@ export function createRealtimeLiveSession({
   let cancelHandshake = null
   let connectTimer = null
   let geminiTurnInFlight = false
+  let geminiToolCallsInFlight = 0
+  let geminiAwaitingReply = false
   let silencedGeminiTurn = false
+  const pendingGeminiToolCalls = new Set()
+  const isGeminiGenerationActive = () => geminiTurnInFlight || geminiToolCallsInFlight > 0 || geminiAwaitingReply
 
   const clearConnectTimer = () => {
     if (connectTimer !== null) {
@@ -135,7 +139,10 @@ export function createRealtimeLiveSession({
   const teardownTransport = () => {
     connected = false
     geminiTurnInFlight = false
+    geminiToolCallsInFlight = 0
+    geminiAwaitingReply = false
     silencedGeminiTurn = false
+    pendingGeminiToolCalls.clear()
     clearConnectTimer()
     sessionCtl?.abort()
     sessionCtl = null
@@ -477,15 +484,23 @@ export function createRealtimeLiveSession({
         }
         if (msg.serverContent?.interrupted) {
           geminiTurnInFlight = false
-          silencedGeminiTurn = false
+          geminiAwaitingReply = false
+          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false
           clearGeminiAudio()
           emitPhase(muted ? 'muted' : 'listening')
           return
         }
+        const cancelledIds = msg.toolCallCancellation?.ids
+        if (Array.isArray(cancelledIds)) {
+          for (const id of cancelledIds) pendingGeminiToolCalls.delete(id)
+        }
         const parts = msg.serverContent?.modelTurn?.parts
         if (Array.isArray(parts)) {
           geminiTurnInFlight = true
-          if (!silencedGeminiTurn) {
+          geminiAwaitingReply = false
+          if (muted || suspendedByReadAloud) {
+            silencedGeminiTurn = true
+          } else if (!silencedGeminiTurn) {
             for (const part of parts) {
               if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data)
               if (typeof part.text === 'string' && part.text.trim()) {
@@ -496,24 +511,38 @@ export function createRealtimeLiveSession({
         }
         if (msg.serverContent?.turnComplete) {
           geminiTurnInFlight = false
-          silencedGeminiTurn = false
+          geminiAwaitingReply = false
+          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false
           if (activeSources.size === 0 && (phase === 'thinking' || phase === 'speaking')) {
             emitPhase(muted ? 'muted' : 'listening')
           }
         }
         const calls = msg.toolCall?.functionCalls
         if (Array.isArray(calls) && calls.length > 0) {
-          geminiTurnInFlight = false
-          silencedGeminiTurn = false
-          if (!muted) emitPhase('thinking')
+          for (const call of calls) {
+            if (call?.id) pendingGeminiToolCalls.add(call.id)
+          }
+          geminiToolCallsInFlight += 1
+          geminiAwaitingReply = false
+          if (!muted && !suspendedByReadAloud && !silencedGeminiTurn) emitPhase('thinking')
           void Promise.all(calls.map(async (call) => ({
             id: call.id,
             name: call.name,
             response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
           }))).then((responses) => {
+            geminiToolCallsInFlight = Math.max(0, geminiToolCallsInFlight - 1)
+            const liveResponses = responses.filter(res => !res.id || pendingGeminiToolCalls.delete(res.id))
             if (!active || ownStart !== startGen || ws !== socket) return
-            if (!safeWsSend(socket, { toolResponse: { functionResponses: responses } }) && phase === 'thinking') {
-              emitPhase(muted ? 'muted' : 'listening')
+            if (liveResponses.length === 0) {
+              if (!isGeminiGenerationActive()) silencedGeminiTurn = false
+              if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
+              return
+            }
+            if (safeWsSend(socket, { toolResponse: { functionResponses: liveResponses } })) {
+              geminiAwaitingReply = true
+            } else {
+              if (!isGeminiGenerationActive()) silencedGeminiTurn = false
+              if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
             }
           })
         }
@@ -574,7 +603,7 @@ export function createRealtimeLiveSession({
   const liveAudioOwner = {
     onSuspend() {
       suspendedByReadAloud = true
-      if (ws && geminiTurnInFlight) silencedGeminiTurn = true
+      if (ws && isGeminiGenerationActive()) silencedGeminiTurn = true
       capture?.setMuted(true)
       clearGeminiAudio()
       if (remoteAudio) remoteAudio.muted = true
@@ -587,7 +616,7 @@ export function createRealtimeLiveSession({
     onResume() {
       if (!suspendedByReadAloud) return
       suspendedByReadAloud = false
-      if (!geminiTurnInFlight) silencedGeminiTurn = false
+      if (!isGeminiGenerationActive()) silencedGeminiTurn = false
       if (!active || muted) return
       capture?.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
@@ -626,7 +655,7 @@ export function createRealtimeLiveSession({
     start,
     mute() {
       muted = true
-      if (ws && geminiTurnInFlight) silencedGeminiTurn = true
+      if (ws && isGeminiGenerationActive()) silencedGeminiTurn = true
       capture?.setMuted(true)
       clearGeminiAudio()
       if (remoteAudio) remoteAudio.muted = true
@@ -642,17 +671,17 @@ export function createRealtimeLiveSession({
       }
       muted = false
       suspendedByReadAloud = false
-      if (!geminiTurnInFlight) silencedGeminiTurn = false
+      if (!isGeminiGenerationActive()) silencedGeminiTurn = false
       speechController.claimLive(liveAudioOwner)
       capture.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
       emitPhase('listening')
     },
     interrupt() {
-      if (ws && geminiTurnInFlight) silencedGeminiTurn = true
+      if (ws && isGeminiGenerationActive()) silencedGeminiTurn = true
       clearGeminiAudio()
       cancelOpenAiOutput()
-      if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
+      if (active && (phase === 'speaking' || phase === 'thinking')) emitPhase(muted ? 'muted' : 'listening')
     },
     notifyWorkEvent(summary) {
       if (!active || muted || suspendedByReadAloud || !connected || !summary) return
@@ -674,7 +703,8 @@ export function createRealtimeLiveSession({
             turnComplete: true,
           },
         })) {
-          if (!geminiTurnInFlight) silencedGeminiTurn = false
+          if (!isGeminiGenerationActive()) silencedGeminiTurn = false
+          geminiAwaitingReply = true
         }
       }
     },

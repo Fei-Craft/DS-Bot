@@ -906,4 +906,82 @@ test('HTTP feed correlates attemptId onto settled bot messages across steer user
   const freshReply = await next()
   assert.equal(freshReply.data.item.kind, 'bot')
   assert.equal(freshReply.data.item.attemptId, undefined)
+
+  // 4. R6 P1-1: Overlapping active attempts in `writing` MUST fail closed (attemptId: undefined)
+  //    when compatible/ambiguous instead of misattributing A's settled message to newest B,
+  //    while distinct (turn, step) or exact committedSeq still resolves unambiguously.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-ov-a', turn: 20, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-ov-b', turn: 20, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 201,
+    time: 201,
+    data: { turn: 20, step: 1, message: { content: [{ type: 'text', text: 'Ambiguous overlap A' }] } },
+  })
+  const ambigOverlap = await next()
+  assert.equal(ambigOverlap.data.item.kind, 'bot')
+  assert.equal(ambigOverlap.data.item.attemptId, undefined, 'overlapping compatible active attempts must not guess newest attempt B')
+  assert.equal(ambigOverlap.data.item.turn, 20)
+  assert.equal(ambigOverlap.data.item.step, 1)
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-ov-a', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-ov-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // Distinct (turn, step) across overlapping active attempts resolves unambiguously to A.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-step-a', turn: 21, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-step-b', turn: 21, step: 2 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 211,
+    time: 211,
+    data: { turn: 21, step: 1, message: { content: [{ type: 'text', text: 'Distinct step A' }] } },
+  })
+  const distinctA = await next()
+  assert.equal(distinctA.data.item.attemptId, 'att-step-a')
+  assert.equal(distinctA.data.item.step, 1)
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-step-a', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 211 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-step-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // Uncommitted ended attempt A + overlapping active attempt B (same turn/step, no user/message between) -> ambiguous!
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-end-a', turn: 22, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-end-a' } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-act-b', turn: 22, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 221,
+    time: 221,
+    data: { turn: 22, step: 1, message: { content: [{ type: 'text', text: 'Ambiguous ended+active' }] } },
+  })
+  const ambigEndedActive = await next()
+  assert.equal(ambigEndedActive.data.item.attemptId, undefined, 'ended uncommitted A + active B must fail closed instead of guessing B')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-act-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // Exact committedSeq on ended attempt A STILL resolves to A even while B is active in writing.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-cseq-a', turn: 23, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-cseq-a', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 231 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-cseq-b', turn: 23, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 231,
+    time: 231,
+    data: { turn: 23, step: 1, message: { content: [{ type: 'text', text: 'Exact committedSeq A' }] } },
+  })
+  const exactSeqA = await next()
+  assert.equal(exactSeqA.data.item.attemptId, 'att-cseq-a')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-cseq-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
 })

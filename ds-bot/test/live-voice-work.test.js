@@ -4651,6 +4651,26 @@ test('R3 P2: Cascade syncRunning(false) keeps zero-text interrupted silence inta
         await tick()
         assert.equal(seenBotItems.at(-1)?.attemptId, 'r5-late-commit', 'matching committedSeq must still resolve attemptId after user/message')
         assert.equal(spoken.length, spokenCountBeforeLate, 'late committed stale reply must be swallowed by Cascade')
+
+        // (c) R6 P1-1 end-to-end: overlapping active attempts A & B in feed.js -> A settles while B is active ->
+        //     feed.js fails closed (attemptId: undefined, NOT B!), attaches turn/step, and Cascade swallows A while B speaks!
+        const spokenBeforeOverlap = spoken.length
+        emitFeedStream({ type: 'start', attemptId: 'r6-ov-a', turn: 32, step: 1 })
+        rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Steer overlap' } }] })
+        await tick()
+        emitFeedStream({ type: 'start', attemptId: 'r6-ov-b', turn: 32, step: 1 })
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 320, time: 320, data: { turn: 32, step: 1, message: { content: [{ type: 'text', text: 'Replaced overlap reply A.' }] } } })
+        await tick()
+        assert.equal(seenBotItems.at(-1)?.attemptId, undefined, 'overlapping compatible attempts must not misattribute A to B')
+        assert.equal(seenBotItems.at(-1)?.step, 1, 'feed must attach step onto bot message for retiredTurnMatch')
+        assert.equal(spoken.length, spokenBeforeOverlap, 'Cascade must swallow stale overlap reply A instead of speaking it as B')
+        emitFeedStream({ type: 'end', attemptId: 'r6-ov-a', outcome: { kind: 'abandoned' } })
+        emitFeedStream({ type: 'chunk', attemptId: 'r6-ov-b', chunk: { type: 'text-delta', text: 'Fresh overlap reply B.' } })
+        emitFeedStream({ type: 'end', attemptId: 'r6-ov-b', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 321 } })
+        await tick()
+        assert.equal(spoken.at(-1), 'Fresh overlap reply B.', 'new attempt B must still speak cleanly after A is swallowed')
+        FakeAudio.all.at(-1)?.end()
+        await tick()
         session.stop()
       } finally {
         await ctx.dispose()
@@ -4771,7 +4791,415 @@ test('R4 P1: collectWorkspaceContext fails closed on unattributed rightPanel pre
     })
     assert.equal(owned?.filePath, '/outside/external.md')
     assert.equal(owned?.selection, 'Owned preview excerpt')
+
+    // 4. R6 P2-4: Desktop boolean ui.details === true (detailsId === null) derives panel owner
+    //    from ui.rightPanel?.sessionId ?? ui.subject and fails closed on cross-Bot mismatch!
+    const genericPanelNode = makeNode([
+      { classes: ['dsb-files-view'] },
+      { classes: ['bt-panel'] },
+    ])
+    globalThis.window = {
+      getSelection: () => ({
+        isCollapsed: false,
+        anchorNode: genericPanelNode,
+        focusNode: genericPanelNode,
+        toString: () => 'Private Bot files tab snippet',
+      }),
+    }
+    const crossByRpSession = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      browserPages: { 'bot-pub': { url: 'https://pub.example', title: 'Pub' } },
+      ui: {
+        details: true,
+        view: 'workspace',
+        rightPanel: { tab: 'browser', sessionId: 'bot-priv' },
+      },
+      panelVisible: true,
+    })
+    assert.equal(crossByRpSession, null, 'ui.details===true with cross-Bot rightPanel.sessionId must fail closed for tab, browserUrl, and selection')
+
+    const crossBySubject = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: true,
+        subject: 'bot-priv',
+        view: 'workspace',
+        rightPanel: { tab: 'files' },
+      },
+      panelVisible: true,
+    })
+    assert.equal(crossBySubject, null, 'ui.details===true with cross-Bot ui.subject must fail closed for tab and selection')
+
+    const sameBySubject = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: true,
+        subject: 'bot-pub',
+        view: 'workspace',
+        rightPanel: { tab: 'files' },
+      },
+      panelVisible: true,
+    })
+    assert.equal(sameBySubject?.tab, 'files')
+    assert.equal(sameBySubject?.selection, 'Private Bot files tab snippet')
   } finally {
     globalThis.window = prevWin
+  }
+})
+
+test('R6 P1-2 & P2: zero-text steer silence survives steer user/message commit and echo rejection preserves active transcribing phase', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognition {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-r6',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => true,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+    const rec = recognizers[0]
+
+    // Case 1: Zero-text steered attempt A (turn 40, step 1) -> end(A) BEFORE user(seq: 400) ->
+    //         unattributed stale bot message (seq: 401 > 400, turn: 40, NO step, NO attemptId)
+    //         MUST stay silenced by pendingZeroTextSilence (NOT wiped by steer user/message!).
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a1', phase: 'start', turn: 40, step: 1 })
+    rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Actually check staging' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a1', phase: 'end', turn: 40, step: 1 })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'user', seq: 400, text: 'Actually check staging' } })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', seq: 401, turn: 40, text: 'Stale turn 40 answer without step.' } })
+    await tick()
+    assert.equal(spoken.length, 0, 'stale same-turn unattributed reply after steer user/message must be swallowed')
+    // Genuine next-turn reply speaks cleanly afterward.
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', seq: 402, turn: 41, step: 1, text: 'Staging is healthy.' } })
+    await tick()
+    assert.deepEqual(spoken, ['Staging is healthy.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Case 2: Zero-text steered attempt A (turn 42, step 1) -> end(A) -> user(seq: 420) ->
+    //         stale unattributed bot message with NO turn/step/attemptId (seq: 421) MUST fail closed!
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a2', phase: 'start', turn: 42, step: 1 })
+    rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Switch to prod' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a2', phase: 'end', turn: 42, step: 1 })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'user', seq: 420, text: 'Switch to prod' } })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', seq: 421, text: 'Unproven reply with no turn metadata.' } })
+    await tick()
+    assert.equal(spoken.length, 1, 'unattributed reply lacking turn metadata must fail closed after retired turned attempt')
+    // New streaming attempt B unblocks and speaks cleanly.
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-b2', phase: 'start', turn: 43, step: 1 })
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-b2', text: 'Prod is ready.' })
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-b2', phase: 'end', turn: 43, step: 1 })
+    await tick()
+    assert.equal(spoken.at(-1), 'Prod is ready.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Case 3: Zero-text steered attempt A (no turn metadata) -> end(A) -> user(NO seq) ->
+    //         stale bot(NO seq, NO attemptId) MUST stay silenced (steer user/message without seq must not clear debt!).
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a3', phase: 'start' })
+    rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Hold on' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a3', phase: 'end' })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'user', text: 'Hold on' } })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', text: 'Stale reply without seq.' } })
+    await tick()
+    assert.equal(spoken.length, 2, 'stale reply without seq must stay silenced across seq-less steer user/message')
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', text: 'Fresh answer after silence consumed.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Fresh answer after silence consumed.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Case 4: Zero-text steered attempt A (turn 44, step 1) -> end(A) -> user(seq: 440) ->
+    //         provably newer non-streamed reply (turn 45, step 1) STILL speaks cleanly!
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a4', phase: 'start', turn: 44, step: 1 })
+    rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Next question' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a4', phase: 'end', turn: 44, step: 1 })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'user', seq: 440, text: 'Next question' } })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', seq: 441, turn: 45, step: 1, text: 'Turn forty five answer.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Turn forty five answer.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+    session.stop()
+
+    // Case 5 (Antigravity P2): Echo rejection in submitSpoken must NOT drop 'transcribing'
+    //         while a second recorded utterance is still transcribing (activeTranscribes.size > 1).
+    let audioCb = null
+    const track = { enabled: true, stop() {} }
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { language: 'en-US', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+      configurable: true,
+    })
+    globalThis.AudioContext = class FakeAudioCtxEcho {
+      constructor() { this.sampleRate = 16000; this.destination = {} }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+      createScriptProcessor() {
+        const node = { connect() {}, disconnect() {} }
+        Object.defineProperty(node, 'onaudioprocess', { set(fn) { audioCb = fn }, get() { return audioCb } })
+        return node
+      }
+      close() { return Promise.resolve() }
+    }
+    globalThis.window = { AudioContext: globalThis.AudioContext }
+    let resolveU1, resolveU2
+    let asrCount = 0
+    const echoPhases = []
+    const echoListeners = new Set()
+    const echoSession = createCascadeLiveSession({
+      sessionId: 'b-r6-echo',
+      actions: {
+        speech: () => ({
+          catalog: async () => ({
+            ok: true,
+            value: {
+              selection: { mode: 'auto', providerId: 'local' },
+              providers: [{ id: 'local', preparation: { phase: 'ready' } }],
+              maxDurationSeconds: 60,
+            },
+          }),
+          transcribe: () => {
+            asrCount += 1
+            if (asrCount === 1) return new Promise(r => { resolveU1 = r })
+            return new Promise(r => { resolveU2 = r })
+          },
+        }),
+        send: async () => {},
+        synthesizeSpeech: async () => clip(),
+        watchStream: (_sid, fn) => { echoListeners.add(fn); return () => echoListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella', asr: false } }),
+      getRunning: () => false,
+      onState: p => echoPhases.push(p),
+    })
+    await echoSession.start()
+    await tick()
+    for (const fn of echoListeners) fn('message', { sessionId: 'b-r6-echo', item: { kind: 'bot', seq: 1, text: 'The deployment finished cleanly.' } })
+    await tick()
+    const pushEcho = (amp) => {
+      const buf = new Float32Array(1024).fill(amp)
+      audioCb({ inputBuffer: { getChannelData: () => buf } })
+    }
+    const prevPerf = performance.now
+    let fakeNow = 20_000
+    performance.now = () => fakeNow
+    try {
+      // U1 interrupts speaking (barge-in echo) -> enters transcribing (activeTranscribes size = 1).
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushEcho(0.25) }
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushEcho(0.001) }
+      // U2 finishes recording before U1 resolves -> activeTranscribes size = 2, phase = 'transcribing'.
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushEcho(0.25) }
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushEcho(0.001) }
+    } finally {
+      performance.now = prevPerf
+    }
+    assert.equal(echoPhases.at(-1), 'transcribing')
+    // U1 resolves with echo text while U2 is STILL transcribing -> phase MUST remain 'transcribing'!
+    resolveU1({ ok: true, value: { text: 'deployment finished cleanly' } })
+    await tick()
+    await tick()
+    assert.equal(echoPhases.at(-1), 'transcribing', 'echo rejection must keep transcribing phase while U2 is still in flight')
+    resolveU2({ ok: true, value: { text: 'Open the report' } })
+    await tick()
+    await tick()
+    assert.equal(echoPhases.at(-1), 'thinking')
+    echoSession.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('R6 P1-3: Gemini Live mute/suspend/interrupt during toolCall bridge or pre-first-frame window silences subsequent audio', async () => {
+  setupAudioEnv()
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevWs = globalThis.WebSocket
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const track = { enabled: true, stop() {} }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en-US', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+    configurable: true,
+  })
+  let startedSources = 0
+  globalThis.AudioContext = class FakeAudioCtxGem {
+    constructor() { this.sampleRate = 24000; this.currentTime = 0; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {} } }
+    createBuffer(_ch, len) { return { duration: len / 24000, copyToChannel() {} } }
+    createBufferSource() { return { connect() {}, start() { startedSources += 1 }, stop() {} } }
+    close() { return Promise.resolve() }
+  }
+  const sockets = []
+  globalThis.WebSocket = class FakeWsGem {
+    constructor() { this.readyState = 1; this.sent = []; sockets.push(this) }
+    send(d) { this.sent.push(JSON.parse(d)) }
+    close() { this.readyState = 3 }
+  }
+  globalThis.WebSocket.OPEN = 1
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    let resolveTool = null
+    const captions = []
+    const phases = []
+    const session = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b-gem-tool',
+      actions: {
+        createRealtimeSession: async () => ({ token: 'tok', wsUrl: 'wss://example.test/ws', instructions: 'hi' }),
+        send: () => new Promise(r => { resolveTool = r }),
+      },
+      onState: p => phases.push(p),
+      onCaption: c => captions.push(c),
+    })
+    const pending = session.start()
+    await tick()
+    sockets[0].onopen?.()
+    await pending
+    sockets[0].onmessage?.({ data: JSON.stringify({ setupComplete: {} }) })
+    await tick()
+
+    const pcmChunk = Buffer.from(new Int16Array([1000, -1000, 1000, -1000]).buffer).toString('base64')
+
+    // (a) interrupt() DURING pending toolCall bridge latches silence across toolResponse -> post-tool modelTurn!
+    sockets[0].onmessage?.({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'tc-1', name: 'dispatch_work', args: { instruction: 'run tests' } }] } }) })
+    await tick()
+    assert.equal(phases.at(-1), 'thinking')
+    session.interrupt()
+    assert.equal(phases.at(-1), 'listening')
+    resolveTool({ ok: true })
+    await tick()
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Post-tool suppressed', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 0, 'interrupt during toolCall must silence post-tool audio')
+    assert.equal(captions.length, 0, 'interrupt during toolCall must silence post-tool captions')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    // Next turn plays normally.
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Fresh turn 1', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 1)
+    assert.equal(captions.at(-1)?.text, 'Fresh turn 1')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+
+    // (b) mute() during pending toolCall -> unmute() before tool finishes -> post-tool audio STILL silenced until turnComplete!
+    sockets[0].onmessage?.({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'tc-2', name: 'dispatch_work', args: { instruction: 'deploy' } }] } }) })
+    await tick()
+    session.mute()
+    session.unmute()
+    resolveTool({ ok: true })
+    await tick()
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Suppressed after mute/unmute', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 1, 'mute during toolCall must stay latched across toolResponse even after unmute')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+
+    // (c) Pre-first-frame window after toolResponse: Read Aloud suspend + resume BEFORE first audio chunk ->
+    //     post-tool audio stays silenced until turnComplete, then next turn plays normally!
+    sockets[0].onmessage?.({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'tc-3', name: 'dispatch_work', args: { instruction: 'check' } }] } }) })
+    await tick()
+    resolveTool({ ok: true })
+    await tick()
+    await tick()
+    speechController.toggleMessage({
+      key: 'm:gem-pre-frame-suspend',
+      text: 'Read aloud interrupts.',
+      prefs: { deepseekServices: { tts: 'deepseek', voice: 'stella' } },
+      synthesizeSpeech: async () => clip(),
+    })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Suppressed pre-frame', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 1, 'Read Aloud suspend during pre-first-frame window must silence post-tool audio')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Fresh turn 2', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 2)
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+
+    // (d) Pre-first-frame window after notifyWorkEvent(): interrupt() before first audio frame silences incoming audio!
+    session.notifyWorkEvent('CI finished')
+    session.interrupt()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Suppressed work announcement', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 2, 'interrupt right after notifyWorkEvent must silence pre-first-frame audio')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+
+    // (e) modelTurn arriving while muted drops audio/caption AND latches silence across mid-turn unmute!
+    session.mute()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'While muted part 1', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 2)
+    assert.equal(captions.at(-1)?.text, 'Fresh turn 2')
+    session.unmute()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'While muted part 2', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 2, 'mid-turn unmute must not leak tail half of a turn that started while muted')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'After unmute new turn', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 3)
+    assert.equal(captions.at(-1)?.text, 'After unmute new turn')
+    session.stop()
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.WebSocket = prevWs
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
   }
 })

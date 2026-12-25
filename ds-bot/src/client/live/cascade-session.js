@@ -60,10 +60,24 @@ export function createCascadeLiveSession({
   let lastUserMessageSeq = null
   let lastUserMessageTurn = null
   let steerUserMessageSeq = null
+  let sawSteerUserMessage = false
   let activeMessageSeq = null
   let silencedMessageSeq = null
   let silencedCoverText = ''
   let pendingZeroTextSilence = false
+  let pendingZeroTextMeta = { turn: null, step: null }
+  const armZeroTextSilence = (attemptId) => {
+    const meta = attemptId !== null && attemptId !== undefined ? retiredAttempts.get(attemptId) : null
+    pendingZeroTextSilence = true
+    pendingZeroTextMeta = {
+      turn: meta?.turn ?? null,
+      step: meta?.step ?? null,
+    }
+  }
+  const clearZeroTextSilence = () => {
+    pendingZeroTextSilence = false
+    pendingZeroTextMeta = { turn: null, step: null }
+  }
   let turnTtsFailed = false
   let queueCycle = 0
   let lastStreamRaw = ''
@@ -128,6 +142,7 @@ export function createCascadeLiveSession({
         retireAttempt(activeAttemptId, covered, activeAttemptMeta)
       }
       steerUserMessageSeq = null
+      sawSteerUserMessage = false
       if (covered) silencedCoverText = covered
       streamedCoverText = ''
       streamedCoverSeq = null
@@ -259,7 +274,7 @@ export function createCascadeLiveSession({
     const refTime = triggeredAt ?? nowMs()
     const recentlySpoke = lastSpokeAt > 0 && refTime - lastSpokeAt >= 0 && refTime - lastSpokeAt <= ECHO_TAIL_MS
     if ((fromBargeIn || recentlySpoke) && isLikelyEcho(clean, spokenWindow)) {
-      if (!recordingUtterance && (phase === 'transcribing' || phase === 'hearing')) {
+      if (!recordingUtterance && activeTranscribes.size <= 1 && (phase === 'transcribing' || phase === 'hearing')) {
         emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
         flushAnnouncement()
       }
@@ -289,7 +304,9 @@ export function createCascadeLiveSession({
       silencedAttemptId = priorAttempt
       retireAttempt(priorAttempt, priorCover, priorMeta)
       silencedCoverText = priorCover
+      clearZeroTextSilence()
       steerUserMessageSeq = null
+      sawSteerUserMessage = false
       awaitingNewAttempt = true
       activeReplyTurn = false
     } else {
@@ -297,8 +314,9 @@ export function createCascadeLiveSession({
       silencedAttemptId = priorCover ? priorAttempt : null
       if (priorCover) retireAttempt(priorAttempt, priorCover, priorMeta)
       silencedCoverText = priorCover
-      pendingZeroTextSilence = false
+      clearZeroTextSilence()
       steerUserMessageSeq = null
+      sawSteerUserMessage = false
       awaitingNewAttempt = false
       activeAttemptId = null
       activeAttemptMeta = { turn: null, step: null }
@@ -361,12 +379,12 @@ export function createCascadeLiveSession({
             } else {
               // Steered/interrupted attempt ended with zero streamed text: keep a one-shot
               // silence debt so its imminent settled message is still suppressed.
-              pendingZeroTextSilence = true
+              armZeroTextSilence(incomingId)
               awaitingNewAttempt = false
               replySilenced = false
             }
           } else if (replySilenced && silencedAttemptId === incomingId && !covered) {
-            pendingZeroTextSilence = true
+            armZeroTextSilence(incomingId)
           }
         }
         return
@@ -393,8 +411,9 @@ export function createCascadeLiveSession({
         replySilenced = false
         silencedAttemptId = null
         silencedCoverText = ''
-        pendingZeroTextSilence = false
+        clearZeroTextSilence()
         steerUserMessageSeq = null
+        sawSteerUserMessage = false
         awaitingNewAttempt = false
         turnTtsFailed = false
         streamInFlight = true
@@ -459,8 +478,9 @@ export function createCascadeLiveSession({
         replySilenced = false
         silencedAttemptId = null
         silencedCoverText = ''
-        pendingZeroTextSilence = false
+        clearZeroTextSilence()
         steerUserMessageSeq = null
+        sawSteerUserMessage = false
         awaitingNewAttempt = false
         turnTtsFailed = false
         activeAttemptId = data.attemptId
@@ -497,20 +517,24 @@ export function createCascadeLiveSession({
       return
     }
     if (event === 'message' && data.item?.kind === 'user') {
+      const hadSteerUser = sawSteerUserMessage
       if (Number.isInteger(data.item.seq) && (lastUserMessageSeq === null || data.item.seq > lastUserMessageSeq)) {
         lastUserMessageSeq = data.item.seq
       }
       if (Number.isInteger(data.item.turn) && (lastUserMessageTurn === null || data.item.turn > lastUserMessageTurn)) {
         lastUserMessageTurn = data.item.turn
       }
-      if (Number.isInteger(data.item.seq) && (silencedAttemptId !== null || awaitingNewAttempt || replySilenced || pendingZeroTextSilence)) {
-        steerUserMessageSeq = data.item.seq
+      if (!hadSteerUser && (silencedAttemptId !== null || awaitingNewAttempt || replySilenced || pendingZeroTextSilence)) {
+        sawSteerUserMessage = true
+        if (Number.isInteger(data.item.seq)) steerUserMessageSeq = data.item.seq
+      } else if (hadSteerUser) {
+        // Only a genuinely later subsequent user turn expires leftover zero-text silence debt;
+        // the steer's own committed user/message must not clear it before the interrupted
+        // attempt's settled message is resolved.
+        clearZeroTextSilence()
+        steerUserMessageSeq = null
+        sawSteerUserMessage = false
       }
-      // A new user message committed to the transcript expires any stale one-shot
-      // zero-text silence debt or leftover replySilenced latch (when no stream is
-      // currently in flight) from an earlier aborted attempt so a subsequent
-      // non-streamed reply is never swallowed.
-      pendingZeroTextSilence = false
       if (!streamInFlight) {
         replySilenced = false
         awaitingNewAttempt = false
@@ -534,7 +558,9 @@ export function createCascadeLiveSession({
         if (silencedAttemptId === itemAttemptId) {
           replySilenced = false
           awaitingNewAttempt = false
-          pendingZeroTextSilence = false
+          clearZeroTextSilence()
+          steerUserMessageSeq = null
+          sawSteerUserMessage = false
           silencedAttemptId = null
           silencedCoverText = ''
         }
@@ -584,7 +610,9 @@ export function createCascadeLiveSession({
             if (silencedAttemptId === retiredId) {
               replySilenced = false
               awaitingNewAttempt = false
-              pendingZeroTextSilence = false
+              clearZeroTextSilence()
+              steerUserMessageSeq = null
+              sawSteerUserMessage = false
               silencedAttemptId = null
               silencedCoverText = ''
               if (activeAttemptId === retiredId) {
@@ -609,15 +637,31 @@ export function createCascadeLiveSession({
         && msgSeq !== null
         && msgSeq > steerUserMessageSeq
       ) {
-        // A steer/follow-up user message already committed before the interrupted
-        // zero-text attempt ended, and this bot message strictly follows that user
-        // message without matching any retired attemptId/turn/step — let Turn 2 speak.
-        pendingZeroTextSilence = false
-        steerUserMessageSeq = null
+        // Release pendingZeroTextSilence on an unattributed post-steer bot message only
+        // when turn/step provenance proves it is strictly newer than the retired zero-text
+        // attempt (or when the retired attempt carried no turn metadata at all on legacy
+        // turnless feeds). Otherwise fail closed and keep the silence debt latched.
+        const retiredTurn = pendingZeroTextMeta.turn
+        const retiredStep = pendingZeroTextMeta.step
+        const provablyNewer = retiredTurn === null
+          ? true
+          : (
+              msgTurn !== null
+              && (
+                msgTurn > retiredTurn
+                || (msgTurn === retiredTurn && retiredStep !== null && msgStep !== null && msgStep > retiredStep)
+              )
+            )
+        if (provablyNewer) {
+          clearZeroTextSilence()
+          steerUserMessageSeq = null
+          sawSteerUserMessage = false
+        }
       }
       if (pendingZeroTextSilence && !belongsToCurrent && (itemAttemptId === null || itemAttemptId === silencedAttemptId)) {
-        pendingZeroTextSilence = false
+        clearZeroTextSilence()
         steerUserMessageSeq = null
+        sawSteerUserMessage = false
         replySilenced = false
         awaitingNewAttempt = false
         if (msgSeq !== null) silencedMessageSeq = msgSeq
@@ -633,7 +677,7 @@ export function createCascadeLiveSession({
         }
         return
       }
-      pendingZeroTextSilence = false
+      clearZeroTextSilence()
       streamInFlight = false
       lastStreamRaw = ''
       if (awaitingNewAttempt) {
@@ -1084,7 +1128,7 @@ export function createCascadeLiveSession({
           // new user message, or a fresh attemptId arrives.
           if (silencedCoverText) {
             replySilenced = false
-            pendingZeroTextSilence = false
+            clearZeroTextSilence()
           }
           awaitingNewAttempt = false
         } else if (!streamInFlight) {
@@ -1154,6 +1198,8 @@ export function createCascadeLiveSession({
       lastUserMessageSeq = null
       lastUserMessageTurn = null
       steerUserMessageSeq = null
+      sawSteerUserMessage = false
+      clearZeroTextSilence()
       activeAttemptMeta = { turn: null, step: null }
       onLevel?.(0)
       emitPhase('idle')

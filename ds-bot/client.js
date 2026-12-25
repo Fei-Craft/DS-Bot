@@ -118536,7 +118536,10 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
   const targetBotId = bot?.id ?? null;
   const effectivePanelVisible = panelVisible !== void 0 ? Boolean(panelVisible) : ui?.details !== void 0 ? Boolean(ui.details) : true;
   const detailsId = typeof ui?.details === "string" && ui.details.trim() !== "" ? ui.details.trim() : null;
-  const panelMatchesTarget = !sessionId || !detailsId || matchesLiveTarget(roster, sessionId, detailsId);
+  const rightPanelSessionId = typeof ui?.rightPanel?.sessionId === "string" && ui.rightPanel.sessionId.trim() !== "" ? ui.rightPanel.sessionId.trim() : null;
+  const subjectId = typeof ui?.subject === "string" && ui.subject.trim() !== "" ? ui.subject.trim() : null;
+  const panelOwnerId = detailsId ?? rightPanelSessionId ?? subjectId;
+  const panelMatchesTarget = !sessionId || !panelOwnerId || matchesLiveTarget(roster, sessionId, panelOwnerId);
   const isPreviewEntryAllowed = (entry) => {
     if (!entry || typeof entry !== "object") return false;
     const entryBotId = typeof entry.botId === "string" && entry.botId.trim() !== "" ? entry.botId.trim() : null;
@@ -118586,7 +118589,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         }
       }
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
-      const ownerId = detailsId ? resolveRosterBot(roster, detailsId)?.id ?? roster?.roomsById?.[detailsId]?.id ?? detailsId : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
+      const ownerId = panelOwnerId ? resolveRosterBot(roster, panelOwnerId)?.id ?? roster?.roomsById?.[panelOwnerId]?.id ?? panelOwnerId : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
       const ownerMatches = !sessionId || ownerId !== null && matchesLiveTarget(roster, sessionId, ownerId);
       if (!ownerMatches) panelContentAllowed = false;
       const list = ownerMatches && ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
@@ -118646,7 +118649,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         return false;
       }
     }
-    if (sessionId && !detailsId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
+    if (sessionId && !panelOwnerId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
       return false;
     }
     return true;
@@ -118845,10 +118848,24 @@ function createCascadeLiveSession({
   let lastUserMessageSeq = null;
   let lastUserMessageTurn = null;
   let steerUserMessageSeq = null;
+  let sawSteerUserMessage = false;
   let activeMessageSeq = null;
   let silencedMessageSeq = null;
   let silencedCoverText = "";
   let pendingZeroTextSilence = false;
+  let pendingZeroTextMeta = { turn: null, step: null };
+  const armZeroTextSilence = (attemptId) => {
+    const meta = attemptId !== null && attemptId !== void 0 ? retiredAttempts.get(attemptId) : null;
+    pendingZeroTextSilence = true;
+    pendingZeroTextMeta = {
+      turn: meta?.turn ?? null,
+      step: meta?.step ?? null
+    };
+  };
+  const clearZeroTextSilence = () => {
+    pendingZeroTextSilence = false;
+    pendingZeroTextMeta = { turn: null, step: null };
+  };
   let turnTtsFailed = false;
   let queueCycle = 0;
   let lastStreamRaw = "";
@@ -118905,6 +118922,7 @@ function createCascadeLiveSession({
         retireAttempt(activeAttemptId, covered, activeAttemptMeta);
       }
       steerUserMessageSeq = null;
+      sawSteerUserMessage = false;
       if (covered) silencedCoverText = covered;
       streamedCoverText = "";
       streamedCoverSeq = null;
@@ -119032,7 +119050,7 @@ function createCascadeLiveSession({
     const refTime = triggeredAt ?? nowMs();
     const recentlySpoke = lastSpokeAt > 0 && refTime - lastSpokeAt >= 0 && refTime - lastSpokeAt <= ECHO_TAIL_MS;
     if ((fromBargeIn || recentlySpoke) && isLikelyEcho(clean, spokenWindow)) {
-      if (!recordingUtterance && (phase === "transcribing" || phase === "hearing")) {
+      if (!recordingUtterance && activeTranscribes.size <= 1 && (phase === "transcribing" || phase === "hearing")) {
         emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
         flushAnnouncement();
       }
@@ -119058,7 +119076,9 @@ function createCascadeLiveSession({
       silencedAttemptId = priorAttempt;
       retireAttempt(priorAttempt, priorCover, priorMeta);
       silencedCoverText = priorCover;
+      clearZeroTextSilence();
       steerUserMessageSeq = null;
+      sawSteerUserMessage = false;
       awaitingNewAttempt = true;
       activeReplyTurn = false;
     } else {
@@ -119066,8 +119086,9 @@ function createCascadeLiveSession({
       silencedAttemptId = priorCover ? priorAttempt : null;
       if (priorCover) retireAttempt(priorAttempt, priorCover, priorMeta);
       silencedCoverText = priorCover;
-      pendingZeroTextSilence = false;
+      clearZeroTextSilence();
       steerUserMessageSeq = null;
+      sawSteerUserMessage = false;
       awaitingNewAttempt = false;
       activeAttemptId = null;
       activeAttemptMeta = { turn: null, step: null };
@@ -119124,12 +119145,12 @@ function createCascadeLiveSession({
               awaitingNewAttempt = false;
               replySilenced = false;
             } else {
-              pendingZeroTextSilence = true;
+              armZeroTextSilence(incomingId);
               awaitingNewAttempt = false;
               replySilenced = false;
             }
           } else if (replySilenced && silencedAttemptId === incomingId && !covered) {
-            pendingZeroTextSilence = true;
+            armZeroTextSilence(incomingId);
           }
         }
         return;
@@ -119150,8 +119171,9 @@ function createCascadeLiveSession({
         replySilenced = false;
         silencedAttemptId = null;
         silencedCoverText = "";
-        pendingZeroTextSilence = false;
+        clearZeroTextSilence();
         steerUserMessageSeq = null;
+        sawSteerUserMessage = false;
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         streamInFlight = true;
@@ -119205,8 +119227,9 @@ function createCascadeLiveSession({
         replySilenced = false;
         silencedAttemptId = null;
         silencedCoverText = "";
-        pendingZeroTextSilence = false;
+        clearZeroTextSilence();
         steerUserMessageSeq = null;
+        sawSteerUserMessage = false;
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         activeAttemptId = data.attemptId;
@@ -119242,16 +119265,21 @@ function createCascadeLiveSession({
       return;
     }
     if (event === "message" && data.item?.kind === "user") {
+      const hadSteerUser = sawSteerUserMessage;
       if (Number.isInteger(data.item.seq) && (lastUserMessageSeq === null || data.item.seq > lastUserMessageSeq)) {
         lastUserMessageSeq = data.item.seq;
       }
       if (Number.isInteger(data.item.turn) && (lastUserMessageTurn === null || data.item.turn > lastUserMessageTurn)) {
         lastUserMessageTurn = data.item.turn;
       }
-      if (Number.isInteger(data.item.seq) && (silencedAttemptId !== null || awaitingNewAttempt || replySilenced || pendingZeroTextSilence)) {
-        steerUserMessageSeq = data.item.seq;
+      if (!hadSteerUser && (silencedAttemptId !== null || awaitingNewAttempt || replySilenced || pendingZeroTextSilence)) {
+        sawSteerUserMessage = true;
+        if (Number.isInteger(data.item.seq)) steerUserMessageSeq = data.item.seq;
+      } else if (hadSteerUser) {
+        clearZeroTextSilence();
+        steerUserMessageSeq = null;
+        sawSteerUserMessage = false;
       }
-      pendingZeroTextSilence = false;
       if (!streamInFlight) {
         replySilenced = false;
         awaitingNewAttempt = false;
@@ -119273,7 +119301,9 @@ function createCascadeLiveSession({
         if (silencedAttemptId === itemAttemptId) {
           replySilenced = false;
           awaitingNewAttempt = false;
-          pendingZeroTextSilence = false;
+          clearZeroTextSilence();
+          steerUserMessageSeq = null;
+          sawSteerUserMessage = false;
           silencedAttemptId = null;
           silencedCoverText = "";
         }
@@ -119304,7 +119334,9 @@ function createCascadeLiveSession({
             if (silencedAttemptId === retiredId) {
               replySilenced = false;
               awaitingNewAttempt = false;
-              pendingZeroTextSilence = false;
+              clearZeroTextSilence();
+              steerUserMessageSeq = null;
+              sawSteerUserMessage = false;
               silencedAttemptId = null;
               silencedCoverText = "";
               if (activeAttemptId === retiredId) {
@@ -119324,12 +119356,19 @@ function createCascadeLiveSession({
         }
       }
       if (pendingZeroTextSilence && steerUserMessageSeq !== null && msgSeq !== null && msgSeq > steerUserMessageSeq) {
-        pendingZeroTextSilence = false;
-        steerUserMessageSeq = null;
+        const retiredTurn = pendingZeroTextMeta.turn;
+        const retiredStep = pendingZeroTextMeta.step;
+        const provablyNewer = retiredTurn === null ? true : msgTurn !== null && (msgTurn > retiredTurn || msgTurn === retiredTurn && retiredStep !== null && msgStep !== null && msgStep > retiredStep);
+        if (provablyNewer) {
+          clearZeroTextSilence();
+          steerUserMessageSeq = null;
+          sawSteerUserMessage = false;
+        }
       }
       if (pendingZeroTextSilence && !belongsToCurrent && (itemAttemptId === null || itemAttemptId === silencedAttemptId)) {
-        pendingZeroTextSilence = false;
+        clearZeroTextSilence();
         steerUserMessageSeq = null;
+        sawSteerUserMessage = false;
         replySilenced = false;
         awaitingNewAttempt = false;
         if (msgSeq !== null) silencedMessageSeq = msgSeq;
@@ -119345,7 +119384,7 @@ function createCascadeLiveSession({
         }
         return;
       }
-      pendingZeroTextSilence = false;
+      clearZeroTextSilence();
       streamInFlight = false;
       lastStreamRaw = "";
       if (awaitingNewAttempt) {
@@ -119750,7 +119789,7 @@ function createCascadeLiveSession({
           activeReplyTurn = false;
           if (silencedCoverText) {
             replySilenced = false;
-            pendingZeroTextSilence = false;
+            clearZeroTextSilence();
           }
           awaitingNewAttempt = false;
         } else if (!streamInFlight) {
@@ -119826,6 +119865,8 @@ function createCascadeLiveSession({
       lastUserMessageSeq = null;
       lastUserMessageTurn = null;
       steerUserMessageSeq = null;
+      sawSteerUserMessage = false;
+      clearZeroTextSilence();
       activeAttemptMeta = { turn: null, step: null };
       onLevel?.(0);
       emitPhase("idle");
@@ -119914,7 +119955,11 @@ function createRealtimeLiveSession({
   let cancelHandshake = null;
   let connectTimer = null;
   let geminiTurnInFlight = false;
+  let geminiToolCallsInFlight = 0;
+  let geminiAwaitingReply = false;
   let silencedGeminiTurn = false;
+  const pendingGeminiToolCalls = /* @__PURE__ */ new Set();
+  const isGeminiGenerationActive = () => geminiTurnInFlight || geminiToolCallsInFlight > 0 || geminiAwaitingReply;
   const clearConnectTimer = () => {
     if (connectTimer !== null) {
       clearTimeout(connectTimer);
@@ -119957,7 +120002,10 @@ function createRealtimeLiveSession({
   const teardownTransport = () => {
     connected = false;
     geminiTurnInFlight = false;
+    geminiToolCallsInFlight = 0;
+    geminiAwaitingReply = false;
     silencedGeminiTurn = false;
+    pendingGeminiToolCalls.clear();
     clearConnectTimer();
     sessionCtl?.abort();
     sessionCtl = null;
@@ -120303,15 +120351,23 @@ function createRealtimeLiveSession({
         }
         if (msg.serverContent?.interrupted) {
           geminiTurnInFlight = false;
-          silencedGeminiTurn = false;
+          geminiAwaitingReply = false;
+          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false;
           clearGeminiAudio();
           emitPhase(muted ? "muted" : "listening");
           return;
         }
+        const cancelledIds = msg.toolCallCancellation?.ids;
+        if (Array.isArray(cancelledIds)) {
+          for (const id of cancelledIds) pendingGeminiToolCalls.delete(id);
+        }
         const parts = msg.serverContent?.modelTurn?.parts;
         if (Array.isArray(parts)) {
           geminiTurnInFlight = true;
-          if (!silencedGeminiTurn) {
+          geminiAwaitingReply = false;
+          if (muted || suspendedByReadAloud) {
+            silencedGeminiTurn = true;
+          } else if (!silencedGeminiTurn) {
             for (const part of parts) {
               if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data);
               if (typeof part.text === "string" && part.text.trim()) {
@@ -120322,24 +120378,38 @@ function createRealtimeLiveSession({
         }
         if (msg.serverContent?.turnComplete) {
           geminiTurnInFlight = false;
-          silencedGeminiTurn = false;
+          geminiAwaitingReply = false;
+          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false;
           if (activeSources.size === 0 && (phase === "thinking" || phase === "speaking")) {
             emitPhase(muted ? "muted" : "listening");
           }
         }
         const calls = msg.toolCall?.functionCalls;
         if (Array.isArray(calls) && calls.length > 0) {
-          geminiTurnInFlight = false;
-          silencedGeminiTurn = false;
-          if (!muted) emitPhase("thinking");
+          for (const call2 of calls) {
+            if (call2?.id) pendingGeminiToolCalls.add(call2.id);
+          }
+          geminiToolCallsInFlight += 1;
+          geminiAwaitingReply = false;
+          if (!muted && !suspendedByReadAloud && !silencedGeminiTurn) emitPhase("thinking");
           void Promise.all(calls.map(async (call2) => ({
             id: call2.id,
             name: call2.name,
             response: await executeBridgeTool(call2.name, call2.args).catch((err) => ({ ok: false, error: err?.message ?? String(err) }))
           }))).then((responses) => {
+            geminiToolCallsInFlight = Math.max(0, geminiToolCallsInFlight - 1);
+            const liveResponses = responses.filter((res) => !res.id || pendingGeminiToolCalls.delete(res.id));
             if (!active || ownStart !== startGen || ws !== socket) return;
-            if (!safeWsSend(socket, { toolResponse: { functionResponses: responses } }) && phase === "thinking") {
-              emitPhase(muted ? "muted" : "listening");
+            if (liveResponses.length === 0) {
+              if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
+              if (phase === "thinking") emitPhase(muted ? "muted" : "listening");
+              return;
+            }
+            if (safeWsSend(socket, { toolResponse: { functionResponses: liveResponses } })) {
+              geminiAwaitingReply = true;
+            } else {
+              if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
+              if (phase === "thinking") emitPhase(muted ? "muted" : "listening");
             }
           });
         }
@@ -120405,7 +120475,7 @@ function createRealtimeLiveSession({
   const liveAudioOwner = {
     onSuspend() {
       suspendedByReadAloud = true;
-      if (ws && geminiTurnInFlight) silencedGeminiTurn = true;
+      if (ws && isGeminiGenerationActive()) silencedGeminiTurn = true;
       capture?.setMuted(true);
       clearGeminiAudio();
       if (remoteAudio) remoteAudio.muted = true;
@@ -120418,7 +120488,7 @@ function createRealtimeLiveSession({
     onResume() {
       if (!suspendedByReadAloud) return;
       suspendedByReadAloud = false;
-      if (!geminiTurnInFlight) silencedGeminiTurn = false;
+      if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
       if (!active || muted) return;
       capture?.setMuted(false);
       if (remoteAudio) remoteAudio.muted = false;
@@ -120453,7 +120523,7 @@ function createRealtimeLiveSession({
     start,
     mute() {
       muted = true;
-      if (ws && geminiTurnInFlight) silencedGeminiTurn = true;
+      if (ws && isGeminiGenerationActive()) silencedGeminiTurn = true;
       capture?.setMuted(true);
       clearGeminiAudio();
       if (remoteAudio) remoteAudio.muted = true;
@@ -120469,17 +120539,17 @@ function createRealtimeLiveSession({
       }
       muted = false;
       suspendedByReadAloud = false;
-      if (!geminiTurnInFlight) silencedGeminiTurn = false;
+      if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
       speechController.claimLive(liveAudioOwner);
       capture.setMuted(false);
       if (remoteAudio) remoteAudio.muted = false;
       emitPhase("listening");
     },
     interrupt() {
-      if (ws && geminiTurnInFlight) silencedGeminiTurn = true;
+      if (ws && isGeminiGenerationActive()) silencedGeminiTurn = true;
       clearGeminiAudio();
       cancelOpenAiOutput();
-      if (active && phase === "speaking") emitPhase(muted ? "muted" : "listening");
+      if (active && (phase === "speaking" || phase === "thinking")) emitPhase(muted ? "muted" : "listening");
     },
     notifyWorkEvent(summary) {
       if (!active || muted || suspendedByReadAloud || !connected || !summary) return;
@@ -120501,7 +120571,8 @@ function createRealtimeLiveSession({
             turnComplete: true
           }
         })) {
-          if (!geminiTurnInFlight) silencedGeminiTurn = false;
+          if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
+          geminiAwaitingReply = true;
         }
       }
     },
