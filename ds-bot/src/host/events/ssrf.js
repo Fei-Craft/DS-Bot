@@ -651,6 +651,7 @@ function requestViaProxy(resolved, {
   const targetAuthority = `${authorityHost}:${targetPort}`
 
   const proxyHost = stripIpBrackets(proxyUrl.hostname)
+  const normalizedProxyHost = normalizeHost(proxyHost)
   const proxyPort = proxyUrl.port !== '' ? Number(proxyUrl.port) : (proxyUrl.protocol === 'https:' ? 443 : 80)
   const proxyAuth = (proxyUrl.username || proxyUrl.password)
     ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
@@ -713,7 +714,7 @@ function requestViaProxy(resolved, {
 
     try {
       connectReq = connectImpl({
-        hostname: proxyHost,
+        hostname: normalizedProxyHost,
         port: proxyPort,
         method: 'CONNECT',
         path: targetAuthority,
@@ -724,15 +725,15 @@ function requestViaProxy(resolved, {
         },
         signal,
         // Enforce TLS cert verification on HTTPS proxies even if NODE_TLS_REJECT_UNAUTHORIZED=0.
-        // For IP-literal HTTPS proxies, pass servername: '' and verify against proxyHost so Node
+        // For IP-literal HTTPS proxies, pass servername: '' and verify against normalizedProxyHost so Node
         // does not derive servername from the CONNECT Host header (the watch target); for hostnames
         // strip any trailing FQDN dot per RFC 6066.
         ...(proxyUrl.protocol === 'https:'
           ? {
             rejectUnauthorized: true,
-            ...(isIP(proxyHost) === 0
-              ? { servername: normalizeHost(proxyHost) }
-              : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(proxyHost, cert) }),
+            ...(isIP(normalizedProxyHost) === 0
+              ? { servername: normalizedProxyHost }
+              : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(normalizedProxyHost, cert) }),
             ...caOption,
           }
           : {}),

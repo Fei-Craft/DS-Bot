@@ -201,7 +201,7 @@ export function validateRegistryUrl(rawUrl, { allowHttp = false } = {}) {
 }
 
 async function assertPublicDns(urlText, { dnsLookup = lookup } = {}) {
-  const host = new URL(urlText).hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
+  const host = new URL(urlText).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
   if (isIP(host)) {
     if (isPrivateIpAddress(host)) throw new Error('Plugin registry URLs cannot target private IP addresses.')
     return
@@ -979,7 +979,7 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
 function shouldBypassProxy(hostname, port, noProxyRaw) {
   const raw = String(noProxyRaw ?? '').trim()
   if (!raw) return false
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
   const targetPort = String(port || '443')
   for (const part of raw.split(',')) {
     const token = part.trim().toLowerCase()
@@ -1001,17 +1001,24 @@ function shouldBypassProxy(hostname, port, noProxyRaw) {
       }
     }
     if (patternPort && patternPort !== targetPort) continue
-    const clean = patternHost.replace(/^\.+/, '').replace(/\.$/, '')
+    const clean = patternHost.replace(/^\.+/, '').replace(/\.+$/u, '')
     if (!clean) continue
     if (host === clean || host.endsWith(`.${clean}`)) return true
   }
   return false
 }
 
+function proxyEnvSlot(env, lower) {
+  const raw = env[lower] ?? env[lower.toUpperCase()]
+  if (typeof raw !== 'string' || raw.trim() === '') return { present: false, raw: '' }
+  return { present: true, raw: raw.trim() }
+}
+
 export function resolveProxyForUrl(urlText, env = process.env) {
   if (!env || typeof env !== 'object') return null
   const parsed = new URL(urlText)
-  if (shouldBypassProxy(parsed.hostname, parsed.port || (parsed.protocol === 'https:' ? '443' : '80'), envLookup(env, 'NO_PROXY'))) {
+  const noProxy = env.no_proxy ?? env.NO_PROXY
+  if (shouldBypassProxy(parsed.hostname, parsed.port || (parsed.protocol === 'https:' ? '443' : '80'), noProxy)) {
     return null
   }
   const parseHttpProxy = (raw) => {
@@ -1025,21 +1032,23 @@ export function resolveProxyForUrl(urlText, env = process.env) {
     } catch { /* ignore malformed proxy string */ }
     return null
   }
-  const publicUrl = parsed.protocol === 'https:'
-    ? parseHttpProxy(envLookup(env, 'DS_BOT_PUBLIC_HTTPS_PROXY'))
-    : null
+  const publicSlot = parsed.protocol === 'https:'
+    ? proxyEnvSlot(env, 'ds_bot_public_https_proxy')
+    : { present: false, raw: '' }
+  const publicUrl = publicSlot.present ? parseHttpProxy(publicSlot.raw) : null
   const upgradePublicBridge = url => (
     url && publicUrl && url.protocol === publicUrl.protocol && url.host === publicUrl.host
       ? publicUrl
       : url
   )
-  const candidates = parsed.protocol === 'https:'
-    ? ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']
-    : ['HTTP_PROXY', 'ALL_PROXY']
-  for (const key of candidates) {
-    const proxyUrl = parseHttpProxy(envLookup(env, key))
-    if (proxyUrl) return upgradePublicBridge(proxyUrl)
+  if (parsed.protocol === 'https:') {
+    const own = proxyEnvSlot(env, 'https_proxy')
+    if (own.present) return upgradePublicBridge(parseHttpProxy(own.raw))
   }
+  const httpSlot = proxyEnvSlot(env, 'http_proxy')
+  if (httpSlot.present) return upgradePublicBridge(parseHttpProxy(httpSlot.raw))
+  const allSlot = proxyEnvSlot(env, 'all_proxy')
+  if (allSlot.present) return upgradePublicBridge(parseHttpProxy(allSlot.raw))
   const hasExplicitHttpsProxy = env.https_proxy !== undefined || env.HTTPS_PROXY !== undefined
   if (parsed.protocol === 'https:' && !hasExplicitHttpsProxy && publicUrl) {
     return publicUrl
@@ -1112,7 +1121,7 @@ function raceWithSignal(promise, signal) {
 // local proxy-bridge or a corporate proxy). Target URL validation (HTTPS-only, public host)
 // has already run before this function is called; if local DNS resolves the target to a
 // private IP, fail closed before asking the proxy to connect.
-async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, tlsOptions } = {}) {
   const parsed = new URL(urlText)
   const targetPort = Number(parsed.port) || 443
   const bareHost = parsed.hostname.replace(/^\[|\]$/g, '')
@@ -1130,14 +1139,15 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
     localDnsTimer.unref?.()
     const precheckSignal = signal ? AbortSignal.any([signal, localDnsCtrl.signal]) : localDnsCtrl.signal
     try {
-      const records = await raceWithSignal(dnsLookup(bareHost, { all: true }), precheckSignal)
-      if (Array.isArray(records)) {
-        for (const rec of records) {
-          // Allow RFC 2544 (198.18.0.0/15) on explicit proxy routes so mixed-mode TUN fake-IP
-          // resolvers do not break proxied registry fetches, while still rejecting real private IPs.
-          if (isPrivateIpAddress(rec.address, { allowBenchmark: true })) {
-            throw new Error(`Registry host "${bareHost}" resolved to a private IP address.`)
-          }
+      const rawRecords = await raceWithSignal(dnsLookup(bareHost, { all: true }), precheckSignal)
+      const records = Array.isArray(rawRecords)
+        ? rawRecords
+        : (rawRecords && typeof rawRecords === 'object' && typeof rawRecords.address === 'string' ? [rawRecords] : [])
+      for (const rec of records) {
+        // Allow RFC 2544 (198.18.0.0/15) on explicit proxy routes so mixed-mode TUN fake-IP
+        // resolvers do not break proxied registry fetches, while still rejecting real private IPs.
+        if (isPrivateIpAddress(rec.address, { allowBenchmark: true })) {
+          throw new Error(`Registry host "${bareHost}" resolved to a private IP address.`)
         }
       }
     } catch (err) {
@@ -1159,6 +1169,7 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
     ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
     : null
   const connectImpl = proxyUrl.protocol === 'https:' ? httpsRequest : httpRequest
+  const caOption = tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -1189,26 +1200,32 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
     }
     signal?.addEventListener?.('abort', onAbort, { once: true })
 
-    connectReq = connectImpl({
-      hostname: proxyHost,
-      port: proxyPort,
-      method: 'CONNECT',
-      path: targetAuthority,
-      agent: false,
-      headers: {
-        Host: targetAuthority,
-        ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
-      },
-      signal,
-      ...(proxyUrl.protocol === 'https:'
-        ? {
-          rejectUnauthorized: true,
-          ...(isIP(normalizedProxyHost) === 0
-            ? { servername: normalizedProxyHost }
-            : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(normalizedProxyHost, cert) }),
-        }
-        : {}),
-    })
+    try {
+      connectReq = connectImpl({
+        hostname: normalizedProxyHost,
+        port: proxyPort,
+        method: 'CONNECT',
+        path: targetAuthority,
+        agent: false,
+        headers: {
+          Host: targetAuthority,
+          ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
+        },
+        signal,
+        ...(proxyUrl.protocol === 'https:'
+          ? {
+            rejectUnauthorized: true,
+            ...caOption,
+            ...(isIP(normalizedProxyHost) === 0
+              ? { servername: normalizedProxyHost }
+              : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(normalizedProxyHost, cert) }),
+          }
+          : {}),
+      })
+    } catch (err) {
+      finish(err)
+      return
+    }
 
     connectReq.once('response', (proxyRes) => {
       proxyRes.on?.('error', () => {})
@@ -1233,13 +1250,20 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
         return
       }
       if (head && head.length > 0) tunnelSocket.unshift(head)
-      const tlsSocket = tlsConnect({
-        socket: tunnelSocket,
-        rejectUnauthorized: true,
-        ...(servername
-          ? { servername }
-          : { host: targetHost, checkServerIdentity: (_host, cert) => checkServerIdentity(targetHost, cert) }),
-      })
+      let tlsSocket
+      try {
+        tlsSocket = tlsConnect({
+          socket: tunnelSocket,
+          rejectUnauthorized: true,
+          ...caOption,
+          ...(servername
+            ? { servername }
+            : { host: targetHost, checkServerIdentity: (_host, cert) => checkServerIdentity(targetHost, cert) }),
+        })
+      } catch (err) {
+        finish(err)
+        return
+      }
       activeTls = tlsSocket
       tlsSocket.on('error', err => finish(err))
       tlsSocket.once('close', () => {
@@ -1259,21 +1283,33 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
         const tunnelAgent = new HttpsAgent({ keepAlive: false })
         tunnelAgent.createConnection = () => tlsSocket
         activeAgent = tunnelAgent
-        activeReq = httpsRequest({
-          protocol: 'https:',
-          hostname: targetHost,
-          port: targetPort,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: 'GET',
-          agent: tunnelAgent,
-          headers: {
-            Host: parsed.host,
-            Accept: 'application/json',
-            Connection: 'close',
-            'User-Agent': 'DS-Bot-Plugin-Catalog/1',
-          },
-          signal,
-        }, res => collectHttpsResponse(res, maxBytes, finish))
+        try {
+          activeReq = httpsRequest({
+            protocol: 'https:',
+            hostname: targetHost,
+            port: targetPort,
+            path: `${parsed.pathname}${parsed.search}`,
+            method: 'GET',
+            agent: tunnelAgent,
+            headers: {
+              Host: parsed.host,
+              Accept: 'application/json',
+              Connection: 'close',
+              'User-Agent': 'DS-Bot-Plugin-Catalog/1',
+            },
+            signal,
+          }, (res) => {
+            if ((res.socket ?? activeReq.socket) !== tlsSocket) {
+              res.destroy()
+              finish(new Error('Refused registry response because proxy tunnel was bypassed.'))
+              return
+            }
+            collectHttpsResponse(res, maxBytes, finish)
+          })
+        } catch (err) {
+          finish(err)
+          return
+        }
         activeReq.on('error', err => finish(err))
         activeReq.end()
       })
@@ -1286,9 +1322,14 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
 
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
 // (eliminating the DNS rebinding TOCTOU window between validation and connection).
-function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, tlsOptions } = {}) {
   const parsed = new URL(urlText)
+  const caOption = tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'))
+      return
+    }
     let settled = false
     const finish = (err, value) => {
       if (settled) return
@@ -1337,6 +1378,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',
       rejectUnauthorized: true,
+      ...caOption,
       ...(isIP(normalizedHostname) === 0 ? { servername: normalizedHostname } : {}),
       lookup: pinnedLookup,
       agent: false,
@@ -1353,7 +1395,7 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
   })
 }
 
-async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLookup = lookup, signal, allowHttp = false, env = process.env } = {}) {
+async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLookup = lookup, signal, allowHttp = false, env = process.env, tlsOptions } = {}) {
   let currentUrl = validateRegistryUrl(rawUrl, { allowHttp })
   for (let hops = 0; hops <= MAX_REDIRECTS; hops += 1) {
     const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
@@ -1364,8 +1406,8 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
     if (!allowHttp && fetchImpl === globalThis.fetch) {
       const proxyUrl = resolveProxyForUrl(currentUrl, env)
       const res = proxyUrl
-        ? await httpsGetViaProxy(currentUrl, proxyUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
-        : await httpsGetPinned(currentUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
+        ? await httpsGetViaProxy(currentUrl, proxyUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES, tlsOptions })
+        : await httpsGetPinned(currentUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES, tlsOptions })
       if (res.status >= 300 && res.status < 400) {
         if (!res.location || hops === MAX_REDIRECTS) throw new Error('Too many redirects while fetching plugin registry.')
         currentUrl = validateRegistryUrl(new URL(res.location, currentUrl).toString(), { allowHttp })
@@ -1402,7 +1444,7 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
   throw new Error('Could not fetch plugin registry.')
 }
 
-export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, dnsLookup = lookup, env = process.env, allowHttp = false, now = Date.now, writable = true, bundledCatalog = BUNDLED_PLUGIN_CATALOG } = {}) {
+export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, dnsLookup = lookup, env = process.env, allowHttp = false, now = Date.now, writable = true, bundledCatalog = BUNDLED_PLUGIN_CATALOG, tlsOptions } = {}) {
   const isWritable = typeof writable === 'function' ? writable : () => writable !== false
   const bundledIds = new Set(bundledCatalog.map(entry => entry.id))
   let memoryCache = null
@@ -1570,7 +1612,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       let reachedSources = 0
       const results = await Promise.all(activeSources.map(async (src) => {
         try {
-          const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env })
+          const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env, tlsOptions })
           const parsed = parsePluginRegistry(json, { sourceId: src.id, sourceName: src.name || src.id, sourceUrl: src.url })
           return { src, ok: true, parsed }
         } catch (error) {
