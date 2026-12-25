@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { devNull, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -28,8 +28,24 @@ function syntheticToken() {
   return ['gh', 'p_'].join('') + '7K9mN2pQ4rS6tU8vW0xY1zA3bC5dE7fG9hJ1'
 }
 
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_TERMINAL_PROMPT: '0',
+}
+
 function runGit(cwd, args, input) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', ...(input !== undefined ? { input } : {}) })
+  return spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: GIT_ENV,
+    ...(input !== undefined ? { input } : {}),
+  })
+}
+
+function runNode(cwd, args) {
+  return spawnSync(process.execPath, args, { cwd, encoding: 'utf8', env: GIT_ENV })
 }
 
 function gitOk(cwd, args, input) {
@@ -76,7 +92,7 @@ function createHookTestRepo() {
   gitOk(repo, ['add', '.'])
   gitOk(repo, ['commit', '-m', 'initial'])
 
-  const setup = spawnSync(process.execPath, ['scripts/setup-hooks.mjs'], { cwd: repo, encoding: 'utf8' })
+  const setup = runNode(repo, ['scripts/setup-hooks.mjs'])
   assert.equal(setup.status, 0, `setup-hooks.mjs failed: ${setup.stderr}\n${setup.stdout}`)
   assert.equal(gitOk(repo, ['config', '--get', 'core.hooksPath']).trim(), '.githooks')
   return repo
@@ -260,7 +276,7 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   // 10. Intent-to-add (`git add -N`) entries are ignored by --staged and pre-commit.
   writeFileSync(join(repo, 'intent-only.js'), '')
   gitOk(repo, ['add', '-N', 'intent-only.js'])
-  const itaStagedCheck = spawnSync(process.execPath, ['scripts/check-format.mjs', '--staged'], { cwd: repo, encoding: 'utf8' })
+  const itaStagedCheck = runNode(repo, ['scripts/check-format.mjs', '--staged'])
   assert.equal(itaStagedCheck.status, 0, `check-format --staged must ignore git add -N entries: ${itaStagedCheck.stderr}\n${itaStagedCheck.stdout}`)
   assert.match(itaStagedCheck.stdout, /0 staged file\(s\) checked/)
   writeFileSync(join(repo, 'with-ita.js'), 'export const ok = 1\n')
@@ -294,29 +310,43 @@ test('full-tree check-format.mjs respects core.autocrlf=true without relaxing eo
   const baseCommit = runGit(repo, ['commit', '-m', 'add files'])
   assert.equal(baseCommit.status, 0, baseCommit.stderr)
 
-  // Simulate Windows core.autocrlf=true checkout where tracked LF .js files have CRLF in working tree.
-  gitOk(repo, ['config', 'core.autocrlf', 'true'])
+  // Simulate Windows core.autocrlf=true (and Git boolean aliases 1/yes/on) where
+  // tracked LF .js files have CRLF in working tree.
   writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
-  const okRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
-  assert.equal(okRes.status, 0, `check-format should pass under core.autocrlf=true for LF-indexed CRLF worktree: ${okRes.stderr}\n${okRes.stdout}`)
+  for (const truthy of ['true', '1', 'yes', 'on']) {
+    gitOk(repo, ['config', 'core.autocrlf', truthy])
+    const okRes = runNode(repo, ['scripts/check-format.mjs'])
+    assert.equal(okRes.status, 0, `check-format should pass under core.autocrlf=${truthy} for LF-indexed CRLF worktree: ${okRes.stderr}\n${okRes.stdout}`)
+  }
+
+  // Non-true values (including input and falsey aliases) still reject CRLF in working tree.
+  for (const falsy of ['input', 'false', '0', 'no', 'off']) {
+    gitOk(repo, ['config', 'core.autocrlf', falsy])
+    const failRes = runNode(repo, ['scripts/check-format.mjs'])
+    assert.notEqual(failRes.status, 0, `check-format must reject CRLF under core.autocrlf=${falsy}`)
+    assert.match(`${failRes.stdout}\n${failRes.stderr}`, /end_of_line/)
+    assert.doesNotMatch(failRes.stderr, /bad boolean config value/)
+  }
+
+  gitOk(repo, ['config', 'core.autocrlf', 'true'])
 
   // Trailing whitespace is still caught even under core.autocrlf=true.
   writeFileSync(join(repo, 'src.js'), 'export const v = 1   \r\n')
-  const wsRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  const wsRes = runNode(repo, ['scripts/check-format.mjs'])
   assert.notEqual(wsRes.status, 0, 'trailing whitespace must still fail under core.autocrlf=true')
   assert.match(`${wsRes.stdout}\n${wsRes.stderr}`, /trim_trailing_whitespace/)
   writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
 
   // Mixed CRLF and LF in the same working-tree file is rejected even under core.autocrlf=true.
   writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\nexport const w = 2\n')
-  const mixedRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  const mixedRes = runNode(repo, ['scripts/check-format.mjs'])
   assert.notEqual(mixedRes.status, 0, 'mixed CRLF and LF must fail under core.autocrlf=true')
   assert.match(`${mixedRes.stdout}\n${mixedRes.stderr}`, /end_of_line/)
   writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
 
   // Files with explicit eol=lf in .gitattributes (*.sh) still reject CRLF.
   writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\r\necho ok\r\n')
-  const shRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  const shRes = runNode(repo, ['scripts/check-format.mjs'])
   assert.notEqual(shRes.status, 0, '*.sh (eol=lf) must still fail on CRLF even under core.autocrlf=true')
   assert.match(`${shRes.stdout}\n${shRes.stderr}`, /end_of_line/)
   writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\necho ok\n')
@@ -324,7 +354,7 @@ test('full-tree check-format.mjs respects core.autocrlf=true without relaxing eo
   // Files whose index blob actually contains CRLF (i/crlf) still fail.
   const crlfSha = gitOk(repo, ['hash-object', '-w', '--stdin'], 'export const bad = 1\r\n').trim()
   gitOk(repo, ['update-index', '--cacheinfo', `100644,${crlfSha},src.js`])
-  const idxCrlfRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  const idxCrlfRes = runNode(repo, ['scripts/check-format.mjs'])
   assert.notEqual(idxCrlfRes.status, 0, 'CRLF stored in index (i/crlf) must still fail under core.autocrlf=true')
   assert.match(`${idxCrlfRes.stdout}\n${idxCrlfRes.stderr}`, /end_of_line/)
 })

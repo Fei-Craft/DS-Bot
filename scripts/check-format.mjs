@@ -170,10 +170,11 @@ export function getStagedEntries(root) {
 
 function isAutoCrlfEnabled(root) {
   try {
-    const val = execFileSync('git', ['config', '--get', 'core.autocrlf'], {
+    const val = execFileSync('git', ['config', '--bool', '--get', 'core.autocrlf'], {
       cwd: root,
       encoding: 'utf8',
-    }).trim().toLowerCase()
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
     return val === 'true'
   } catch {
     return false
