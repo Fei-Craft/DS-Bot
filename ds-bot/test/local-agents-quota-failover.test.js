@@ -4381,3 +4381,454 @@ test('suspended bridged tool-call turn keeps queued post-switch followups serial
     }
   }
 })
+
+test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently opened busy live2 on model-b or model-c', async () => {
+  // (a) Same-route race on local-claude-code (steerable CLI):
+  //     Stream B pins busy live1 (model-a) and suspends inside liveFor() on
+  //     prepareSecretEnvForSession. While suspended, live1 finishes and closes, and
+  //     Stream C starts a brand-new busy live2 on BOTH `model-b` (target model) and
+  //     `model-c` (another model). Stream B must NEVER call closeLive(live2), splice
+  //     live2's non-handoff queue, steer live2, or steal live2.waiters; Stream C must
+  //     complete intact with full output and Stream B must execute cleanly afterwards.
+  for (const live2Model of ['claude-opus-4-6', 'claude-sonnet-4-6']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-pinned-race-${live2Model}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    const sessionsByTurn = new Map()
+    const turn1Started = Promise.withResolvers()
+    const turnCStarted = Promise.withResolvers()
+    const streamBEnteredBarrier = Promise.withResolvers()
+    const releaseStreamBBarrier = Promise.withResolvers()
+    let secretPrepCalls = 0
+    let steered = 0
+    let live2NonHandoffRan = false
+    const sid = `pinned-live2-race-${live2Model}`
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      prepareSecretEnvForSession: async () => {
+        secretPrepCalls += 1
+        // Call 1: Stream A (live1). Call 2: Stream B (pinned to live1) — hold here!
+        // Call 3: Stream C (opens busy live2 while Stream B is suspended).
+        if (secretPrepCalls === 2) {
+          streamBEnteredBarrier.resolve()
+          await releaseStreamBBarrier.promise
+        }
+      },
+      secretEnvForSession: () => ({}),
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'claude-haiku-4-5') {
+            sessionsByTurn.set('A', session)
+            session.push({ type: 'text', text: 'streamA-live1-out' })
+            turn1Started.resolve()
+            return
+          }
+          if (/stream C prompt/.test(text)) {
+            sessionsByTurn.set('C', session)
+            session.push({ type: 'text', text: `streamC-${live2Model}-part1-` })
+            turnCStarted.resolve()
+            return
+          }
+          if (/stream C queued followup/.test(text)) {
+            live2NonHandoffRan = true
+            session.push({ type: 'text', text: 'streamC-queued-ok' })
+            session.push({ type: 'done' })
+            return
+          }
+          session.push({ type: 'text', text: `streamB-clean-${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => { steered += 1 }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // 1. Stream A starts busy live1 on model-a (claude-haiku-4-5).
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'stream A prompt' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get(sid)
+      assert.equal(live1?.model, 'claude-haiku-4-5')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining live1')
+
+      // 2. Stream B targets model-b (claude-opus-4-6), pins pinnedBusyLive = live1,
+      //    and suspends inside liveFor() at prepareSecretEnvForSession.
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'stream A prompt' }] },
+          { id: 'mb', role: 'user', content: [{ type: 'text', text: 'stream B prompt on model-b' }] },
+        ],
+      }))
+      await streamBEnteredBarrier.promise
+
+      // 3. While Stream B is suspended in liveFor(), Stream A finishes live1 and closes it.
+      sessionsByTurn.get('A').push({ type: 'done' })
+      const chunksA = await streamAPromise
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'streamA-live1-out')
+      await adapter.closeLive(live1, { idle: true })
+      assert.equal(live1.dead, true)
+
+      // 4. Stream C opens a brand-new busy live2 on live2Model (model-b OR model-c).
+      const streamCPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: live2Model,
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'stream A prompt' }] },
+          { id: 'mc', role: 'user', content: [{ type: 'text', text: 'stream C prompt' }] },
+        ],
+      }))
+      await turnCStarted.promise
+      const live2 = adapter.live.get(sid)
+      assert.ok(live2 !== undefined && live2 !== live1)
+      assert.equal(live2.model, live2Model)
+      assert.equal(live2.state, 'running')
+      await waitUntil(() => live2.waiters.length === 1, 'Stream C actively draining live2')
+
+      // Plant a non-handoff queued prompt owned by Stream C on live2.queue to verify
+      // Stream B never splices or discards live2's queued prompts on resume.
+      const nonHandoffQueued = {
+        blocks: [{ type: 'text', text: 'stream C queued followup' }],
+        targetModel: live2Model,
+        requestedRoute: 'local-claude-code',
+        ownerStream: live2.drainOwner,
+      }
+      live2.queue.push(nonHandoffQueued)
+
+      // 5. Release Stream B's liveFor barrier -> Stream B acquires busy live2.
+      releaseStreamBBarrier.resolve()
+      await waitUntil(() => live2.queue.some(entry => entry.handoff !== undefined), 'Stream B parked as handoff behind live2')
+      await sleep(20)
+
+      // Stream B must NEVER kill live2, drop nonHandoffQueued, steer live2, or join live2.waiters.
+      assert.equal(live2.dead, false, `Stream B must NOT close busy live2 (${live2Model})`)
+      assert.equal(live2.state, 'running', `live2 (${live2Model}) must remain running`)
+      assert.equal(live2.waiters.length, 1, 'Stream B must NOT enter live2.waiters while Stream C owns drain')
+      assert.equal(steered, 0, 'Stream B must NOT steer onto Stream C active turn')
+      assert.equal(live2.queue[0], nonHandoffQueued, 'Stream B must NOT splice non-handoff queued prompts on live2')
+
+      // 6. Stream C finishes its turn intact -> its non-handoff queued prompt runs next ->
+      //    then Stream B wakes and runs cleanly on model-b (claude-opus-4-6).
+      sessionsByTurn.get('C').push({ type: 'text', text: 'part2-complete' })
+      sessionsByTurn.get('C').push({ type: 'done' })
+
+      const [chunksC, chunksB] = await Promise.all([streamCPromise, streamBPromise])
+      assert.equal(live2NonHandoffRan, true, 'Stream C non-handoff queued prompt must run intact')
+      assert.equal(
+        chunksC.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        `streamC-${live2Model}-part1-part2-completestreamC-queued-ok`,
+        `Stream C on ${live2Model} must complete intact with full output`,
+      )
+      assert.equal(
+        chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        'streamB-clean-claude-opus-4-6',
+        'Stream B must execute cleanly on model-b after Stream C completes with zero Stream C contamination',
+      )
+      assert.equal(steered, 0)
+      assert.equal(
+        promptsByModel.some(p => p.model !== 'claude-opus-4-6' && /stream B prompt on model-b/.test(p.text)),
+        false,
+        'Stream B prompt must NEVER dispatch onto model-a or model-c',
+      )
+      if (live2Model === 'claude-opus-4-6') {
+        assert.equal(adapter.live.get(sid), live2, 'warm live2 already matching model-b should be reused cleanly')
+      } else {
+        assert.equal(live2.dead, true, 'mismatched live2 (model-c) should be recycled once Stream C finishes')
+        assert.equal(adapter.live.get(sid)?.model, 'claude-opus-4-6')
+      }
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) Cross-route same-engine race on ACP (local-antigravity):
+  //     live1 runs model-a on @backup. Stream B (targeting primary + model-b, with real
+  //     human source.kind='user') pins @backup and suspends on @backup's route gate inside
+  //     liveFor(). Meanwhile live1 closes and Stream C starts busy live2 on primary
+  //     (model-b AND model-c). Releasing @backup's gate must NEVER let liveFor() close
+  //     live2 under the stale @backup route and must NEVER cancel Stream C's ACP turn.
+  for (const live2Model of ['claude-opus-4-6-thinking', 'claude-sonnet-4-6']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-pinned-xroute-${live2Model}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByRouteModel = []
+    const sessionsByTurn = new Map()
+    let cancelCount = 0
+    const turnAStarted = Promise.withResolvers()
+    const turnCStarted = Promise.withResolvers()
+    const sid = `pinned-xroute-${live2Model}`
+
+    // Cool down primary for model-a only so live1 opens on @backup while primary stays healthy for model-b/model-c.
+    pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 20m' } })
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByRouteModel.push({ route, model, text })
+          if (model === 'gemini-4-neon') {
+            sessionsByTurn.set('A', session)
+            session.push({ type: 'text', text: 'backup-live1-out' })
+            turnAStarted.resolve()
+            return
+          }
+          if (/stream C acp prompt/.test(text)) {
+            sessionsByTurn.set('C', session)
+            session.push({ type: 'text', text: `primary-streamC-${live2Model}-p1-` })
+            turnCStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `primary-streamB-${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.cancel = () => { cancelCount += 1 }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity', 'local-antigravity@backup'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'a1', role: 'user', content: [{ type: 'text', text: 'turn A on backup' }] }],
+      }))
+      await turnAStarted.promise
+      const live1 = adapter.live.get(sid)
+      assert.equal(live1?.route, 'local-antigravity@backup')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining backup live1')
+
+      // Gate @backup so Stream B suspends inside liveFor() on gateOfRoute('@backup').
+      const releaseBackupGate = adapter.gateRoute('local-antigravity@backup')
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'a1', role: 'user', content: [{ type: 'text', text: 'turn A on backup' }] },
+          { id: 'ab', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'stream B human prompt' }] },
+        ],
+      }))
+      await sleep(15)
+
+      // Finish & close backup live1, then start Stream C on primary (ungated!).
+      sessionsByTurn.get('A').push({ type: 'done' })
+      await streamAPromise
+      await adapter.closeLive(live1, { idle: true })
+
+      const streamCPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: live2Model,
+        messages: [
+          { id: 'a1', role: 'user', content: [{ type: 'text', text: 'turn A on backup' }] },
+          { id: 'ac', role: 'user', content: [{ type: 'text', text: 'stream C acp prompt' }] },
+        ],
+      }))
+      await turnCStarted.promise
+      const live2 = adapter.live.get(sid)
+      assert.equal(live2?.route, 'local-antigravity')
+      assert.equal(live2?.model, live2Model)
+      await waitUntil(() => live2.waiters.length === 1, 'Stream C draining primary live2')
+
+      // Release @backup gate -> Stream B wakes in liveFor, sees live2 on primary, must NOT
+      // kill live2, must re-resolve cleanly onto primary, and must park behind Stream C.
+      releaseBackupGate()
+      await waitUntil(() => live2.queue.some(entry => entry.handoff !== undefined), 'Stream B parked behind primary live2')
+      await sleep(20)
+      assert.equal(live2.dead, false, 'liveFor must NEVER kill primary live2 under stale @backup pin')
+      assert.equal(live2.state, 'running')
+      assert.equal(live2.waiters.length, 1)
+      assert.equal(cancelCount, 0, 'Stream B human prompt must NOT cancel Stream C active ACP turn')
+
+      sessionsByTurn.get('C').push({ type: 'text', text: 'p2-done' })
+      sessionsByTurn.get('C').push({ type: 'done' })
+
+      const [chunksC, chunksB] = await Promise.all([streamCPromise, streamBPromise])
+      assert.equal(
+        chunksC.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        `primary-streamC-${live2Model}-p1-p2-done`,
+      )
+      assert.equal(
+        chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        'primary-streamB-local-antigravity:claude-opus-4-6-thinking',
+      )
+      assert.equal(cancelCount, 0)
+      assert.equal(
+        promptsByRouteModel.some(p => p.route === 'local-antigravity@backup' && /stream B human prompt/.test(p.text)),
+        false,
+        'Stream B must run on healthy primary, never stale @backup',
+      )
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (c) Genuine idle unowned TOCTOU when pinned primary route is cooled down for model-b:
+  //     live1 (model-a on primary) finishes and closes while Stream B (model-b on primary)
+  //     is suspended in liveFor(). With no Stream C owning the session, the unstarted idle
+  //     live on primary must recycle and proactively fail over to healthy @backup.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-pinned-idle-cooldown-failover-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const opens = []
+    const turnAStarted = Promise.withResolvers()
+    const sessionsByTurn = new Map()
+    const sid = 'pinned-idle-cooldown-sess'
+
+    pool.markExhausted('local-antigravity', { model: 'claude-opus-4-6-thinking', error: { message: 'Resets in 20m' } })
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gemini-4-neon') {
+            sessionsByTurn.set('A', session)
+            session.push({ type: 'text', text: 'primary-gemini-ok' })
+            turnAStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `failover-ok:${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        const origOpen = eng.open.bind(eng)
+        eng.open = async (sessionId, opts) => {
+          opens.push({ route, model: opts.model })
+          return origOpen(sessionId, opts)
+        }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity', 'local-antigravity@backup'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'f1', role: 'user', content: [{ type: 'text', text: 'turn A' }] }],
+      }))
+      await turnAStarted.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining primary live1')
+
+      const releasePrimaryGate = adapter.gateRoute('local-antigravity')
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'f1', role: 'user', content: [{ type: 'text', text: 'turn A' }] },
+          { id: 'f2', role: 'user', content: [{ type: 'text', text: 'turn B on claude' }] },
+        ],
+      }))
+      await sleep(15)
+
+      sessionsByTurn.get('A').push({ type: 'done' })
+      await streamAPromise
+      await adapter.closeLive(live1, { idle: true })
+      releasePrimaryGate()
+
+      const chunksB = await streamBPromise
+      assert.equal(
+        chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        'failover-ok:local-antigravity@backup:claude-opus-4-6-thinking',
+      )
+      assert.equal(
+        opens.some(o => o.route === 'local-antigravity' && o.model === 'claude-opus-4-6-thinking'),
+        false,
+        'idle unowned pinned live must recycle and proactively fail over instead of opening cooled-down primary',
+      )
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
