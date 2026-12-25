@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
-import { toolDefs as botBrowserTools } from '../src/host/browser/refs.js'
+import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { fakeContext } from './fake-ctx.js'
 import { installAgentForks } from '../src/client/agent-fork.js'
 
@@ -81,7 +81,13 @@ function start(team, { config = {}, lock } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  rt = createRuntime(ctx, {
+    home,
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
+    ...config,
+  })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()

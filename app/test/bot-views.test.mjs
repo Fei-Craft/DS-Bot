@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { WebSocket } from 'ws'
-import { BotViews, isBotId } from '../src/bot-views.mjs'
+import { BotViews, formatDiagnosticViews, isBotId, redactDiagnosticUrl } from '../src/bot-views.mjs'
 
 // Windows makes a junction to a folder without special rights; elsewhere it is a plain
 // symbolic link to the folder.
@@ -1882,4 +1882,165 @@ test('preview emulation cleanly resets Bot CDP domains on hold() and absorbs deb
   await manager.hold('a', true)
   await waitUntil(() => wc2.cdpCalls.length > cdpBeforeHold4, 'newer dark appearance was not restored after hold')
   assert.equal(manager.sync('a')[0].previewAppearance, 'dark')
+})
+
+test('late Target.detachedFromTarget carrying a removed childSessionId does not re-register the route', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T1' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const dbg = views[0].webContents.debugger
+
+  const receivedEvents = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.method) receivedEvents.push(msg)
+  })
+  // Attach parent OOPIF session and nested child session, then detach parent (cascades nested child).
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested-s2', targetInfo: { targetId: 'f2', type: 'iframe' } }, 'parent-s1')
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'parent-s1', targetId: 'f1' }, '')
+
+  // Out-of-order/late detach, attach, and non-detach events carrying already-removed sessions must not resurrect them.
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested-s2', targetId: 'f2' }, 'parent-s1')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'race-s3', targetId: 'f3' }, '')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'race-s3', targetInfo: { targetId: 'f3', type: 'iframe' } }, '')
+
+  const staleParent = await request(socket, 2, 'Runtime.evaluate', { expression: '1' }, 'parent-s1')
+  assert.match(staleParent.error?.message ?? '', /Unknown target session/u)
+  const staleChild = await request(socket, 3, 'Runtime.evaluate', { expression: '1' }, 'nested-s2')
+  assert.match(staleChild.error?.message ?? '', /Unknown target session/u)
+  const staleRace = await request(socket, 4, 'Runtime.evaluate', { expression: '1' }, 'race-s3')
+  assert.match(staleRace.error?.message ?? '', /Unknown target session/u)
+  assert.equal(
+    receivedEvents.filter(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'parent-s1').length,
+    1,
+    'only the initial parent-s1 Target.attachedToTarget should be forwarded, never the suppressed late attach',
+  )
+  assert.equal(
+    receivedEvents.some(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'race-s3'),
+    false,
+    'suppressed alreadyDetached race-s3 Target.attachedToTarget must not be forwarded to CDP clients',
+  )
+})
+
+test('detached child session tombstones survive client reconnect while native debugger stays attached', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T1' })
+  const endpoint = await manager.endpoint('a')
+  const socket1 = await openSocket(endpoint)
+  t.after(() => socket1.close())
+  await request(socket1, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const dbg = views[0].webContents.debugger
+  const origSend = dbg.sendCommand.bind(dbg)
+  let releaseDetach
+  dbg.sendCommand = async (method, params, sessionId) => {
+    if (method === 'Target.detachFromTarget' && params?.sessionId === 'parent-s1') {
+      await new Promise(resolve => { releaseDetach = resolve })
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
+  // Start client-initiated detach while keeping native debugger attached (pendingNativeDetaches > 0).
+  const detachPromise = request(socket1, 2, 'Target.detachFromTarget', { sessionId: 'parent-s1' })
+  await waitUntil(() => typeof releaseDetach === 'function', 'native Target.detachFromTarget did not start')
+
+  // Disconnect first client and reconnect a second client before native detach completes.
+  socket1.close()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  // A sibling OOPIF detaching while entry.sessions.size === 0 must still be tombstoned.
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'sibling-s2', targetId: 'f2' }, '')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'sibling-child-s3', targetInfo: { targetId: 'f3', type: 'iframe' } }, 'sibling-s2')
+  const socket2 = await openSocket(endpoint)
+  t.after(() => socket2.close())
+  await request(socket2, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+
+  // Late messages on parent-s1, sibling-s2, and sibling-child-s3 must NOT resurrect across reconnect.
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f2', url: 'https://other.example/' } }, 'sibling-s2')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f3', url: 'https://other.example/' } }, 'sibling-child-s3')
+  const stale = await request(socket2, 2, 'Runtime.evaluate', { expression: '1' }, 'parent-s1')
+  assert.match(stale.error?.message ?? '', /Unknown target session/u)
+  const staleSibling = await request(socket2, 3, 'Runtime.evaluate', { expression: '1' }, 'sibling-s2')
+  assert.match(staleSibling.error?.message ?? '', /Unknown target session/u)
+  const staleSiblingChild = await request(socket2, 4, 'Runtime.evaluate', { expression: '1' }, 'sibling-child-s3')
+  assert.match(staleSiblingChild.error?.message ?? '', /Unknown target session/u)
+
+  releaseDetach()
+  await detachPromise.catch(() => {})
+})
+
+test('redactDiagnosticUrl strips credentials, queries, fragments, and non-http payloads', () => {
+  assert.equal(redactDiagnosticUrl('https://user:pass@example.com/a/b?token=secret&x=1#access_token=abc'), 'https://example.com/a/b?<redacted>')
+  assert.equal(redactDiagnosticUrl('https://example.com/docs/page#section'), 'https://example.com/docs/page')
+  assert.equal(redactDiagnosticUrl('http://127.0.0.1:8080/app'), 'http://127.0.0.1:8080/app')
+  assert.equal(redactDiagnosticUrl('about:blank#foo'), 'about:blank')
+  assert.equal(redactDiagnosticUrl('chrome-error://chromewebdata/?q=1'), 'chrome-error://chromewebdata/')
+  assert.equal(redactDiagnosticUrl('file:///tmp/sample.html'), 'file:<redacted>')
+  assert.equal(redactDiagnosticUrl('data:text/html;base64,SGVsbG8='), 'data:<redacted>')
+  assert.equal(redactDiagnosticUrl('not a url'), '<invalid-url>')
+  assert.equal(redactDiagnosticUrl(''), '')
+  const longPath = `https://example.com/${'a'.repeat(400)}?token=secret`
+  const capped = redactDiagnosticUrl(longPath)
+  assert.ok(capped.length <= 256, `expected capped diagnostic URL <= 256 chars, got ${capped.length}`)
+  assert.ok(capped.endsWith('…?<redacted>'))
+})
+
+test('diagnosticViews captures attached, visible, failed-navigation, and torn-down views safely', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  assert.equal(formatDiagnosticViews(manager.diagnosticViews()), '')
+
+  const e1 = manager.create('a', { tabId: 'T1', url: 'https://example.com/start?secret=1' })
+  const e2 = manager.create('b', { tabId: 'T2', url: 'https://other.example/dashboard#tok=2' })
+  manager.place('T1', { left: 0, top: 0, width: 800, height: 600 }, true)
+  const socket = await openSocket(await manager.endpoint('b'))
+  t.after(() => socket.close())
+  await request(socket, 1, 'Target.attachToTarget', { targetId: e2.tabId, flatten: true })
+
+  // Simulate main-frame ERR_HTTP2_PROTOCOL_ERROR leaving webContents on chrome-error://chromewebdata/.
+  views[1].webContents.url = 'chrome-error://chromewebdata/'
+  views[1].webContents.emit('did-fail-load', {}, -337, 'ERR_HTTP2_PROTOCOL_ERROR', 'https://www.mckinsey.com/article?utm=secret#frag', true)
+  // Aborted superseded navigation (code === -3) must not clobber lastNavigatedUrl.
+  views[1].webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://superseded.example/old', true)
+  // Simulate torn-down webContents on the other view.
+  views[0].webContents = undefined
+
+  const snapshot = manager.diagnosticViews()
+  assert.equal(snapshot.length, 2)
+  // Attached Bot view comes first, carrying both current error URL and redacted last attempted URL.
+  assert.equal(snapshot[0].botId, 'b')
+  assert.equal(snapshot[0].tabId, 'T2')
+  assert.equal(snapshot[0].attached, true)
+  assert.equal(snapshot[0].url, 'chrome-error://chromewebdata/')
+  assert.equal(snapshot[0].lastUrl, 'https://www.mckinsey.com/article?<redacted>')
+  assert.equal(snapshot[0].error, 'ERR_HTTP2_PROTOCOL_ERROR')
+  // Torn-down view does not throw and keeps redacted fallback URL.
+  assert.equal(snapshot[1].botId, 'a')
+  assert.equal(snapshot[1].tabId, e1.tabId)
+  assert.equal(snapshot[1].live, false)
+  assert.equal(snapshot[1].url, 'https://example.com/start?<redacted>')
+
+  const formatted = formatDiagnosticViews(snapshot)
+  assert.match(formatted, /active browser views at failure \(2\)/u)
+  assert.match(formatted, /last=https:\/\/www\.mckinsey\.com\/article\?<redacted>/u)
+  assert.match(formatted, /error=ERR_HTTP2_PROTOCOL_ERROR/u)
+  assert.doesNotMatch(formatted, /secret|tok=2|utm=/u)
+
+  // Even if the CDP socket closes just before Host onFailure runs, the view stays marked recently-attached.
+  const closedDone = closed(socket)
+  socket.close()
+  await closedDone
+  await waitUntil(() => manager.diagnosticViews()[0]?.attached === false, 'socket close did not detach view')
+  const afterClose = manager.diagnosticViews()
+  assert.equal(afterClose[0].botId, 'b')
+  assert.equal(afterClose[0].attached, false)
+  assert.equal(afterClose[0].recentlyAttached, true)
+  assert.match(formatDiagnosticViews(afterClose), /recently-attached/u)
 })
