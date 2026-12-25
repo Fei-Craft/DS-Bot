@@ -106,6 +106,19 @@ function capabilitiesForEngine(engine, settings = readClaudeSettings(engine)) {
   }
   return new Map()
 }
+function rejectedForModel(rejected, model) {
+  if (!(rejected instanceof Map) || model === undefined) return undefined
+  const key = String(model)
+  return rejected.get(key) ?? rejected.get(key.toLowerCase())
+}
+function rememberRejectedLevel(rejected, model, level) {
+  if (!(rejected instanceof Map) || model === undefined || level === undefined) return
+  for (const key of new Set([String(model), String(model).toLowerCase()])) {
+    let set = rejected.get(key)
+    if (set === undefined) { set = new Set(); rejected.set(key, set) }
+    set.add(level)
+  }
+}
 function reasoningForModel(capabilities, id) {
   if (capabilities.size === 0) return undefined
   const key = String(id ?? '')
@@ -195,9 +208,10 @@ export class ClaudeEngine {
     this.noAddDir = false
     this.noDisallowedTools = false
     this.noEffort = false
-    // Levels this route's CLI rejected by value (e.g. an unsupported 'max').
-    // Kept per engine so one bad value never disables effort for other models.
-    this.rejectedEfforts = new Set()
+    // Per-model rejected thinking levels: model A refusing 'max' must not strip
+    // 'max' from model B on the same route. Keyed by model id (with a lowercase
+    // twin), so lookups work for picker ids and spawn ids alike.
+    this.rejectedEfforts = new Map()
     this.forkSupported = undefined
     this.sessions = new Map()
     this.closingChildren = new Set()
@@ -296,7 +310,7 @@ export class ClaudeEngine {
       if (this.noEffort === true) return { ...row }
       const reasoning = reasoningForModel(capabilities, row.id)
       if (reasoning === undefined) return { ...row }
-      const rejected = this.rejectedEfforts
+      const rejected = rejectedForModel(this.rejectedEfforts, row.id)
       if (rejected === undefined || rejected.size === 0) return { ...row, reasoning }
       const efforts = reasoning.efforts.filter(level => !rejected.has(level.id))
       return efforts.length === 0 ? { ...row } : { ...row, reasoning: { efforts } }
@@ -427,13 +441,19 @@ class ClaudeSession {
     if (mode !== undefined) args.push('--permission-mode', mode)
     const cliModel = safeCliModel(model)
     if (cliModel !== undefined) args.push('--model', cliModel)
+    // Remember the model the turn asked for (falling back to the built-in
+    // "default" alias) so a stderr rejection is recorded against it even when the
+    // CLI takes no --model flag.
+    const modelKey = cliModel ?? (typeof model === 'string' && model.trim() !== '' ? model.trim() : 'default')
+    this.model = modelKey
     // Thinking level is only sent when the CLI accepts --effort; a build that
     // rejects it is remembered on the engine (see detectStderrFlags below).
     if (effort !== undefined && this.engine.noEffort !== true) {
       const level = normalizeCliEffort(effort)
-      // A previously rejected level is dropped only for this route's engine, so
-      // one bad value never silences --effort for every model sharing the route.
-      if (level !== undefined && !this.engine.rejectedEfforts?.has(level)) {
+      // A previously rejected level is dropped only for the model that refused
+      // it, so one bad value never silences --effort for other models.
+      const rejected = rejectedForModel(this.engine.rejectedEfforts, modelKey)
+      if (level !== undefined && rejected?.has(level) !== true) {
         args.push('--effort', level)
         this.usedEffort = true
         this.effort = level
@@ -533,7 +553,7 @@ class ClaudeSession {
         // first turn dies as LOCAL_AGENT_EXIT instead of restarting without the flag.
         this.cliFlagUnsupported = true
       } else if (this.usedEffort === true && /--effort[^\n]*(?:invalid|must be one of|not (?:a )?valid)|(?:invalid|unrecognized)[^\n]*--effort/i.test(stderr)) {
-        if (this.effort !== undefined) this.engine.rejectedEfforts?.add(this.effort)
+        if (this.effort !== undefined) rememberRejectedLevel(this.engine.rejectedEfforts, this.model, this.effort)
         this.engine.invalidateListed?.()
         this.emit({ type: 'capabilities' })
         this.effortValueRejected = true

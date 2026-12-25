@@ -4972,8 +4972,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
+      // Claude carries its thinking level in the process arguments, so the level
+      // must be known before open(); ACP and Codex take it per prompt below.
+      const effortLevels = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
+      const sideEffort = effortLevels.some(entry => entry.id === 'off') ? 'off' : effortLevels[0]?.id
       session = await engine.open(sideId, {
         cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model: record.model, ephemeral: true,
+        ...(spec.kind === 'claude' && sideEffort !== undefined ? { effort: sideEffort } : {}),
         ...(spec.kind === 'acp' && spec.sessionPerProcess === true ? { signal: effectiveSignal } : {}),
         instructions: spec.kind === 'codex' ? system : undefined,
         system: spec.kind === 'claude' ? system : undefined,
@@ -4984,16 +4989,19 @@ export class LocalAgentAdapter extends LlmAdapter {
       effectiveSignal.throwIfAborted()
       const side = { state: 'running', pending: new Map(), spec, route, _signInVersion: signInVersion }
       // A decision needs no long thinking: the least the model offers, when it lists any.
-      const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
-      const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
+      const effort = sideEffort
       // An ACP prompt resolves only when its turn ends, and its events wait in the
       // queue; a prompt the CLI refuses ends the request at once.
       const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${effectivePrompt}` : effectivePrompt }], { signal: effectiveSignal, effort }))
         .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
       const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
+      // A side session bypasses live.push/observe, so its 'capabilities' event is
+      // dropped by collect; refresh the probe cache here when it refused a level.
+      if (session?.effortUnsupported === true || session?.effortValueRejected === true) this.dropModelCache(route)
       this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
+      if (session?.effortUnsupported === true || session?.effortValueRejected === true) this.dropModelCache(route)
       const llmError = toLlmError(error, { spec, route, _signInVersion: signInVersion })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {

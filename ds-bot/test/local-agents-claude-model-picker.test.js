@@ -297,6 +297,23 @@ test('a bare model keeps its own levels when a [1m] variant is also in the table
   }
 })
 
+test('a rejected level is remembered per model, not per route', async () => {
+  const dir = tempDir()
+  try {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      env: { CLAUDE_CODE_MODEL_CAPABILITIES: 'group/a=effort,xhigh_effort,max_effort;group/b=effort,xhigh_effort,max_effort' },
+      modelPicker: { options: [{ model: 'group/a' }, { model: 'group/b' }] },
+    }), 'utf8')
+    const engine = engineFor(dir)
+    engine.rejectedEfforts.set('group/a', new Set(['max']))
+    const models = await engine.listModels()
+    assert.deepEqual(models[1].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high', 'xhigh'], 'group/a drops only the refused level')
+    assert.deepEqual(models[2].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high', 'xhigh', 'max'], 'group/b keeps max: rejection is per model')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('listModels hides thinking levels once --effort was refused, and drops a rejected level', async () => {
   const dir = tempDir()
   try {
@@ -311,7 +328,7 @@ test('listModels hides thinking levels once --effort was refused, and drops a re
     assert.equal((await engine.listModels())[1].reasoning, undefined)
     // A single rejected level is dropped, the rest stay.
     engine.noEffort = false
-    engine.rejectedEfforts.add('max')
+    engine.rejectedEfforts.set('group/x', new Set(['max']))
     assert.deepEqual((await engine.listModels())[1].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high', 'xhigh'])
   } finally {
     rmSync(dir, { recursive: true, force: true })

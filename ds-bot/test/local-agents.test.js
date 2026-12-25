@@ -2491,6 +2491,8 @@ test('claude: an engine without --effort keeps its process across thinking-level
   await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
   const first = adapter.live.get('s1').engineSession
   first.engine.noEffort = true
+  // A process spawned without the flag never used it.
+  first.usedEffort = false
   await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
   assert.equal(adapter.live.get('s1').engineSession, first, 'no --effort, no rebuild for a level change')
 })
@@ -5685,7 +5687,7 @@ test('claude: a rejected effort value is dropped without disabling effort on the
   assert.equal(argvs[1].includes('--effort'), false, 'the retry drops only the refused value')
   const engine = adapter.engines.get('local-claude-code')
   assert.equal(engine.noEffort, false, 'one bad value must not disable --effort route-wide')
-  assert.equal(engine.rejectedEfforts.has('max'), true, 'the refused level is remembered')
+  assert.deepEqual([...engine.rejectedEfforts.values()].map(set => [...set]), [['max']], 'the refused level is remembered for that model')
   // Another valid level still reaches the CLI with the flag.
   const again = await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
   assert.equal(again.finish.kind, 'stop')
