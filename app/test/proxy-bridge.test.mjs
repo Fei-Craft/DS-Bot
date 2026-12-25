@@ -5328,7 +5328,7 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
     allowLoopbackTargets: true,
     dnsLookup: async (host) => {
       const bare = String(host).toLowerCase().replace(/\.+$/u, '')
-      if (bare === 'fakeip.example' || bare === 'fakeip-direct-only.example') return [{ address: '198.18.7.6', family: 4 }]
+      if (bare === 'fakeip.example' || bare === 'fakeip-direct-only.example' || bare === 'fakeip-dead-proxy.example') return [{ address: '198.18.7.6', family: 4 }]
       if (bare === 'mixed-fake-lan.example') return [{ address: '198.18.7.6', family: 4 }, { address: '10.0.0.5', family: 4 }]
       if (bare === 'lan-10.example') return [{ address: '10.0.0.5', family: 4 }]
       if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
@@ -5384,6 +5384,15 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
     // 3. PAC "DIRECT" only (no subsequent proxy) still fails closed with 403 and 0 direct dials.
     pacString = 'DIRECT'
     assert.equal(await sendConnect(`fakeip-direct-only.example:${String(originPort)}`), 403)
+    assert.deepEqual(dialedDirectHosts, [])
+
+    // 4. PAC "PROXY <dead>; DIRECT" preserves the upstream proxy's 502 transport failure instead of
+    //    overwriting it with the trailing DIRECT hop's fakeIpDirectOnly 403 error.
+    const deadServer = net.createServer()
+    const deadPort = await listen(deadServer)
+    await closeServer(deadServer)
+    pacString = `PROXY 127.0.0.1:${String(deadPort)}; DIRECT`
+    assert.equal(await sendConnect(`fakeip-dead-proxy.example:${String(originPort)}`), 502)
     assert.deepEqual(dialedDirectHosts, [])
   } finally {
     await bridge.close()

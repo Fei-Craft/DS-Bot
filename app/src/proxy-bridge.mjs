@@ -1230,7 +1230,7 @@ async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, d
       }
       if (isSecurityBlockedError(error)) {
         if (error.fakeIpDirectOnly && !options.strictHttpProxy) {
-          lastError = error
+          if (!lastError || isSecurityBlockedError(lastError)) lastError = error
           continue
         }
         throw error

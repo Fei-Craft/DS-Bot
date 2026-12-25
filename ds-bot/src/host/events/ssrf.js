@@ -161,7 +161,9 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
     // Explicit HTTPS proxy path: run a bounded local DNS pre-check (1s cap) so real internal/
     // loopback/metadata rebinds still fail closed before dialing the proxy, while tolerating
     // RFC 2544 TUN fake-IP placeholders (198.18.0.0/15) and proxy-only/firewalled DNS without
-    // starving the outer request deadline.
+    // starving the outer request deadline. Trust boundary: hostname-forwarding CONNECT relies
+    // on the user-configured upstream proxy's own DNS/egress policy for split-horizon names
+    // (consistent with desktop proxy-bridge #3548 and plugin catalog fetches).
     let rawRecords = null
     const localDnsCtrl = new AbortController()
     const localDnsTimer = setTimeout(() => {
@@ -184,7 +186,8 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
     const records = rawRecords
       ? normalizeResolvedRecords(rawRecords, { loopbackAllowed: false, allowBenchmarkIp: true, isHostname: true })
       : []
-    return { url: parsed, host, records, loopbackAllowed: false, proxyUrl }
+    const onlyBenchmarkDns = records.length > 0 && records.every(rec => isBenchmarkIp(rec.address))
+    return { url: parsed, host, records, loopbackAllowed: false, proxyUrl, onlyBenchmarkDns }
   }
 
   let rawRecords
@@ -389,6 +392,18 @@ function requestViaProxy(resolved, {
   cleanHeaders.Host = parsed.host
   cleanHeaders.Connection = 'close'
 
+  const proxyConnectRefusedError = (statusCode) => {
+    if (statusCode === 403 && resolved.onlyBenchmarkDns) {
+      return invalid(
+        'Event probes cannot target loopback or private network addresses (proxy refused CONNECT with HTTP 403 after DNS resolved to RFC 2544 198.18.0.0/15; switch desktop proxy mode from Direct to System/Custom proxy or exclude this host in fake-ip-filter)',
+      )
+    }
+    if (statusCode === 403 && proxyUrl.username === 'dsbot-public') {
+      return invalid('Event probe blocked by proxy bridge SSRF policy (HTTP 403)')
+    }
+    return new Error(`Event probe proxy refused CONNECT tunnel (HTTP ${statusCode})`)
+  }
+
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new Error('Event probe timed out'))
@@ -455,7 +470,7 @@ function requestViaProxy(resolved, {
     connectReq.once('response', (proxyRes) => {
       proxyRes.on?.('error', () => {})
       proxyRes.resume?.()
-      finishError(new Error(`Event probe proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0})`))
+      finishError(proxyConnectRefusedError(proxyRes.statusCode ?? 0))
     })
 
     connectReq.once('connect', (proxyRes, tunnelSocket, head) => {
@@ -471,7 +486,7 @@ function requestViaProxy(resolved, {
         if (!settled) finishError(new Error('Event probe proxy tunnel closed before response'))
       })
       if (proxyRes.statusCode !== 200) {
-        finishError(new Error(`Event probe proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0})`))
+        finishError(proxyConnectRefusedError(proxyRes.statusCode ?? 0))
         return
       }
       if (head && head.length > 0) tunnelSocket.unshift(head)

@@ -1858,4 +1858,31 @@ test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds
   } finally {
     process.off('uncaughtException', onUncaught)
   }
+
+  // 8) Proxy-bridge HTTP 403 CONNECT refusal under TUN fake-IP or dsbot-public classifies as
+  //    bot/invalid with actionable RFC 2544 diagnostics so health watches never fire false http.health_down.
+  const refusingProxy = createServer((_req, res) => { res.writeHead(405); res.end() })
+  refusingProxy.on('connect', (_req, socket) => {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+  })
+  const refusingPort = await new Promise((resolve, reject) => {
+    refusingProxy.once('error', reject)
+    refusingProxy.listen(0, '127.0.0.1', () => resolve(refusingProxy.address().port))
+  })
+  t.after(() => { refusingProxy.closeAllConnections?.(); return new Promise(done => refusingProxy.close(() => done())) })
+
+  await assert.rejects(
+    () => fetchSafeProbe('https://direct-fakeip.example/health', {
+      lookup: async () => [{ address: '198.18.7.6', family: 4 }],
+      env: { DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot-public:secret@127.0.0.1:${refusingPort}` },
+    }),
+    err => err?.code === 'bot/invalid' && /RFC 2544 198\.18\.0\.0\/15/i.test(err.message),
+  )
+  await assert.rejects(
+    () => fetchSafeProbe('https://bridge-blocked.example/health', {
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      env: { DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot-public:secret@127.0.0.1:${refusingPort}` },
+    }),
+    err => err?.code === 'bot/invalid' && /proxy bridge SSRF policy/i.test(err.message),
+  )
 })
