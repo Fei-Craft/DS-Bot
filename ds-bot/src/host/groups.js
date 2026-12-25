@@ -584,8 +584,15 @@ export function install(rt) {
     }
   }
   const ensureRoomLogAsync = async (room) => {
+    if (room === undefined || disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+      return false
+    }
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookOf(room.id))
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+      return false
+    }
     ensureRoomLog(room)
+    return true
   }
   const hasBookAsync = async (book) => {
     if (typeof rt.ledger?.hasBookAsync === 'function') return rt.ledger.hasBookAsync(book)
@@ -702,7 +709,7 @@ export function install(rt) {
       const room = rt.roomOf(roomId)
       if (room === undefined) return
       const book = bookOf(roomId)
-      await ensureRoomLogAsync(room)
+      if (!(await ensureRoomLogAsync(room))) return
       const records = rt.ledger.records(book)
       let oldestSeq
       for (const record of records) {
@@ -825,7 +832,12 @@ export function install(rt) {
       record.mentionRefs = stored?.filter(ref => !skips.some(span => ref.start < span.end && span.start < ref.end))
         ?? captureMentionRefs(text, bots, { references: labels })
     }
-    rt.ledger.append(bookOf(room.id), record)
+    try {
+      rt.ledger.append(bookOf(room.id), record)
+    } catch (error) {
+      room.seq -= 1
+      throw error
+    }
     // The write this record queued is the last one of the book right now: `append` returned
     // after pushing it, and nothing else can have appended to this book in between (no await).
     // A caller that must undo its result when the line never lands takes this, never the tail
@@ -879,6 +891,7 @@ export function install(rt) {
   // the line in `room.log` (members' prompts read it) while `rowsView` keeps it out of the rows
   // a client fetches. Only the gated paths await `written` before drawing.
   const say = (room, line, references, options) => {
+    if (disposed || rt.ledger?.isDisposed?.() === true) return undefined
     const record = appendLine(room, line, references, options)
     // `written` is part of the ledger contract; only a partial test facade can lack it.
     if (record.reason !== 'unsaved') {
@@ -2201,6 +2214,10 @@ export function install(rt) {
     noteSessionClaimedSeq(room.id, record.seq)
     const book = bookOf(room.id)
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+      clearUnpersistedRoomSupersede(room.id, record.seq)
+      return false
+    }
     const alreadySuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) === true
     if (alreadySuperseded) {
       clearUnpersistedRoomSupersede(room.id, record.seq)
@@ -2212,7 +2229,7 @@ export function install(rt) {
       return true
     }
     const nativePersisted = await confirmRoomNativeUserMessagePersisted(room, record, options)
-    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
       clearUnpersistedRoomSupersede(room.id, record.seq)
       return false
     }
@@ -2222,6 +2239,10 @@ export function install(rt) {
       return false
     }
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+      clearUnpersistedRoomSupersede(room.id, record.seq)
+      return false
+    }
     const stillUnsuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) !== true
     if (stillUnsuperseded) {
       rt.ledger.append(book, {
@@ -2256,7 +2277,7 @@ export function install(rt) {
     }
   }
   const markRoomLedgerDispatched = (room, seq, { botId, all = false, skipped, cancelled = false, rpcId, messageId, deferRoomLogPrune = false, knownDispatchedAll } = {}) => {
-    if (room === undefined || !Number.isInteger(seq)) return
+    if (room === undefined || !Number.isInteger(seq) || disposed || rt.ledger?.isDisposed?.() === true) return
     const book = bookOf(room.id)
     if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return
     let records
@@ -9205,6 +9226,7 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    roomReports.dispose?.()
     creatingGroupSessions.clear()
     presented.clear()
     explicitCallsByExchange.clear()
@@ -9934,17 +9956,19 @@ export function install(rt) {
         }
         round.to = room.seq
         const roundUserIdentities = round.userIdentities instanceof Set ? [...round.userIdentities] : []
-        rt.ledger.append(bookOf(room.id), {
-          event: 'round',
-          from: round.from,
-          to: round.to,
-          ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
-          userIdentities: roundUserIdentities,
-          passed: round.passed,
-          failed: round.failed,
-          ...(signal.aborted ? { stopped: true } : {}),
-          time: Date.now(),
-        })
+        if (!disposed && rt.ledger?.isDisposed?.() !== true && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room) {
+          rt.ledger.append(bookOf(room.id), {
+            event: 'round',
+            from: round.from,
+            to: round.to,
+            ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
+            userIdentities: roundUserIdentities,
+            passed: round.passed,
+            failed: round.failed,
+            ...(signal.aborted ? { stopped: true } : {}),
+            time: Date.now(),
+          })
+        }
       }
       if (signal.aborted) {
         for (const turn of round.started) {
@@ -10040,8 +10064,10 @@ export function install(rt) {
         }
       }
       if (room === undefined || rt.deletingRooms?.has(room.id)) return JSON.stringify({ error: 'Not a group chat' })
-      await ensureRoomLogAsync(room)
-      if (rt.deletingRooms?.has(room.id)) return JSON.stringify({ error: 'Not a group chat' })
+      if (!(await ensureRoomLogAsync(room))) return JSON.stringify({ error: 'Not a group chat' })
+      if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        return JSON.stringify({ error: 'Not a group chat' })
+      }
       const queued = rt.roomInbox.get(room.id) ?? []
       rt.roomInbox.delete(room.id)
       const from = Math.min(room.seq + 1, ...queued.map(post => post.logged).filter(seq => typeof seq === 'number'))
@@ -10376,7 +10402,7 @@ export function install(rt) {
       if (rt.botOf(self) === undefined) return 'Only Bots on the team can read group chats.'
       const { room, error } = rt.pickRoom(args.group, self)
       if (error) return error
-      await ensureRoomLogAsync(room)
+      if (!(await ensureRoomLogAsync(room))) return `Group "${room.name}" is no longer available.`
       if (args.seq !== undefined) {
         const seq = Number(args.seq)
         const line = room.log.find(entry => entry.seq === seq)
@@ -10534,7 +10560,25 @@ export function install(rt) {
     }).catch(error => rt.warn('ds-bot: @-hint for %s in %s failed: %s', sender.name, room.name, error))
   }
 
+  const roomPostUnavailableError = (room, liveRoom, { checkIdentity = false } = {}) => {
+    if (disposed || rt.ledger?.isDisposed?.() === true) {
+      return Object.assign(new Error('Group host is unavailable.'), { code: 'bot/unavailable', delivered: false })
+    }
+    if (liveRoom === undefined || (checkIdentity && liveRoom !== room) || rt.deletingRooms?.has(liveRoom.id)) {
+      return Object.assign(new Error('Group chat no longer exists.'), { code: 'bot/unavailable', delivered: false })
+    }
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) {
+      return Object.assign(new Error(typeof readOnly === 'string' && readOnly !== '' ? readOnly : 'Host is read-only'), { code: 'bot/read-only', delivered: false })
+    }
+    return undefined
+  }
+
   async function postToRoom(room, sender, text, extra = {}, files = []) {
+    const liveRoom = rt.roomOf(room?.id)
+    const entryError = roomPostUnavailableError(room, liveRoom)
+    if (entryError !== undefined) throw entryError
+    room = liveRoom
     text = rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text
     const { imOrigin, callerOrigin, called, externalInviteReply, ...postExtra } = extra
     const stopGen = roomStopGen.get(room.id) ?? 0
@@ -10694,6 +10738,8 @@ export function install(rt) {
     // Pure `visible` (zero-wake) post when no round is running and the room already has an
     // anchor: write directly to the group ledger without waking the group Session.
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookOf(room.id))
+    const postOpenError = roomPostUnavailableError(room, rt.roomOf(room.id), { checkIdentity: true })
+    if (postOpenError !== undefined) throw postOpenError
     const hasAnchor = typeof rt.ledger.hasAnchor === 'function'
       ? rt.ledger.hasAnchor(bookOf(room.id))
       : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
@@ -10733,6 +10779,8 @@ export function install(rt) {
     }
 
     const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+    const postResolveError = roomPostUnavailableError(room, rt.roomOf(room.id), { checkIdentity: true })
+    if (postResolveError !== undefined) throw postResolveError
     const exchangeId = randomUUID()
 
     // Cold-round admission dedup (#2551, both directions): the post will queue for a round
@@ -11117,7 +11165,8 @@ export function install(rt) {
     if (waiter !== undefined) return waiter.say(text)
     const { room, member } = memberIn(sessionId, info) ?? {}
     if (room === undefined) return
-    await ensureRoomLogAsync(room)
+    if (!(await ensureRoomLogAsync(room))) return
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
     const called = explicitCallsOf(info?.exchangeId)
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id)
     if (running !== undefined) {
@@ -11892,7 +11941,7 @@ export function install(rt) {
       }
       cancelled += 1
     }
-    if (toCancelIdentities.size > 0 && typeof rt.ledger?.append === 'function') {
+    if (toCancelIdentities.size > 0 && !disposed && rt.ledger?.isDisposed?.() !== true && typeof rt.ledger?.append === 'function') {
       for (const { inboxId, rpcId } of toCancelIdentities.values()) {
         rt.ledger.append(book, {
           event: 'dispatched',
@@ -12139,7 +12188,7 @@ export function install(rt) {
             retryWrites.push({ write: w, seq: entry.seq, inboxId: entry.inboxId, rpcId: entry.rpcId })
           }
           cancelledDispatches += 1
-        } else if ((entry.inboxId !== undefined || entry.rpcId !== undefined) && typeof rt.ledger?.append === 'function') {
+        } else if ((entry.inboxId !== undefined || entry.rpcId !== undefined) && !disposed && rt.ledger?.isDisposed?.() !== true && typeof rt.ledger?.append === 'function') {
           rt.ledger.append(book, {
             event: 'dispatched',
             all: true,
@@ -12556,6 +12605,7 @@ export function install(rt) {
         })
       } else {
         await postToRoom(room, member, failText, { ...failExtra, quiet: true, route: roomVisible() })
+          .catch(error => rt.warn('ds-bot: late failure post from %s in %s failed: %s', member.name, room.name, error))
       }
       await rt.save()
     } finally {
@@ -12970,12 +13020,20 @@ export function install(rt) {
     const bookForInitial = bookOf(room.id)
     let initialRecords
     if (cachedCleanLedgerRef !== undefined) {
+      if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+        clearPendingRoomLedgerRetry(room.id)
+        return 0
+      }
       // Zero awaits elapsed since `ledgerSignature()` confirmed the writable in-memory
       // book on this clean cache hit; reuse it instead of repeating `openAsync`/`records`
       // and re-statting `state.lock`.
       initialRecords = cachedCleanLedgerRef
     } else {
       let hasInitialBook = await hasBookAsync(bookForInitial)
+      if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+        clearPendingRoomLedgerRetry(room.id)
+        return 0
+      }
       if (!hasInitialBook) {
         // A concurrent `rt.ledger.append()` may have created the book in memory while
         // `hasBookAsync`'s async `stat()` was in flight.
@@ -12984,6 +13042,10 @@ export function install(rt) {
           : (typeof rt.ledger?.hasBook === 'function' && rt.ledger.hasBook(bookForInitial))
       }
       if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
+      if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+        clearPendingRoomLedgerRetry(room.id)
+        return 0
+      }
       initialRecords = !hasInitialBook ? null : (rt.ledger?.records?.(bookForInitial) ?? null)
     }
     const recordsLenBeforeInitial = initialRecords?.length ?? 0
@@ -12993,9 +13055,15 @@ export function install(rt) {
     const initial = initialHasOpenPending
       ? pendingRoomLedgerDispatches(room, { includeUnverifiable: true, records: initialRecords })
       : []
-    const recordsLenAfterInitial = !initialHasOpenPending
-      ? recordsLenBeforeInitial
-      : (!(await hasBookAsync(bookForInitial)) ? 0 : (rt.ledger?.records?.(bookForInitial)?.length ?? 0))
+    let recordsLenAfterInitial = recordsLenBeforeInitial
+    if (initialHasOpenPending) {
+      const hasAfterInitial = await hasBookAsync(bookForInitial)
+      if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+        clearPendingRoomLedgerRetry(room.id)
+        return 0
+      }
+      recordsLenAfterInitial = !hasAfterInitial ? 0 : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
+    }
     if (recordsLenAfterInitial > recordsLenBeforeInitial) {
       try {
         await rt.ledger.written?.(bookForInitial)
@@ -13176,6 +13244,10 @@ export function install(rt) {
     }
     const hasBookAfterPrune = await hasBookAsync(bookForInitial)
     if (hasBookAfterPrune && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+      clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
     const bookRecordsAfterPrune = !hasBookAfterPrune
       ? []
       : (rt.ledger?.records?.(bookForInitial) ?? [])
@@ -13471,7 +13543,10 @@ export function install(rt) {
         retryEntry.timer = undefined
       }
     }
-    await ensureRoomLogAsync(room)
+    if (!(await ensureRoomLogAsync(room)) || rt.readOnly?.() !== undefined) {
+      clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
     const running = runningRound(room.id)
     const runningHasIsolated = roundHasReferences(running) || roundHasImages(running)
     const canJoinRunning = running !== undefined && !running.starting && !running.closed && !running.abort?.signal.aborted
