@@ -2052,7 +2052,7 @@ export function install(rt) {
   const retireGroupSession = (room, botId) => {
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
-    const segIds = (room.segments?.[botId] ?? []).map(part => part.sessionId)
+    const segIds = (room.segments?.[botId] ?? []).map(part => part?.sessionId).filter(Boolean)
     const event = { room, roomId: room.id, botId, sessionId, segmentIds: segIds, sessionIds: [sessionId, ...segIds], reason: 'retire' }
     roomMemberBeforeDropRegistry.emit(event)
     delete room.sessions[botId]

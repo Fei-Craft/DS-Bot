@@ -1227,8 +1227,16 @@ export function install(rt) {
       if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && entry.roomId === undefined)) entry.cancelReview()
     }
   }
-  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ sessionId }) => {
+  // `cancelApprovals(sessionId)` settles pending entries (and aborts active auto-reviews
+  // + registered approval sources) by session lineage, unlike `cancelApprovalReviews`
+  // above which only withdraws auto-review by `{ botId, roomId }`.
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ sessionId, segmentIds, reason }) => {
     if (sessionId !== undefined) cancelApprovals(sessionId)
+    if (reason === 'drop' && Array.isArray(segmentIds)) {
+      for (const segId of segmentIds) {
+        if (segId !== undefined && segId !== sessionId) cancelApprovals(segId)
+      }
+    }
   }, { after: true })
   ctx.effect?.(() => () => {
     shuttingDown = true
