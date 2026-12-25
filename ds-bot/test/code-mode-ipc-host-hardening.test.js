@@ -896,4 +896,56 @@ describe('code-mode sandbox-host dispose and tool_result hardening', () => {
       pool.dispose()
     }
   })
+
+  it('toGuestHandle defines own data properties for __proto__ keys without triggering Object.prototype setters or spurious OOM', async () => {
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 500 })
+    try {
+      const inputsWithOwnProtoNull = JSON.parse('{"__proto__":null}')
+      const toolValWithOwnProto = JSON.parse('{"__proto__":{"a":1},"trap":42}')
+
+      const run = pool.run({
+        code: `
+          let setterRan = false
+          Object.defineProperty(Object.prototype, 'trap', {
+            configurable: true,
+            set() { setterRan = true },
+          })
+          const res = await tools.protoEcho({})
+          return {
+            inputHasOwnProto: Object.hasOwn(inputs, '__proto__'),
+            inputProtoVal: inputs['__proto__'],
+            resHasOwnProto: Object.hasOwn(res, '__proto__'),
+            resProtoA: res['__proto__']?.a,
+            resInheritedA: res.a,
+            resProtoIsObjectProto: Object.getPrototypeOf(res) === Object.prototype,
+            resTrap: res.trap,
+            setterRan,
+          }
+        `,
+        inputs: inputsWithOwnProtoNull,
+        bindings: [{ path: ['protoEcho'], toolName: 'protoEcho' }],
+        onToolCall: async () => ({
+          value: toolValWithOwnProto,
+          isError: false,
+          isExecuteResult: false,
+        }),
+      })
+
+      const outcome = await Promise.race([
+        run.result,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('run hung on __proto__ toGuestHandle test')), 5_000)),
+      ])
+      assert.equal(outcome.status, 'completed', JSON.stringify(outcome.error))
+      assert.equal(outcome.returnValue?.inputHasOwnProto, true)
+      assert.equal(outcome.returnValue?.inputProtoVal, null)
+      assert.equal(outcome.returnValue?.resHasOwnProto, true)
+      assert.equal(outcome.returnValue?.resProtoA, 1)
+      assert.equal(outcome.returnValue?.resInheritedA, undefined)
+      assert.equal(outcome.returnValue?.resProtoIsObjectProto, true)
+      assert.equal(outcome.returnValue?.resTrap, 42)
+      assert.equal(outcome.returnValue?.setterRan, false)
+    } finally {
+      pool.dispose()
+    }
+  })
 })

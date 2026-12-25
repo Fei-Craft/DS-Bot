@@ -1450,7 +1450,12 @@ function toGuestHandle(ctx, value, budget = null) {
         let child
         try {
           child = toGuestHandle(ctx, value[k], budget)
-          ctx.setProp(obj, keyH, child)
+          ctx.defineProp(obj, keyH, {
+            value: child,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          })
         } finally {
           child?.dispose()
           keyH.dispose()
