@@ -230,9 +230,25 @@ const RECOVERED_TURN = -1
 // a deliberate one.
 const CUT_OFF_NOTE = '[cut off at the model\'s output limit; the answer is not complete]'
 const CUT_OFF_EMPTY_NOTE = '[cut off at the model\'s output limit before it wrote anything]'
+// The note with the numbers, when the turn recorded them: they are what tells a cap set too low
+// from an answer that is simply long. `used` has to be positive - a stream that never reports its
+// final usage leaves 0 (or null through Number()), and "0 of 6553" would mislead more than no
+// number at all. Without both numbers the plain sentence stands.
+const cutOffNote = (used, cap, { empty = false } = {}) => (
+  Number.isFinite(used) && used > 0 && Number.isFinite(cap) && cap > 0
+    ? `[cut off at the model's output limit: ${used} of ${cap} output tokens${empty ? ' before it wrote anything' : '; the answer is not complete'}]`
+    : (empty ? CUT_OFF_EMPTY_NOTE : CUT_OFF_NOTE)
+)
 // The answer a cut-off turn leaves: what it said, marked as unfinished, or the line
-// that stands in for a turn that wrote nothing at all.
-export const cutOffText = said => (said === '' ? CUT_OFF_EMPTY_NOTE : `${said}\n\n${CUT_OFF_NOTE}`)
+// that stands in for a turn that wrote nothing at all. A turn cut off while still reasoning also
+// keeps its numbers: that is what tells "the budget went to thinking" from "an empty response".
+export const cutOffText = (said, { used, cap } = {}) => (said === '' ? cutOffNote(used, cap, { empty: true }) : `${said}\n\n${cutOffNote(used, cap)}`)
+// The note a cut-off turn leaves, including the case where earlier steps already showed their text
+// and this one wrote none: it still marks the cut-off, and still carries the turn's own numbers
+// instead of falling back to the line that means "wrote nothing".
+export const cutOffTextFor = (reply, wroteText, { used, cap } = {}) => (
+  reply === '' && wroteText ? cutOffNote(used, cap) : cutOffText(reply, { used, cap })
+)
 // A finish far below the prepared request's own output budget can be a route's
 // smaller context window. Unknown budgets provide no evidence for that inference.
 export function prematureCutOff(usage, route) {
@@ -3114,6 +3130,12 @@ export function install(rt) {
     }
   }
 
+  function handleStepStart({ entry }) {
+    // Usage belongs to the step that reported it: a step that reports none must not
+    // inherit the previous step's counts at turn/end (#3685 review).
+    entry.usage = undefined
+  }
+
   function handleStepEnd({ id, entry }) {
     // Any step-scoped tool/PTC sub-call that did not emit a matching completion
     // record must never leak into the next step's model phase and block STEER_CUT.
@@ -3610,7 +3632,9 @@ export function install(rt) {
     const reply = roomParts === undefined ? absoluteLinks(text, folder) : roomParts.join('\n\n').trim()
     const called = blocks.some(block => block?.type === 'tool-call')
     const messageUsage = event.data?.usage ?? usageChunk(event.data?.stream)
-    if (messageUsage !== undefined) entry.usage = messageUsage
+    // Every message replaces the turn's usage, including a message that reports none:
+    // otherwise a cut-off step without usage would be blamed for the previous step's count.
+    entry.usage = messageUsage
     if (reply !== '' && reply !== HANDOFF_ACK) {
       ;(entry.texts ??= []).push(reply)
       if (entry.turn !== undefined) showSteps(id, entry, called ? entry.texts.length : entry.texts.length - 1, roomParts)
@@ -3847,7 +3871,7 @@ export function install(rt) {
         ...(snap.info?.causalChain ? { triggerCausalChain: snap.info.causalChain } : {}),
       })
     }
-    return { cutOff }
+    return { cutOff, outputTokens, route }
   }
 
   function maybeScheduleTurnRetry(id, entry, snap, reason, failure, suppressed) {
@@ -3920,12 +3944,12 @@ export function install(rt) {
     return { wroteCall, retry, held }
   }
 
-  function deliverTurnReplyAndLifecycle(id, snap, reason, failure, suppressed, claimedRoomSources, { wroteCall, cutOff, retry, held }) {
+  function deliverTurnReplyAndLifecycle(id, snap, reason, failure, suppressed, claimedRoomSources, { wroteCall, cutOff, outputTokens, route, retry, held }) {
     const { info, texts, wroteText, shown, lastTextBlock, localRoom, toolCount, toolNames, localSideEffectTools, workToolCount, uiToolCount, hadUserMessage, userInput, turn, since, askedBackWork, claimed } = snap
     const replyText = () => {
       const reply = (wroteCall ? texts.map(stripWrittenCalls) : texts).join('\n\n').trim()
       if (wroteCall && reply === '') return 'Tried to run a tool but wrote the call as text, so it did not run.'
-      if (cutOff) return reply === '' && wroteText ? CUT_OFF_NOTE : cutOffText(reply)
+      if (cutOff) return cutOffTextFor(reply, wroteText, { used: outputTokens, cap: Number(route?.maxTokens) })
       return reply
     }
     let echoed = false
@@ -4412,10 +4436,10 @@ export function install(rt) {
       rt.dropRoomStepEcho?.(id)
       return
     }
-    const { cutOff } = recordTurnEndOutcome(id, session, snap, reason, failure, suppressed)
+    const { cutOff, outputTokens, route } = recordTurnEndOutcome(id, session, snap, reason, failure, suppressed)
     const { wroteCall, retry, held } = maybeScheduleTurnRetry(id, entry, snap, reason, failure, suppressed)
     const { echoed, notifiedFailureCallers, answer } = deliverTurnReplyAndLifecycle(
-      id, snap, reason, failure, suppressed, claimedRoomSources, { wroteCall, cutOff, retry, held },
+      id, snap, reason, failure, suppressed, claimedRoomSources, { wroteCall, cutOff, outputTokens, route, retry, held },
     )
     deliverDeferredTurnWork(id, snap, reason, failure, suppressed, notifiedFailureCallers, answer)
     settleTurnRoomReports(id, echoed, retry)
@@ -4428,6 +4452,7 @@ export function install(rt) {
     'tool/ptc-dispatch-start': handlePtcDispatchStart,
     'tool/ptc-dispatch': handlePtcDispatch,
     'tool/result': handleToolResult,
+    'step/start': handleStepStart,
     'step/end': handleStepEnd,
     'turn/start': handleTurnStart,
     'user/message': handleUserMessage,
