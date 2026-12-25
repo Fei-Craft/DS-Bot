@@ -1834,7 +1834,20 @@ export async function createProxyBridge({
           destroyUpstream()
           return
         }
-        const statusCode = upRes.statusCode ?? 502
+        const statusCode = upRes.statusCode
+        if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) {
+          // Node's HTTP parser accepts malformed `HTTP/1.1 000`-`099` status lines while
+          // ServerResponse.writeHead rejects them; fail closed instead of throwing from this
+          // event callback (which is outside the async request chain).
+          upRes.on('error', () => {})
+          upRes.resume()
+          destroyUpstream()
+          if (!expectContinue && !req.complete) req.resume()
+          if (!res.headersSent && !res.destroyed) {
+            res.writeHead(502, { connection: 'close' }).end('Bad Gateway')
+          }
+          return
+        }
         const clientBodyIncomplete = !req.complete
         clientNeverSentBody = expectContinue && !uploadStarted && clientBodyIncomplete
         // Keep the upload stream independent of response status/completion so full-duplex
