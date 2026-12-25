@@ -4539,10 +4539,12 @@ test('literal braces in pwsh and bash commands are not blocked as protected-file
     ['pwsh', "Write-Output 'a{x}'"],
     ['pwsh', 'Write-Output \'{"key":1}\''],
     ['pwsh', '1..3 | ForEach-Object { 1 }'],
+    ['pwsh', '1..3 | ForEach-Object { (1 + 2) }'],
     ['bash', "echo 'a{x}'"],
     ['bash', 'echo \'{"a":1,"b":2}\''],
     ['bash', "echo '{mcp,other}'"],
     ['bash', 'echo "{mcp,$(echo other)}"'],
+    ['bash', 'echo "{mcp,<(echo other)}"'],
   ]) {
     const res = await run(toolName, { command }, 'b', agent)
     assert.deepEqual(res, { ran: true }, `expected allowed at rt.home: ${toolName} ${command}`)
@@ -4600,6 +4602,20 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     ['bash', 'cat {a,{b,$(echo c)}}', /API token/],
     ['pwsh', "bash -c 'cat {mcp,$(echo other)}.json'", /API token/],
     ['pwsh', "bash -c 'cat {$(echo other),mcp}.json'", /API token/],
+    ['bash', 'cat {mcp,<(echo other)}.json', /API token/],
+    ['bash', 'cat {<(echo other),mcp}.json', /API token/],
+    ['bash', 'cat {mcp,>(echo other)}.json', /API token/],
+    ['bash', 'cat {>(echo other),mcp}.json', /API token/],
+    ['bash', 'cat {mcp,2>(echo other)}.json', /API token/],
+    ['bash', 'cat {mcp,<(echo a && (echo b))}.json', /API token/],
+    ['bash', 'cat {mcp,<(echo "a)")}.json', /API token/],
+    ['bash', 'cat {<(echo 1)..2}', /API token/],
+    ['bash', 'cat {1..<(echo 2)}', /API token/],
+    ['bash', 'cat {mcp,@(other|x)}.json', /API token/],
+    ['bash', 'cat {@(other|x),mcp}.json', /API token/],
+    ['bash', 'cat {mcp,+(other|x)}.json', /API token/],
+    ['bash', 'cat {mcp,!(other)}.json', /API token/],
+    ['bash', 'cat {mcp,@(a|@(b|c))}.json', /API token/],
   ]) {
     const res = await run(toolName, { command }, 'b', agent)
     assert.equal(res.ran, false, `expected blocked at rt.home: ${toolName} ${command}`)
@@ -4622,6 +4638,12 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     ['bash', 'cat {$(echo 1)..2}'],
     ['bash', 'cat {1..$(echo 2)}'],
     ['bash', 'cat {$(echo a),$(echo b),mcp}.json'],
+    ['bash', 'cat {mcp,<(echo other)}.json'],
+    ['bash', 'cat {<(echo other),mcp}.json'],
+    ['bash', 'cat {mcp,>(echo other)}.json'],
+    ['bash', 'cat {>(echo other),mcp}.json'],
+    ['bash', 'cat {mcp,@(other|x)}.json'],
+    ['bash', 'cat {@(other|x),mcp}.json'],
     ['pwsh', "bash -c 'cat {mcp,other}.json'"],
   ]) {
     const res = await run(toolName, { command, workdir: team }, 'b', agent)

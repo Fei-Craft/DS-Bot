@@ -2696,7 +2696,7 @@ function parseShellFlow(text) {
   let prevUnquotedDollar = false
   let nextRedir = false
   let quote = null
-  const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null, parenDepth: number, outerBrace: Array | null }
+  const frames = [] // { kind: 'paren' | '`', outerQuote: '"' | null, parenDepth: number, outerBrace: Array | null }
 
   const markBraceSpan = (tok, start, end) => {
     if (!tok || end <= start) return
@@ -2787,7 +2787,7 @@ function parseShellFlow(text) {
         i += 1
       } else if (ch === '$' && text[i + 1] === '(') {
         const outerBrace = saveBraceForSubst()
-        frames.push({ kind: '$(', outerQuote: '"', parenDepth: 0, outerBrace })
+        frames.push({ kind: 'paren', outerQuote: '"', parenDepth: 0, outerBrace })
         quote = null
         flushSegment('$(')
         events.push({ kind: 'push' })
@@ -2813,13 +2813,13 @@ function parseShellFlow(text) {
     }
     if (ch === '$' && text[i + 1] === '(') {
       const outerBrace = saveBraceForSubst()
-      frames.push({ kind: '$(', outerQuote: null, parenDepth: 0, outerBrace })
+      frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
       flushSegment('$(')
       events.push({ kind: 'push' })
       i += 1
       continue
     }
-    if (ch === ')' && frames.length > 0 && frames[frames.length - 1].kind === '$(') {
+    if (ch === ')' && frames.length > 0 && frames[frames.length - 1].kind === 'paren') {
       const topFrame = frames[frames.length - 1]
       if (topFrame.parenDepth > 0) {
         topFrame.parenDepth -= 1
@@ -2835,8 +2835,12 @@ function parseShellFlow(text) {
       continue
     }
     if (ch === '(') {
-      if (frames.length > 0 && frames[frames.length - 1].kind === '$(') {
+      if (frames.length > 0 && frames[frames.length - 1].kind === 'paren') {
         frames[frames.length - 1].parenDepth += 1
+      } else if (braceStack.length > 0) {
+        // Keep open brace state across word-internal `(...)` constructs such as bash extglob.
+        const outerBrace = saveBraceForSubst()
+        frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
       }
       flushSegment('(')
       events.push({ kind: 'push' })
@@ -2877,6 +2881,14 @@ function parseShellFlow(text) {
       continue
     }
     if (ch === '<' || ch === '>') {
+      if (text[i + 1] === '(') {
+        const outerBrace = saveBraceForSubst()
+        frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
+        flushSegment(`${ch}(`)
+        events.push({ kind: 'push' })
+        i += 1
+        continue
+      }
       if (hasToken && /^\d+$/.test(buf)) {
         buf = ''
         hasToken = false
