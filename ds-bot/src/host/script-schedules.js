@@ -1842,24 +1842,25 @@ export function createScriptSchedules(rt) {
   // harmless. A Bot with no check scripts leaves the store untouched.
   const stopBotSchedules = rt.onBotDelete?.(async (botId) => {
     if (disposed) return
-    if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
-      try {
+    // The delete has already committed by the time after-hooks run: no cleanup error
+    // may fail it or skip the remaining hooks. A lost lease means another dsh owns the
+    // team and its schedules copy (writing would be unfenced); any other error (disk
+    // I/O, lock contention) leaves orphaned tasks that the due driver pauses as
+    // 'Target no longer exists' without waking anything.
+    try {
+      if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
         rt.assertTeamWriteLease(rt.teamWriteLease(), 'script-schedules')
-      } catch (error) {
-        // The delete already committed: losing the lease now means another dsh owns the
-        // team and its schedules copy, so writing here would be unfenced. Skip the
-        // cleanup instead of failing a deletion that has already happened.
-        rt.warn?.('ds-bot: skip schedule cleanup for deleted Bot %s: %s', botId, error.message)
-        return
       }
+      if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
+      await mutateStore((draft) => {
+        const before = draft.tasks.length
+        draft.tasks = draft.tasks.filter(task => !(task.target?.kind === 'bot' && task.target.botId === botId))
+        if (draft.tasks.length === before) return false
+      })
+      armTimer()
+    } catch (error) {
+      rt.warn?.('ds-bot: skip schedule cleanup for deleted Bot %s: %s', botId, error.message)
     }
-    if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
-    await mutateStore((draft) => {
-      const before = draft.tasks.length
-      draft.tasks = draft.tasks.filter(task => !(task.target?.kind === 'bot' && task.target.botId === botId))
-      if (draft.tasks.length === before) return false
-    })
-    armTimer()
   }, { after: true })
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {

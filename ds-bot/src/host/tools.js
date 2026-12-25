@@ -1547,7 +1547,10 @@ export function install(rt) {
         const fallbackModels = [state.prefs.defaultBotModel, creator?.model]
         const hadDeletableBots = Object.values(state.bots).some(candidate => candidate.private !== true && !rt.isMain(candidate.id))
         const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
-        if (!hadDeletableBots) rt.refreshToolScopeForSession?.(exec.agent?.id)
+        // Refresh whenever the turn's frozen scope still says hasDeletableBots=false: a
+        // deletable Bot may have appeared mid-turn through the GUI or another Main Bot,
+        // and the frozen list would keep hiding delete_bot for the rest of the turn.
+        if (!hadDeletableBots || rt.toolScopeForTurn?.(exec.agent?.id)?.hasDeletableBots === false) rt.refreshToolScopeForSession?.(exec.agent?.id)
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
