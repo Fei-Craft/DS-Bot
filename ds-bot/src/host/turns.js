@@ -1847,18 +1847,12 @@ export function install(rt) {
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   const expectsReply = info => info.role === 'request'
   const isHiddenBotWorkTurn = (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info)
-  // Archived group member parts stay eligible for late replies after a part switch,
-  // excluding settled group background tasks (absent from `room.segments[botId]`) and
-  // members that have already left the room.
-  const isGroupMemberSession = (id) => {
-    if (rt.groupOwners.has(id)) return true
-    const past = rt.pastOwners?.get?.(id)
-    if (past?.botId === undefined || past?.roomId === undefined) return false
-    const room = rt.roomOf?.(past.roomId)
-    return room?.segments?.[past.botId]?.some(seg => seg?.sessionId === id) === true
-      && Array.isArray(room?.members) && room.members.includes(past.botId)
-  }
-  const speaksInGroup = (id, info) => isGroupMemberSession(id) && !(info !== undefined && expectsReply(info))
+  // Delegate group-member session ownership (including `room.members`, archived parts,
+  // and explicit `workId` fallback) to `groups.js` so both modules share one rule.
+  const isGroupMemberSession = (id, info) => rt.resolveGroupMemberOwner
+    ? rt.resolveGroupMemberOwner(id, info) !== undefined
+    : rt.groupOwners.has(id)
+  const speaksInGroup = (id, info) => isGroupMemberSession(id, info) && !(info !== undefined && expectsReply(info))
 
   const showSteps = (id, entry, upTo, lastParts) => {
     const info = entry.info
@@ -2953,7 +2947,7 @@ export function install(rt) {
       } else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
       return
     }
-    const archivedGroupTurn = live.get(id)?.turn !== undefined && isGroupMemberSession(id)
+    const archivedGroupTurn = live.get(id)?.turn !== undefined && isGroupMemberSession(id, live.get(id)?.info)
     if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd && !archivedGroupTurn) {
       if (live.delete(id)) setActivity(id, undefined)
       return
@@ -3842,7 +3836,7 @@ export function install(rt) {
           && promisesWork(lastText) && !rt.callsRoomMember?.(id, info, lastText)
         const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
-        const held = isGroupMemberSession(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
+        const held = isGroupMemberSession(id, info) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
         entry.retrying = retry
         if (retry) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)

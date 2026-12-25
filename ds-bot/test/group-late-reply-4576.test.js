@@ -55,7 +55,7 @@ async function startHost(t, { room, bots, extra } = {}) {
   writeFileSync(join(home, 'state.json'), JSON.stringify(seedTeam(room, bots, extra)))
   const warnings = []
   const agents = new Map()
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: { agents } })
   ctx.logger = {
     warn: (template, ...args) => {
       let i = 0
@@ -493,4 +493,183 @@ test('Issue #4576 (M1): bare handoff ack or failure sharing an active room excha
     3000,
     'invite consumed after real reply finished',
   )
+})
+
+test('PR #4628 review (P1): bare non-resuming handoff with non-ACK text, steps, or toolCount never steals presented files, posts noise, or finishes shared exchange', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await startHost(t)
+  const filesDir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-p1-'))
+  t.after(() => rmSync(filesDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const artifactPath = join(filesDir, 'non-ack.txt')
+  writeFileSync(artifactPath, 'must survive non-ack handoff')
+
+  const inviteText = '@Writer investigate non-ack bare handoff'
+  const first = host.round('c-p1', host.say(inviteText))
+  await settle(() => host.agentOf('gb').calls.length === 1, 3000, 'writer received invite')
+  const inviteMessage = host.begin('gb')
+  const sharedExchangeId = inviteMessage.source.exchangeId
+  host.emit('gb', 'tool/call', { callId: 'p1-k1', name: 'read', arguments: '{}' })
+  host.emit('gb', 'deliverables/presented', { files: [{ path: artifactPath, description: 'Protected file' }] })
+  t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+  await settle(() => first() !== undefined, 3000, 'invite round yielded on work grace')
+
+  await switchWriterPart(host, 'gb', 'gb-2')
+  const sharedBareHandoff = {
+    kind: SOURCE_KIND,
+    form: 'relay',
+    role: 'handoff',
+    senderName: 'DS Bot',
+    exchangeId: sharedExchangeId,
+    handoff: true,
+    handoffFrom: 'gb',
+  }
+
+  // Simulate LLM deviating from exact HANDOFF_ACK with extra text, steps, and toolCount.
+  await host.rt.lateRoomReply('gb-2', sharedBareHandoff, 'Understood, continuing shortly.', {
+    shown: true,
+    steps: 'Checking notes...',
+    toolCount: 1,
+  })
+
+  assert.equal(
+    host.rt.roomOf('r1').log.filter(line => line.botId === 'b').length,
+    0,
+    'bare non-resuming handoff must never post non-ACK text or steps to the room',
+  )
+  assert.ok(
+    host.rt.scanGroupInvites('b').some(item => item.text.includes('investigate non-ack bare handoff')),
+    'non-ACK bare handoff must not prematurely finish the shared exchangeId',
+  )
+
+  // Real forwarded room turn finishes and must still receive the buffered presented file once.
+  host.beginWithSource('gb-2', inviteMessage.source, 'forwarded invite after non-ack handoff')
+  host.finish('gb-2', 'Actual completed answer')
+  await settle(() => host.agentOf('r1').calls.length > 0, 3000, 'forwarded invite post queued on room')
+  const relayPost = host.takePost()
+  assert.ok(relayPost.source.presented?.some(file => file.path === artifactPath), 'buffered presented file must survive non-ACK bare handoff')
+  const relayRound = host.round('c-p1-relay', relayPost)
+  await settle(
+    () => host.rt.roomOf('r1').log.some(line => line.botId === 'b' && line.text.includes('Actual completed answer')),
+    3000,
+    'forwarded invite reply posted',
+  )
+  await settle(() => relayRound() !== undefined, 3000, 'relay round finished')
+  const writerLines = host.rt.roomOf('r1').log.filter(line => line.botId === 'b' && line.text.includes('Actual completed answer'))
+  assert.equal(writerLines.length, 1)
+  assert.ok(writerLines[0].presented?.some(file => file.path === artifactPath), 'buffered presented file must survive non-ACK bare handoff')
+  await settle(
+    () => !host.rt.scanGroupInvites('b').some(item => item.text.includes('investigate non-ack bare handoff')),
+    3000,
+    'invite must retire once the real forwarded turn completes',
+  )
+})
+
+test('PR #4628 review (Margo/klarkxy): orphaned shared exchangeId settles when forwarded turn carries a different exchangeId, while staying live if X is still queued', async (t) => {
+  // Case 1: X is orphaned because the forwarded turn carries Y (!== X).
+  const { host, callMessage, work } = await openLongDelegation(t)
+  const exchangeX = callMessage.source.exchangeId
+  assert.ok(typeof exchangeX === 'string' && exchangeX !== '')
+
+  await switchWriterPart(host, 'gb', 'gb-2')
+  // Simulate runtimeLost switching the old in-flight turn out (parts.js:6964-6965).
+  const oldLive = host.rt.live.get('gb')
+  if (oldLive !== undefined) oldLive.switched = true
+  const bareHandoffX = {
+    kind: SOURCE_KIND,
+    form: 'relay',
+    role: 'handoff',
+    senderName: 'DS Bot',
+    exchangeId: exchangeX,
+    handoff: true,
+    handoffFrom: 'gb',
+  }
+  await host.rt.lateRoomReply('gb-2', bareHandoffX, 'Understood.')
+  // While Y has not completed yet, X stays tracked.
+  assert.equal(host.rt.coordDb.getWork(work.workId)?.status, 'running')
+
+  // Forwarded unread turn carries a different exchangeId Y.
+  await host.rt.lateRoomReply('gb-2', {
+    kind: SOURCE_KIND,
+    form: 'relay',
+    role: 'room',
+    exchangeId: 'ex-different-y',
+    roomId: 'r1',
+  }, 'Handled Y only')
+
+  await settle(() => {
+    const cur = host.rt.coordDb.getWork(work.workId)
+    return cur !== undefined && cur.status !== 'running'
+  }, 3000, 'orphaned work X settled after turn Y completed')
+  const settledX = host.rt.coordDb.getWork(work.workId)
+  assert.notEqual(settledX?.status, 'running', 'orphaned room_call work X must not stay running forever')
+  assert.equal(
+    host.rt.scanGroupInvites('b').some(item => item.text.includes('compile long report')),
+    false,
+    'orphaned invite for X must be consumed once no turn carries X',
+  )
+
+  // Case 2: X is STILL queued behind Y in the successor inbox -> finishing Y must NOT settle X early.
+  const host2 = await startHost(t)
+  const r2 = host2.round('c-q', host2.say('delegate queued X'))
+  await settle(() => host2.agentOf('ga').calls.length === 1, 3000, 'admin received queued X')
+  host2.begin('ga')
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'keep queued X alive' }, 'ga')
+  host2.finish('ga', '[PASS]')
+  await settle(() => host2.agentOf('gb').calls.length === 1, 3000, 'writer received queued X')
+  const callX = host2.begin('gb')
+  const exX2 = callX.source.exchangeId
+  host2.emit('gb', 'tool/call', { callId: 'q-k1', name: 'read', arguments: '{}' })
+  t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+  await settle(() => r2() !== undefined, 3000, 'round yielded for queued X')
+  const workX2 = host2.rt.coordDb.listWorks({ kind: 'room_work', roomId: 'r1', botId: 'b', activeOnly: true })[0]
+  assert.ok(workX2)
+
+  await switchWriterPart(host2, 'gb', 'gb-2')
+  const oldLive2 = host2.rt.live.get('gb')
+  if (oldLive2 !== undefined) oldLive2.switched = true
+  // Queue X behind Y in gb-2's inbox.
+  host2.agentOf('gb-2').inbox.nextTurn.push({ source: callX.source, content: [{ type: 'text', text: 'queued X' }] })
+  await host2.rt.lateRoomReply('gb-2', {
+    kind: SOURCE_KIND,
+    form: 'relay',
+    role: 'handoff',
+    senderName: 'DS Bot',
+    exchangeId: exX2,
+    handoff: true,
+    handoffFrom: 'gb',
+  }, 'Understood.')
+  await host2.rt.lateRoomReply('gb-2', {
+    kind: SOURCE_KIND,
+    form: 'relay',
+    role: 'room',
+    exchangeId: 'ex-before-x',
+    roomId: 'r1',
+  }, 'Finished Y before X')
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(host2.rt.coordDb.getWork(workX2.workId)?.status, 'running', 'queued X behind Y must stay running when Y finishes')
+})
+
+test('PR #4628 review (klarkxy): resolveGroupMemberOwner enforces room.members internally across all ownership paths', async (t) => {
+  const { host, work } = await openLongDelegation(t)
+  assert.equal(typeof host.rt.resolveGroupMemberOwner, 'function', 'resolveGroupMemberOwner must be shared on rt')
+
+  // Active member resolves cleanly.
+  assert.equal(host.rt.resolveGroupMemberOwner('gb')?.owner?.botId, 'b')
+
+  // Archived member part resolves cleanly while still in room.
+  await switchWriterPart(host, 'gb', 'gb-2')
+  assert.equal(host.rt.resolveGroupMemberOwner('gb')?.owner?.botId, 'b')
+
+  // Explicit workId fallback resolves cleanly while still in room.
+  host.rt.groupOwners.delete('gb-2')
+  host.rt.pastOwners.set('gb-unindexed', { botId: 'b', roomId: 'r1' })
+  assert.equal(host.rt.resolveGroupMemberOwner('gb-unindexed', { roomId: 'r1', workId: work.workId })?.owner?.botId, 'b')
+
+  // Once bot b is removed from room.members, all three paths must return undefined.
+  host.rt.groupOwners.set('gb-2', { botId: 'b', roomId: 'r1' })
+  host.rt.roomOf('r1').members = ['a', 'c']
+  assert.equal(host.rt.resolveGroupMemberOwner('gb-2'), undefined, 'active groupOwners entry must fail once member leaves room')
+  assert.equal(host.rt.resolveGroupMemberOwner('gb'), undefined, 'archived pastOwners entry must fail once member leaves room')
+  assert.equal(host.rt.resolveGroupMemberOwner('gb-unindexed', { roomId: 'r1', workId: work.workId }), undefined, 'explicit workId fallback must fail once member leaves room')
 })
