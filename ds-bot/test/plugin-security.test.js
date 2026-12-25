@@ -7704,6 +7704,10 @@ test('PR4028-reg: backup rollback without restore.registries preserves customReg
   })
   t.after(partB.stop)
   await partB.rt.load()
+  // Let startup store-sync reconcile settle, then clear any startup-recorded baseline so
+  // rollback runs strictly without consent (the precondition this regression tests).
+  await partB.rt.reconcilePlugins()
+  partB.rt.state.plugins.consent = {}
   const failed = await partB.call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0' })
   assert.equal(failed.ok, false)
   assert.equal(partB.rt.state.plugins.customRegistries[pkg], true, 'backup rollback without restore.registries must preserve customRegistries taint')

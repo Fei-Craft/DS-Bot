@@ -4604,3 +4604,501 @@ test('catalog enforces official-only featured/verified trust boundary, case-inse
     'dsh:dsh-reflex',
   ])
 })
+
+test('saved MCP browser slot reconciles automatically across cold startup and in-place HMR reload (#2730)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-2730-hmr-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const mcpSnapshot = {
+    id: 'mcp:chrome-devtools-mcp',
+    name: 'Chrome DevTools MCP',
+    description: 'Chrome DevTools browser automation',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'mcp',
+    install: {
+      mcp: {
+        transport: 'streamable-http',
+        url: 'https://devtools.example.com/mcp',
+      },
+    },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    bots: {},
+    rooms: {},
+    plugins: {
+      slots: { browser: 'mcp:chrome-devtools-mcp' },
+      snapshots: { 'mcp:chrome-devtools-mcp': mcpSnapshot },
+    },
+  }))
+
+  let mountCount = 0
+  let disposeCount = 0
+  const fakeLoader = {
+    async import() {
+      return { apply() {} }
+    },
+  }
+  const bootOverHome = () => {
+    const ctx = fakeContext({ services: { loader: fakeLoader } })
+    let route
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (options) => {
+      route = options
+      return register(options)
+    }
+    ctx.plugin = () => {
+      mountCount += 1
+      return {
+        async await() {},
+        async dispose() { disposeCount += 1 },
+      }
+    }
+    const rt = createRuntime(ctx, {
+      home,
+      pluginFetch: async () => { throw new Error('offline in test') },
+      browserExecutablePath: process.execPath,
+    })
+    const call = async (endpoint, payload) => {
+      const response = await route.fetch(new Request('http://localhost/api/bot', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint, payload }),
+      }))
+      return response.json()
+    }
+    return { ctx, rt, call }
+  }
+
+  const waitUntil = async (fn, ms = 3000) => {
+    const until = Date.now() + ms
+    while (!fn() && Date.now() < until) await delay(10)
+    assert.ok(fn(), 'timed out waiting for expected runtime state')
+  }
+
+  // 1. Cold startup: `createRuntime` replays `onPluginsStoreSync` after all modules install.
+  const first = bootOverHome()
+  let second = null
+  t.after(async () => {
+    await second?.ctx.dispose().catch(() => {})
+    await first.ctx.dispose().catch(() => {})
+  })
+  await waitUntil(() => first.rt.plugins.getSlotActiveId('browser') === 'mcp:chrome-devtools-mcp')
+  assert.equal(mountCount, 1)
+  assert.equal(first.rt.plugins.summaryView().slots.browser.status, 'ready')
+
+  // 2. Simulate mid-session in-place DSH HMR reload: old fiber disposes cleanly, new runtime boots on same home.
+  await first.ctx.dispose()
+  assert.equal(disposeCount, 1, 'disposing old runtime unmounts the MCP browser fiber cleanly')
+  const persisted = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(persisted.plugins.slots.browser, 'mcp:chrome-devtools-mcp', 'state.json slot config survives reload')
+
+  second = bootOverHome()
+  await waitUntil(() => second.rt.plugins.getSlotActiveId('browser') === 'mcp:chrome-devtools-mcp')
+  assert.equal(mountCount, 2, 'reloaded runtime automatically remounts saved MCP browser slot')
+  const listed = await second.call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.equal(listed.value.slots.browser.active, 'mcp:chrome-devtools-mcp')
+  assert.equal(listed.value.slots.browser.desired, 'mcp:chrome-devtools-mcp')
+  assert.equal(listed.value.slots.browser.status, 'ready')
+  const item = listed.value.plugins.find(p => p.id === 'mcp:chrome-devtools-mcp')
+  assert.equal(item?.active, true)
+  assert.equal(item?.status, 'ready')
+})
+
+test('transient isReadOnly during reconcileAll and mid-pass readOnly-to-writable flip never lock out remount (#2730)', async (t) => {
+  let roReason
+  let browserGate = null
+  let browserMounts = 0
+  let browserDisposes = 0
+  let generalMounts = 0
+  const fakeLoader = {
+    async import() {
+      return { apply() {} }
+    },
+  }
+  const browserMcp = {
+    id: 'mcp:chrome-devtools-mcp',
+    name: 'Chrome DevTools MCP',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://devtools.example.com/mcp' } },
+  }
+  const generalMcp = {
+    id: 'mcp:general-helper',
+    name: 'General Helper MCP',
+    category: 'tools',
+    slot: null,
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://helper.example.com/mcp' } },
+  }
+
+  const { ctx, rt, stop } = startRuntime({
+    services: { loader: fakeLoader },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'mcp:chrome-devtools-mcp' },
+        enabled: { 'mcp:general-helper': true },
+        snapshots: {
+          'mcp:chrome-devtools-mcp': browserMcp,
+          'mcp:general-helper': generalMcp,
+        },
+      },
+    },
+  })
+  t.after(stop)
+  const warnings = []
+  rt.warn = (tpl, ...args) => {
+    let i = 0
+    warnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => roReason ?? origReadOnly()
+
+  let flipReadOnlyDuringNextBrowserMount = true
+  ctx.plugin = (_plugin, cfg) => {
+    const isBrowser = cfg?.url === 'https://devtools.example.com/mcp'
+    if (isBrowser) browserMounts += 1
+    else generalMounts += 1
+    return {
+      async await() {
+        if (isBrowser && flipReadOnlyDuringNextBrowserMount) {
+          flipReadOnlyDuringNextBrowserMount = false
+          roReason = 'locked by another dsh'
+          if (browserGate) await browserGate.promise
+        }
+      },
+      async dispose() {
+        if (isBrowser) browserDisposes += 1
+      },
+    }
+  }
+
+  // Wait for the initial reconcile pass to abort on transient readOnly.
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  assert.equal(browserDisposes >= 1, true, 'aborted MCP fiber is disposed when host flips read-only mid-mount')
+  assert.equal(rt.plugins.getActiveMount('slot:browser'), null)
+  assert.equal(rt.plugins.getActiveMount('plugin:mcp:general-helper'), null)
+  assert.deepEqual(
+    warnings.filter(line => line.includes('fell back from mcp:chrome-devtools-mcp')),
+    [],
+    'read-only abort must not emit a misleading fallback warning',
+  )
+
+  // Recover write access: onPluginsStoreSync must NOT short-circuit on a stale writable signature.
+  roReason = undefined
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'mcp:chrome-devtools-mcp', 'MCP browser slot remounts after read-only clears')
+  assert.ok(rt.plugins.getActiveMount('plugin:mcp:general-helper'), 'general MCP plugin also remounts after read-only clears')
+  assert.ok(browserMounts >= 2 && generalMounts >= 1)
+
+  // Part B: pass-internal readOnly -> writable flip race with and without mid-pass onPluginsStoreSync.
+  let nativeMode = 'idle'
+  let nativeMidSyncRun = null
+  const unregister = rt.plugins.registerNative(defineBrowserProvider({
+    id: 'flip-browser',
+    name: 'Flip Browser',
+    async mount() {
+      if (nativeMode === 'flip-with-mid-sync') {
+        nativeMode = 'idle'
+        roReason = 'transient lock'
+        queueMicrotask(() => {
+          roReason = undefined
+          nativeMidSyncRun = rt.onPluginsStoreSync()
+        })
+      } else if (nativeMode === 'flip-without-mid-sync') {
+        nativeMode = 'idle'
+        roReason = 'transient lock'
+        queueMicrotask(() => {
+          roReason = undefined
+        })
+      }
+      return { dispose() {} }
+    },
+  }))
+  t.after(unregister)
+
+  // Flip with mid-pass onPluginsStoreSync: pending dedup must not drop the recovery pass.
+  rt.state.plugins.slots.browser = 'flip-browser'
+  nativeMode = 'flip-with-mid-sync'
+  const pass1 = rt.onPluginsStoreSync()
+  await pass1
+  if (nativeMidSyncRun) await nativeMidSyncRun
+  assert.equal(
+    rt.plugins.getSlotActiveId('browser'),
+    'flip-browser',
+    'mid-pass readOnly -> writable flip with notifyStoreSync still queues recovery and mounts',
+  )
+
+  // Flip without mid-pass onPluginsStoreSync: pass must keep signature readonly so next sync recovers.
+  await rt.plugins.reconcileAll()
+  // Force a fresh mount by switching back through a second provider id.
+  const unregister2 = rt.plugins.registerNative(defineBrowserProvider({
+    id: 'flip-browser-2',
+    name: 'Flip Browser 2',
+    async mount() {
+      if (nativeMode === 'flip-without-mid-sync') {
+        nativeMode = 'idle'
+        roReason = 'transient lock'
+        // Wait one tick after abort before restoring write access, with no mid-pass sync call.
+        setTimeout(() => { roReason = undefined }, 0)
+      }
+      return { dispose() {} }
+    },
+  }))
+  t.after(unregister2)
+  rt.state.plugins.slots.browser = 'flip-browser-2'
+  nativeMode = 'flip-without-mid-sync'
+  await rt.onPluginsStoreSync()
+  await delay(10)
+  assert.equal(roReason, undefined)
+  await rt.onPluginsStoreSync()
+  assert.equal(
+    rt.plugins.getSlotActiveId('browser'),
+    'flip-browser-2',
+    'post-pass onPluginsStoreSync recovers even when readOnly flipped back before the aborted pass exited',
+  )
+})
+
+test('reconcileAll unexpected error clears lastSyncSignature so next store sync retries (#2730)', async (t) => {
+  const fakeLoader = {
+    async import() { return { apply() {} } },
+  }
+  const generalMcp = {
+    id: 'mcp:retry-general',
+    name: 'Retry General MCP',
+    category: 'tools',
+    slot: null,
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://retry.example.com/mcp' } },
+  }
+  const { ctx, rt, stop } = startRuntime({
+    services: { loader: fakeLoader },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: { 'mcp:retry-general': true },
+        snapshots: { 'mcp:retry-general': generalMcp },
+      },
+    },
+  })
+  t.after(stop)
+  ctx.plugin = () => ({
+    async await() {},
+    async dispose() {},
+  })
+  const origReapply = rt.reapplyToolMasks
+  let failOnce = true
+  rt.reapplyToolMasks = (...args) => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error('transient reapply boom')
+    }
+    return origReapply?.(...args)
+  }
+  const warnings = []
+  rt.warn = (tpl, ...args) => {
+    let i = 0
+    warnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+
+  await rt.load()
+  // Let the initial startup reconcile fail mid-pass inside reconcileSlotInner before general plugins run.
+  await delay(50)
+  assert.equal(failOnce, false, 'first reconcileAll pass hit the injected failure')
+  assert.equal(rt.plugins.getActiveMount('plugin:mcp:retry-general'), null, 'general plugin did not mount on the failed pass')
+  assert.ok(warnings.some(line => line.includes('plugin reconcile failed: transient reapply boom')))
+
+  // Next store sync with the exact same store must retry (lastSyncSignature was cleared, not locked).
+  await rt.onPluginsStoreSync()
+  assert.ok(rt.plugins.getActiveMount('plugin:mcp:retry-general'), 'retry pass mounted the general plugin')
+})
+
+test('activateFallback logs redacted diagnostics and buildPluginsView propagates unavailable error across MCP, DSH, bare DSH, and provider alias entries (#2730)', async (t) => {
+  // 1. MCP mount error with secret -> activateFallback logs redacted rt.warn.
+  const fakeLoader = {
+    async import() { return { apply() {} } },
+  }
+  const mcpHost = startRuntime({
+    services: { loader: fakeLoader },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'mcp:chrome-devtools-mcp' },
+        snapshots: {
+          'mcp:chrome-devtools-mcp': {
+            id: 'mcp:chrome-devtools-mcp',
+            name: 'Chrome DevTools MCP',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'mcp',
+            install: { mcp: { transport: 'streamable-http', url: 'https://devtools.example.com/mcp' } },
+          },
+        },
+      },
+    },
+  })
+  t.after(mcpHost.stop)
+  const mcpWarnings = []
+  mcpHost.rt.warn = (tpl, ...args) => {
+    let i = 0
+    mcpWarnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+  mcpHost.rt.redactSecrets = text => String(text).replaceAll('SECRET-TOKEN-999', '[REDACTED]')
+  mcpHost.ctx.plugin = () => ({
+    async await() { throw new Error('handshake failed with SECRET-TOKEN-999') },
+    async dispose() {},
+  })
+  await mcpHost.rt.load()
+  await mcpHost.rt.plugins.reconcileAll()
+  const fallbackWarn = mcpWarnings.find(line => line.includes('fell back from mcp:chrome-devtools-mcp to builtin:readonly'))
+  assert.ok(fallbackWarn, 'activateFallback emits a diagnostic warning on fallback to builtin:readonly')
+  assert.match(fallbackWarn, /\[REDACTED\]/, 'warning redacts secrets')
+  assert.doesNotMatch(fallbackWarn, /SECRET-TOKEN-999/, 'raw secret must never appear in fallback warning')
+
+  const mcpView = await mcpHost.call('plugins-list', {})
+  assert.equal(mcpView.ok, true)
+  assert.equal(mcpView.value.slots.browser.active, 'builtin:readonly')
+  assert.equal(mcpView.value.slots.browser.desired, 'mcp:chrome-devtools-mcp')
+  const mcpItem = mcpView.value.plugins.find(p => p.id === 'mcp:chrome-devtools-mcp')
+  assert.equal(mcpItem?.status, 'error')
+  assert.match(mcpItem?.error ?? '', /\[REDACTED\]/)
+  assert.doesNotMatch(mcpItem?.error ?? '', /SECRET-TOKEN-999/)
+
+  // 2. Disabled catalog/snapshot DSH entry -> unavailable status + error propagated to item.
+  const catDshHost = startRuntime({
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'disabled-cat-browser',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:disabled-cat-browser' },
+        snapshots: {
+          'dsh:disabled-cat-browser': {
+            id: 'dsh:disabled-cat-browser',
+            name: 'Disabled Cat Browser',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'dsh',
+            install: { packageName: 'disabled-cat-browser' },
+          },
+        },
+      },
+    },
+  })
+  t.after(catDshHost.stop)
+  const catWarnings = []
+  catDshHost.rt.warn = (tpl, ...args) => {
+    let i = 0
+    catWarnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+  await catDshHost.rt.load()
+  await catDshHost.rt.plugins.reconcileAll()
+  assert.ok(
+    catWarnings.some(line => line.includes('fell back from dsh:disabled-cat-browser to builtin:readonly (unavailable)') && line.includes('disabled in Engine plugins')),
+    'disabled DSH slot fallback logs unavailable reason',
+  )
+  const catView = await catDshHost.call('plugins-list', {})
+  assert.equal(catView.ok, true)
+  assert.equal(catView.value.slots.browser.active, 'builtin:readonly')
+  assert.equal(catView.value.slots.browser.status, 'unavailable')
+  const catItem = catView.value.plugins.find(p => p.id === 'dsh:disabled-cat-browser')
+  assert.equal(catItem?.status, 'unavailable')
+  assert.match(catItem?.error ?? '', /disabled in Engine plugins/)
+
+  // 3. Disabled bare user-installed DSH bundle (Section D, no catalog/custom/snapshot entry).
+  const bareDshHost = startRuntime({
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'bare-disabled-browser',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:bare-disabled-browser' },
+      },
+    },
+  })
+  t.after(bareDshHost.stop)
+  await bareDshHost.rt.load()
+  await bareDshHost.rt.plugins.reconcileAll()
+  const bareView = await bareDshHost.call('plugins-list', {})
+  assert.equal(bareView.ok, true)
+  const bareItem = bareView.value.plugins.find(p => p.id === 'dsh:bare-disabled-browser')
+  assert.equal(bareItem?.status, 'unavailable')
+  assert.match(bareItem?.error ?? '', /disabled in Engine plugins/)
+
+  // 4. Native provider saved with `provider:<id>` alias (Section C).
+  const providerHost = startRuntime({
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'alias-browser-pkg',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'provider:alias-browser' },
+      },
+    },
+  })
+  t.after(providerHost.stop)
+  const unregisterAlias = providerHost.rt.plugins.registerNative(defineBrowserProvider({
+    id: 'alias-browser',
+    name: 'Alias Browser',
+    packageName: 'alias-browser-pkg',
+    mount() { return { dispose() {} } },
+  }))
+  t.after(unregisterAlias)
+  await providerHost.rt.load()
+  await providerHost.rt.plugins.reconcileAll()
+  const providerView = await providerHost.call('plugins-list', {})
+  assert.equal(providerView.ok, true)
+  const providerItem = providerView.value.plugins.find(p => p.id === 'alias-browser')
+  assert.equal(providerItem?.status, 'unavailable')
+  assert.match(providerItem?.error ?? '', /disabled in Engine plugins/)
+})
