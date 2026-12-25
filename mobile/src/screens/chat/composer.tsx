@@ -508,7 +508,7 @@ export function Composer({
     const message = composeQuotedMessage(stagedQuotes, currentDraft)
     const sending = attachmentsRef.current
     if ((message === '' && sending.length === 0) || preparing) return
-    const command = onCommand?.(currentDraft, sending.length) ?? 'none'
+    const command = onCommand?.(currentDraft, sending.length + stagedQuotes.length) ?? 'none'
     if (command === 'kept') return
     if (command !== 'none') {
       // The draft stays until the host accepts the command, and only if it was not edited meanwhile.
@@ -521,14 +521,14 @@ export function Composer({
       })
       return
     }
-    if (stagedQuotes.length === 0 && onSlashAction !== undefined) {
+    if (onSlashAction !== undefined) {
       const slash = parseLocalSlashSubmit(currentDraft, {
         chatKind,
         bot,
         room,
         bots,
         capabilities,
-        hasAttachments: sending.length > 0,
+        hasAttachments: sending.length > 0 || stagedQuotes.length > 0,
         canSide,
         canSchedules,
         canDetails,
