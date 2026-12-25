@@ -24,11 +24,20 @@ const team = () => ({
 })
 const saved = value => JSON.stringify({ version: 1, entries: [{ key: 'k', json: JSON.stringify(value), desc: '', updatedAt: 1 }] })
 
-function startHost(t, { files, lockHolder }) {
+function startHost(t, { files, logs = [], logFiles = [], lockHolder }) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-script-stores-'))
   const dir = join(home, 'script-stores')
   mkdirSync(dir)
   for (const name of files) writeFileSync(join(dir, name), saved(name))
+  if (logs.length > 0 || logFiles.length > 0) {
+    const logRoot = join(home, 'script-logs')
+    mkdirSync(logRoot, { recursive: true })
+    for (const name of logs) {
+      mkdirSync(join(logRoot, name), { recursive: true })
+      writeFileSync(join(logRoot, name, 'call-1.log'), 'log payload')
+    }
+    for (const name of logFiles) writeFileSync(join(logRoot, name), 'keep non-dir file')
+  }
   writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
   if (lockHolder) writeFileSync(join(home, 'state.lock'), JSON.stringify(lockHolder))
   const ctx = fakeContext()
@@ -158,4 +167,77 @@ test('script-stores is fenced from Bots and moves with the data folder', () => {
   assert.equal(entry.privacyTier, 'host')
   assert.equal(entry.privacyShared, true)
   assert.equal(entry.moveWithData, true)
+})
+
+test('script-logs directories are cleaned on permanent session release (not idle-unload) and pruned for deleted/orphaned sessions', async (t) => {
+  // Seed logs BEFORE host startup for live sessions (m1, b2, r1, g1, g2), an orphaned deleted bot,
+  // an old rolled-over part, and a non-directory file.
+  const { rt } = startHost(t, {
+    files: ['bot-m1.json', 'bot-b2.json'],
+    logs: ['m1', 'b2', 'r1', 'g1', 'g2', 'deleted-bot', 'old-segment-1'],
+    logFiles: ['README.txt'],
+  })
+  const logRoot = join(rt.home, 'script-logs')
+  const seedLog = (dirName) => {
+    const dir = join(logRoot, dirName)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'call-1.log'), 'log payload')
+  }
+  const listLogs = () => (existsSync(logRoot) ? readdirSync(logRoot).sort() : [])
+
+  // 1. After load, orphaned directories are pruned while live sessions and non-directory files stay.
+  await rt.load()
+  assert.deepEqual(listLogs(), ['README.txt', 'b2', 'g1', 'g2', 'm1', 'r1'])
+
+  // 2. idle-unload preserves script-logs; permanent release (part-switched / bot-deleted) removes them.
+  seedLog('seg-idle')
+  rt.releaseSession('seg-idle', { reason: 'idle-unload', force: true })
+  assert.equal(existsSync(join(logRoot, 'seg-idle')), true, 'idle-unload must keep script logs')
+
+  rt.releaseSession('seg-idle', { reason: 'part-switched', force: true })
+  assert.equal(existsSync(join(logRoot, 'seg-idle')), false, 'permanent session release must delete script logs')
+
+  // 3. Part rollover, group member departure, and bot/room deletion prune stale script-logs on save,
+  //    while in-flight switching sessions stay protected until the rollover completes.
+  rt.state.bots.b2.sessionId = 'b2-part2'
+  rt.state.bots.b2.segments = [{ sessionId: 'b2', endedAt: 2 }]
+  rt.state.bots.b2.tasks = [{ id: 't-done', sessionId: 'task-done', status: 'done' }]
+  rt.state.switching = { 'switch-old': { next: 'switch-next' } }
+  rt.state.rooms.r1.members = ['m1']
+  delete rt.state.rooms.r1.sessions.b2
+  seedLog('b2-part2')
+  seedLog('task-done')
+  seedLog('switch-next')
+  await rt.save()
+  assert.deepEqual(listLogs(), ['README.txt', 'b2-part2', 'g1', 'm1', 'r1', 'switch-next'])
+
+  delete rt.state.switching
+  delete rt.state.rooms.r1
+  delete rt.state.bots.b2
+  await rt.save()
+  assert.deepEqual(listLogs(), ['README.txt', 'm1'])
+})
+
+test('read-only hosts and lost-lease hosts never delete script-logs directories', async (t) => {
+  // 1. Read-only host leaves orphaned script-logs untouched.
+  const ro = startHost(t, {
+    files: ['bot-m1.json'],
+    logs: ['orphan-dir'],
+    lockHolder: { pid: process.ppid, host: hostname(), token: 'other-owner', since: Date.now() },
+  })
+  const roLogs = join(ro.rt.home, 'script-logs')
+  await ro.rt.load()
+  assert.equal(existsSync(join(roLogs, 'orphan-dir')), true)
+  ro.rt.releaseSession('orphan-dir', { reason: 'bot-deleted', force: true })
+  assert.equal(existsSync(join(roLogs, 'orphan-dir')), true)
+
+  // 2. Host whose lock was taken over deletes nothing from script-logs.
+  const lost = startHost(t, { files: ['bot-m1.json', 'bot-b2.json'], logs: ['b2'] })
+  const lostLogs = join(lost.rt.home, 'script-logs')
+  await lost.rt.load()
+  writeFileSync(join(lost.rt.home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-owner', since: Date.now() }))
+  delete lost.rt.state.bots.b2
+  await lost.rt.save().catch(() => {})
+  lost.rt.releaseSession('b2', { reason: 'bot-deleted', force: true })
+  assert.equal(existsSync(join(lostLogs, 'b2')), true)
 })

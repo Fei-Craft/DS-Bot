@@ -10,6 +10,7 @@ import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
 import { serviceOf } from './services.js'
 import { isHiddenPeerTurnFor } from './steer.js'
+import { currentSession, isActiveTask } from './threads.js'
 
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
@@ -229,11 +230,17 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }
 
   const storeDir = rt.home ? join(rt.home, 'script-stores') : undefined
+  const logDir = rt.home ? join(rt.home, 'script-logs') : undefined
   const storeFileName = key => `${sanitizeStoreKey(key)}.json`
+  const sanitizeLogSession = id => {
+    const clean = String(id ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
+    return /^\.*$/.test(clean) ? 'session' : clean
+  }
   // Task and unowned Sessions lose their store when they are released, so it never reaches the disk.
   const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-')
   // Writes here are synchronous, so holding the lease when one starts is enough.
   const canWriteTeam = () => rt.readOnly?.() === undefined
+    && (typeof rt.teamWriteAccess !== 'function' || rt.teamWriteAccess() !== undefined)
     && (typeof rt.teamWriteLease !== 'function' || rt.teamWriteLease() !== undefined)
 
   const evictEphemeralStoreFor = id => {
@@ -243,36 +250,107 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (!isDurableStoreKey(key)) sessionStores.delete(key)
   }
 
-  // The team state decides which stores live: a Bot or group may be deleted while its store is
-  // not in memory, for example right after a restart.
+  const collectActiveLogSessions = (excludeId) => {
+    const active = new Set()
+    const keep = sid => {
+      if (typeof sid === 'string' && sid !== '' && sid !== excludeId) {
+        active.add(sanitizeLogSession(sid))
+      }
+    }
+    for (const sid of scopes.keys()) keep(sid)
+    for (const sid of managers.keys()) keep(sid)
+    for (const sid of fallbackKeys.keys()) keep(sid)
+    for (const sid of rt.chatOwners?.keys?.() ?? []) keep(sid)
+    for (const sid of rt.groupOwners?.keys?.() ?? []) keep(sid)
+    for (const sid of rt.taskOwners?.keys?.() ?? []) keep(sid)
+    for (const sid of rt.roomOwners?.keys?.() ?? []) keep(sid)
+    for (const [id, bot] of Object.entries(rt.state?.bots ?? {})) {
+      const botId = typeof bot?.id === 'string' && bot.id !== '' ? bot.id : id
+      keep(rt.chatOf?.(botId) ?? currentSession(bot) ?? botId)
+      for (const task of bot?.tasks ?? []) {
+        if (isActiveTask(task)) keep(task.sessionId)
+      }
+    }
+    for (const [id, room] of Object.entries(rt.state?.rooms ?? {})) {
+      const roomId = typeof room?.id === 'string' && room.id !== '' ? room.id : id
+      keep(rt.sessionOfRoom?.(room) ?? (typeof room?.sessionId === 'string' && room.sessionId !== '' ? room.sessionId : roomId))
+      const members = new Set(Array.isArray(room?.members) ? room.members : [])
+      for (const [botId, sid] of Object.entries(room?.sessions ?? {})) {
+        if (members.has(botId)) keep(sid)
+      }
+    }
+    for (const [oldSid, sw] of Object.entries(rt.state?.switching ?? {})) {
+      keep(oldSid)
+      keep(sw?.next)
+    }
+    return active
+  }
+
+  const removeSessionLogs = id => {
+    if (logDir === undefined || typeof id !== 'string' || id === '' || rt.hasLoaded?.() === false || !canWriteTeam()) return
+    const dirName = sanitizeLogSession(id)
+    if (collectActiveLogSessions(id).has(dirName)) return
+    try {
+      rmSync(join(logDir, dirName), { recursive: true, force: true })
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        rt.warn?.('ds-bot: removing script logs for %s failed: %s', id, error)
+      }
+    }
+  }
+
+  // The team state decides which stores and script-logs live: a Bot or group may be deleted
+  // while its files are not in memory, for example right after a restart.
   let prunedOwners
+  let prunedLogs
   const pruneDeletedOwnerStores = () => {
-    if (storeDir === undefined || rt.hasLoaded?.() !== true || !canWriteTeam()) return
+    if ((storeDir === undefined && logDir === undefined) || rt.hasLoaded?.() !== true || !canWriteTeam()) return
     const bots = Object.keys(rt.state.bots)
     // A member that leaves a group loses its conversation there, so its store goes too.
     const members = Object.values(rt.state.rooms).flatMap(room => (room.members ?? []).map(botId => `group-${room.id}-${botId}`))
-    const owners = JSON.stringify([bots, members])
-    if (owners === prunedOwners) return
-    const live = new Set([
-      ...bots.map(botId => `bot-${botId}`),
-      ...members,
-    ].map(storeFileName))
-    try {
-      for (const [key, store] of sessionStores) {
-        if (!isDurableStoreKey(key) || live.has(storeFileName(key))) continue
-        sessionStores.delete(key)
-        store.destroy()
-      }
-      for (const name of readdirSync(storeDir)) {
-        // A name with `.json.tmp.` is what a write cut short by a crash left.
-        if (/^(?:bot|group|task|session)-.*\.json(?:\.tmp\..*)?$/.test(name) && !live.has(name)) {
-          rmSync(join(storeDir, name), { force: true })
+    if (storeDir !== undefined) {
+      const owners = JSON.stringify([bots, members])
+      if (owners !== prunedOwners) {
+        const live = new Set([
+          ...bots.map(botId => `bot-${botId}`),
+          ...members,
+        ].map(storeFileName))
+        try {
+          for (const [key, store] of sessionStores) {
+            if (!isDurableStoreKey(key) || live.has(storeFileName(key))) continue
+            sessionStores.delete(key)
+            store.destroy()
+          }
+          for (const name of readdirSync(storeDir)) {
+            // A name with `.json.tmp.` is what a write cut short by a crash left.
+            if (/^(?:bot|group|task|session)-.*\.json(?:\.tmp\..*)?$/.test(name) && !live.has(name)) {
+              rmSync(join(storeDir, name), { force: true })
+            }
+          }
+          prunedOwners = owners
+        } catch (error) {
+          if (error?.code === 'ENOENT') prunedOwners = owners
+          else rt.warn?.('ds-bot: removing the script stores of deleted Bots failed: %s', error)
         }
       }
-      prunedOwners = owners
-    } catch (error) {
-      if (error?.code === 'ENOENT') prunedOwners = owners
-      else rt.warn?.('ds-bot: removing the script stores of deleted Bots failed: %s', error)
+    }
+    if (logDir !== undefined) {
+      const liveLogSessions = collectActiveLogSessions()
+      const logSnapshot = JSON.stringify([...liveLogSessions].sort())
+      if (logSnapshot !== prunedLogs) {
+        try {
+          for (const entry of readdirSync(logDir, { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue
+            if (!liveLogSessions.has(entry.name)) {
+              rmSync(join(logDir, entry.name), { recursive: true, force: true })
+            }
+          }
+          prunedLogs = logSnapshot
+        } catch (error) {
+          if (error?.code === 'ENOENT') prunedLogs = logSnapshot
+          else rt.warn?.('ds-bot: removing orphaned script logs failed: %s', error)
+        }
+      }
     }
   }
 
@@ -281,16 +359,26 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (disposeManager && !scopes.has(id)) disposeSessionManager(id)
     // Detach executor synchronously before async scope disposal so rapid off -> active
     // toggles on the same agent key never race or overlap tools.setExecutor() slots.
+    let detachedSync = false
     try {
-      held.executor?.disposeSync?.()
+      if (typeof held.executor?.disposeSync === 'function') {
+        held.executor.disposeSync()
+        detachedSync = true
+      }
     } catch (error) {
       rt.warn?.('ds-bot: synchronously detaching code-mode executor for %s failed: %s', id, error)
     }
+    // Mount the native fallback immediately after synchronous detach (before awaiting
+    // held.scope.dispose()) so live Agents never suffer a transient fail-closed gap.
+    const restoreTask = restore && detachedSync && scopes.get(id)?.agent !== held.agent
+      ? restoreNative(id, held.agent, held.key)
+      : undefined
     try {
       await held.scope.dispose()
     } catch (error) {
       rt.warn?.('ds-bot: disposing code-mode scope for %s failed: %s', id, error)
     }
+    if (restoreTask !== undefined) await restoreTask
     if (restore && scopes.get(id)?.agent !== held.agent) await restoreNative(id, held.agent, held.key)
   }
 
@@ -433,7 +521,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         workerPool: getWorkerPool(),
         manager,
         sessionStore: getSessionStore(id),
-        logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
+        logDir,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
         canYieldOnSteer,
@@ -530,10 +618,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const offAdopted = rt.onAdopted?.(() => {
     // The host that wrote before may have deleted a Bot and closed before it removed the store.
     prunedOwners = undefined
+    prunedLogs = undefined
     pruneDeletedOwnerStores()
     for (const store of sessionStores.values()) store.reload()
   })
-  const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
+  const offReleased = rt.onSessionReleased?.((id, { agent, reason } = {}) => {
     const held = scopes.get(id)
     const trackedFallback = fallbackKeys.get(id)
     const targetAgent = agent ?? held?.agent ?? trackedFallback?.agent
@@ -552,7 +641,14 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       const fallbackTask = clearFallback(key, true, id)
       if (fallbackTask !== undefined) tasks.push(fallbackTask)
     }
-    return tasks.length > 0 ? Promise.all(tasks).then(() => {}) : undefined
+    const shouldPruneLogs = reason !== 'idle-unload'
+    if (tasks.length > 0) {
+      return Promise.all(tasks).then(() => {
+        if (shouldPruneLogs) removeSessionLogs(id)
+      })
+    }
+    if (shouldPruneLogs) removeSessionLogs(id)
+    return undefined
   })
   const offUnarchiving = rt.onSessionUnarchiving?.(async (id, { agent } = {}) => {
     const targetAgent = agent ?? serviceOf(scopeCtx, 'agents')?.get?.(id)
