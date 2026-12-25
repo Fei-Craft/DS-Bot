@@ -9,6 +9,7 @@ import { compactSessionRows, transcriptOf, writingBlocks } from '../../../ds-bot
 import { contentText, isHiddenTurn, isScheduleChangeText, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 export { compactSessionRows }
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
+import { closedOutcome } from '../../../ds-bot/src/shared/closed-cards.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
 
 const ACTIVITY_PREFIX = '▸ '
@@ -366,6 +367,7 @@ function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, er
     turn: turn ?? prev.turn,
     step: step ?? prev.step,
     callId: prev.callId,
+    ...(prev.callSeq !== undefined ? { callSeq: prev.callSeq } : {}),
     ...(prev.modelCallId ? { modelCallId: prev.modelCallId } : {}),
     ...(prev.parentCallId ? { parentCallId: prev.parentCallId } : {}),
     ...(prev.rootCallId ? { rootCallId: prev.rootCallId } : {}),
@@ -670,7 +672,7 @@ function apiTokensKey(tokens) {
 
 function committedRosterVersion(roster, sessionId, classic = false) {
   const sid = sessionId ?? ''
-  return `${sid}\u0001${classic ? '1' : '0'}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${apiTokensKey(roster?.api?.tokens)}`
+  return `${sid}\u0001${classic ? '1' : '0'}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCardSeqs?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${apiTokensKey(roster?.api?.tokens)}`
 }
 
 function committedRowsOf(events, roster, sessionId, classic = false) {
@@ -825,12 +827,11 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
-  const closedCards = sessionId ? roster?.closedCards?.[sessionId] : undefined
   // Hidden Bot-to-Bot turns keep their own calls out of the chat, except a question or
   // view card closed into `closedCards` (dismissed, answered by message, or superseded),
   // matching plugin-mode `ToolCell` and earlier-part pagination (#2242).
-  const isClosedCard = (name, callId) => (name === 'ask_user' || name === 'show_view')
-    && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
+  const isClosedCard = (name, callId, callSeq) => (name === 'ask_user' || name === 'show_view')
+    && closedOutcome(roster, sessionId, { callId, callSeq }) !== undefined
 
   for (const item of items) {
     if (item.kind === 'compaction') {
@@ -1199,7 +1200,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const step = item.data?.step ?? currentStep
       const callId = item.data?.callId ?? `call-${item.seq}`
       const name = typeof item.data?.name === 'string' ? item.data.name : ''
-      if (hidden(turn, item) && !isClosedCard(name, callId)) continue
+      if (hidden(turn, item) && !isClosedCard(name, callId, item.seq)) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
       const known = callsById.get(callId)
       const earlier = known !== undefined && isEarlierCall(known, { turn, step })
@@ -1208,6 +1209,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const block = {
         phase: 'start',
         seq: item.seq,
+        callSeq: item.seq,
         time: item.time,
         turn,
         step,

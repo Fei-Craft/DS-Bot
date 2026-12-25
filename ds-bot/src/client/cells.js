@@ -13,6 +13,7 @@ import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
+import { closedOutcome } from '../shared/closed-cards.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
@@ -54,7 +55,7 @@ const useNullUi = () => null
 const EMPTY_PICKED = []
 const ASSISTANT_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs']
 const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards']
-export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'resolvedViews', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
+export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'closedCardSeqs', 'resolvedViews', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const sameStringList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]))
 const sameLegacyEntry = (a, b) => {
@@ -2208,9 +2209,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       return h(GroupEvent, { prefix: t(verbs[0]), room: tool === 'delete_group' ? undefined : room, name, roster, actions })
     }
     case 'ask_user':
-      return h(AskUserCell, { sessionId, callId: call.callId, arg, argValue, roster, actions, heldCards })
+      return h(AskUserCell, { sessionId, callId: call.callId, closed: closedOutcome(roster, sessionId, call), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, callId: call.callId, modelCallId: call.modelCallId, args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, call), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':
@@ -2262,13 +2263,12 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   const findBot = nameOrId => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots)
     ? roster.bots.find(bot => typeof bot?.name === 'string' && bot.name.toLowerCase() === String(nameOrId ?? '').toLowerCase())
     : undefined)
-  const closed = roster?.closedCards?.[sessionId]
   // Hidden Bot-to-Bot turns keep their own calls out of the chat, except a question
   // or view card the user dismissed or answered by message, which settles here.
   const calls = !safeRoot
     ? []
     : hidden
-      ? callTree(safeRoot).filter(call => (toolName(call) === 'ask_user' || toolName(call) === 'show_view') && call.callId && closed?.[call.callId] !== undefined)
+      ? callTree(safeRoot).filter(call => (toolName(call) === 'ask_user' || toolName(call) === 'show_view') && closedOutcome(roster, sessionId, call) !== undefined)
       : callTree(safeRoot)
   const drawn = calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call)))
   const bot = roster?.byId?.[sessionId]
@@ -2340,7 +2340,8 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   })
   flushRun()
   return h(Fragment, null, visibleCalls.map((call, index) => {
-    const key = call.callId ?? index
+    // `callId` moves to a newer call with the same id; the card must not remount for that.
+    const key = call.modelCallId ?? call.callId ?? index
     const name = toolName(call) || 'tool'
     const isComp = isComputerCall(name)
     const isDrawn = DRAWN.has(name) || isComp

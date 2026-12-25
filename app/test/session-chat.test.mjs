@@ -2261,6 +2261,7 @@ test('calls that share a short call id keep a row each, in the order they ran', 
   assert.deepEqual(plain(tools.map(row => [row.callId, row.block.callId, row.block.modelCallId])), [
     ['call_0@1.1', 'call_0@1.1', 'call_0'], ['call_0@1.2', 'call_0@1.2', 'call_0'], ['call_0', 'call_0', null],
   ])
+  assert.deepEqual(plain(tools.map(row => row.block.callSeq)), events.filter(({ event }) => event.type === 'tool/call').map(({ event }) => event.seq))
 })
 
 test('createTeam rescues unsubmitted question drafts on external question removal and avoids double roster.set on revision change', async () => {

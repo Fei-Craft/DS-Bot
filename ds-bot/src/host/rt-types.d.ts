@@ -222,6 +222,8 @@ export interface HostRuntime {
   callSeq: any
   /** @owner src/host/groups.js */
   callsRoomMember: any
+  /** @owner src/host/turns.js */
+  callStep: any
   /** @owner src/host/bot-tasks.js */
   canBackgroundView: any
   /** @owner src/host/approvals.js */

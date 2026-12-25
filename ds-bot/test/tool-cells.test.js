@@ -1189,6 +1189,33 @@ test('a hidden-turn card floats in the dock while pending, then leaves the dock 
   assert.ok(find(show(call('show_view', 'same-call', { args: pick }), { roster: carriedRoster }), each => each.props?.className === 'bt-q-gone') !== undefined)
 })
 
+test('cards that share a call id each keep their own outcome, and stay mounted', () => {
+  const ask = (question, ids) => ({ ...call('ask_user', 'call_0', { args: { question, options: [{ label: 'Yes' }] } }), ...ids })
+  const roster = team({
+    questions: { [chief.id]: { id: 'q-3', callId: 'call_0', callSeq: 9, question: 'Third?', options: [{ label: 'Yes' }] } },
+    views: {},
+    closedCards: { [chief.id]: { call_0: 'replied' } },
+    closedCardSeqs: { [chief.id]: { 'call_0@3': 'dismissed', 'call_0@6': 'replied' } },
+  })
+  // The chat hands the id to the newest call; the others are found by their place in the log.
+  const first = ask('First?', { callId: 'call_0@1.1', modelCallId: 'call_0', callSeq: 3 })
+  const second = ask('Second?', { callId: 'call_0@2.1', modelCallId: 'call_0', callSeq: 6 })
+  assert.equal(text(show(first, { roster })), 'First?Dismissed')
+  assert.equal(text(show(second, { roster })), 'Second?Answered by message')
+  const answeredOnCard = ask('Fourth?', { callId: 'call_0@4.1', modelCallId: 'call_0', callSeq: 8 })
+  assert.doesNotMatch(text(show(answeredOnCard, { roster })), /Answered by message|Third/)
+  // Cards closed before the exact outcome was saved go by the bare id.
+  const older = team({ questions: {}, views: {}, closedCards: { [chief.id]: { call_0: 'dismissed' } } })
+  assert.equal(text(show(first, { roster: older })), 'First?Dismissed')
+  const keyOf = (node) => {
+    const [card] = [ToolCell(props(node, { roster })).props.children].flat(Infinity)
+    effects = []
+    return card.props.key
+  }
+  assert.equal(keyOf(first), 'call_0', 'the key from before the id moved on')
+  assert.equal(keyOf(ask('First?', { callSeq: 3 })), 'call_0')
+})
+
 test('an answered question card keeps only the chosen rows, each under its card letter, and the own answer after them', () => {
   const question = { id: 'q', question: 'Which draft?', options: [{ label: 'Short' }, { label: 'Long' }, { label: 'None' }] }
   const out = expand(SettledQuestion({ question, answer: { selected: ['Long'], custom: 'Both, really' } }))

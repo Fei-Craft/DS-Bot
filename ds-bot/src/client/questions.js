@@ -450,11 +450,11 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
 
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
-export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
+export function AskUserCell({ sessionId, callId, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId]
   const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
-  const closed = !isPending && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
+  const closed = isPending ? undefined : closedAs
   const cellRef = useRef(null)
   const phase = held ? 'held' : isPending ? `pending:${question.id}` : closed !== undefined ? `closed:${closed}` : 'gone'
   useMorph(cellRef, phase)

@@ -30976,6 +30976,7 @@ var SHARED_ROSTER_FIELDS = [
   "botTails",
   "releaseNotes",
   "closedCards",
+  "closedCardSeqs",
   "resolvedViews",
   "imageLimits"
 ];
@@ -54134,11 +54135,11 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
     })
   );
 }
-function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
+function AskUserCell({ sessionId, callId, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId];
   const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId;
   const held = isPending && heldCards?.[heldCardKey("question", question.id)] > 0;
-  const closed = !isPending && callId !== void 0 ? roster.closedCards?.[sessionId]?.[callId] : void 0;
+  const closed = isPending ? void 0 : closedAs;
   const cellRef = (0, import_react27.useRef)(null);
   const phase = held ? "held" : isPending ? `pending:${question.id}` : closed !== void 0 ? `closed:${closed}` : "gone";
   useMorph(cellRef, phase);
@@ -54213,6 +54214,19 @@ function AnsweredCell({ node }) {
     question,
     answer: answers.find((answer) => answer.id === question.id) ?? { selected: [] }
   })));
+}
+
+// src/shared/closed-cards.js
+function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq }) {
+  if (typeof modelCallId !== "string" || modelCallId === "") return void 0;
+  const exact = Number.isInteger(callSeq) ? roster?.closedCardSeqs?.[sessionId] : void 0;
+  if (exact !== void 0) {
+    const key = `${modelCallId}@${callSeq}`;
+    if (Object.hasOwn(exact, key)) return exact[key];
+    if (Object.keys(exact).some((item) => item.startsWith(`${modelCallId}@`))) return void 0;
+  }
+  const byId = roster?.closedCards?.[sessionId];
+  return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
 }
 
 // src/client/handoff-card.js
@@ -70459,7 +70473,7 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
-function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, args, done, isError, roster, actions, heldCards }) {
+function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
   const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId;
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
@@ -70470,7 +70484,7 @@ function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, args,
   const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
   const interactive = shown !== null && shown.error === void 0 && (shown.interactive || args?.value?.("await_reply") === true);
-  const closed = interactive && callId !== void 0 ? roster.closedCards?.[sessionId]?.[callId] : void 0;
+  const closed = interactive ? closedAs : void 0;
   const phase = held ? "held" : isPending ? `pending:${record.id}` : done && isError || shown?.error !== void 0 ? "error" : shown === null ? "gone" : interactive ? closed !== void 0 ? `closed:${closed}` : "gone" : "display";
   const cellRef = (0, import_react47.useRef)(null);
   useMorph(cellRef, phase);
@@ -83399,7 +83413,7 @@ var useNullUi = () => null;
 var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
 var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards"];
-var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
+var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "closedCardSeqs", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
 var sameStringList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => item === b2[i]);
 var sameLegacyEntry = (a, b2) => {
   if (a === b2) return true;
@@ -85373,9 +85387,9 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       return (0, import_react72.createElement)(GroupEvent, { prefix: t(verbs[0]), room: tool === "delete_group" ? void 0 : room2, name, roster, actions });
     }
     case "ask_user":
-      return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, arg, argValue, roster, actions, heldCards });
+      return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, closed: closedOutcome(roster, sessionId, call2), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callId: call2.callId, modelCallId: call2.modelCallId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, call2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
@@ -85428,8 +85442,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
-  const closed = roster?.closedCards?.[sessionId];
-  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && call2.callId && closed?.[call2.callId] !== void 0) : callTree(safeRoot);
+  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && closedOutcome(roster, sessionId, call2) !== void 0) : callTree(safeRoot);
   const drawn = calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)));
   const bot = roster?.byId?.[sessionId];
   const readOnly = Boolean(roster?.readOnly);
@@ -85486,7 +85499,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   });
   flushRun();
   return (0, import_react72.createElement)(import_react72.Fragment, null, visibleCalls.map((call2, index) => {
-    const key = call2.callId ?? index;
+    const key = call2.modelCallId ?? call2.callId ?? index;
     const name = toolName(call2) || "tool";
     const isComp = isCua(name);
     const isDrawn = DRAWN.has(name) || isComp;

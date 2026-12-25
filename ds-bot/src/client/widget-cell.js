@@ -220,7 +220,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
 }
 
 // The show_view call in the transcript.
-export function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, args, done, isError, roster, actions, heldCards }) {
+export function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId]
   const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
@@ -233,7 +233,7 @@ export function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId
   const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
   const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })
   const interactive = shown !== null && shown.error === undefined && (shown.interactive || args?.value?.('await_reply') === true)
-  const closed = interactive && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
+  const closed = interactive ? closedAs : undefined
   const phase = held ? 'held'
     : isPending ? `pending:${record.id}`
       : (done && isError) || shown?.error !== undefined ? 'error'
