@@ -7412,6 +7412,7 @@ export function install(rt) {
     const done = new Promise((resolve) => {
       let timer
       let grace
+      let claimTouched = false
       const onAbort = () => finish(null)
       const finish = (value) => {
         if (doneSettled) return
@@ -7428,8 +7429,15 @@ export function install(rt) {
         resolve(value)
       }
       const touch = () => {
+        if (doneSettled) return
         clearTimeout(timer)
         timer = setTimeout(() => finish({ missed: true }), ROOM_REPLY_TIMEOUT_MS)
+      }
+      const touchOnClaim = () => {
+        if (doneSettled || claimTouched) return false
+        claimTouched = true
+        touch()
+        return true
       }
       const touchWorkGrace = (tool) => {
         if (!INSTANT_WORK_TOOLS.has(tool)) grace ??= setTimeout(() => finish({ working: true }), ROOM_WORK_GRACE_MS)
@@ -7465,7 +7473,7 @@ export function install(rt) {
             onTurn(turnNumber)
           }
         },
-        touch, touchWorkGrace, work, say: onStepSay,
+        touch, touchOnClaim, touchWorkGrace, work, say: onStepSay,
         approval: () => finish({ approval: true }),
       })
       signal.addEventListener('abort', onAbort, { once: true })
