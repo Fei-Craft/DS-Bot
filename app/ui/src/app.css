@@ -25,6 +25,8 @@ body[data-ds-dark-theme]{color-scheme:dark}
    moves the window (BAND in src/main.mjs); its first row of controls sits centered in it.
    The system draws its window buttons over the band: at the right end on Windows and Linux,
    at the left end on macOS. */
+@property --bt-overlay-top{syntax:"<length>";inherits:true;initial-value:32px}
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}
 :root{--dsb-band:52px;--bt-overlay-top:calc(var(--dsb-band) + 8px)}
 .dsb-band{position:absolute;inset:0 0 auto;height:var(--dsb-band);pointer-events:none;-webkit-app-region:drag;app-region:drag}
 .dsb-frame :is(button,a,input,textarea,select,label,[role=button]),body>:not(#root){-webkit-app-region:no-drag;app-region:no-drag}
