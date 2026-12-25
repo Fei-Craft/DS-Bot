@@ -11525,3 +11525,37 @@ test('an effort replay alone is listed and binds the receipt, not called nothing
   const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy', confirm: receipt }, 'ga')
   assert.match(String(refused), /The group changed since you read the list/, 'the replay ending voids the receipt')
 })
+
+// An outside-room stop cancels queued user messages (source kind user) by identity,
+// even when they have no ledger dispatch row yet. The preview only counted bot posts.
+test('a queued user message is listed before an outside-room stop', async (t) => {
+  let host
+  host = await start(t, {}, { agents: { get: id => host?.agentOf(id) } })
+  await host.tool('group_goal', {
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'a')
+  host.agentOf('r1').inbox.nextStep.push({ id: 'm-u1', source: { kind: 'user', rpcId: 'rpc-u1' } })
+  const shown = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy' }, 'a')
+  assert.match(String(shown), /queued user message/, 'the queued user message is listed')
+  assert.match(String(shown), /m-u1/, 'the message identity is named')
+  assert.doesNotMatch(String(shown), /nothing is running/, 'the room is not called empty')
+  const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  host.agentOf('r1').inbox.nextStep.push({ id: 'm-u2', source: { kind: 'user', rpcId: 'rpc-u2' } })
+  const refused = await host.tool('group_goal', { action: 'stop', group: 'Ops', reason: 'tidy', confirm: receipt }, 'a')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new queued user message voids the receipt')
+  assert.equal(rt.roomOf('r1').goal.status, 'active', 'the stop did not run')
+})
+
+test('an inside-room stop does not list queued user messages', async (t) => {
+  let host
+  host = await start(t, {}, { agents: { get: id => host?.agentOf(id) } })
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  host.agentOf('r1').inbox.nextStep.push({ id: 'm-u1', source: { kind: 'user', rpcId: 'rpc-u1' } })
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.doesNotMatch(String(shown), /queued user message/, 'the inside-room stop leaves user messages alone')
+})

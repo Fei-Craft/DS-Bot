@@ -11469,6 +11469,61 @@ export function install(rt) {
   // are not touched there). Unset mirrors stopRoomWork: every member, the round,
   // invite slots and pending ledger dispatches. Reads only the sources those paths
   // read; nothing is cancelled, marked, or flushed.
+  // Read-only: the queued user messages (`source.kind === 'user'`) a full-room stop
+  // cancels by inbox/rpc identity, from the same sources
+  // `cancelAllPendingRoomLedgerDispatches` reads. Nothing is changed here: a message
+  // with a matched ledger row is already listed by `dispatchSeqs`, the rest by key.
+  const collectPendingUserCancels = (room, { extraRoomEvents } = {}) => {
+    if (room === undefined) return []
+    const found = new Map()
+    const add = ({ inboxId, rpcId } = {}) => {
+      const msg = typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined
+      const rpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined
+      if (msg === undefined && rpc === undefined) return
+      const key = msg !== undefined ? `user:${msg}` : `userrpc:${rpc}`
+      if (!found.has(key)) found.set(key, { key, inboxId: msg, rpcId: rpc })
+    }
+    const visitPost = (post) => {
+      if (post === null || typeof post !== 'object' || post.botId !== undefined) return
+      add({ inboxId: post.messageId, rpcId: post.rpcId })
+    }
+    for (const list of [laterPosts.get(room.id), rt.roomInbox.get(room.id)]) {
+      for (const post of list ?? []) visitPost(post)
+    }
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      for (const post of byRoom.get(room.id) ?? []) visitPost(post)
+    }
+    const liveRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    if (liveRoomAgent?.inbox !== undefined) {
+      for (const lane of [liveRoomAgent.inbox.nextStep, liveRoomAgent.inbox.nextTurn]) {
+        for (const message of Array.from(lane ?? [])) {
+          if (message?.source?.kind !== 'user') continue
+          add({
+            inboxId: typeof message.id === 'string' ? message.id : undefined,
+            rpcId: typeof message.source?.rpcId === 'string' ? message.source.rpcId : undefined,
+          })
+        }
+      }
+    }
+    const preStepSet = inFlightPreStepRoomMessages.get(room.id)
+    if (preStepSet !== undefined) for (const identity of preStepSet) add(identity)
+    const liveRoomSession = liveSessionOf(rt.sessionOfRoom(room))
+    const usingLive = typeof liveRoomSession?.snapshotEvents === 'function'
+    const sessionEvents = usingLive ? liveRoomSession.snapshotEvents() : (Array.isArray(extraRoomEvents) ? extraRoomEvents : undefined)
+    if (Array.isArray(sessionEvents) && sessionEvents.length > 0) {
+      for (const identity of [
+        ...collectUnlandedSessionInboxUserMessages(sessionEvents),
+        ...collectAbortedStoppedUnlandedRoomClaims(sessionEvents),
+      ]) add(identity)
+      for (const turn of collectUnhandledNativeRoomTurns(sessionEvents, {
+        includeOpenTurn: true,
+        includeAsyncRelayed: true,
+        session: usingLive ? liveRoomSession : undefined,
+      })) add({ inboxId: turn.inboxId, rpcId: turn.rpcId })
+    }
+    return [...found.values()].sort((a, b) => a.key.localeCompare(b.key))
+  }
+
   const roomStopPreview = (roomId, { keepBotId } = {}) => {
     const room = rt.roomOf(roomId)
     if (room === undefined) return undefined
@@ -11551,6 +11606,9 @@ export function install(rt) {
         }
       }
     }
+    // Queued user messages are only cancelled by a full-room stop (`stopRoomWork`);
+    // `stopOtherRoomWork` keeps them in `cancelRoomQueues`.
+    const userMessages = keepBotId === undefined ? collectPendingUserCancels(room) : []
     // `stopRoomWork` settles active reports (`stopRoomReports`); the inside-room stop
     // path leaves them alone, so only a full-room stop lists them.
     let reports = []
@@ -11583,6 +11641,7 @@ export function install(rt) {
       members,
       works,
       queuedPosts: queuedPosts.sort((a, b) => a.key.localeCompare(b.key)),
+      userMessages,
       goalRelays: goalRelays.sort((a, b) => a.key.localeCompare(b.key)),
       inboxUnknown,
       reports,

@@ -235,6 +235,11 @@ const impactOf = (rt, tool, args, exec) => {
           const names = [...new Set(preview.goalRelays.map(relay => rt.botOf?.(relay.botId)?.name ?? relay.botId).filter(Boolean))]
           lines.push(`cancels ${preview.goalRelays.length} queued goal relay${preview.goalRelays.length === 1 ? '' : 's'}${names.length > 0 ? ` (${names.join(', ')})` : ''}`)
         }
+        for (const message of preview.userMessages ?? []) addFact(`usermsg:${message.key}`)
+        if ((preview.userMessages ?? []).length > 0) {
+          const ids = preview.userMessages.map(message => message.inboxId ?? message.rpcId).filter(Boolean)
+          lines.push(`cancels ${preview.userMessages.length} queued user message${preview.userMessages.length === 1 ? '' : 's'} waiting in the room${ids.length > 0 ? ` (${ids.join(', ')})` : ''}`)
+        }
         for (const report of preview.reports ?? []) addFact(`report:${report.id}`)
         if ((preview.reports ?? []).length > 0) {
           const names = [...new Set(preview.reports.map(report => rt.botOf?.(report.botId)?.name ?? report.botId).filter(Boolean))]
