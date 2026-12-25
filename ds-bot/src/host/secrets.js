@@ -1433,7 +1433,7 @@ export function install(rt) {
     }
   }
 
-  async function commit(name, previous, request, onPersisted, { durable = false } = {}) {
+  async function commit(name, previous, request, onPersisted, { durable = false, forceValueChanged = false } = {}) {
     const priorTombstones = groupTombstones
     const current = secrets.get(name)
     if (previous !== undefined) {
@@ -1488,7 +1488,7 @@ export function install(rt) {
     }
     const notes = []
     if (request?.status === 'pending') onPersisted(notes)
-    const valueChanged = previous === undefined || current === undefined
+    const valueChanged = forceValueChanged || previous === undefined || current === undefined
       || current.value !== previous.value || current.kind !== previous.kind
       || current.reference !== previous.reference || current.providerId !== previous.providerId
     reconcile(name, notes, request, { valueChanged })
@@ -1865,7 +1865,7 @@ export function install(rt) {
         const groupPrivate = request.kind === 'replace'
           ? existing?.groupPrivate === true
           : request.roomId !== undefined || existing?.groupPrivate === true
-        const purpose = existing?.purpose || (groupPrivate ? '' : request.purpose)
+        const purpose = existing?.purpose || (groupPrivate || request.roomId !== undefined ? '' : request.purpose)
         const privacy = groupPrivate ? groupPrivacy(existing, botId) : {}
         const requestedBy = request.kind === 'replace'
           ? (existing?.requestedBy ?? botId)
@@ -1894,7 +1894,11 @@ export function install(rt) {
           if (existing?.kind === 'external' && (existing.providerId !== providerId || existing.reference !== reference)) {
             invalidateRefIfUnused(existing.providerId, existing.reference)
           }
-          invalidateRefIfUnused(providerId, reference, { exceptName: request.name })
+          if (request.kind === 'replace' || (existing?.kind === 'external' && existing.providerId === providerId && existing.reference === reference)) {
+            resolver.invalidateRef(providerId, providerConfigOf(providerId), reference)
+          } else {
+            invalidateRefIfUnused(providerId, reference, { exceptName: request.name })
+          }
         } else {
           const value = cleanValue(body.value)
           retireSecretValue(existing)
@@ -1920,7 +1924,7 @@ export function install(rt) {
             ? `The user updated ${request.name} for ${scopeText(scope)}.`
             : `The user saved ${request.name} for ${scopeText(scope)}.`
           notes.push([botId, savedNote(request.name, lead, botId), request, 'saved'])
-        })
+        }, { forceValueChanged: hasRefInput || request.kind === 'replace' })
         return secretView(secrets.get(request.name))
       }
       const name = normalizeName(body.name)
@@ -1945,7 +1949,11 @@ export function install(rt) {
         if (existing?.kind === 'external' && (existing.providerId !== providerId || existing.reference !== reference)) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
-        invalidateRefIfUnused(providerId, reference, { exceptName: name })
+        if (existing?.kind === 'external' && existing.providerId === providerId && existing.reference === reference) {
+          resolver.invalidateRef(providerId, providerConfigOf(providerId), reference)
+        } else {
+          invalidateRefIfUnused(providerId, reference, { exceptName: name })
+        }
       } else {
         const value = cleanValue(body.value)
         retireSecretValue(existing)
@@ -1964,7 +1972,7 @@ export function install(rt) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
       }
-      await commit(name, existing, undefined, undefined, { durable: body.durable === true })
+      await commit(name, existing, undefined, undefined, { durable: body.durable === true, forceValueChanged: hasRefInput })
       return secretView(secrets.get(name))
     },
     async 'secret-refresh-external'(body) {

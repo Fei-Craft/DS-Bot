@@ -1815,3 +1815,47 @@ test('read-only window refuses request_secret rotate: true without creating a ca
   assert.match(res.text, /^No card can be shown now\./)
   assert.deepEqual((await bench.view()).secretRequests.b2 ?? [], [])
 })
+
+test('group rotate: true does not persist group request.purpose onto a team secret with empty purpose', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  await bench.view()
+  const name = 'EMPTY_PURPOSE_KEY'
+  const groupPurpose = 'Sensitive group context'
+  assert.equal((await bench.call('secret-set', { name, value: fresh(), scope: 'all', purpose: '' })).ok, true)
+
+  const asked = await bench.tool('request_secret', { name, purpose: groupPurpose, rotate: true }, 'g-b2')
+  assert.equal(asked.concluded, true)
+  const [req] = (await bench.view()).secretRequests.b2
+  assert.equal(req.kind, 'replace')
+
+  const saved = await bench.call('secret-set', { requestId: req.id, value: fresh() })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.equal(saved.value.purpose, '', 'group-origin purpose must never be persisted onto a shared secret')
+  const listed = await bench.tool('list_secrets', {}, 'm1')
+  assert.equal(listed.text.includes(groupPurpose), false)
+})
+
+test('in-place rotation of an external 1Password secret with the same op:// reference settles sibling replace cards', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  const ref = 'op://Prod/API/token'
+  assert.equal((await bench.call('secret-set', { name: 'OP_SHARED', reference: ref, scope: ['m1', 'b2'] })).ok, true)
+  assert.equal((await bench.call('secret-set', { name: 'OP_ALIAS', reference: ref, scope: ['m1'] })).ok, true)
+
+  // Both m1 and b2 request an in-place rotation for OP_SHARED.
+  await bench.tool('request_secret', { name: 'OP_SHARED', purpose: 'Expired 1', rotate: true }, 'm1')
+  await bench.tool('request_secret', { name: 'OP_SHARED', purpose: 'Expired 2', rotate: true }, 'b2')
+  const before = await bench.view()
+  const m1Req = before.secretRequests.m1[0]
+  const b2Req = before.secretRequests.b2[0]
+  assert.equal(m1Req.kind, 'replace')
+  assert.equal(b2Req.kind, 'replace')
+
+  // User confirms Update on m1's card keeping the same op:// reference.
+  const updated = await bench.call('secret-set', { requestId: m1Req.id, reference: ref })
+  assert.equal(updated.ok, true, JSON.stringify(updated.error))
+  const after = await bench.view()
+  assert.equal(after.secretRequests.m1[0].status, 'saved')
+  assert.equal(after.secretRequests.b2[0].status, 'saved', 'sibling replace card must settle on in-place external ref rotation')
+})
