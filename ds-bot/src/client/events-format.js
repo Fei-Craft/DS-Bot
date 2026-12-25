@@ -82,14 +82,38 @@ export const HTTP_METHOD_OPTIONS = [
 
 export const POLLING_KINDS = new Set(['github', 'http', 'folder', 'mail', 'watchdog'])
 
+export const INTERNAL_SOURCE_KINDS = new Set(['session', 'work', 'room', 'watchdog', 'host', 'team'])
 export const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'folder', 'mail', 'push', 'api', 'external'])
 
+// Mirrors `ds-bot/src/host/events/envelope.js:normalizeTrust` (fail-closed).
 export function isExternalEventTrust(env) {
   if (!env || typeof env !== 'object') return false
-  if (env.trust === 'external_untrusted') return true
   if (env.source?.actorTrusted === false || env.actorTrusted === false) return true
-  const kind = String(env.source?.kind ?? env.sourceKind ?? env.watchKind ?? '').trim()
-  return env.trust !== 'internal' && EXTERNAL_SOURCE_KINDS.has(kind)
+  const rawTrust = typeof env.trust === 'string' ? env.trust.trim().toLowerCase() : ''
+  if (rawTrust === 'external_untrusted' || rawTrust === 'external') return true
+  if (rawTrust === 'internal' || rawTrust === 'team') return false
+  const kind = String(env.source?.kind ?? env.sourceKind ?? env.watchKind ?? '').trim().toLowerCase()
+  return !INTERNAL_SOURCE_KINDS.has(kind)
+}
+
+export function formatWatchDuration(raw) {
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  const sec = Math.round(n)
+  if (sec < 60) return `${sec}s`
+  if (sec % 3600 === 0) return `${sec / 3600}h`
+  if (sec > 3600 && sec % 60 === 0) return `${Math.floor(sec / 3600)}h ${(sec % 3600) / 60}m`
+  if (sec % 60 === 0) return `${sec / 60}m`
+  if (sec > 60) return `${Math.floor(sec / 60)}m ${sec % 60}s`
+  return `${sec}s`
+}
+
+function humanizeToken(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text) return ''
+  if (!text.includes('_')) return text
+  const words = text.replace(/_/g, ' ').trim()
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : ''
 }
 
 export const DEFAULT_WATCH_INTERVALS = Object.freeze({
@@ -123,7 +147,8 @@ export function modeLabel(mode) {
 
 export function httpModeLabel(mode) {
   if (!mode) return ''
-  return optionLabel(HTTP_MODE_OPTIONS, mode)
+  const found = HTTP_MODE_OPTIONS.find(([id]) => id === mode)
+  return found ? t(found[1]) : humanizeToken(mode)
 }
 
 export function statusLabel(status) {
@@ -182,8 +207,8 @@ export function watchSourceSummary(watch, roster) {
       const events = Array.isArray(cfg.events) && cfg.events.length > 0
         ? listOptionLabels(WORK_EVENT_OPTIONS, cfg.events)
         : (Array.isArray(cfg.states) && cfg.states.length > 0 ? cfg.states.join(', ') : '')
-      const stale = Array.isArray(cfg.events) && cfg.events.includes('stale') && Number.isFinite(Number(cfg.staleAfterSec)) && Number(cfg.staleAfterSec) > 0
-        ? `${Math.round(Number(cfg.staleAfterSec))}s`
+      const stale = Array.isArray(cfg.events) && cfg.events.includes('stale')
+        ? formatWatchDuration(cfg.staleAfterSec)
         : ''
       return [ref, events, stale].filter(Boolean).join(' · ')
     }
@@ -230,7 +255,7 @@ export function watchSourceSummary(watch, roster) {
       const workRaw = cfg.workRef || cfg.workId || ''
       const work = workRaw ? `#${String(workRaw).replace(/^#/, '')}` : ''
       const rawStale = cfg.staleAfterSec ?? cfg.timeoutSec
-      const stale = Number.isFinite(Number(rawStale)) && Number(rawStale) > 0 ? `${Math.round(Number(rawStale))}s` : ''
+      const stale = formatWatchDuration(rawStale)
       return [who, work, stale].filter(Boolean).join(' · ')
     }
     default:

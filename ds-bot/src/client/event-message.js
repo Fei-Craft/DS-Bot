@@ -1,9 +1,9 @@
 // Conversation event renderer for `role: 'event'` turns in both DSH and Desktop transcripts.
 // Uses the canonical settled `DeepView` card (title, detail, meta, badge, expandable body)
 // and clearly separates internal events from untrusted external sources.
-import { createElement as h, useState } from 'react'
+import { createElement as h, Fragment, useState } from 'react'
 import { ShieldIcon } from './icons.js'
-import { DeepView, DeepViewActions } from './ui/deep-view.js'
+import { DeepView, DeepViewActions, DeepViewCode } from './ui/deep-view.js'
 import { t } from './i18n.js'
 import { clockLabel, contentText, messageClock } from './text.js'
 import { isExternalEventTrust, kindLabel, WatchIcon } from './events-format.js'
@@ -125,19 +125,20 @@ export function EventMessageRow({ event: rawEvent, source, content, time, action
   if (!event || typeof event !== 'object') return null
   const isExternal = isExternalEventTrust(event)
   const trust = isExternal ? 'external_untrusted' : 'internal'
-  const sourceText = [
-    event.sourceKind ? kindLabel(event.sourceKind) : '',
-    event.sourceName || '',
-  ].filter(Boolean).join(' · ')
-  const metaParts = [
-    event.eventType,
-    event.actor ? `${t('Actor')}: ${event.actor}` : '',
-    event.watchId ? `${t('Watch')}: ${event.watchId}` : '',
+  const sourceName = event.sourceName || (event.sourceKind ? kindLabel(event.sourceKind) : '')
+  const metaRows = [
+    event.eventType ? [t('Event'), event.eventType] : null,
+    event.actor ? [t('Actor'), event.actor] : null,
+    event.watchId ? [t('Watch'), event.watchId] : null,
   ].filter(Boolean)
-  const headMetaParts = [sourceText, Number.isFinite(time) ? messageClock(time) : ''].filter(Boolean)
-  const hasDetail = Boolean(event.body) || metaParts.length > 0 || isExternal
+  const hasDetail = Boolean(event.body) || metaRows.length > 0 || isExternal
   const canOpenSettings = typeof actions?.openSettings === 'function'
-  const detail = event.summary || null
+  const detail = event.summary || sourceName
+    ? h('span', { className: 'bt-ev-msg-sub' },
+        sourceName ? h('span', { className: 'bt-ev-msg-src' }, sourceName) : null,
+        sourceName && event.summary ? h('span', { className: 'bt-ev-msg-sep', 'aria-hidden': true }, ' · ') : null,
+        event.summary ? h('span', { className: 'bt-ev-msg-sum' }, event.summary) : null)
+    : null
 
   return h('div', { className: 'bt-q-inline bt-ev-msg-inline' },
     h(DeepView, {
@@ -148,14 +149,15 @@ export function EventMessageRow({ event: rawEvent, source, content, time, action
       icon: h(isExternal ? ShieldIcon : WatchIcon),
       title: event.title,
       detail,
-      headMeta: headMetaParts.length > 0
-        ? h('div', {
-            className: 'bt-ev-msg-meta',
-            title: Number.isFinite(time) ? clockLabel(time) : undefined,
-          }, headMetaParts.join(' · '))
+      headMeta: Number.isFinite(time)
+        ? h('span', {
+            className: 'bt-ev-msg-time',
+            title: clockLabel(time),
+          }, messageClock(time))
         : null,
       badge: h('span', {
         className: 'bt-q-badge bt-ev-msg-badge',
+        'data-trust': trust,
         'data-tone': isExternal ? 'warn' : undefined,
       }, isExternal ? t('External source') : t('Internal event')),
       expandable: hasDetail,
@@ -167,10 +169,14 @@ export function EventMessageRow({ event: rawEvent, source, content, time, action
     isExternal
       ? h('div', { className: 'bt-ev-msg-warn' }, h(ShieldIcon), t('Untrusted external content'))
       : null,
-    metaParts.length > 0 ? h('div', { className: 'bt-ev-msg-meta' }, metaParts.join(' · ')) : null,
-    event.body ? h('pre', { className: 'dsb-tool-pre' }, event.body) : null,
+    metaRows.length > 0
+      ? h('dl', { className: 'bt-ev-msg-kv' },
+          metaRows.map(([k, v]) => h(Fragment, { key: k }, h('dt', null, k), h('dd', null, v))))
+      : null,
+    event.body ? h(DeepViewCode, { label: null, text: event.body, foldLines: 10, foldChars: 900, copyable: true }) : null,
     canOpenSettings
       ? h(DeepViewActions, {
+          className: 'bt-ev-msg-foot',
           actions: [{
             key: 'watches',
             label: t('Open Watches'),

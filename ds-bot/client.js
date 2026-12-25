@@ -4327,7 +4327,10 @@ var init_zh = __esm({
       "Resume watch": "恢复监听",
       "Actor": "触发者",
       "Untrusted external content": "不可信外部内容",
-      "Open Watches": "前往监听设置"
+      "Open Watches": "前往监听设置",
+      "Unread only": "仅未读",
+      "1 watch": "1 个监听",
+      "{count} watches": "{count} 个监听"
     };
     Object.assign(ZH, HOST_ZH);
   }
@@ -8326,6 +8329,9 @@ var init_ja = __esm({
       "Actor": "実行者",
       "Untrusted external content": "信頼されていない外部コンテンツ",
       "Open Watches": "監視設定を開く",
+      "Unread only": "未読のみ",
+      "1 watch": "1 件の監視",
+      "{count} watches": "{count} 件の監視",
       "OpenSSH not found": "OpenSSH が見つかりません",
       "Exposes port on all interfaces; use a wss:// proxy": "すべてのインターフェースにポートを公開します。wss:// プロキシと併用してください",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "公式リレー、カスタムリレーサーバー、Tailscale、または SSH トンネルを選択します。",
@@ -13201,6 +13207,9 @@ var init_ko = __esm({
       "Actor": "주체",
       "Untrusted external content": "신뢰할 수 없는 외부 콘텐츠",
       "Open Watches": "감시 설정 열기",
+      "Unread only": "읽지 않은 메일만",
+      "1 watch": "감시 1개",
+      "{count} watches": "감시 {count}개",
       "OpenSSH not found": "OpenSSH를 찾을 수 없습니다",
       "Exposes port on all interfaces; use a wss:// proxy": "모든 인터페이스에 포트가 노출됩니다. wss:// 프록시와 함께 사용하세요",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "공식 릴레이, 사용자 지정 릴레이 서버, Tailscale 또는 SSH 터널을 선택하세요.",
@@ -18077,6 +18086,9 @@ var init_es = __esm({
       "Actor": "Actor",
       "Untrusted external content": "Contenido externo no confiable",
       "Open Watches": "Abrir observadores",
+      "Unread only": "Solo no leídos",
+      "1 watch": "1 observador",
+      "{count} watches": "{count} observadores",
       "OpenSSH not found": "No se encontró OpenSSH",
       "Exposes port on all interfaces; use a wss:// proxy": "Expone el puerto en todas las interfaces; usa un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Elige el relé oficial, un servidor de relé personalizado, Tailscale o un túnel SSH.",
@@ -22909,6 +22921,9 @@ var init_fr = __esm({
       "Actor": "Acteur",
       "Untrusted external content": "Contenu externe non fiable",
       "Open Watches": "Ouvrir les veilles",
+      "Unread only": "Non lus uniquement",
+      "1 watch": "1 veille",
+      "{count} watches": "{count} veilles",
       "OpenSSH not found": "OpenSSH introuvable",
       "Exposes port on all interfaces; use a wss:// proxy": "Expose le port sur toutes les interfaces ; utilisez un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Choisissez le relais officiel, un serveur relais personnalisé, Tailscale ou un tunnel SSH.",
@@ -27784,6 +27799,9 @@ var init_de = __esm({
       "Actor": "Akteur",
       "Untrusted external content": "Nicht vertrauenswürdiger externer Inhalt",
       "Open Watches": "Beobachter öffnen",
+      "Unread only": "Nur ungelesene",
+      "1 watch": "1 Beobachter",
+      "{count} watches": "{count} Beobachter",
       "OpenSSH not found": "OpenSSH nicht gefunden",
       "Exposes port on all interfaces; use a wss:// proxy": "Gibt den Port auf allen Schnittstellen frei; nutze einen wss://-Proxy",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Wähle das offizielle Relay, einen eigenen Relay-Server, Tailscale oder einen SSH-Tunnel.",
@@ -47381,17 +47399,46 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11px;line-height:15px;font-weight:500;white-space:nowrap;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-ev-trust svg{width:11px;height:11px;flex:none}
-.bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
-.bt-q.bt-q-settled.bt-ev-msg{padding:12px 14px;gap:4px}
-.bt-ev-msg .bt-card-icon{color:var(--bt-ink-2)}
-.bt-ev-msg .bt-card-icon svg{width:15px;height:15px}
-.bt-q.bt-ev-msg[data-trust=external_untrusted]{--bt-q-edge:color-mix(in srgb,var(--bt-warn) 30%,var(--bt-line))}
-.bt-ev-msg[data-trust=external_untrusted] .bt-card-icon{color:var(--bt-warn)}
-.bt-ev-msg .bt-q-detail{overflow-wrap:anywhere}
-.bt-ev-msg-meta{font-size:11.5px;line-height:16px;color:var(--bt-ink-3);overflow-wrap:anywhere}
-.bt-q-badge.bt-ev-msg-badge[data-tone=warn]{border:1px solid color-mix(in srgb,var(--bt-warn) 32%,transparent);background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-star) 12%,transparent);color:var(--bt-warn)}
+.bt-ev-msg-inline{margin:3px 0 4px}
+.bt-q.bt-q-settled.bt-ev-msg{--bt-q-py:9px;--bt-q-px:12px;--bt-ev-warn-bar:color-mix(in srgb,var(--bt-star) 72%,var(--bt-warn));position:relative;max-width:min(500px,86%);gap:0;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 2%,var(--bt-card));box-shadow:inset 0 0 0 .5px var(--bt-line);overflow:hidden}
+body[data-ds-dark-theme] .bt-q.bt-q-settled.bt-ev-msg{--bt-ev-warn-bar:color-mix(in srgb,var(--bt-warn) 78%,transparent);background:color-mix(in srgb,var(--bt-ink) 3%,var(--bt-card))}
+.bt-q.bt-q-settled.bt-ev-msg[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-star) 3.5%,var(--bt-card))}
+body[data-ds-dark-theme] .bt-q.bt-q-settled.bt-ev-msg[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 4.5%,var(--bt-card))}
+.bt-q.bt-q-settled.bt-ev-msg[data-trust=external_untrusted]::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2.5px;border-radius:999px;background:var(--bt-ev-warn-bar);pointer-events:none}
+.bt-q.bt-q-settled.bt-ev-msg[data-expandable]:not([data-open]):hover{background:color-mix(in srgb,var(--bt-ink) 3.5%,var(--bt-card));box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-q.bt-q-settled.bt-ev-msg[data-trust=external_untrusted][data-expandable]:not([data-open]):hover{background:color-mix(in srgb,var(--bt-star) 5.5%,var(--bt-card))}
+body[data-ds-dark-theme] .bt-q.bt-q-settled.bt-ev-msg[data-trust=external_untrusted][data-expandable]:not([data-open]):hover{background:color-mix(in srgb,var(--bt-warn) 7%,var(--bt-card))}
+.bt-ev-msg>.bt-q-head{display:grid;grid-template-columns:16px minmax(0,1fr) auto 16px;grid-template-rows:auto auto;column-gap:8px;row-gap:1px;align-items:start}
+.bt-ev-msg>.bt-q-fold{width:calc(100% + var(--bt-q-px) * 2);margin:calc(var(--bt-q-py) * -1) calc(var(--bt-q-px) * -1);padding:var(--bt-q-py) var(--bt-q-px);border-radius:12px}
+.bt-ev-msg[data-open]>.bt-q-fold{border-radius:12px 12px 0 0}
+.bt-ev-msg .bt-card-icon{grid-column:1;grid-row:1;align-self:center;min-height:18px;color:var(--bt-ink-3)}
+.bt-ev-msg .bt-card-icon svg{width:14px;height:14px}
+.bt-ev-msg[data-trust=external_untrusted] .bt-card-icon{color:var(--bt-ev-warn-bar)}
+.bt-ev-msg .bt-q-text{display:contents}
+.bt-ev-msg .bt-q-title{grid-column:2;grid-row:1;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ev-msg[data-open] .bt-q-title{white-space:normal}
+.bt-ev-msg .bt-q-badge.bt-ev-msg-badge{grid-column:3;grid-row:1;justify-self:end;align-self:center;height:auto;padding:0;border:0;background:none;color:var(--bt-ink-3);font-size:11px;line-height:16px;font-weight:400;white-space:nowrap}
+.bt-ev-msg .bt-q-badge.bt-ev-msg-badge[data-tone=warn]{height:18px;padding:0 6px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-star) 13%,transparent);color:var(--bt-warn);font-weight:500;line-height:18px}
+body[data-ds-dark-theme] .bt-ev-msg .bt-q-badge.bt-ev-msg-badge[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 13%,transparent)}
+.bt-ev-msg .bt-q-chevron{grid-column:4;grid-row:1;align-self:center;width:16px;height:16px}
+.bt-ev-msg .bt-q-chevron svg{width:13px;height:13px}
+.bt-ev-msg .bt-q-detail{grid-column:2;grid-row:2;min-width:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ev-msg[data-open] .bt-q-detail{white-space:normal;overflow-wrap:anywhere}
+.bt-ev-msg-src{color:var(--bt-ink-3)}
+.bt-ev-msg-sep{color:var(--bt-ink-3)}
+.bt-ev-msg-time{grid-column:3;grid-row:2;justify-self:end;align-self:start;font-size:11px;line-height:17px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-ev-msg>.bt-q-expand{gap:8px;margin-top:9px;padding-top:9px;padding-left:24px;border-top:.5px solid var(--bt-line)}
 .bt-ev-msg-warn{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;line-height:16px;font-weight:500;color:var(--bt-warn)}
 .bt-ev-msg-warn svg{width:12px;height:12px;flex:none}
+.bt-ev-msg-kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0;font-size:11.5px;line-height:16px}
+.bt-ev-msg-kv dt{color:var(--bt-ink-3)}
+.bt-ev-msg-kv dd{margin:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:11.5px;overflow-wrap:anywhere;user-select:text}
+.bt-ev-msg .dsb-tool-sec{margin-top:2px}
+.bt-ev-msg-foot{margin-top:0;gap:6px}
+.bt-ev-msg-foot .bt-q-btn{height:28px;padding:0 10px;border-radius:8px;font-size:12px;font-weight:500;color:var(--bt-ink-2)}
+.bt-ev-msg-foot .bt-q-btn:hover:not(:disabled){color:var(--bt-ink)}
+@media (max-width:640px){.bt-q.bt-q-settled.bt-ev-msg{max-width:100%}.bt-ev-msg>.bt-q-expand{padding-left:0}}
 .bt-event-group{display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-event-group[data-align=start]{align-self:flex-start;margin:4px 0}
 .bt-event-group:not([data-open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
@@ -51187,39 +51234,47 @@ var ISLAND_CSS = `
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 :where(.bt-watch-island-bar[data-tone=active] .bt-island-pod-ico){color:var(--bt-green)}
-:where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-ico){color:var(--bt-warn)}
+:where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-ico){color:color-mix(in srgb,var(--bt-star) 72%,var(--bt-warn))}
 :where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-ico){color:var(--bt-danger)}
-:where(.bt-watch-island-panel .bt-island-panel-body){gap:6px;padding:10px 12px}
-:where(.bt-watch-island-undo){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+:where(.bt-watch-island-sep){color:var(--bt-ink-3);font-weight:400}
+:where(.bt-watch-island-seg[data-tone=warn]){color:var(--bt-warn)}
+:where(.bt-watch-island-seg[data-tone=error]){color:var(--bt-danger)}
+:where(.bt-watch-island-panel .bt-island-panel-body){gap:4px;padding:6px 8px 8px}
+:where(.bt-watch-island-undo){display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 4px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 :where(.bt-watch-island-undo-text){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:where(.bt-watch-island-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-:where(.bt-watch-island-row){display:flex;align-items:flex-start;gap:8px;min-width:0}
+:where(.bt-watch-island-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+:where(.bt-watch-island-row){display:flex;align-items:flex-start;gap:10px;min-width:0;padding:9px 8px;border-radius:8px;transition:background-color .12s ease}
+:where(.bt-watch-island-row+.bt-watch-island-row){position:relative}
+:where(.bt-watch-island-row+.bt-watch-island-row)::before{content:"";position:absolute;top:0;left:25px;right:8px;height:.5px;background:var(--bt-line)}
+:where(.bt-watch-island-row:hover){background:color-mix(in srgb,var(--bt-hover) 68%,transparent)}
+:where(.bt-watch-island-row:hover::before,.bt-watch-island-row:hover+.bt-watch-island-row::before){opacity:0}
 :where(.bt-watch-island-row[data-busy]){opacity:.45}
 :where(.bt-watch-island-dot){flex:none;width:7px;height:7px;margin-top:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 :where(.bt-watch-island-dot[data-status=active]){background:var(--bt-green)}
-:where(.bt-watch-island-dot[data-status=paused]){background:var(--bt-warn)}
+:where(.bt-watch-island-dot[data-status=paused]){background:color-mix(in srgb,var(--bt-star) 78%,var(--bt-warn))}
 :where(.bt-watch-island-dot[data-status=error]){background:var(--bt-danger)}
 :where(.bt-watch-island-copy){flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 :where(.bt-watch-island-name-row){display:flex;align-items:center;gap:6px;min-width:0}
 :where(.bt-watch-island-name){font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:where(.bt-watch-island-badge){flex:none;padding:1px 6px;border-radius:999px;font-size:11px;line-height:15px;font-weight:500;background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn)}
-:where(.bt-watch-island-badge[data-tone=error]){background:color-mix(in srgb,var(--bt-danger) 14%,transparent);color:var(--bt-danger)}
+:where(.bt-watch-island-badge){flex:none;padding:1px 6px;border-radius:999px;font-size:11px;line-height:15px;font-weight:500;background:color-mix(in srgb,var(--bt-star) 12%,transparent);color:var(--bt-warn)}
+:where(.bt-watch-island-badge[data-tone=error]){background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 :where(.bt-watch-island-sub){font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-watch-island-reason){font-size:12px;line-height:16px;color:var(--bt-warn);overflow-wrap:anywhere}
 :where(.bt-watch-island-reason[data-tone=error]){color:var(--bt-danger)}
-:where(.bt-watch-island-acts){flex:none;display:inline-flex;align-items:center;gap:2px}
-:where(.bt-watch-island-btn){width:26px;height:26px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+:where(.bt-watch-island-acts){flex:none;display:inline-flex;align-items:center;gap:2px;margin-top:-2px}
+:where(.bt-watch-island-btn){width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease}
 :where(.bt-watch-island-btn:hover:not(:disabled)){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-watch-island-btn[data-tone=warn]){color:var(--bt-warn)}
 :where(.bt-watch-island-btn[data-tone=error]){color:var(--bt-danger)}
-:where(.bt-watch-island-btn.bt-watch-island-del:hover:not(:disabled)){background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
-:where(.bt-watch-island-btn.bt-watch-island-del[data-confirm]){width:auto;padding:0 8px;background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger);font-size:11.5px;font-weight:500}
+:where(.bt-watch-island-btn.bt-watch-island-del:hover:not(:disabled)){background:var(--bt-danger-soft);color:var(--bt-danger)}
+:where(.bt-watch-island-btn.bt-watch-island-del[data-confirm]){width:auto;padding:0 8px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:11.5px;font-weight:500}
 :where(.bt-watch-island-btn:disabled){opacity:.4;cursor:default}
 :where(.bt-watch-island-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
-:where(.bt-watch-island-btn svg){width:13px;height:13px}
+:where(.bt-watch-island-btn svg){width:14px;height:14px}
 :where(.bt-watch-island-foot){display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}
-:where(.bt-watch-island-foot-meta){font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-:where(.bt-watch-island-err){font-size:12px;line-height:16px;color:var(--bt-danger)}
+:where(.bt-watch-island-foot-meta){font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+:where(.bt-watch-island-manage){height:28px;padding:0 11px;font-size:12px}
+:where(.bt-watch-island-err){padding:4px 8px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
 `;
 
@@ -54229,13 +54284,34 @@ var HTTP_METHOD_OPTIONS = [
   ["HEAD", "HEAD"]
 ];
 var POLLING_KINDS = /* @__PURE__ */ new Set(["github", "http", "folder", "mail", "watchdog"]);
+var INTERNAL_SOURCE_KINDS = /* @__PURE__ */ new Set(["session", "work", "room", "watchdog", "host", "team"]);
 var EXTERNAL_SOURCE_KINDS = /* @__PURE__ */ new Set(["github", "http", "folder", "mail", "push", "api", "external"]);
 function isExternalEventTrust(env) {
   if (!env || typeof env !== "object") return false;
-  if (env.trust === "external_untrusted") return true;
   if (env.source?.actorTrusted === false || env.actorTrusted === false) return true;
-  const kind = String(env.source?.kind ?? env.sourceKind ?? env.watchKind ?? "").trim();
-  return env.trust !== "internal" && EXTERNAL_SOURCE_KINDS.has(kind);
+  const rawTrust = typeof env.trust === "string" ? env.trust.trim().toLowerCase() : "";
+  if (rawTrust === "external_untrusted" || rawTrust === "external") return true;
+  if (rawTrust === "internal" || rawTrust === "team") return false;
+  const kind = String(env.source?.kind ?? env.sourceKind ?? env.watchKind ?? "").trim().toLowerCase();
+  return !INTERNAL_SOURCE_KINDS.has(kind);
+}
+function formatWatchDuration(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const sec = Math.round(n);
+  if (sec < 60) return `${sec}s`;
+  if (sec % 3600 === 0) return `${sec / 3600}h`;
+  if (sec > 3600 && sec % 60 === 0) return `${Math.floor(sec / 3600)}h ${sec % 3600 / 60}m`;
+  if (sec % 60 === 0) return `${sec / 60}m`;
+  if (sec > 60) return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+  return `${sec}s`;
+}
+function humanizeToken(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "";
+  if (!text.includes("_")) return text;
+  const words = text.replace(/_/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
 }
 var DEFAULT_WATCH_INTERVALS = Object.freeze({
   github: 90,
@@ -54263,7 +54339,8 @@ function modeLabel(mode) {
 }
 function httpModeLabel(mode) {
   if (!mode) return "";
-  return optionLabel(HTTP_MODE_OPTIONS, mode);
+  const found = HTTP_MODE_OPTIONS.find(([id]) => id === mode);
+  return found ? t(found[1]) : humanizeToken(mode);
 }
 function statusLabel(status) {
   switch (status) {
@@ -54324,7 +54401,7 @@ function watchSourceSummary(watch2, roster) {
       const refRaw = cfg.workRef || cfg.workId || "";
       const ref = refRaw ? `#${String(refRaw).replace(/^#/, "")}` : "";
       const events = Array.isArray(cfg.events) && cfg.events.length > 0 ? listOptionLabels(WORK_EVENT_OPTIONS, cfg.events) : Array.isArray(cfg.states) && cfg.states.length > 0 ? cfg.states.join(", ") : "";
-      const stale = Array.isArray(cfg.events) && cfg.events.includes("stale") && Number.isFinite(Number(cfg.staleAfterSec)) && Number(cfg.staleAfterSec) > 0 ? `${Math.round(Number(cfg.staleAfterSec))}s` : "";
+      const stale = Array.isArray(cfg.events) && cfg.events.includes("stale") ? formatWatchDuration(cfg.staleAfterSec) : "";
       return [ref, events, stale].filter(Boolean).join(" · ");
     }
     case "github": {
@@ -54363,7 +54440,7 @@ function watchSourceSummary(watch2, roster) {
       const workRaw = cfg.workRef || cfg.workId || "";
       const work = workRaw ? `#${String(workRaw).replace(/^#/, "")}` : "";
       const rawStale = cfg.staleAfterSec ?? cfg.timeoutSec;
-      const stale = Number.isFinite(Number(rawStale)) && Number(rawStale) > 0 ? `${Math.round(Number(rawStale))}s` : "";
+      const stale = formatWatchDuration(rawStale);
       return [who, work, stale].filter(Boolean).join(" · ");
     }
     default:
@@ -54476,19 +54553,21 @@ function EventMessageRow({ event: rawEvent, source, content, time, actions }) {
   if (!event || typeof event !== "object") return null;
   const isExternal = isExternalEventTrust(event);
   const trust = isExternal ? "external_untrusted" : "internal";
-  const sourceText = [
-    event.sourceKind ? kindLabel(event.sourceKind) : "",
-    event.sourceName || ""
-  ].filter(Boolean).join(" · ");
-  const metaParts = [
-    event.eventType,
-    event.actor ? `${t("Actor")}: ${event.actor}` : "",
-    event.watchId ? `${t("Watch")}: ${event.watchId}` : ""
+  const sourceName = event.sourceName || (event.sourceKind ? kindLabel(event.sourceKind) : "");
+  const metaRows = [
+    event.eventType ? [t("Event"), event.eventType] : null,
+    event.actor ? [t("Actor"), event.actor] : null,
+    event.watchId ? [t("Watch"), event.watchId] : null
   ].filter(Boolean);
-  const headMetaParts = [sourceText, Number.isFinite(time) ? messageClock(time) : ""].filter(Boolean);
-  const hasDetail = Boolean(event.body) || metaParts.length > 0 || isExternal;
+  const hasDetail = Boolean(event.body) || metaRows.length > 0 || isExternal;
   const canOpenSettings = typeof actions?.openSettings === "function";
-  const detail = event.summary || null;
+  const detail = event.summary || sourceName ? (0, import_react24.createElement)(
+    "span",
+    { className: "bt-ev-msg-sub" },
+    sourceName ? (0, import_react24.createElement)("span", { className: "bt-ev-msg-src" }, sourceName) : null,
+    sourceName && event.summary ? (0, import_react24.createElement)("span", { className: "bt-ev-msg-sep", "aria-hidden": true }, " · ") : null,
+    event.summary ? (0, import_react24.createElement)("span", { className: "bt-ev-msg-sum" }, event.summary) : null
+  ) : null;
   return (0, import_react24.createElement)(
     "div",
     { className: "bt-q-inline bt-ev-msg-inline" },
@@ -54502,12 +54581,13 @@ function EventMessageRow({ event: rawEvent, source, content, time, actions }) {
         icon: (0, import_react24.createElement)(isExternal ? ShieldIcon : WatchIcon),
         title: event.title,
         detail,
-        headMeta: headMetaParts.length > 0 ? (0, import_react24.createElement)("div", {
-          className: "bt-ev-msg-meta",
-          title: Number.isFinite(time) ? clockLabel(time) : void 0
-        }, headMetaParts.join(" · ")) : null,
+        headMeta: Number.isFinite(time) ? (0, import_react24.createElement)("span", {
+          className: "bt-ev-msg-time",
+          title: clockLabel(time)
+        }, messageClock(time)) : null,
         badge: (0, import_react24.createElement)("span", {
           className: "bt-q-badge bt-ev-msg-badge",
+          "data-trust": trust,
           "data-tone": isExternal ? "warn" : void 0
         }, isExternal ? t("External source") : t("Internal event")),
         expandable: hasDetail,
@@ -54517,9 +54597,14 @@ function EventMessageRow({ event: rawEvent, source, content, time, actions }) {
         dataAttrs: { "data-event-msg": "", "data-trust": trust }
       },
       isExternal ? (0, import_react24.createElement)("div", { className: "bt-ev-msg-warn" }, (0, import_react24.createElement)(ShieldIcon), t("Untrusted external content")) : null,
-      metaParts.length > 0 ? (0, import_react24.createElement)("div", { className: "bt-ev-msg-meta" }, metaParts.join(" · ")) : null,
-      event.body ? (0, import_react24.createElement)("pre", { className: "dsb-tool-pre" }, event.body) : null,
+      metaRows.length > 0 ? (0, import_react24.createElement)(
+        "dl",
+        { className: "bt-ev-msg-kv" },
+        metaRows.map(([k, v]) => (0, import_react24.createElement)(import_react24.Fragment, { key: k }, (0, import_react24.createElement)("dt", null, k), (0, import_react24.createElement)("dd", null, v)))
+      ) : null,
+      event.body ? (0, import_react24.createElement)(DeepViewCode, { label: null, text: event.body, foldLines: 10, foldChars: 900, copyable: true }) : null,
       canOpenSettings ? (0, import_react24.createElement)(DeepViewActions, {
+        className: "bt-ev-msg-foot",
         actions: [{
           key: "watches",
           label: t("Open Watches"),
@@ -94539,6 +94624,10 @@ function isEventsUnavailableError(error) {
   if (code === "bot/not-found" && message === "") return true;
   return false;
 }
+function isEventsRefusedError(error) {
+  if (!error || typeof error !== "object") return false;
+  return String(error.code ?? "").trim() === "bot/refused";
+}
 function targetKeyOf(target) {
   if (!target || typeof target !== "object") return "";
   if (target.kind === "room" && target.roomId) return `room:${target.roomId}`;
@@ -94586,6 +94675,8 @@ var mutationEpoch = 0;
 var resetEpoch = 0;
 var unavailableAt = 0;
 var unavailableActions = null;
+var refusedAt = 0;
+var refusedActions = null;
 var disabledUndoTimer = null;
 var listeners5 = /* @__PURE__ */ new Set();
 function emit(next) {
@@ -94620,6 +94711,8 @@ function resetEventsStore() {
   inFlight = null;
   unavailableAt = 0;
   unavailableActions = null;
+  refusedAt = 0;
+  refusedActions = null;
   clearUndoTimer();
   emit({
     loaded: false,
@@ -94672,6 +94765,8 @@ function publishWatchesPayload(payload) {
   mutationEpoch += 1;
   unavailableAt = 0;
   unavailableActions = null;
+  refusedAt = 0;
+  refusedActions = null;
   const watches = Array.isArray(payload?.watches) ? payload.watches : [];
   const summary = payload?.summary && typeof payload.summary === "object" ? payload.summary : computeSummary(watches);
   let disabledUndo = state.disabledUndo;
@@ -94697,6 +94792,8 @@ function upsertWatchInStore(watch2) {
   mutationEpoch += 1;
   unavailableAt = 0;
   unavailableActions = null;
+  refusedAt = 0;
+  refusedActions = null;
   const prev = state.watches;
   const idx = prev.findIndex((item) => item.id === watch2.id);
   const watches = idx >= 0 ? [...prev.slice(0, idx), watch2, ...prev.slice(idx + 1)] : [watch2, ...prev];
@@ -94752,6 +94849,9 @@ function refreshWatches(actions, opts = {}) {
     const coolingDown = sameActions && unavailableAt > 0 && nowMs - unavailableAt < cooldownMs;
     if (coolingDown) return Promise.resolve(state);
   }
+  if (!retryUnavailable && refusedAt > 0 && actions === refusedActions && nowMs - refusedAt < cooldownMs) {
+    return Promise.resolve(state);
+  }
   if (inFlight) {
     pendingRefresh = {
       actions,
@@ -94787,9 +94887,15 @@ function refreshWatches(actions, opts = {}) {
       if (isEventsUnavailableError(failure)) {
         unavailableAt = nowMs;
         unavailableActions = actions;
+        refusedAt = 0;
+        refusedActions = null;
         clearUndoTimer();
         emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: "", disabledUndo: null });
       } else {
+        if (isEventsRefusedError(failure)) {
+          refusedAt = nowMs;
+          refusedActions = actions;
+        }
         emit({
           ...state,
           loaded: true,
@@ -94861,14 +94967,14 @@ function useEventsStore(actions) {
     refresh: () => refreshWatches(actions, { retryUnavailable: true })
   };
 }
-function useChatWatches(actions, { sessionId = null, botId = null, roomId = null, revision = 0, enabled = true } = {}) {
+function useChatWatches(actions, { sessionId = null, botId = null, roomId = null, revision = 0, alertKey = "", enabled = true } = {}) {
   const [snap, setSnap] = (0, import_react91.useState)(getEventsSnapshot);
   (0, import_react91.useEffect)(() => subscribeEventsStore(setSnap), []);
   (0, import_react91.useEffect)(() => {
     if (!enabled || !botId && !roomId) return;
     if (typeof actions?.eventsWatchesList !== "function") return;
     void refreshWatches(actions);
-  }, [actions, sessionId, botId, roomId, revision, enabled]);
+  }, [actions, sessionId, botId, roomId, revision, alertKey, enabled]);
   if (!enabled) return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false, unavailable: snap.unavailable };
   return { ...watchesForChat(snap, { botId, roomId }), unavailable: snap.unavailable };
 }
@@ -95065,6 +95171,7 @@ function initialDraft(watch2, start, roster) {
     mailFrom: cfg.from ?? "",
     mailSubject: cfg.subject ?? "",
     mailFolder: cfg.folder ?? "INBOX",
+    mailUnreadOnly: cfg.unreadOnly !== false,
     pushSourceId: pushMatch.sourceId ?? "",
     pushThreadKey: pushMatch.threadKey ?? "",
     pushEventTypes: Array.isArray(pushMatch.eventTypes) ? pushMatch.eventTypes.join(", ") : "",
@@ -95158,7 +95265,8 @@ function buildConfig(draft, existingWatch = null) {
         ...pickPreserved(existingCfg, ["account", "limit"]),
         ...draft.mailFrom.trim() !== "" ? { from: draft.mailFrom.trim() } : {},
         ...draft.mailSubject.trim() !== "" ? { subject: draft.mailSubject.trim() } : {},
-        folder: draft.mailFolder.trim() || "INBOX"
+        folder: draft.mailFolder.trim() || "INBOX",
+        ...!draft.mailUnreadOnly || existingCfg.unreadOnly !== void 0 ? { unreadOnly: Boolean(draft.mailUnreadOnly) } : {}
       };
     case "push": {
       const prevMatch = existingCfg.match && typeof existingCfg.match === "object" ? existingCfg.match : {};
@@ -95664,17 +95772,27 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
             )
           ),
           (0, import_react92.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react92.createElement)("span", { className: "bt-bs-label" }, t("Mailbox folder")),
-            (0, import_react92.createElement)("input", {
-              className: "bt-input",
-              value: draft.mailFolder,
-              placeholder: "INBOX",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ mailFolder: event.target.value })
-            })
+            "div",
+            { className: "bt-set-form-row" },
+            (0, import_react92.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react92.createElement)("span", { className: "bt-bs-label" }, t("Mailbox folder")),
+              (0, import_react92.createElement)("input", {
+                className: "bt-input",
+                value: draft.mailFolder,
+                placeholder: "INBOX",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ mailFolder: event.target.value })
+              })
+            ),
+            (0, import_react92.createElement)(
+              "div",
+              { className: "bt-ev-field bt-ev-field-inline" },
+              (0, import_react92.createElement)("span", { className: "bt-bs-label" }, t("Unread only")),
+              (0, import_react92.createElement)(Switch, { on: draft.mailUnreadOnly, label: t("Unread only"), disabled: readOnly, onChange: (mailUnreadOnly) => set({ mailUnreadOnly }) })
+            )
           )
         );
       case "push":
@@ -96010,11 +96128,9 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
   const targetName = watchTargetLabel(watch2.target, roster);
   const targetInSource = Boolean(targetName) && (source === targetName || source.startsWith(`${targetName} · `));
   const lastAt = formatStamp(watch2.lastEventAt);
-  const metaParts = [
-    source || kindLabel(watch2.kind),
-    targetName && !targetInSource ? `→ ${targetName}` : "",
-    lastAt
-  ].filter(Boolean);
+  const sourceBase = source || kindLabel(watch2.kind);
+  const routePart = targetName && !targetInSource ? `${sourceBase} → ${targetName}` : sourceBase;
+  const metaParts = [routePart, lastAt].filter(Boolean);
   return (0, import_react92.createElement)(
     import_react92.Fragment,
     null,
@@ -96029,8 +96145,7 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
       (0, import_react92.createElement)(
         "span",
         { className: "bt-ev-kind-ico", "data-status": watch2.status, "aria-hidden": true },
-        kindIcon(watch2.kind),
-        (0, import_react92.createElement)("span", { className: "bt-ev-dot", "data-status": watch2.status })
+        kindIcon(watch2.kind)
       ),
       (0, import_react92.createElement)(
         "span",
@@ -96038,7 +96153,8 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
         (0, import_react92.createElement)(
           "span",
           { className: "bt-ev-title-line" },
-          (0, import_react92.createElement)("span", { className: "bt-ev-name" }, watch2.name)
+          (0, import_react92.createElement)("span", { className: "bt-ev-name" }, watch2.name),
+          watch2.status === "active" || watch2.status === "paused" || watch2.status === "error" ? (0, import_react92.createElement)("span", { className: "bt-ev-dot", "data-status": watch2.status, "aria-hidden": true }) : null
         ),
         (0, import_react92.createElement)("span", { className: "bt-set-hint bt-ev-meta" }, metaParts.join(" · ")),
         watch2.status === "paused" && watch2.pauseReason ? (0, import_react92.createElement)("span", { className: "bt-ev-note", "data-tone": "warn" }, watch2.pauseReason) : watch2.lastError ? (0, import_react92.createElement)("span", { className: "bt-ev-note", "data-tone": "error" }, watch2.lastError) : null,
@@ -96131,6 +96247,7 @@ function TimelineRow({ item, roster, actions }) {
     env.eventType || ""
   ].filter(Boolean).join(" · ");
   const targetName = watchTargetLabel(env.target, roster);
+  const routeLine = targetName ? sourceLabel ? `${sourceLabel} → ${targetName}` : `→ ${targetName}` : sourceLabel;
   return (0, import_react92.createElement)(
     import_react92.Fragment,
     null,
@@ -96151,18 +96268,22 @@ function TimelineRow({ item, roster, actions }) {
         (0, import_react92.createElement)(
           "span",
           { className: "bt-ev-title-line" },
-          (0, import_react92.createElement)(
-            "span",
-            { className: "bt-ev-trust", "data-trust": trustTone },
-            isExternal ? (0, import_react92.createElement)(ShieldIcon) : null,
-            isExternal ? t("External source") : t("Internal event")
-          ),
           (0, import_react92.createElement)("span", { className: "bt-ev-name" }, env.title || env.eventType || t("Event"))
         ),
         env.summary ? (0, import_react92.createElement)("span", { className: "bt-set-hint bt-ev-tl-summary" }, env.summary) : null,
-        (0, import_react92.createElement)("span", { className: "bt-set-hint bt-ev-meta" }, [sourceLabel, targetName ? `→ ${targetName}` : ""].filter(Boolean).join(" · "))
+        routeLine ? (0, import_react92.createElement)("span", { className: "bt-set-hint bt-ev-meta" }, routeLine) : null
       ),
-      (0, import_react92.createElement)("span", { className: "bt-ev-stamp" }, formatStamp(env.createdAt))
+      (0, import_react92.createElement)(
+        "span",
+        { className: "bt-ev-tl-trail" },
+        (0, import_react92.createElement)(
+          "span",
+          { className: "bt-ev-trust", "data-trust": trustTone },
+          isExternal ? (0, import_react92.createElement)(ShieldIcon) : null,
+          isExternal ? t("External source") : t("Internal event")
+        ),
+        (0, import_react92.createElement)("span", { className: "bt-ev-stamp" }, formatStamp(env.createdAt))
+      )
     ),
     open ? (0, import_react92.createElement)(
       "div",
@@ -96219,10 +96340,10 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const attempts = Number(item.attempts ?? item.retryCount ?? 0);
   const targetName = watchTargetLabel(item.target ?? env?.target, roster);
   const sourceLabel = sourceName && sourceName !== title ? sourceKind && sourceName !== kindLabel(sourceKind) ? `${kindLabel(sourceKind)} · ${sourceName}` : sourceName : sourceKind ? kindLabel(sourceKind) : "";
+  const headPart = [sourceLabel, item.mode ? modeLabel(item.mode) : ""].filter(Boolean).join(" · ");
+  const routePart = targetName ? headPart ? `${headPart} → ${targetName}` : `→ ${targetName}` : headPart;
   const metaParts = [
-    sourceLabel,
-    item.mode ? modeLabel(item.mode) : "",
-    targetName ? `→ ${targetName}` : "",
+    routePart,
     attempts > 0 ? t("{count} attempts", { count: attempts }) : "",
     formatStamp(item.time ?? item.failedAt ?? item.updatedAt ?? item.createdAt)
   ].filter(Boolean);
@@ -96253,26 +96374,30 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
     null,
     (0, import_react92.createElement)(
       "div",
-      { className: "bt-set-row bt-ev-dlq-row", "data-dlq-id": item.id, "data-busy": busy || void 0 },
+      { className: "bt-set-row bt-ev-dlq-row", "data-dlq-id": item.id, "data-trust": isExternal ? "external_untrusted" : "internal", "data-busy": busy || void 0 },
       (0, import_react92.createElement)(
         "span",
         { className: "bt-set-copy bt-ev-copy" },
         (0, import_react92.createElement)(
           "span",
           { className: "bt-ev-title-line" },
-          isExternal ? (0, import_react92.createElement)("span", { className: "bt-ev-trust", "data-trust": "external_untrusted" }, (0, import_react92.createElement)(ShieldIcon), t("External source")) : null,
           (0, import_react92.createElement)("span", { className: "bt-ev-name" }, title)
         ),
         summary ? (0, import_react92.createElement)("span", { className: "bt-set-hint bt-ev-tl-summary" }, summary) : null,
         reason ? (0, import_react92.createElement)("span", { className: "bt-ev-note", "data-tone": "error" }, reason) : null,
         metaParts.length > 0 ? (0, import_react92.createElement)("span", { className: "bt-set-hint bt-ev-meta" }, metaParts.join(" · ")) : null
       ),
-      (0, import_react92.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm bt-with-icon",
-        disabled: busy || readOnly,
-        onClick: replay
-      }, (0, import_react92.createElement)(RefreshIcon), busy ? t("Replaying…") : t("Replay"))
+      (0, import_react92.createElement)(
+        "span",
+        { className: "bt-ev-dlq-trail" },
+        isExternal ? (0, import_react92.createElement)("span", { className: "bt-ev-trust", "data-trust": "external_untrusted" }, (0, import_react92.createElement)(ShieldIcon), t("External source")) : null,
+        (0, import_react92.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon",
+          disabled: busy || readOnly,
+          onClick: replay
+        }, (0, import_react92.createElement)(RefreshIcon), busy ? t("Replaying…") : t("Replay"))
+      )
     ),
     error ? (0, import_react92.createElement)("div", { className: "bt-set-row bt-ev-row-err", role: "alert" }, (0, import_react92.createElement)("span", { className: "bt-danger bt-set-hint" }, error)) : null
   );
@@ -96405,14 +96530,56 @@ function EventsPage({ roster, actions, start = null }) {
     if (tab === "timeline") loadTimeline();
     if (tab === "dlq") loadDlq();
   };
+  const ownerLabel = (0, import_react92.useMemo)(() => {
+    if (!ownerFilter) return "";
+    if (ownerFilter.startsWith("room:")) {
+      const id = ownerFilter.slice(5);
+      return roster?.roomsById?.[id]?.name ?? id;
+    }
+    if (ownerFilter.startsWith("bot:")) {
+      const id = ownerFilter.slice(4);
+      return roster?.byId?.[id]?.name ?? id;
+    }
+    return "";
+  }, [ownerFilter, roster?.byId, roster?.roomsById]);
   const head = (0, import_react92.createElement)(
-    "div",
-    { className: "bt-la-sec-head bt-ev-head" },
+    import_react92.Fragment,
+    null,
     (0, import_react92.createElement)(
       "div",
-      { className: "bt-ev-head-left" },
+      { className: "bt-la-sec-head bt-ev-head" },
       (0, import_react92.createElement)("h3", null, t("Watches")),
-      !store.unavailable ? (0, import_react92.createElement)(Segmented, { label: t("Watches view"), value: tab }, [
+      !store.unavailable ? (0, import_react92.createElement)(
+        "div",
+        { className: "bt-actions" },
+        ownerFilter ? (0, import_react92.createElement)("button", {
+          type: "button",
+          className: "bt-ev-owner-chip",
+          "aria-label": t("Show all"),
+          title: t("Show all"),
+          onClick: () => setOwnerFilter(null)
+        }, ownerLabel || t("Show all"), (0, import_react92.createElement)(CloseIcon)) : null,
+        (0, import_react92.createElement)("button", {
+          type: "button",
+          className: "bt-mini bt-ev-act-btn bt-ev-refresh-btn",
+          "aria-label": t("Refresh"),
+          title: t("Refresh"),
+          onClick: handleRefresh
+        }, (0, import_react92.createElement)(RefreshIcon)),
+        tab === "watches" && !adding && !editing && filteredWatches.length > 0 ? (0, import_react92.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon",
+          disabled: readOnly,
+          onClick: () => {
+            if (!readOnly) openNewForm();
+          }
+        }, (0, import_react92.createElement)(PlusIcon), t("New watch")) : null
+      ) : null
+    ),
+    !store.unavailable ? (0, import_react92.createElement)(
+      "div",
+      { className: "bt-ev-subnav" },
+      (0, import_react92.createElement)(Segmented, { label: t("Watches view"), value: tab }, [
         (0, import_react92.createElement)(
           "button",
           { key: "watches", type: "button", "aria-pressed": tab === "watches", onClick: () => setTab("watches") },
@@ -96424,27 +96591,7 @@ function EventsPage({ roster, actions, start = null }) {
           { key: "dlq", type: "button", "aria-pressed": tab === "dlq", onClick: () => setTab("dlq") },
           dlq.length > 0 ? t("Dead letters ({count})", { count: dlq.length }) : t("Dead letters")
         )
-      ]) : null
-    ),
-    !store.unavailable ? (0, import_react92.createElement)(
-      "div",
-      { className: "bt-actions" },
-      ownerFilter ? (0, import_react92.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwnerFilter(null) }, t("Show all")) : null,
-      (0, import_react92.createElement)("button", {
-        type: "button",
-        className: "bt-mini bt-ev-act-btn",
-        "aria-label": t("Refresh"),
-        title: t("Refresh"),
-        onClick: handleRefresh
-      }, (0, import_react92.createElement)(RefreshIcon)),
-      tab === "watches" && !adding && !editing ? (0, import_react92.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm bt-with-icon",
-        disabled: readOnly,
-        onClick: () => {
-          if (!readOnly) openNewForm();
-        }
-      }, (0, import_react92.createElement)(PlusIcon), t("New watch")) : null
+      ])
     ) : null
   );
   if (!store.loaded) {
@@ -96514,8 +96661,17 @@ function EventsPage({ roster, actions, start = null }) {
       })() : null,
       filteredWatches.length === 0 ? !adding && !editing ? (0, import_react92.createElement)(
         "div",
-        { className: "bt-set-card" },
-        (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("No watches yet.")))
+        { className: "bt-set-card bt-ev-empty" },
+        (0, import_react92.createElement)("span", { className: "bt-ev-empty-mark", "aria-hidden": true }, (0, import_react92.createElement)(WatchIcon)),
+        (0, import_react92.createElement)("span", { className: "bt-ev-empty-title" }, t("No watches yet.")),
+        (0, import_react92.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon",
+          disabled: readOnly,
+          onClick: () => {
+            if (!readOnly) openNewForm();
+          }
+        }, (0, import_react92.createElement)(PlusIcon), t("New watch"))
       ) : null : (0, import_react92.createElement)(
         "div",
         { className: "bt-set-card" },
@@ -96559,8 +96715,9 @@ function EventsPage({ roster, actions, start = null }) {
         (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("Loading…")))
       ) : visibleEvents.length === 0 ? (0, import_react92.createElement)(
         "div",
-        { className: "bt-set-card" },
-        (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("No events recorded yet.")))
+        { className: "bt-set-card bt-ev-empty" },
+        (0, import_react92.createElement)("span", { className: "bt-ev-empty-mark", "aria-hidden": true }, (0, import_react92.createElement)(WatchIcon)),
+        (0, import_react92.createElement)("span", { className: "bt-ev-empty-title" }, t("No events recorded yet."))
       ) : (0, import_react92.createElement)(
         "div",
         { className: "bt-set-card" },
@@ -96586,8 +96743,9 @@ function EventsPage({ roster, actions, start = null }) {
         (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("Loading…")))
       ) : dlq.length === 0 ? (0, import_react92.createElement)(
         "div",
-        { className: "bt-set-card" },
-        (0, import_react92.createElement)("div", { className: "bt-set-row" }, (0, import_react92.createElement)("span", { className: "bt-set-hint" }, t("No dead letters.")))
+        { className: "bt-set-card bt-ev-empty" },
+        (0, import_react92.createElement)("span", { className: "bt-ev-empty-mark", "aria-hidden": true }, (0, import_react92.createElement)(WatchIcon)),
+        (0, import_react92.createElement)("span", { className: "bt-ev-empty-title" }, t("No dead letters."))
       ) : (0, import_react92.createElement)(
         "div",
         { className: "bt-set-card" },
@@ -96608,25 +96766,32 @@ function EventsPage({ roster, actions, start = null }) {
   );
 }
 var EVENTS_CSS = `
-.bt-ev-section{display:flex;flex-direction:column;gap:10px}
+.bt-ev-section{display:flex;flex-direction:column;gap:12px;--bt-ev-warn-bar:color-mix(in srgb,var(--bt-star) 72%,var(--bt-warn))}
+body[data-ds-dark-theme] .bt-ev-section{--bt-ev-warn-bar:color-mix(in srgb,var(--bt-warn) 78%,transparent)}
 .bt-ev-head{flex-wrap:wrap;gap:8px 12px}
-.bt-ev-head-left{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0}
-.bt-ev-empty{align-items:center;gap:8px;padding:28px 20px;text-align:center}
+.bt-ev-subnav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.bt-ev-owner-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px 0 10px;border:0;border-radius:999px;background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-ink));font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease}
+body[data-ds-dark-theme] .bt-ev-owner-chip{color:color-mix(in srgb,var(--bt-accent) 42%,var(--bt-ink))}
+.bt-ev-owner-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-ev-owner-chip svg{width:12px;height:12px;opacity:.72}
+.bt-ev-empty{align-items:center;gap:10px;padding:34px 20px;text-align:center}
 .bt-ev-empty>*+*{border-top:0}
-.bt-ev-empty-mark{width:40px;height:40px;border-radius:50%;corner-shape:round;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2)}
+.bt-ev-empty-mark{width:38px;height:38px;border-radius:50%;corner-shape:round;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3)}
 .bt-ev-empty-mark svg{width:18px;height:18px}
-.bt-ev-empty-title{font-size:13.5px;line-height:20px;font-weight:500;color:var(--bt-ink-2)}
-.bt-ev-row{gap:10px;align-items:center}
-.bt-ev-row[data-status=disabled],.bt-ev-row[data-status=completed]{opacity:.68}
+.bt-ev-empty-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
+.bt-ev-row{gap:12px;align-items:center;transition:background-color .12s ease}
+.bt-ev-row:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-ev-row[data-status=disabled] .bt-ev-name,.bt-ev-row[data-status=completed] .bt-ev-name{color:var(--bt-ink-2)}
+.bt-ev-row[data-status=disabled] .bt-ev-kind-ico,.bt-ev-row[data-status=completed] .bt-ev-kind-ico{opacity:.55}
 .bt-ev-row[data-busy]{opacity:.45}
-.bt-ev-kind-ico{position:relative;flex:none;width:30px;height:30px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center}
+.bt-ev-kind-ico{flex:none;width:32px;height:32px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center}
 .bt-ev-kind-ico svg{width:15px;height:15px}
-.bt-ev-dot{position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);box-shadow:0 0 0 2px var(--bt-card)}
+.bt-ev-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-ev-dot[data-status=active]{background:var(--bt-green)}
-.bt-ev-dot[data-status=paused]{background:var(--bt-warn)}
+.bt-ev-dot[data-status=paused]{background:var(--bt-ev-warn-bar)}
 .bt-ev-dot[data-status=error]{background:var(--bt-danger)}
 .bt-ev-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-ev-title-line{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-ev-title-line{display:flex;align-items:center;gap:7px;min-width:0}
 .bt-ev-name{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-ev-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ev-note{font-size:12px;line-height:16px;overflow-wrap:anywhere}
@@ -96635,46 +96800,61 @@ var EVENTS_CSS = `
 .bt-ev-feedback{color:var(--bt-accent)}
 .bt-ev-actions{flex:none;display:inline-flex;align-items:center;gap:4px}
 @media (hover:hover) and (pointer:fine){
-  .bt-ev-actions .bt-ev-act-btn{opacity:0;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+  .bt-ev-actions .bt-ev-act-btn{opacity:.56;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
   .bt-ev-row:hover .bt-ev-act-btn,.bt-ev-row:focus-within .bt-ev-act-btn,.bt-ev-row[data-busy] .bt-ev-act-btn,.bt-ev-row .bt-ev-act-btn[data-spinning],.bt-ev-row .bt-ev-act-btn[data-confirm]{opacity:1}
 }
-.bt-ev-act-btn{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;color:var(--bt-ink-3)}
+.bt-ev-act-btn{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:0;border-radius:8px;color:var(--bt-ink-3)}
+.bt-ev-act-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ev-act-btn svg{width:14px;height:14px}
 .bt-ev-act-btn[data-spinning] svg{animation:bt-plg-spin .8s linear infinite}
-.bt-ev-del-btn[data-confirm]{padding:0 8px;background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
+.bt-ev-refresh-btn{opacity:1}
+.bt-ev-del-btn:hover:not(:disabled){background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-ev-del-btn[data-confirm]{min-width:auto;padding:0 9px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;font-weight:500}
 .bt-ev-row-err{padding-top:6px;padding-bottom:8px}
+.bt-ev-form{gap:12px;padding:16px 18px}
+.bt-intent .bt-set-card.bt-ev-form{margin:4px 0 8px;border:.5px solid var(--bt-line-2);border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 2.2%,var(--bt-card));box-shadow:var(--bt-card-shadow)}
+.bt-intent .bt-set-card.bt-ev-form>*+*{border-image:none}
 .bt-ev-form>*+*{border-top:0}
 .bt-ev-form .bt-ev-field{display:flex;flex-direction:column;gap:5px;min-width:0}
-.bt-ev-form .bt-ev-field-inline{flex-direction:row;align-items:center;justify-content:space-between;padding-top:22px}
+.bt-ev-form .bt-ev-field-inline{flex-direction:row;align-items:center;justify-content:space-between;align-self:end;min-height:34px;padding-top:0}
 .bt-ev-form .bt-input,.bt-ev-form .bt-sel{width:100%;max-width:none;height:34px;box-sizing:border-box;flex:none;margin:0}
 .bt-ev-form .bt-seg{height:34px}
-.bt-ev-form-opts{align-items:center}
+.bt-ev-form-opts{align-items:end}
 .bt-ev-form-row-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.bt-ev-form .bt-set-form-foot{margin-top:4px;padding-top:12px;border-top:.5px solid var(--bt-line)}
 .bt-ev-chips{padding-top:2px}
 .bt-ev-filters{display:flex;flex-wrap:wrap;gap:6px}
-.bt-ev-filter{height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-ev-filter{height:28px;padding:0 11px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-ev-filter:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ev-filter[aria-pressed=true]{background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 72%,var(--bt-ink));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 38%,transparent)}
-.bt-ev-tl-row{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer;gap:8px;align-items:flex-start;transition:background-color .12s ease}
-.bt-ev-tl-row:hover{background:color-mix(in srgb,var(--bt-hover) 65%,transparent)}
+.bt-ev-filter[aria-pressed=true]{background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-ink));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 32%,transparent)}
+body[data-ds-dark-theme] .bt-ev-filter[aria-pressed=true]{color:color-mix(in srgb,var(--bt-accent) 42%,var(--bt-ink))}
+.bt-ev-tl-row{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer;gap:10px;align-items:flex-start;transition:background-color .12s ease}
+.bt-ev-tl-row:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-ev-tl-chev{flex:none;width:16px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);transition:transform .14s ease}
 .bt-ev-tl-chev[data-open]{transform:rotate(90deg)}
 .bt-ev-tl-summary{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.bt-ev-tl-trail{flex:none;display:inline-flex;align-items:center;gap:10px;padding-top:1px}
 .bt-ev-stamp{flex:none;font-size:11.5px;line-height:18px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-ev-tl-detail{flex-direction:column;align-items:stretch;gap:8px;padding:10px 16px 12px 38px;background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
-.bt-ev-tl-detail[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 6%,var(--bt-card))}
+.bt-ev-tl-detail{position:relative;flex-direction:column;align-items:stretch;gap:8px;padding:10px 16px 12px 42px;background:color-mix(in srgb,var(--bt-ink) 2%,transparent)}
+.bt-ev-tl-detail[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-star) 2.8%,transparent)}
+body[data-ds-dark-theme] .bt-ev-tl-detail[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 3.5%,transparent)}
+.bt-ev-tl-detail[data-trust=external_untrusted]::before{content:"";position:absolute;left:16px;top:10px;bottom:10px;width:2px;border-radius:999px;background:var(--bt-ev-warn-bar);pointer-events:none}
 .bt-ev-kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0;font-size:12px;line-height:16px}
 .bt-ev-kv dt{color:var(--bt-ink-3)}
-.bt-ev-kv dd{margin:0;color:var(--bt-ink-2);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;overflow-wrap:anywhere;user-select:text}
-.bt-ev-body{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text}
-.bt-ev-dlq-row{gap:10px;align-items:center}
+.bt-ev-kv dd{margin:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:11.5px;overflow-wrap:anywhere;user-select:text}
+.bt-ev-body{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:11.5px;line-height:17px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text}
+.bt-ev-dlq-row{gap:12px;align-items:center}
+.bt-ev-dlq-row .bt-ev-copy{gap:3px}
+.bt-ev-dlq-trail{flex:none;display:inline-flex;align-items:center;gap:10px}
 .bt-ev-dlq-notice{padding:0 2px;color:var(--bt-green)}
-.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:500;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:400;white-space:nowrap;color:var(--bt-ink-3);background:none;padding:0;box-shadow:none}
 .bt-ev-trust svg{width:11px;height:11px;flex:none}
-.bt-ev-trust[data-trust=external_untrusted]{padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
+.bt-ev-trust[data-trust=external_untrusted]{padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-star) 13%,transparent);color:var(--bt-warn);font-weight:500}
+body[data-ds-dark-theme] .bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 13%,transparent)}
 @media (max-width:600px){
-  .bt-ev-form .bt-ev-field-inline{padding-top:4px}
+  .bt-ev-form .bt-ev-field-inline{align-self:stretch;padding-top:2px}
   .bt-ev-form-row-3{grid-template-columns:1fr}
+  .bt-ev-tl-trail,.bt-ev-dlq-trail{flex-direction:column;align-items:flex-end;gap:4px}
 }
 @media (prefers-reduced-motion:reduce){
   .bt-ev-act-btn[data-spinning] svg{animation:none}
@@ -122378,10 +122558,18 @@ var import_react132 = require("react");
 init_i18n();
 function statusParts({ active, paused, errorCount }) {
   const parts = [];
-  if (active > 0) parts.push(active === 1 ? t("1 active") : t("{count} active", { count: active }));
-  if (paused > 0) parts.push(paused === 1 ? t("1 paused") : t("{count} paused", { count: paused }));
-  if (errorCount > 0) parts.push(errorCount === 1 ? t("1 error") : t("{count} errors", { count: errorCount }));
+  if (active > 0) parts.push({ key: "active", tone: "active", text: active === 1 ? t("1 active") : t("{count} active", { count: active }) });
+  if (paused > 0) parts.push({ key: "paused", tone: "warn", text: paused === 1 ? t("1 paused") : t("{count} paused", { count: paused }) });
+  if (errorCount > 0) parts.push({ key: "error", tone: "error", text: errorCount === 1 ? t("1 error") : t("{count} errors", { count: errorCount }) });
   return parts;
+}
+function renderStatusSummary(parts) {
+  return parts.map((part, idx) => (0, import_react132.createElement)(
+    import_react132.Fragment,
+    { key: part.key },
+    idx > 0 ? (0, import_react132.createElement)("span", { className: "bt-watch-island-sep", "aria-hidden": true }, " · ") : null,
+    (0, import_react132.createElement)("span", { className: "bt-watch-island-seg", "data-tone": part.tone }, part.text)
+  ));
 }
 function islandBarLabel({ items, active, paused, errorCount, undo }) {
   const total = active + paused + errorCount;
@@ -122391,11 +122579,9 @@ function islandBarLabel({ items, active, paused, errorCount, undo }) {
   if (errorCount > 0 && active === 0 && paused === 0) {
     return errorCount === 1 ? t("1 watch error") : t("{count} watch errors", { count: errorCount });
   }
-  if (errorCount > 0) {
-    return statusParts({ active, paused, errorCount }).join(" · ");
-  }
-  if (paused > 0 && active > 0) {
-    return t("{active} active · {paused} paused", { active, paused });
+  const parts = statusParts({ active, paused, errorCount });
+  if (parts.length > 1) {
+    return renderStatusSummary(parts);
   }
   if (paused > 0) {
     return paused === 1 ? t("1 watch paused") : t("{count} watches paused", { count: paused });
@@ -122531,7 +122717,13 @@ function WatchIslandPod({
     setWatchInFlight(id, actionTargetKey);
     clearError();
     clearUndoError();
-    void Promise.resolve(fn2()).then(
+    let callPromise;
+    try {
+      callPromise = Promise.resolve(fn2());
+    } catch (failure) {
+      callPromise = Promise.reject(failure);
+    }
+    void callPromise.then(
       (res) => {
         clearWatchInFlight(id, actionTargetKey);
         if (res?.watch) upsertWatchInStore(res.watch);
@@ -122612,7 +122804,13 @@ function WatchIslandPod({
     setConfirmDeleteId(null);
     setWatchInFlight(watch2.id, actionTargetKey);
     clearError();
-    void Promise.resolve(actions.eventsWatchDelete(watch2.id)).then(
+    let delPromise;
+    try {
+      delPromise = Promise.resolve(actions.eventsWatchDelete(watch2.id));
+    } catch (failure) {
+      delPromise = Promise.reject(failure);
+    }
+    void delPromise.then(
       () => {
         clearWatchInFlight(watch2.id, actionTargetKey);
         removeWatchFromStore(watch2.id);
@@ -122657,7 +122855,8 @@ function WatchIslandPod({
       }, compactUndoError ? t("Retry") : t("Undo"))
     });
   }
-  const footText = statusParts({ active, paused, errorCount }).join(" · ");
+  const totalCount = items.length || total;
+  const footText = totalCount === 1 ? t("1 watch") : t("{count} watches", { count: totalCount });
   return (0, import_react132.createElement)(IslandPod, {
     icon: (0, import_react132.createElement)(WatchIcon),
     label,
@@ -122677,7 +122876,7 @@ function WatchIslandPod({
           "div",
           { className: "bt-watch-island-foot" },
           (0, import_react132.createElement)("span", { className: "bt-watch-island-foot-meta" }, footText),
-          (0, import_react132.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: openSettings }, t("Manage watches"))
+          (0, import_react132.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-watch-island-manage", onClick: openSettings }, t("Manage watches"))
         )
       },
       error ? (0, import_react132.createElement)("div", { className: "bt-watch-island-err", role: "alert" }, error) : null,
@@ -123142,11 +123341,17 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   (0, import_react133.useEffect)(() => () => {
     if (showLiveVoiceRef.current) closeVoiceRef.current?.();
   }, []);
+  const watchAlertKey = (0, import_react133.useMemo)(() => {
+    const items = roster.inbox?.items;
+    if (!Array.isArray(items) || items.length === 0) return "";
+    return items.filter((item) => item && item.kind === "event-alert").map((item) => `${item.ref ?? ""}:${item.at ?? ""}`).sort().join("|");
+  }, [roster.inbox?.items]);
   const chatWatches = useChatWatches(actions, {
     sessionId,
     botId: bot?.id ?? null,
     roomId: room2?.id ?? null,
     revision: roster.revision ?? 0,
+    alertKey: watchAlertKey,
     enabled: !away
   });
   const showWatches = !away && chatWatches.visible;
@@ -123174,6 +123379,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       if (goalCompose) actions.closeGoalCompose?.();
       if (goalOpen) actions.closeGoal?.();
       if (approvalOpen) actions.closeApproval?.();
+      if (next === "watches" && typeof actions?.eventsWatchesList === "function") {
+        void refreshWatches(actions);
+      }
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next });
   };

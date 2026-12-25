@@ -8,7 +8,14 @@ let mod = null
 let pending = null
 const load = () => mod ? Promise.resolve(mod) : (pending ??= import('../../../../ds-bot/src/client/watch-island.js').then(m => (mod = m), (err) => { pending = null; throw err }))
 
-export function useChatWatches(actions, { sessionId = null, botId = null, roomId = null, revision = 0, enabled = true } = {}) {
+export function refreshWatches(actions, opts) {
+  if (typeof actions?.eventsWatchesList !== 'function') return Promise.resolve(null)
+  return mod
+    ? mod.refreshWatches(actions, opts)
+    : load().then(m => m.refreshWatches(actions, opts), () => null)
+}
+
+export function useChatWatches(actions, { sessionId = null, botId = null, roomId = null, revision = 0, alertKey = '', enabled = true } = {}) {
   const [snap, setSnap] = useState(() => (mod ? mod.getEventsSnapshot() : null))
   useEffect(() => {
     if (!enabled || (!botId && !roomId) || typeof actions?.eventsWatchesList !== 'function') return undefined
@@ -23,7 +30,7 @@ export function useChatWatches(actions, { sessionId = null, botId = null, roomId
     if (mod) onMod(mod)
     else void load().then(onMod, () => {})
     return () => { dead = true; off?.() }
-  }, [actions, sessionId, botId, roomId, revision, enabled])
+  }, [actions, sessionId, botId, roomId, revision, alertKey, enabled])
   return enabled && mod && snap ? { ...mod.watchesForChat(snap, { botId, roomId }), unavailable: snap.unavailable } : EMPTY
 }
 

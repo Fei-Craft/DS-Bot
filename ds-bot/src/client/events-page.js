@@ -19,6 +19,7 @@ import {
   ShieldIcon,
   TrashIcon,
 } from './icons.js'
+import { CloseIcon } from './icons.js'
 import { Segmented, SelectMenu, Switch } from './ui/controls.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import {
@@ -259,6 +260,7 @@ function initialDraft(watch, start, roster) {
     mailFrom: cfg.from ?? '',
     mailSubject: cfg.subject ?? '',
     mailFolder: cfg.folder ?? 'INBOX',
+    mailUnreadOnly: cfg.unreadOnly !== false,
     pushSourceId: pushMatch.sourceId ?? '',
     pushThreadKey: pushMatch.threadKey ?? '',
     pushEventTypes: Array.isArray(pushMatch.eventTypes) ? pushMatch.eventTypes.join(', ') : '',
@@ -360,6 +362,7 @@ function buildConfig(draft, existingWatch = null) {
         ...(draft.mailFrom.trim() !== '' ? { from: draft.mailFrom.trim() } : {}),
         ...(draft.mailSubject.trim() !== '' ? { subject: draft.mailSubject.trim() } : {}),
         folder: draft.mailFolder.trim() || 'INBOX',
+        ...((!draft.mailUnreadOnly || existingCfg.unreadOnly !== undefined) ? { unreadOnly: Boolean(draft.mailUnreadOnly) } : {}),
       }
     case 'push': {
       const prevMatch = existingCfg.match && typeof existingCfg.match === 'object' ? existingCfg.match : {}
@@ -775,16 +778,20 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
                 disabled: readOnly,
                 onChange: event => set({ mailSubject: event.target.value }),
               }))),
-          h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Mailbox folder')),
-            h('input', {
-              className: 'bt-input',
-              value: draft.mailFolder,
-              placeholder: 'INBOX',
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: event => set({ mailFolder: event.target.value }),
-            })))
+          h('div', { className: 'bt-set-form-row' },
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Mailbox folder')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.mailFolder,
+                placeholder: 'INBOX',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ mailFolder: event.target.value }),
+              })),
+            h('div', { className: 'bt-ev-field bt-ev-field-inline' },
+              h('span', { className: 'bt-bs-label' }, t('Unread only')),
+              h(Switch, { on: draft.mailUnreadOnly, label: t('Unread only'), disabled: readOnly, onChange: mailUnreadOnly => set({ mailUnreadOnly }) }))))
       case 'push':
         return h(Fragment, null,
           h('div', { className: 'bt-set-form-row', 'data-watch-config': 'push' },
@@ -1049,11 +1056,9 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
   const targetName = watchTargetLabel(watch.target, roster)
   const targetInSource = Boolean(targetName) && (source === targetName || source.startsWith(`${targetName} · `))
   const lastAt = formatStamp(watch.lastEventAt)
-  const metaParts = [
-    source || kindLabel(watch.kind),
-    targetName && !targetInSource ? `→ ${targetName}` : '',
-    lastAt,
-  ].filter(Boolean)
+  const sourceBase = source || kindLabel(watch.kind)
+  const routePart = targetName && !targetInSource ? `${sourceBase} → ${targetName}` : sourceBase
+  const metaParts = [routePart, lastAt].filter(Boolean)
 
   return h(Fragment, null,
     h('div', {
@@ -1063,11 +1068,13 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
       'data-busy': busy || undefined,
     },
     h('span', { className: 'bt-ev-kind-ico', 'data-status': watch.status, 'aria-hidden': true },
-      kindIcon(watch.kind),
-      h('span', { className: 'bt-ev-dot', 'data-status': watch.status })),
+      kindIcon(watch.kind)),
     h('span', { className: 'bt-set-copy bt-ev-copy' },
       h('span', { className: 'bt-ev-title-line' },
-        h('span', { className: 'bt-ev-name' }, watch.name)),
+        h('span', { className: 'bt-ev-name' }, watch.name),
+        watch.status === 'active' || watch.status === 'paused' || watch.status === 'error'
+          ? h('span', { className: 'bt-ev-dot', 'data-status': watch.status, 'aria-hidden': true })
+          : null),
       h('span', { className: 'bt-set-hint bt-ev-meta' }, metaParts.join(' · ')),
       watch.status === 'paused' && watch.pauseReason
         ? h('span', { className: 'bt-ev-note', 'data-tone': 'warn' }, watch.pauseReason)
@@ -1158,6 +1165,7 @@ function TimelineRow({ item, roster, actions }) {
     env.eventType || '',
   ].filter(Boolean).join(' · ')
   const targetName = watchTargetLabel(env.target, roster)
+  const routeLine = targetName ? (sourceLabel ? `${sourceLabel} → ${targetName}` : `→ ${targetName}`) : sourceLabel
 
   return h(Fragment, null,
     h('button', {
@@ -1171,13 +1179,14 @@ function TimelineRow({ item, roster, actions }) {
     h('span', { className: 'bt-ev-tl-chev', 'data-open': open || undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
     h('span', { className: 'bt-set-copy bt-ev-copy' },
       h('span', { className: 'bt-ev-title-line' },
-        h('span', { className: 'bt-ev-trust', 'data-trust': trustTone },
-          isExternal ? h(ShieldIcon) : null,
-          isExternal ? t('External source') : t('Internal event')),
         h('span', { className: 'bt-ev-name' }, env.title || env.eventType || t('Event'))),
       env.summary ? h('span', { className: 'bt-set-hint bt-ev-tl-summary' }, env.summary) : null,
-      h('span', { className: 'bt-set-hint bt-ev-meta' }, [sourceLabel, targetName ? `→ ${targetName}` : ''].filter(Boolean).join(' · '))),
-    h('span', { className: 'bt-ev-stamp' }, formatStamp(env.createdAt))),
+      routeLine ? h('span', { className: 'bt-set-hint bt-ev-meta' }, routeLine) : null),
+    h('span', { className: 'bt-ev-tl-trail' },
+      h('span', { className: 'bt-ev-trust', 'data-trust': trustTone },
+        isExternal ? h(ShieldIcon) : null,
+        isExternal ? t('External source') : t('Internal event')),
+      h('span', { className: 'bt-ev-stamp' }, formatStamp(env.createdAt)))),
     open
       ? h('div', { className: 'bt-set-row bt-ev-tl-detail', 'data-trust': trustTone },
           loading ? h('span', { className: 'bt-set-hint' }, t('Loading…')) : null,
@@ -1229,10 +1238,10 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const sourceLabel = sourceName && sourceName !== title
     ? (sourceKind && sourceName !== kindLabel(sourceKind) ? `${kindLabel(sourceKind)} · ${sourceName}` : sourceName)
     : (sourceKind ? kindLabel(sourceKind) : '')
+  const headPart = [sourceLabel, item.mode ? modeLabel(item.mode) : ''].filter(Boolean).join(' · ')
+  const routePart = targetName ? (headPart ? `${headPart} → ${targetName}` : `→ ${targetName}`) : headPart
   const metaParts = [
-    sourceLabel,
-    item.mode ? modeLabel(item.mode) : '',
-    targetName ? `→ ${targetName}` : '',
+    routePart,
     attempts > 0 ? t('{count} attempts', { count: attempts }) : '',
     formatStamp(item.time ?? item.failedAt ?? item.updatedAt ?? item.createdAt),
   ].filter(Boolean)
@@ -1265,20 +1274,21 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   }
 
   return h(Fragment, null,
-    h('div', { className: 'bt-set-row bt-ev-dlq-row', 'data-dlq-id': item.id, 'data-busy': busy || undefined },
+    h('div', { className: 'bt-set-row bt-ev-dlq-row', 'data-dlq-id': item.id, 'data-trust': isExternal ? 'external_untrusted' : 'internal', 'data-busy': busy || undefined },
       h('span', { className: 'bt-set-copy bt-ev-copy' },
         h('span', { className: 'bt-ev-title-line' },
-          isExternal ? h('span', { className: 'bt-ev-trust', 'data-trust': 'external_untrusted' }, h(ShieldIcon), t('External source')) : null,
           h('span', { className: 'bt-ev-name' }, title)),
         summary ? h('span', { className: 'bt-set-hint bt-ev-tl-summary' }, summary) : null,
         reason ? h('span', { className: 'bt-ev-note', 'data-tone': 'error' }, reason) : null,
         metaParts.length > 0 ? h('span', { className: 'bt-set-hint bt-ev-meta' }, metaParts.join(' · ')) : null),
-      h('button', {
-        type: 'button',
-        className: 'bt-soft bt-soft-sm bt-with-icon',
-        disabled: busy || readOnly,
-        onClick: replay,
-      }, h(RefreshIcon), busy ? t('Replaying…') : t('Replay'))),
+      h('span', { className: 'bt-ev-dlq-trail' },
+        isExternal ? h('span', { className: 'bt-ev-trust', 'data-trust': 'external_untrusted' }, h(ShieldIcon), t('External source')) : null,
+        h('button', {
+          type: 'button',
+          className: 'bt-soft bt-soft-sm bt-with-icon',
+          disabled: busy || readOnly,
+          onClick: replay,
+        }, h(RefreshIcon), busy ? t('Replaying…') : t('Replay')))),
     error ? h('div', { className: 'bt-set-row bt-ev-row-err', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, error)) : null)
 }
 
@@ -1425,38 +1435,58 @@ export function EventsPage({ roster, actions, start = null }) {
     if (tab === 'dlq') loadDlq()
   }
 
-  const head = h('div', { className: 'bt-la-sec-head bt-ev-head' },
-    h('div', { className: 'bt-ev-head-left' },
+  const ownerLabel = useMemo(() => {
+    if (!ownerFilter) return ''
+    if (ownerFilter.startsWith('room:')) {
+      const id = ownerFilter.slice(5)
+      return roster?.roomsById?.[id]?.name ?? id
+    }
+    if (ownerFilter.startsWith('bot:')) {
+      const id = ownerFilter.slice(4)
+      return roster?.byId?.[id]?.name ?? id
+    }
+    return ''
+  }, [ownerFilter, roster?.byId, roster?.roomsById])
+
+  const head = h(Fragment, null,
+    h('div', { className: 'bt-la-sec-head bt-ev-head' },
       h('h3', null, t('Watches')),
       !store.unavailable
-        ? h(Segmented, { label: t('Watches view'), value: tab }, [
+        ? h('div', { className: 'bt-actions' },
+            ownerFilter
+              ? h('button', {
+                  type: 'button',
+                  className: 'bt-ev-owner-chip',
+                  'aria-label': t('Show all'),
+                  title: t('Show all'),
+                  onClick: () => setOwnerFilter(null),
+                }, ownerLabel || t('Show all'), h(CloseIcon))
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'bt-mini bt-ev-act-btn bt-ev-refresh-btn',
+              'aria-label': t('Refresh'),
+              title: t('Refresh'),
+              onClick: handleRefresh,
+            }, h(RefreshIcon)),
+            tab === 'watches' && !adding && !editing && filteredWatches.length > 0
+              ? h('button', {
+                  type: 'button',
+                  className: 'bt-soft bt-soft-sm bt-with-icon',
+                  disabled: readOnly,
+                  onClick: () => { if (!readOnly) openNewForm() },
+                }, h(PlusIcon), t('New watch'))
+              : null)
+        : null),
+    !store.unavailable
+      ? h('div', { className: 'bt-ev-subnav' },
+          h(Segmented, { label: t('Watches view'), value: tab }, [
             h('button', { key: 'watches', type: 'button', 'aria-pressed': tab === 'watches', onClick: () => setTab('watches') },
               filteredWatches.length > 0 ? t('Watches ({count})', { count: filteredWatches.length }) : t('Watches')),
             h('button', { key: 'timeline', type: 'button', 'aria-pressed': tab === 'timeline', onClick: () => setTab('timeline') }, t('Timeline')),
             h('button', { key: 'dlq', type: 'button', 'aria-pressed': tab === 'dlq', onClick: () => setTab('dlq') },
               dlq.length > 0 ? t('Dead letters ({count})', { count: dlq.length }) : t('Dead letters')),
-          ])
-        : null),
-    !store.unavailable
-      ? h('div', { className: 'bt-actions' },
-          ownerFilter
-            ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwnerFilter(null) }, t('Show all'))
-            : null,
-          h('button', {
-            type: 'button',
-            className: 'bt-mini bt-ev-act-btn',
-            'aria-label': t('Refresh'),
-            title: t('Refresh'),
-            onClick: handleRefresh,
-          }, h(RefreshIcon)),
-          tab === 'watches' && !adding && !editing
-            ? h('button', {
-                type: 'button',
-                className: 'bt-soft bt-soft-sm bt-with-icon',
-                disabled: readOnly,
-                onClick: () => { if (!readOnly) openNewForm() },
-              }, h(PlusIcon), t('New watch'))
-            : null)
+          ]))
       : null)
 
   if (!store.loaded) {
@@ -1510,8 +1540,15 @@ export function EventsPage({ roster, actions, start = null }) {
                 : null,
               filteredWatches.length === 0
                 ? (!adding && !editing
-                    ? h('div', { className: 'bt-set-card' },
-                        h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No watches yet.'))))
+                    ? h('div', { className: 'bt-set-card bt-ev-empty' },
+                        h('span', { className: 'bt-ev-empty-mark', 'aria-hidden': true }, h(WatchIcon)),
+                        h('span', { className: 'bt-ev-empty-title' }, t('No watches yet.')),
+                        h('button', {
+                          type: 'button',
+                          className: 'bt-soft bt-soft-sm bt-with-icon',
+                          disabled: readOnly,
+                          onClick: () => { if (!readOnly) openNewForm() },
+                        }, h(PlusIcon), t('New watch')))
                     : null)
                 : h('div', { className: 'bt-set-card' },
                     filteredWatches.map(watch => h(WatchRow, {
@@ -1545,8 +1582,9 @@ export function EventsPage({ roster, actions, start = null }) {
               ? h('div', { className: 'bt-set-card' },
                   h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Loading…'))))
               : visibleEvents.length === 0
-                ? h('div', { className: 'bt-set-card' },
-                    h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No events recorded yet.'))))
+                ? h('div', { className: 'bt-set-card bt-ev-empty' },
+                    h('span', { className: 'bt-ev-empty-mark', 'aria-hidden': true }, h(WatchIcon)),
+                    h('span', { className: 'bt-ev-empty-title' }, t('No events recorded yet.')))
                 : h('div', { className: 'bt-set-card' },
                     visibleEvents.map(item => h(TimelineRow, { key: item.id, item, roster, actions }))))
       : null,
@@ -1562,8 +1600,9 @@ export function EventsPage({ roster, actions, start = null }) {
               ? h('div', { className: 'bt-set-card' },
                   h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Loading…'))))
               : dlq.length === 0
-                ? h('div', { className: 'bt-set-card' },
-                    h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No dead letters.'))))
+                ? h('div', { className: 'bt-set-card bt-ev-empty' },
+                    h('span', { className: 'bt-ev-empty-mark', 'aria-hidden': true }, h(WatchIcon)),
+                    h('span', { className: 'bt-ev-empty-title' }, t('No dead letters.')))
                 : h('div', { className: 'bt-set-card' },
                     dlq.map(item => h(DeadLetterRow, {
                       key: item.id,
@@ -1581,25 +1620,32 @@ export function EventsPage({ roster, actions, start = null }) {
 }
 
 export const EVENTS_CSS = `
-.bt-ev-section{display:flex;flex-direction:column;gap:10px}
+.bt-ev-section{display:flex;flex-direction:column;gap:12px;--bt-ev-warn-bar:color-mix(in srgb,var(--bt-star) 72%,var(--bt-warn))}
+body[data-ds-dark-theme] .bt-ev-section{--bt-ev-warn-bar:color-mix(in srgb,var(--bt-warn) 78%,transparent)}
 .bt-ev-head{flex-wrap:wrap;gap:8px 12px}
-.bt-ev-head-left{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0}
-.bt-ev-empty{align-items:center;gap:8px;padding:28px 20px;text-align:center}
+.bt-ev-subnav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.bt-ev-owner-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px 0 10px;border:0;border-radius:999px;background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-ink));font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease}
+body[data-ds-dark-theme] .bt-ev-owner-chip{color:color-mix(in srgb,var(--bt-accent) 42%,var(--bt-ink))}
+.bt-ev-owner-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-ev-owner-chip svg{width:12px;height:12px;opacity:.72}
+.bt-ev-empty{align-items:center;gap:10px;padding:34px 20px;text-align:center}
 .bt-ev-empty>*+*{border-top:0}
-.bt-ev-empty-mark{width:40px;height:40px;border-radius:50%;corner-shape:round;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2)}
+.bt-ev-empty-mark{width:38px;height:38px;border-radius:50%;corner-shape:round;background:var(--bt-hover);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3)}
 .bt-ev-empty-mark svg{width:18px;height:18px}
-.bt-ev-empty-title{font-size:13.5px;line-height:20px;font-weight:500;color:var(--bt-ink-2)}
-.bt-ev-row{gap:10px;align-items:center}
-.bt-ev-row[data-status=disabled],.bt-ev-row[data-status=completed]{opacity:.68}
+.bt-ev-empty-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
+.bt-ev-row{gap:12px;align-items:center;transition:background-color .12s ease}
+.bt-ev-row:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-ev-row[data-status=disabled] .bt-ev-name,.bt-ev-row[data-status=completed] .bt-ev-name{color:var(--bt-ink-2)}
+.bt-ev-row[data-status=disabled] .bt-ev-kind-ico,.bt-ev-row[data-status=completed] .bt-ev-kind-ico{opacity:.55}
 .bt-ev-row[data-busy]{opacity:.45}
-.bt-ev-kind-ico{position:relative;flex:none;width:30px;height:30px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center}
+.bt-ev-kind-ico{flex:none;width:32px;height:32px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center}
 .bt-ev-kind-ico svg{width:15px;height:15px}
-.bt-ev-dot{position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);box-shadow:0 0 0 2px var(--bt-card)}
+.bt-ev-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-ev-dot[data-status=active]{background:var(--bt-green)}
-.bt-ev-dot[data-status=paused]{background:var(--bt-warn)}
+.bt-ev-dot[data-status=paused]{background:var(--bt-ev-warn-bar)}
 .bt-ev-dot[data-status=error]{background:var(--bt-danger)}
 .bt-ev-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-ev-title-line{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-ev-title-line{display:flex;align-items:center;gap:7px;min-width:0}
 .bt-ev-name{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-ev-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ev-note{font-size:12px;line-height:16px;overflow-wrap:anywhere}
@@ -1608,46 +1654,61 @@ export const EVENTS_CSS = `
 .bt-ev-feedback{color:var(--bt-accent)}
 .bt-ev-actions{flex:none;display:inline-flex;align-items:center;gap:4px}
 @media (hover:hover) and (pointer:fine){
-  .bt-ev-actions .bt-ev-act-btn{opacity:0;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+  .bt-ev-actions .bt-ev-act-btn{opacity:.56;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
   .bt-ev-row:hover .bt-ev-act-btn,.bt-ev-row:focus-within .bt-ev-act-btn,.bt-ev-row[data-busy] .bt-ev-act-btn,.bt-ev-row .bt-ev-act-btn[data-spinning],.bt-ev-row .bt-ev-act-btn[data-confirm]{opacity:1}
 }
-.bt-ev-act-btn{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;color:var(--bt-ink-3)}
+.bt-ev-act-btn{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:0;border-radius:8px;color:var(--bt-ink-3)}
+.bt-ev-act-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ev-act-btn svg{width:14px;height:14px}
 .bt-ev-act-btn[data-spinning] svg{animation:bt-plg-spin .8s linear infinite}
-.bt-ev-del-btn[data-confirm]{padding:0 8px;background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
+.bt-ev-refresh-btn{opacity:1}
+.bt-ev-del-btn:hover:not(:disabled){background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-ev-del-btn[data-confirm]{min-width:auto;padding:0 9px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;font-weight:500}
 .bt-ev-row-err{padding-top:6px;padding-bottom:8px}
+.bt-ev-form{gap:12px;padding:16px 18px}
+.bt-intent .bt-set-card.bt-ev-form{margin:4px 0 8px;border:.5px solid var(--bt-line-2);border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 2.2%,var(--bt-card));box-shadow:var(--bt-card-shadow)}
+.bt-intent .bt-set-card.bt-ev-form>*+*{border-image:none}
 .bt-ev-form>*+*{border-top:0}
 .bt-ev-form .bt-ev-field{display:flex;flex-direction:column;gap:5px;min-width:0}
-.bt-ev-form .bt-ev-field-inline{flex-direction:row;align-items:center;justify-content:space-between;padding-top:22px}
+.bt-ev-form .bt-ev-field-inline{flex-direction:row;align-items:center;justify-content:space-between;align-self:end;min-height:34px;padding-top:0}
 .bt-ev-form .bt-input,.bt-ev-form .bt-sel{width:100%;max-width:none;height:34px;box-sizing:border-box;flex:none;margin:0}
 .bt-ev-form .bt-seg{height:34px}
-.bt-ev-form-opts{align-items:center}
+.bt-ev-form-opts{align-items:end}
 .bt-ev-form-row-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.bt-ev-form .bt-set-form-foot{margin-top:4px;padding-top:12px;border-top:.5px solid var(--bt-line)}
 .bt-ev-chips{padding-top:2px}
 .bt-ev-filters{display:flex;flex-wrap:wrap;gap:6px}
-.bt-ev-filter{height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-ev-filter{height:28px;padding:0 11px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-ev-filter:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ev-filter[aria-pressed=true]{background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 72%,var(--bt-ink));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 38%,transparent)}
-.bt-ev-tl-row{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer;gap:8px;align-items:flex-start;transition:background-color .12s ease}
-.bt-ev-tl-row:hover{background:color-mix(in srgb,var(--bt-hover) 65%,transparent)}
+.bt-ev-filter[aria-pressed=true]{background:var(--bt-accent-soft);color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-ink));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 32%,transparent)}
+body[data-ds-dark-theme] .bt-ev-filter[aria-pressed=true]{color:color-mix(in srgb,var(--bt-accent) 42%,var(--bt-ink))}
+.bt-ev-tl-row{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer;gap:10px;align-items:flex-start;transition:background-color .12s ease}
+.bt-ev-tl-row:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-ev-tl-chev{flex:none;width:16px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);transition:transform .14s ease}
 .bt-ev-tl-chev[data-open]{transform:rotate(90deg)}
 .bt-ev-tl-summary{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.bt-ev-tl-trail{flex:none;display:inline-flex;align-items:center;gap:10px;padding-top:1px}
 .bt-ev-stamp{flex:none;font-size:11.5px;line-height:18px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-ev-tl-detail{flex-direction:column;align-items:stretch;gap:8px;padding:10px 16px 12px 38px;background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
-.bt-ev-tl-detail[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 6%,var(--bt-card))}
+.bt-ev-tl-detail{position:relative;flex-direction:column;align-items:stretch;gap:8px;padding:10px 16px 12px 42px;background:color-mix(in srgb,var(--bt-ink) 2%,transparent)}
+.bt-ev-tl-detail[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-star) 2.8%,transparent)}
+body[data-ds-dark-theme] .bt-ev-tl-detail[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 3.5%,transparent)}
+.bt-ev-tl-detail[data-trust=external_untrusted]::before{content:"";position:absolute;left:16px;top:10px;bottom:10px;width:2px;border-radius:999px;background:var(--bt-ev-warn-bar);pointer-events:none}
 .bt-ev-kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0;font-size:12px;line-height:16px}
 .bt-ev-kv dt{color:var(--bt-ink-3)}
-.bt-ev-kv dd{margin:0;color:var(--bt-ink-2);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;overflow-wrap:anywhere;user-select:text}
-.bt-ev-body{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text}
-.bt-ev-dlq-row{gap:10px;align-items:center}
+.bt-ev-kv dd{margin:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:11.5px;overflow-wrap:anywhere;user-select:text}
+.bt-ev-body{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:11.5px;line-height:17px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text}
+.bt-ev-dlq-row{gap:12px;align-items:center}
+.bt-ev-dlq-row .bt-ev-copy{gap:3px}
+.bt-ev-dlq-trail{flex:none;display:inline-flex;align-items:center;gap:10px}
 .bt-ev-dlq-notice{padding:0 2px;color:var(--bt-green)}
-.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:500;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:400;white-space:nowrap;color:var(--bt-ink-3);background:none;padding:0;box-shadow:none}
 .bt-ev-trust svg{width:11px;height:11px;flex:none}
-.bt-ev-trust[data-trust=external_untrusted]{padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
+.bt-ev-trust[data-trust=external_untrusted]{padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-star) 13%,transparent);color:var(--bt-warn);font-weight:500}
+body[data-ds-dark-theme] .bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 13%,transparent)}
 @media (max-width:600px){
-  .bt-ev-form .bt-ev-field-inline{padding-top:4px}
+  .bt-ev-form .bt-ev-field-inline{align-self:stretch;padding-top:2px}
   .bt-ev-form-row-3{grid-template-columns:1fr}
+  .bt-ev-tl-trail,.bt-ev-dlq-trail{flex-direction:column;align-items:flex-end;gap:4px}
 }
 @media (prefers-reduced-motion:reduce){
   .bt-ev-act-btn[data-spinning] svg{animation:none}

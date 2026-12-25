@@ -4280,5 +4280,8 @@ const HOST_ZH = {
   'Actor': '触发者',
   'Untrusted external content': '不可信外部内容',
   'Open Watches': '前往监听设置',
+  'Unread only': '仅未读',
+  '1 watch': '1 个监听',
+  '{count} watches': '{count} 个监听',
 }
 Object.assign(ZH, HOST_ZH)

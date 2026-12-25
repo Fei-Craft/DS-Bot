@@ -19,6 +19,13 @@ export function isEventsUnavailableError(error) {
   return false
 }
 
+// Remote clients receive `bot/refused` ("Events management is available on the host
+// desktop only"); back off auto-refreshes without mislabeling the host as lacking events.
+export function isEventsRefusedError(error) {
+  if (!error || typeof error !== 'object') return false
+  return String(error.code ?? '').trim() === 'bot/refused'
+}
+
 export function targetKeyOf(target) {
   if (!target || typeof target !== 'object') return ''
   if (target.kind === 'room' && target.roomId) return `room:${target.roomId}`
@@ -69,6 +76,8 @@ let mutationEpoch = 0
 let resetEpoch = 0
 let unavailableAt = 0
 let unavailableActions = null
+let refusedAt = 0
+let refusedActions = null
 let disabledUndoTimer = null
 const listeners = new Set()
 
@@ -107,6 +116,8 @@ export function resetEventsStore() {
   inFlight = null
   unavailableAt = 0
   unavailableActions = null
+  refusedAt = 0
+  refusedActions = null
   clearUndoTimer()
   emit({
     loaded: false,
@@ -163,6 +174,8 @@ export function publishWatchesPayload(payload) {
   mutationEpoch += 1
   unavailableAt = 0
   unavailableActions = null
+  refusedAt = 0
+  refusedActions = null
   const watches = Array.isArray(payload?.watches) ? payload.watches : []
   const summary = payload?.summary && typeof payload.summary === 'object'
     ? payload.summary
@@ -191,6 +204,8 @@ export function upsertWatchInStore(watch) {
   mutationEpoch += 1
   unavailableAt = 0
   unavailableActions = null
+  refusedAt = 0
+  refusedActions = null
   const prev = state.watches
   const idx = prev.findIndex(item => item.id === watch.id)
   const watches = idx >= 0
@@ -250,6 +265,9 @@ export function refreshWatches(actions, opts = {}) {
     const coolingDown = sameActions && unavailableAt > 0 && (nowMs - unavailableAt) < cooldownMs
     if (coolingDown) return Promise.resolve(state)
   }
+  if (!retryUnavailable && refusedAt > 0 && actions === refusedActions && (nowMs - refusedAt) < cooldownMs) {
+    return Promise.resolve(state)
+  }
   if (inFlight) {
     pendingRefresh = {
       actions,
@@ -286,9 +304,15 @@ export function refreshWatches(actions, opts = {}) {
         if (isEventsUnavailableError(failure)) {
           unavailableAt = nowMs
           unavailableActions = actions
+          refusedAt = 0
+          refusedActions = null
           clearUndoTimer()
           emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: '', disabledUndo: null })
         } else {
+          if (isEventsRefusedError(failure)) {
+            refusedAt = nowMs
+            refusedActions = actions
+          }
           emit({
             ...state,
             loaded: true,
@@ -377,15 +401,15 @@ export function useEventsStore(actions) {
   }
 }
 
-// Reactive hook for DynamicIsland (refreshes only on chat switch or host revision bump; zero polling).
-export function useChatWatches(actions, { sessionId = null, botId = null, roomId = null, revision = 0, enabled = true } = {}) {
+// Reactive hook for DynamicIsland (refreshes on chat switch, host revision, or event-alert inbox changes; zero polling).
+export function useChatWatches(actions, { sessionId = null, botId = null, roomId = null, revision = 0, alertKey = '', enabled = true } = {}) {
   const [snap, setSnap] = useState(getEventsSnapshot)
   useEffect(() => subscribeEventsStore(setSnap), [])
   useEffect(() => {
     if (!enabled || (!botId && !roomId)) return
     if (typeof actions?.eventsWatchesList !== 'function') return
     void refreshWatches(actions)
-  }, [actions, sessionId, botId, roomId, revision, enabled])
+  }, [actions, sessionId, botId, roomId, revision, alertKey, enabled])
   if (!enabled) return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false, unavailable: snap.unavailable }
   return { ...watchesForChat(snap, { botId, roomId }), unavailable: snap.unavailable }
 }

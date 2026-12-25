@@ -1,6 +1,6 @@
 // DynamicIsland pod for persistent Watches attached to the active Bot or Group chat.
 // Zero polling: reads from the shared events store refreshed only on chat switch or host revision.
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { PauseIcon, ResumeIcon, TrashIcon } from './icons.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
 import { hostText, t } from './i18n.js'
@@ -37,10 +37,16 @@ export {
 
 function statusParts({ active, paused, errorCount }) {
   const parts = []
-  if (active > 0) parts.push(active === 1 ? t('1 active') : t('{count} active', { count: active }))
-  if (paused > 0) parts.push(paused === 1 ? t('1 paused') : t('{count} paused', { count: paused }))
-  if (errorCount > 0) parts.push(errorCount === 1 ? t('1 error') : t('{count} errors', { count: errorCount }))
+  if (active > 0) parts.push({ key: 'active', tone: 'active', text: active === 1 ? t('1 active') : t('{count} active', { count: active }) })
+  if (paused > 0) parts.push({ key: 'paused', tone: 'warn', text: paused === 1 ? t('1 paused') : t('{count} paused', { count: paused }) })
+  if (errorCount > 0) parts.push({ key: 'error', tone: 'error', text: errorCount === 1 ? t('1 error') : t('{count} errors', { count: errorCount }) })
   return parts
+}
+
+function renderStatusSummary(parts) {
+  return parts.map((part, idx) => h(Fragment, { key: part.key },
+    idx > 0 ? h('span', { className: 'bt-watch-island-sep', 'aria-hidden': true }, ' · ') : null,
+    h('span', { className: 'bt-watch-island-seg', 'data-tone': part.tone }, part.text)))
 }
 
 function islandBarLabel({ items, active, paused, errorCount, undo }) {
@@ -51,11 +57,9 @@ function islandBarLabel({ items, active, paused, errorCount, undo }) {
   if (errorCount > 0 && active === 0 && paused === 0) {
     return errorCount === 1 ? t('1 watch error') : t('{count} watch errors', { count: errorCount })
   }
-  if (errorCount > 0) {
-    return statusParts({ active, paused, errorCount }).join(' · ')
-  }
-  if (paused > 0 && active > 0) {
-    return t('{active} active · {paused} paused', { active, paused })
+  const parts = statusParts({ active, paused, errorCount })
+  if (parts.length > 1) {
+    return renderStatusSummary(parts)
   }
   if (paused > 0) {
     return paused === 1 ? t('1 watch paused') : t('{count} watches paused', { count: paused })
@@ -206,7 +210,13 @@ export function WatchIslandPod({
     setWatchInFlight(id, actionTargetKey)
     clearError()
     clearUndoError()
-    void Promise.resolve(fn()).then(
+    let callPromise
+    try {
+      callPromise = Promise.resolve(fn())
+    } catch (failure) {
+      callPromise = Promise.reject(failure)
+    }
+    void callPromise.then(
       (res) => {
         clearWatchInFlight(id, actionTargetKey)
         if (res?.watch) upsertWatchInStore(res.watch)
@@ -297,7 +307,13 @@ export function WatchIslandPod({
     setConfirmDeleteId(null)
     setWatchInFlight(watch.id, actionTargetKey)
     clearError()
-    void Promise.resolve(actions.eventsWatchDelete(watch.id)).then(
+    let delPromise
+    try {
+      delPromise = Promise.resolve(actions.eventsWatchDelete(watch.id))
+    } catch (failure) {
+      delPromise = Promise.reject(failure)
+    }
+    void delPromise.then(
       () => {
         clearWatchInFlight(watch.id, actionTargetKey)
         removeWatchFromStore(watch.id)
@@ -346,7 +362,8 @@ export function WatchIslandPod({
     })
   }
 
-  const footText = statusParts({ active, paused, errorCount }).join(' · ')
+  const totalCount = items.length || total
+  const footText = totalCount === 1 ? t('1 watch') : t('{count} watches', { count: totalCount })
 
   return h(IslandPod, {
     icon: h(WatchIcon),
@@ -364,7 +381,7 @@ export function WatchIslandPod({
           className: 'bt-watch-island-panel',
           footer: h('div', { className: 'bt-watch-island-foot' },
             h('span', { className: 'bt-watch-island-foot-meta' }, footText),
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: openSettings }, t('Manage watches'))),
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-watch-island-manage', onClick: openSettings }, t('Manage watches'))),
         },
         error ? h('div', { className: 'bt-watch-island-err', role: 'alert' }, error) : null,
         activeUndo

@@ -15,7 +15,7 @@ import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals 
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
-import { useChatWatches, WatchIslandPod } from './watch-island.js'
+import { refreshWatches, useChatWatches, WatchIslandPod } from './watch-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
@@ -449,11 +449,21 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => () => {
     if (showLiveVoiceRef.current) closeVoiceRef.current?.()
   }, [])
+  const watchAlertKey = useMemo(() => {
+    const items = roster.inbox?.items
+    if (!Array.isArray(items) || items.length === 0) return ''
+    return items
+      .filter(item => item && item.kind === 'event-alert')
+      .map(item => `${item.ref ?? ''}:${item.at ?? ''}`)
+      .sort()
+      .join('|')
+  }, [roster.inbox?.items])
   const chatWatches = useChatWatches(actions, {
     sessionId,
     botId: bot?.id ?? null,
     roomId: room?.id ?? null,
     revision: roster.revision ?? 0,
+    alertKey: watchAlertKey,
     enabled: !away,
   })
   const showWatches = !away && chatWatches.visible
@@ -481,6 +491,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       if (goalCompose) actions.closeGoalCompose?.()
       if (goalOpen) actions.closeGoal?.()
       if (approvalOpen) actions.closeApproval?.()
+      if (next === 'watches' && typeof actions?.eventsWatchesList === 'function') {
+        void refreshWatches(actions)
+      }
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next })
   }

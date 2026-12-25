@@ -2679,3 +2679,158 @@ test('EventsPage syncs ownerFilter and adding when start prop updates without un
   await flushMicrotasks()
   assert.deepEqual(replayedIds, [])
 })
+
+test('isExternalEventTrust fails closed and mirrors host normalizeTrust', () => {
+  const { React, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  assert.equal(mod.isExternalEventTrust({ trust: 'external', sourceKind: 'session' }), true)
+  assert.equal(mod.isExternalEventTrust({ trust: 'external_untrusted', sourceKind: 'session' }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'GitHub' }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'webhook' }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: '' }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'session', actorTrusted: false }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'session' }), false)
+  assert.equal(mod.isExternalEventTrust({ trust: 'internal', sourceKind: 'session' }), false)
+  assert.equal(mod.isExternalEventTrust({ trust: 'team', sourceKind: 'github' }), false)
+  assert.equal(mod.isExternalEventTrust({ trust: 'internal', source: { kind: 'session', actorTrusted: false } }), true)
+  cleanup()
+})
+
+test('events-store cools down bot/refused responses without marking unavailable, and useChatWatches refreshes on alertKey', async () => {
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  mod.resetEventsStore()
+  let calls = 0
+  const refusedActions = {
+    eventsWatchesList: async () => {
+      calls += 1
+      throw Object.assign(new Error('Events management is available on the host desktop only'), { code: 'bot/refused' })
+    },
+  }
+  await mod.refreshWatches(refusedActions, { nowMs: 1_000 })
+  assert.equal(calls, 1)
+  assert.equal(mod.getEventsSnapshot().unavailable, false)
+  assert.match(mod.getEventsSnapshot().error, /host desktop only/i)
+
+  await mod.refreshWatches(refusedActions, { nowMs: 2_000 })
+  assert.equal(calls, 1, 'bot/refused must back off during cooldown')
+
+  await mod.refreshWatches(refusedActions, { nowMs: 65_000 })
+  assert.equal(calls, 2, 'bot/refused cooldown expires after 60s')
+
+  mod.resetEventsStore()
+  let liveCalls = 0
+  const liveActions = {
+    eventsWatchesList: async () => {
+      liveCalls += 1
+      return { watches: liveCalls > 1 ? [{ ...SAMPLE_WATCHES[0], status: 'error', enabled: false }] : [SAMPLE_WATCHES[0]] }
+    },
+  }
+  function Harness({ alertKey }) {
+    return React.createElement('div', null, JSON.stringify(mod.useChatWatches(liveActions, {
+      sessionId: 's-chief',
+      botId: 'chief',
+      revision: 1,
+      alertKey,
+      enabled: true,
+    })))
+  }
+  render(React.createElement(Harness, { alertKey: '' }))
+  flushEffects()
+  await flushMicrotasks()
+  assert.equal(liveCalls, 1)
+
+  render(React.createElement(Harness, { alertKey: 'w-gh:1700000000000' }))
+  flushEffects()
+  await flushMicrotasks()
+  assert.equal(liveCalls, 2, 'alertKey change must trigger refreshWatches')
+  assert.equal(mod.getEventsSnapshot().watches[0].status, 'error')
+  cleanup()
+})
+
+test('WatchIslandPod recovers inFlight lock when an action throws synchronously', async () => {
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  const paused = { ...SAMPLE_WATCHES[0], id: 'w-sync-throw', status: 'paused', target: { kind: 'bot', botId: 'chief' } }
+  let shouldThrow = true
+  let resumed = 0
+  const actions = {
+    eventsWatchResume: () => {
+      if (shouldThrow) { shouldThrow = false; throw new Error('sync boom') }
+      resumed += 1
+      return Promise.resolve({ watch: { ...paused, status: 'active', enabled: true } })
+    },
+  }
+  const renderPod = () => {
+    const tree = render(React.createElement(mod.WatchIslandPod, {
+      watches: [paused],
+      active: 0,
+      paused: 1,
+      errorCount: 0,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: true,
+      onToggle: () => {},
+    }))
+    flushEffects()
+    return tree
+  }
+  let tree = renderPod()
+  findAll(tree, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.onClick()
+  await flushMicrotasks()
+  tree = renderPod()
+  const retryBtn = findAll(tree, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0]
+  assert.equal(retryBtn.props.disabled, false, 'sync throw must clear in-flight mutation lock')
+  retryBtn.props.onClick()
+  await flushMicrotasks()
+  assert.equal(resumed, 1)
+  cleanup()
+})
+
+test('editing a mail watch preserves unreadOnly:false and exposes the Unread only switch', async (t) => {
+  stubBrowserGlobals(t)
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  mod.resetEventsStore()
+  const mailWatch = {
+    id: 'w-mail-all',
+    name: 'All Mail Alerts',
+    kind: 'mail',
+    enabled: true,
+    persistent: true,
+    mode: 'wake',
+    status: 'active',
+    target: { kind: 'bot', botId: 'chief' },
+    intervalSec: 120,
+    config: { account: 'work', folder: 'INBOX', from: 'alerts@example.com', unreadOnly: false, limit: 15 },
+  }
+  let savedPayload = null
+  const actions = {
+    eventsWatchesList: async () => ({ watches: [mailWatch] }),
+    eventsWatchSave: async (watch) => {
+      savedPayload = watch
+      return { watch: { ...mailWatch, ...watch } }
+    },
+  }
+  const renderPage = () => {
+    const tree = render(React.createElement(mod.EventsPage, { roster: ROSTER, actions }))
+    flushEffects()
+    return tree
+  }
+  renderPage()
+  await flushMicrotasks()
+  let tree = renderPage()
+  const row = findAll(tree, n => n.props?.['data-watch-id'] === 'w-mail-all')[0]
+  findAll(row, n => n.type === 'button' && n.props['aria-label'] === 'Edit watch')[0].props.onClick()
+  tree = renderPage()
+  const unreadSwitch = findAll(tree, n => n.type === 'button' && n.props.role === 'switch' && n.props['aria-label'] === 'Unread only')[0]
+  assert.ok(unreadSwitch, 'mail watch form must render Unread only switch')
+  assert.equal(unreadSwitch.props['aria-checked'], false, 'Unread only switch must initialize from unreadOnly:false')
+  findAll(tree, n => n.type === 'form' && n.props?.['data-watch-form'] !== undefined)[0].props.onSubmit({ preventDefault() {} })
+  await flushMicrotasks()
+  assert.equal(savedPayload?.config?.unreadOnly, false)
+  assert.equal(savedPayload?.config?.account, 'work')
+  assert.equal(savedPayload?.config?.limit, 15)
+  cleanup()
+})
