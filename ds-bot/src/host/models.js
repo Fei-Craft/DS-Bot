@@ -747,10 +747,9 @@ export function install(rt) {
       // other server error. Preserve the adapter's original failure on exit.
       if (signal?.aborted || hadOutputBeforeNext || policy?.mode !== 'normal'
         || dshRetries(policy, failure.code) || !dshRetries(policy, code)) return next()
-      return await withFailure({ ...failure, code }, async () => {
+      await withFailure({ ...failure, code }, async () => {
         decided = await next()
         if (decided?.kind === 'retry') totalRetries.count += 1
-        return decided
       })
     } else {
       decided = await next()

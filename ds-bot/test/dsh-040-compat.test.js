@@ -421,6 +421,24 @@ test('models.js handles DSH 0.4 agent/request-finish for quota short-circuit, ma
   assert.deepEqual(maasDecision, { kind: 'retry' })
   assert.equal(seenByDshRetry, 'SERVER')
   assert.equal(maasPayload.reason.failure.code, 'INVALID_REQUEST')
+
+  // 5. When DSH's normal retry budget is exhausted on a group turn, MaaS INVALID_REQUEST -> SERVER
+  // falls through to the bounded group overload retry while keeping payload.reason.failure restored.
+  rt.groupOwners = new Map([['bot-040', { roomId: 'r1', botId: 'b1' }]])
+  rt.config = { llmRetryBackoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 } }
+  const groupMaasPayload = {
+    ...maasPayload,
+    turn: 4,
+    retryPolicy: { mode: 'normal', maxRetries: 1, retryableCodes: ['SERVER'], initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+  }
+  let groupDownstreamCode
+  const groupMaasDecision = await finishHandler(groupMaasPayload, async () => {
+    groupDownstreamCode = groupMaasPayload.reason.failure.code
+    return undefined
+  })
+  assert.equal(groupDownstreamCode, 'SERVER')
+  assert.equal(groupMaasPayload.reason.failure.code, 'INVALID_REQUEST')
+  assert.deepEqual(groupMaasDecision, { kind: 'retry' })
   ctx.dispose()
 })
 
