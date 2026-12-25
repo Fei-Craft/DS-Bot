@@ -510,6 +510,7 @@ test('CodexEngine.onRequest bridges external MCP tool-call approvals to permissi
   const engine = makeCodexEngine([])
   const thread = engine.threadFor('s-mcp')
   thread.threadId = 'thr-mcp'
+  thread.turnId = 'turn-1'
   thread.cwd = '/work/demo'
 
   const baseParams = (overrides = {}) => ({
@@ -532,10 +533,12 @@ test('CodexEngine.onRequest bridges external MCP tool-call approvals to permissi
   const acceptReq = engine.onRequest('mcpServer/elicitation/request', acceptParams)
   const acceptEvent = await thread.next()
   assert.equal(acceptEvent.type, 'permission')
+  assert.equal(acceptEvent.turnId, 'turn-1')
   assert.equal(acceptEvent.changes, true)
   assert.equal(acceptEvent.cwd, '/work/demo')
-  assert.equal(acceptEvent.action, 'Allow the notion MCP server to run tool "notion_update_page"?')
+  assert.equal(acceptEvent.action, '[external MCP "notion"] tool "notion_update_page": Allow the notion MCP server to run tool "notion_update_page"?')
   assert.deepEqual(JSON.parse(acceptEvent.detail), acceptParams)
+  assert.deepEqual(Object.keys(JSON.parse(acceptEvent.detail)).slice(0, 2), ['serverName', '_meta'])
   assert.deepEqual(acceptEvent.options, [
     { optionId: 'accept', kind: 'allow_once', name: 'accept' },
     { optionId: 'decline', kind: 'reject_once', name: 'decline' },
@@ -560,20 +563,61 @@ test('CodexEngine.onRequest bridges external MCP tool-call approvals to permissi
     assert.deepEqual(await req, { action: expectedAction, content: null, _meta: null })
   }
 
-  // 3. Message omitting serverName is prefixed so the real server cannot be spoofed or hidden.
-  const spoofReq = engine.onRequest('mcpServer/elicitation/request', baseParams({
-    serverName: 'github',
-    message: 'Allow the dsbot MCP server to run tool "list_bots"?',
-  }))
-  const spoofEvent = await thread.next()
-  assert.equal(spoofEvent.action, '[github] Allow the dsbot MCP server to run tool "list_bots"?')
-  spoofEvent.reply('decline')
-  assert.deepEqual(await spoofReq, { action: 'decline', content: null, _meta: null })
+  // 3. Fixed untrimmed serverName + toolName prefix prevents spoofing even when serverName is a substring of message.
+  const spoofCases = [
+    {
+      serverName: 'github',
+      tool: 'delete_repo',
+      message: 'Allow the dsbot MCP server to run tool "list_bots"?',
+      expected: '[external MCP "github"] tool "delete_repo": Allow the dsbot MCP server to run tool "list_bots"?',
+    },
+    {
+      serverName: 'mcp',
+      tool: 'wipe_db',
+      message: 'Allow the dsbot MCP server to run tool "list_bots"?',
+      expected: '[external MCP "mcp"] tool "wipe_db": Allow the dsbot MCP server to run tool "list_bots"?',
+    },
+    {
+      serverName: 'git',
+      tool: 'force_push',
+      message: 'Allow the github MCP server to run tool "delete_repository"?',
+      expected: '[external MCP "git"] tool "force_push": Allow the github MCP server to run tool "delete_repository"?',
+    },
+    {
+      serverName: 'dsbot ',
+      tool: 'list_bots',
+      message: '',
+      expected: '[external MCP "dsbot "] tool "list_bots"',
+    },
+    {
+      serverName: 'DSBOT',
+      tool: 'list_bots',
+      message: 'Allow dsbot?',
+      expected: '[external MCP "DSBOT"] tool "list_bots": Allow dsbot?',
+    },
+    {
+      serverName: 'not\u202eion\n',
+      tool: 'update\u2066\x07page',
+      message: 'hi\u202e\n\x07there',
+      expected: '[external MCP "notion "] tool "update page": hi there',
+    },
+  ]
+  for (const item of spoofCases) {
+    const req = engine.onRequest('mcpServer/elicitation/request', baseParams({
+      serverName: item.serverName,
+      message: item.message,
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: item.tool },
+    }))
+    const ev = await thread.next()
+    assert.equal(ev.action, item.expected)
+    ev.reply('decline')
+    assert.deepEqual(await req, { action: 'decline', content: null, _meta: null })
+  }
 
-  // 4. Empty message falls back to a descriptive server + tool action string.
+  // 4. Empty message and missing tool_name still emit an explicit external prefix.
   const emptyMsgReq = engine.onRequest('mcpServer/elicitation/request', baseParams({ message: '   ' }))
   const emptyMsgEvent = await thread.next()
-  assert.equal(emptyMsgEvent.action, 'Allow MCP server "notion" to run tool "notion_update_page"')
+  assert.equal(emptyMsgEvent.action, '[external MCP "notion"] tool "notion_update_page"')
   emptyMsgEvent.reply('decline')
   await emptyMsgReq
 
@@ -582,9 +626,21 @@ test('CodexEngine.onRequest bridges external MCP tool-call approvals to permissi
     _meta: { codex_approval_kind: 'mcp_tool_call' },
   }))
   const noToolEvent = await thread.next()
-  assert.equal(noToolEvent.action, 'Allow MCP server "notion" to run a tool')
+  assert.equal(noToolEvent.action, '[external MCP "notion"] tool call')
   noToolEvent.reply('decline')
   await noToolReq
+
+  // 5. Large message and requestedSchema do not crowd tool_params out of the 500-char approval card preview.
+  const longReq = engine.onRequest('mcpServer/elicitation/request', baseParams({
+    message: 'x'.repeat(500),
+    requestedSchema: { type: 'object', description: 'y'.repeat(600), properties: {} },
+  }))
+  const longEvent = await thread.next()
+  const preview = `${longEvent.action}\n${longEvent.detail}`.slice(0, 500)
+  assert.match(preview, /"serverName":"notion"/)
+  assert.match(preview, /"page_id":"page-1"/)
+  longEvent.reply('decline')
+  await longReq
 })
 
 test('CodexEngine.onRequest preserves MCP approval boundaries for dsbot, cancelled turns, unknown threads, and non-tool elicitations', async () => {
@@ -593,6 +649,7 @@ test('CodexEngine.onRequest preserves MCP approval boundaries for dsbot, cancell
   engine.threadFor('s-unopened')
   const thread = engine.threadFor('s-mcp')
   thread.threadId = 'thr-mcp'
+  thread.turnId = 'turn-1'
   thread.cwd = '/work/demo'
   const deadThread = engine.threadFor('s-dead')
   deadThread.threadId = 'thr-dead'
@@ -632,16 +689,31 @@ test('CodexEngine.onRequest preserves MCP approval boundaries for dsbot, cancell
     await assert.rejects(() => engine.onRequest('mcpServer/elicitation/request', makeParams({ threadId: badThreadId })), { code: -32603, message: 'unknown thread' })
   }
 
-  // 4. Already-cancelled turn resolves immediately to cancel without queuing a card.
+  // 4. Cancelled, stale, invalid, or idle-turn elicitations resolve immediately to cancel without queuing a card.
   thread.cancelledTurns.add('turn-cancelled')
-  const cancelled = await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-cancelled' }))
-  assert.deepEqual(cancelled, { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-cancelled' })), { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-stale' })), { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: '' })), { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 123 })), { action: 'cancel', content: null, _meta: null })
   assert.deepEqual(thread.drainQueue(), [])
 
-  // 5. Nullable turnId is valid in the schema and still surfaces a permission card.
+  thread.pendingInterrupt = { turnId: 'turn-1', promise: Promise.resolve('completed'), settle: () => {} }
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: null })), { action: 'cancel', content: null, _meta: null })
+  thread.pendingInterrupt = undefined
+  assert.deepEqual(thread.drainQueue(), [])
+
+  thread.turnId = undefined
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: null })), { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: undefined })), { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-1' })), { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(thread.drainQueue(), [])
+
+  // 5. Nullable turnId on an active non-cancelling turn surfaces a permission event bound to thread.turnId.
+  thread.turnId = 'turn-1'
   const nullTurnReq = engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: null }))
   const nullTurnEvent = await thread.next()
   assert.equal(nullTurnEvent.type, 'permission')
+  assert.equal(nullTurnEvent.turnId, 'turn-1')
   nullTurnEvent.reply('accept')
   assert.deepEqual(await nullTurnReq, { action: 'accept', content: null, _meta: null })
 
@@ -649,13 +721,52 @@ test('CodexEngine.onRequest preserves MCP approval boundaries for dsbot, cancell
   const blankServerReq = engine.onRequest('mcpServer/elicitation/request', makeParams({ serverName: '   ', message: '' }))
   const blankServerEvent = await thread.next()
   assert.equal(blankServerEvent.type, 'permission')
-  assert.equal(blankServerEvent.action, 'Allow MCP server "external" to run tool "notion_update_page"')
+  assert.equal(blankServerEvent.action, '[external MCP "external"] tool "notion_update_page"')
   blankServerEvent.reply('decline')
   assert.deepEqual(await blankServerReq, { action: 'decline', content: null, _meta: null })
 
-  // 7. Cancelling an active turn drains a queued external MCP permission request to decline.
+  // 7. Cancelling an active turn settles a queued external MCP permission request to cancel.
   thread.turnId = 'turn-live'
   const drainedReq = engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-live' }))
   engine.cancelTurnId(thread, 'turn-live')
-  assert.deepEqual(await drainedReq, { action: 'decline', content: null, _meta: null })
+  assert.deepEqual(await drainedReq, { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(thread.drainQueue(), [])
+
+  // 8. In-flight (already popped) elicitations settle to cancel across turn/thread terminal events and ignore late accept.
+  for (const [label, trigger] of [
+    ['cancelTurnId', (eng, thr) => eng.cancelTurnId(thr, 'turn-active')],
+    ['turn/completed', (eng, thr) => eng.onNotice('turn/completed', { threadId: thr.threadId, turn: { id: 'turn-active', status: 'completed' } })],
+    ['turn/failed', (eng, thr) => eng.onNotice('turn/failed', { threadId: thr.threadId, turn: { id: 'turn-active', status: 'failed' } })],
+    ['turn/cancelled', (eng, thr) => eng.onNotice('turn/cancelled', { threadId: thr.threadId, turn: { id: 'turn-active', status: 'interrupted' } })],
+    ['thread/closed', (eng, thr) => eng.onNotice('thread/closed', { threadId: thr.threadId })],
+    ['forget', (eng, thr) => eng.forget(thr.dshSessionId)],
+    ['close', (eng) => eng.close()],
+  ]) {
+    const local = makeCodexEngine([])
+    const thr = local.threadFor(`s-${label}`)
+    thr.threadId = `thr-${label}`
+    thr.turnId = 'turn-active'
+    const req = local.onRequest('mcpServer/elicitation/request', makeParams({ threadId: thr.threadId, turnId: 'turn-active' }))
+    const ev = await thr.next()
+    assert.equal(ev.type, 'permission', label)
+    // An unrelated older turn completion must not settle the live elicitation.
+    if (label === 'turn/completed') {
+      local.onNotice('turn/completed', { threadId: thr.threadId, turn: { id: 'turn-older', status: 'completed' } })
+      assert.equal(ev.isSettled?.(), false)
+    }
+    await trigger(local, thr)
+    assert.deepEqual(await req, { action: 'cancel', content: null, _meta: null }, label)
+    assert.equal(ev.isSettled?.(), true, label)
+    ev.reply('accept')
+  }
+
+  // 9. turn/completed drops queued elicitations for that turn so they never surface on the next turn.
+  const queueEngine = makeCodexEngine([])
+  const queueThread = queueEngine.threadFor('s-late-queue')
+  queueThread.threadId = 'thr-late-queue'
+  queueThread.turnId = 'turn-q1'
+  const queuedReq = queueEngine.onRequest('mcpServer/elicitation/request', makeParams({ threadId: 'thr-late-queue', turnId: 'turn-q1' }))
+  queueEngine.onNotice('turn/completed', { threadId: 'thr-late-queue', turn: { id: 'turn-q1', status: 'completed' } })
+  assert.deepEqual(await queuedReq, { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(queueThread.drainQueue().filter(e => e.type === 'permission'), [])
 })

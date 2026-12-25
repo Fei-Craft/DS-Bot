@@ -759,6 +759,7 @@ export function install(rt, {
     localAgentOnly: true,
     async execute(args, exec) {
       if (exec.signal?.aborted) {
+        adapter.cancelApproval?.(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'the turn was stopped')
         adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
         return JSON.stringify({ decision: 'deny' })
       }
@@ -782,6 +783,9 @@ export function install(rt, {
       const outcome = await (rt.requestActionApproval
         ? rt.requestActionApproval(request, evidence, { allowFullAccess: true })
         : approval.request(request))
+      if (exec.signal?.aborted || outcome === 'cancelled') {
+        adapter.cancelApproval?.(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'the turn was stopped')
+      }
       // The adapter decides the CLI's option from this structured result;
       // only an explicit {"decision":"allow"} counts. Report it in-process too:
       // under PTC the text DSH hands back is run_code's rendered output, not

@@ -1395,6 +1395,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (error !== undefined) {
         live.closeFailure = { type: 'error', error }
         void this.stopTurn(live, error.message)
+      } else {
+        this.clearCancelledEvents(live)
+        for (const pending of live.pending.values()) pending.resolve({ text: 'the session was closed', isError: true })
+        live.pending.clear()
       }
       if (this.live.get(String(live.sessionId)) === live) this.live.delete(String(live.sessionId))
       this.approvalDecisions.delete(String(live.sessionId))
@@ -1566,6 +1570,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     for (const event of live.events.splice(0)) {
       if (event?.type === 'permission') event.reply?.(null)
     }
+  }
+
+  cancelApproval(sessionId, callId, reason = 'the turn was stopped') {
+    if (sessionId === undefined || callId === undefined) return false
+    const live = this.live.get(String(sessionId))
+    if (live === undefined || live.dead) return false
+    const pending = live.pending.get(callId)
+    if (pending?.name !== APPROVE_TOOL) return false
+    this.stopTurn(live, reason)
+    return true
   }
 
   // The turn under way ends: the CLI stops, and a call it waits on gets an answer.
@@ -2990,7 +3004,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   discardTurnOutput(live) {
     // Requests retain their reply callbacks until surfaced and answered.
-    live.events = live.events.filter(event => event.type === 'permission' || event.type === 'call')
+    live.events = live.events.filter(event => (event.type === 'permission' && event.isSettled?.() !== true) || event.type === 'call')
   }
 
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
@@ -3564,6 +3578,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           return
         }
         case 'permission': {
+          if (event.isSettled?.() === true) break
           // The preset answers what it already decides, also on an agent with no
           // matching mode of its own: full access allows, read-only refuses a change.
           const preset = this.deps.presetFor(live.sessionId)

@@ -76,6 +76,7 @@ export class CodexEngine {
         activeTools: new Map(),
         anonymousTools: 0,
         cancelledTurns: new Set(),
+        pendingElicitations: new Set(),
         pendingInterrupt: undefined,
         interruptFailed: false,
         pendingStart: undefined,
@@ -118,6 +119,25 @@ export class CodexEngine {
       }
     }
     return !this.hasActiveTools(thread)
+  }
+
+  settlePendingElicitations(thread, { turnId, action = 'cancel' } = {}) {
+    if (thread === undefined) return
+    let settledAny = false
+    if (thread.pendingElicitations !== undefined && thread.pendingElicitations.size > 0) {
+      for (const pending of [...thread.pendingElicitations]) {
+        if (turnId === undefined || pending.turnId === turnId || pending.turnId === undefined || pending.turnId === null) {
+          pending.settle(action)
+          settledAny = true
+        }
+      }
+    }
+    if (settledAny && thread.drainQueue !== undefined) {
+      for (const event of thread.drainQueue()) {
+        if (event?.type === 'permission' && event.isSettled?.() === true) continue
+        thread.push(event)
+      }
+    }
   }
 
   noteToolStarted(thread, item, turnId) {
@@ -201,6 +221,7 @@ export class CodexEngine {
       for (const thread of this.threads.values()) {
         this.releaseCompaction(thread)
         this.clearActiveTools(thread)
+        this.settlePendingElicitations(thread, { action: 'cancel' })
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
         thread.interruptFailed = false
@@ -292,6 +313,7 @@ export class CodexEngine {
         // make the next input start a turn instead of steering the live one (#1513).
         thread.completedTurnId = turnId
         this.clearActiveTools(thread, turnId)
+        this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -312,6 +334,7 @@ export class CodexEngine {
         if (thread === undefined) break
         const turnId = params?.turn?.id ?? params?.turnId
         const becameIdle = this.clearActiveTools(thread, turnId)
+        this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -324,7 +347,10 @@ export class CodexEngine {
         break
       }
       case 'thread/closed': {
-        if (thread !== undefined && this.clearActiveTools(thread)) thread.push({ type: 'idle' })
+        if (thread !== undefined) {
+          this.settlePendingElicitations(thread, { action: 'cancel' })
+          if (this.clearActiveTools(thread)) thread.push({ type: 'idle' })
+        }
         break
       }
       case 'error': {
@@ -435,36 +461,54 @@ export class CodexEngine {
         ? [...this.threads.values()].find(entry => !entry.dead && entry.threadId === params.threadId)
         : undefined
       if (thread === undefined) return Promise.reject({ code: -32603, message: 'unknown thread' })
-      if (params?.turnId !== undefined && params?.turnId !== null && thread.cancelledTurns?.has(params.turnId)) {
+      const hasTurnId = params?.turnId !== undefined && params?.turnId !== null
+      if (hasTurnId && (typeof params.turnId !== 'string' || params.turnId === '')) {
         return Promise.resolve({ action: 'cancel', content: null, _meta: null })
       }
-      const serverName = typeof params?.serverName === 'string' && params.serverName.trim() !== '' ? params.serverName.trim() : 'external'
-      const toolName = typeof params?._meta?.tool_name === 'string' && params._meta.tool_name.trim() !== '' ? params._meta.tool_name.trim() : undefined
-      const rawMessage = typeof params?.message === 'string' ? params.message.trim() : ''
-      const fallbackAction = toolName
-        ? `Allow MCP server "${serverName}" to run tool "${toolName}"`
-        : `Allow MCP server "${serverName}" to run a tool`
-      const action = rawMessage === ''
-        ? fallbackAction
-        : rawMessage.toLowerCase().includes(serverName.toLowerCase())
-          ? rawMessage
-          : `[${serverName}] ${rawMessage}`
+      if (
+        thread.forgotten
+        || this.hasPendingCancel(thread)
+        || thread.turnId === undefined
+        || (hasTurnId && (thread.cancelledTurns?.has(params.turnId) || params.turnId !== thread.turnId))
+      ) {
+        return Promise.resolve({ action: 'cancel', content: null, _meta: null })
+      }
+      const effectiveTurnId = hasTurnId ? params.turnId : thread.turnId
+      const serverLabel = formatExternalServerLabel(params?.serverName)
+      const toolName = typeof params?._meta?.tool_name === 'string' ? cleanElicitationText(params._meta.tool_name) : ''
+      const toolLabel = toolName !== '' ? `tool ${JSON.stringify(toolName)}` : 'tool call'
+      const rawMessage = typeof params?.message === 'string' ? cleanElicitationText(params.message) : ''
+      const shownMessage = rawMessage.length > 160 ? `${rawMessage.slice(0, 159)}…` : rawMessage
+      const prefix = `[external MCP ${serverLabel}] ${toolLabel}`
+      const action = shownMessage === '' ? prefix : `${prefix}: ${shownMessage}`
       const options = [
         { optionId: 'accept', kind: 'allow_once', name: 'accept' },
         { optionId: 'decline', kind: 'reject_once', name: 'decline' },
       ]
       return new Promise((resolve) => {
-        const reply = (decision) => {
-          const actionResult = decision === 'accept' ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline'
+        let settled = false
+        let pending
+        const settle = (actionResult) => {
+          if (settled) return
+          settled = true
+          thread.pendingElicitations?.delete(pending)
           resolve({ action: actionResult, content: null, _meta: null })
+        }
+        pending = { turnId: effectiveTurnId, settle }
+        thread.pendingElicitations ??= new Set()
+        thread.pendingElicitations.add(pending)
+        const reply = (decision) => {
+          settle(decision === 'accept' ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline')
         }
         thread.push({
           type: 'permission',
           id: `perm-${Math.random().toString(36).slice(2)}`,
+          turnId: effectiveTurnId,
+          isSettled: () => settled,
           reply,
           action,
           changes: true,
-          detail: detailText(params),
+          detail: elicitationDetailText(params),
           cwd: thread.cwd,
           options,
         })
@@ -789,6 +833,7 @@ export class CodexEngine {
     thread.cancelledTurns ??= new Set()
     thread.cancelledTurns.add(turnId)
     if (thread.turnId === turnId) thread.turnId = undefined
+    this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
     for (const event of thread.drainQueue?.() ?? []) {
       if (event?.turnId === turnId || event?.type === 'permission') {
         if (event?.type === 'permission') event.reply?.(null)
@@ -849,6 +894,7 @@ export class CodexEngine {
     if (thread !== undefined) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      this.settlePendingElicitations(thread, { action: 'cancel' })
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false
@@ -918,6 +964,7 @@ export class CodexEngine {
     for (const thread of this.threads.values()) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      this.settlePendingElicitations(thread, { action: 'cancel' })
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false
@@ -1034,6 +1081,25 @@ const activityOf = item => {
   return String(kind).split('\n')[0].slice(0, 120)
 }
 const detailText = params => JSON.stringify(params ?? {})
+const BIDI_FORMAT_RE = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]+/g
+function cleanElicitationText(value) {
+  return String(value).replace(BIDI_FORMAT_RE, '').replace(CONTROL_CHARS_RE, ' ').trim()
+}
+function formatExternalServerLabel(raw) {
+  if (typeof raw !== 'string') return '"external"'
+  const cleaned = raw.replace(BIDI_FORMAT_RE, '').replace(CONTROL_CHARS_RE, ' ')
+  return cleaned.trim() === '' ? '"external"' : JSON.stringify(cleaned)
+}
+function elicitationDetailText(params) {
+  if (params === null || typeof params !== 'object') return detailText(params)
+  const { serverName, _meta, ...rest } = params
+  return JSON.stringify({
+    ...(serverName === undefined ? {} : { serverName }),
+    ...(_meta === undefined ? {} : { _meta }),
+    ...rest,
+  })
+}
 
 function codexTotals(total) {
   if (total === null || typeof total !== 'object') return undefined

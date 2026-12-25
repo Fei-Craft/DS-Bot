@@ -2151,7 +2151,7 @@ test('codex app-server: auto-approves DS Bot MCP, bridges external MCP approvals
   const askAllow = await collect(adapter.stream(options('s2-allow', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
   assert.equal(askAllow.calls[0]?.name, 'approve_agent_action')
   const askArgs = JSON.parse(askAllow.calls[0].arguments)
-  assert.match(askArgs.action, /github/i)
+  assert.match(askArgs.action, /^\[external MCP "github"\] tool "list_bots": /)
   assert.equal(JSON.parse(askArgs.detail).serverName, 'github')
   assert.equal(JSON.parse(askArgs.detail)._meta.tool_name, 'list_bots')
   const allowed = await collect(adapter.stream(options('s2-allow', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', askAllow.calls[0].id, JSON.stringify({ decision: 'allow' }))], { provider: 'local-codex-cli' })))
@@ -2161,6 +2161,31 @@ test('codex app-server: auto-approves DS Bot MCP, bridges external MCP approvals
   assert.equal(askDeny.calls[0]?.name, 'approve_agent_action')
   const denied = await collect(adapter.stream(options('s2-deny', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', askDeny.calls[0].id, 'denied', true)], { provider: 'local-codex-cli' })))
   assert.deepEqual(JSON.parse(denied.text), { action: 'decline', content: null, _meta: null })
+
+  // Stop / cancelApproval while suspended clears the card, ends the turn, and lets the next prompt start fresh.
+  const askStop = await collect(adapter.stream(options('s2-stop', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(askStop.calls[0]?.name, 'approve_agent_action')
+  assert.equal(adapter.live.get('s2-stop')?.state, 'suspended')
+  assert.equal(adapter.cancelApproval('s2-stop', askStop.calls[0].id, 'the turn was stopped'), true)
+  assert.equal(adapter.live.get('s2-stop')?.state, 'idle')
+  assert.equal(adapter.live.get('s2-stop')?.pending.size, 0)
+  const afterStop = await collect(adapter.stream(options('s2-stop', [user('m1', 'elicit github mcp_tool_call'), user('m2', 'elicit dsbot mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.deepEqual(JSON.parse(afterStop.text), { action: 'accept', content: null, _meta: null })
+
+  // closeLive without error (e.g. route change) settles pending approval callbacks instead of hanging.
+  const askClose = await collect(adapter.stream(options('s2-close', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(askClose.calls[0]?.name, 'approve_agent_action')
+  const liveClose = adapter.live.get('s2-close')
+  assert.equal(liveClose?.pending.size, 1)
+  let closedOutcome
+  const origResolve = liveClose.pending.get(askClose.calls[0].id).resolve
+  liveClose.pending.get(askClose.calls[0].id).resolve = (result) => {
+    closedOutcome = result
+    origResolve(result)
+  }
+  await adapter.closeLive(liveClose)
+  assert.equal(closedOutcome?.isError, true)
+  assert.equal(liveClose.pending.size, 0)
 
   // Preset policies apply identically to external MCP tool-call approvals.
   const roDenied = await answer(readOnly, 's-ro-ext', 'elicit github mcp_tool_call')

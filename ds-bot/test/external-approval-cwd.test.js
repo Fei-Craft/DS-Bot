@@ -265,3 +265,61 @@ test('missing external cwd opens an answerable manual card without invoking the 
   rt.answerApproval(entry.id, 'reject')
   assert.deepEqual(JSON.parse(await result), { decision: 'deny' })
 })
+
+test('approve_agent_action cancels the suspended local-agent turn on abort or cancelled outcome, not on normal reject', async t => {
+  const { adapter, rt } = setup(t)
+  const makeLive = () => {
+    let cancelCalls = 0
+    let resolved
+    const live = {
+      sessionId: 's',
+      dead: false,
+      state: 'suspended',
+      events: [],
+      queue: [],
+      scheduleIdle() {},
+      engineSession: { dead: false },
+      engine: { cancel: () => { cancelCalls += 1 } },
+      pending: new Map([['driver-call', { name: 'approve_agent_action', resolve: value => { resolved = value } }]]),
+    }
+    adapter.live.set('s', live)
+    return { live, getCancelCalls: () => cancelCalls, getResolved: () => resolved }
+  }
+
+  // Normal rejection leaves the turn alive so the CLI receives the decline and continues.
+  rt.requestActionApproval = async () => 'rejected'
+  const rejected = makeLive()
+  const rejectRes = JSON.parse(await rt.localAgentTools[0].execute(
+    { action: 'Run tool' },
+    { agent, name: 'approve_agent_action', callId: 'driver-call', signal: new AbortController().signal },
+  ))
+  assert.deepEqual(rejectRes, { decision: 'deny' })
+  assert.equal(rejected.getCancelCalls(), 0)
+  assert.equal(rejected.live.state, 'suspended')
+
+  // Cancelled outcome while waiting stops the suspended turn and settles the pending callback.
+  rt.requestActionApproval = async () => 'cancelled'
+  const cancelled = makeLive()
+  const cancelRes = JSON.parse(await rt.localAgentTools[0].execute(
+    { action: 'Run tool' },
+    { agent, name: 'approve_agent_action', callId: 'driver-call', signal: new AbortController().signal },
+  ))
+  assert.deepEqual(cancelRes, { decision: 'deny' })
+  assert.equal(cancelled.getCancelCalls(), 1)
+  assert.equal(cancelled.live.state, 'idle')
+  assert.equal(cancelled.live.pending.size, 0)
+  assert.equal(cancelled.getResolved()?.isError, true)
+
+  // Already-aborted exec.signal stops the suspended turn before opening a card.
+  const aborted = makeLive()
+  const ac = new AbortController()
+  ac.abort()
+  const abortRes = JSON.parse(await rt.localAgentTools[0].execute(
+    { action: 'Run tool' },
+    { agent, name: 'approve_agent_action', callId: 'driver-call', signal: ac.signal },
+  ))
+  assert.deepEqual(abortRes, { decision: 'deny' })
+  assert.equal(aborted.getCancelCalls(), 1)
+  assert.equal(aborted.live.state, 'idle')
+  assert.equal(aborted.live.pending.size, 0)
+})
