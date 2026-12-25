@@ -28378,7 +28378,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, inReaderScript, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     NAMESPACE = "ds-bot";
@@ -28456,6 +28456,7 @@ var init_i18n = __esm({
     fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : text;
     service = null;
     bound = null;
+    inReaderScript = (text) => resolveLangKey(language()) === "zh-TW" && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text;
     dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? "en-US";
     labels = null;
   }
@@ -49377,6 +49378,7 @@ var stepOption = (event) => {
   const { target } = event;
   if (isImeComposing(event) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   if (isTypingTarget(target)) {
+    if (typeof target.value !== "string") return;
     const atEdge = event.key === "ArrowUp" ? target.selectionEnd === 0 : event.key === "ArrowDown" && target.selectionStart === target.value.length;
     if (!atEdge) return;
   }
@@ -68239,8 +68241,14 @@ function ViewMenuList({ charts, pick: pick2, t: tProp }) {
     const node = menu.current;
     const opener2 = document.activeElement;
     node?.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+    let pressedAway = false;
+    const press = (event) => {
+      pressedAway = !node?.contains(event.target);
+    };
+    document.addEventListener("pointerdown", press, true);
     return () => {
-      if (node?.contains(document.activeElement)) opener2?.focus?.({ preventScroll: true });
+      document.removeEventListener("pointerdown", press, true);
+      if (!pressedAway && node?.contains(document.activeElement)) opener2?.focus?.({ preventScroll: true });
     };
   }, []);
   return /* @__PURE__ */ import_react40.default.createElement("div", { ref: menu, className: "dv-menu dv-view-menu", role: "menu", onKeyDown: (event) => stepListFocus(event, "[role=menuitem]") }, charts.map((chart, index) => /* @__PURE__ */ import_react40.default.createElement(import_react40.Fragment, { key: index }, charts.length > 1 ? /* @__PURE__ */ import_react40.default.createElement(import_react40.Fragment, null, index > 0 ? /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-menu-sep", role: "separator" }) : null, /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-view-menu-label" }, chart.label ?? t2("Chart {n}", { n: index + 1 }))) : null, /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.toggleTable) }, /* @__PURE__ */ import_react40.default.createElement(TableIcon, null), chart.asTable ? t2("View as chart") : t2("View as table")), /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.copy) }, /* @__PURE__ */ import_react40.default.createElement(CopyIcon2, null), t2("Copy data")), typeof chart.save === "function" ? /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.save) }, /* @__PURE__ */ import_react40.default.createElement(DownloadIcon2, null), t2("Download image")) : null)));
@@ -69903,9 +69911,8 @@ var engineT = (key, params) => {
     const translated2 = t(en2, params);
     if (translated2 !== english(en2, params)) return translated2;
   }
-  const active = language() || (typeof document !== "undefined" ? document.documentElement?.lang || "" : "");
-  const dict = /^zh\b/i.test(active) ? uiZh : uiEn;
-  return english(dict[key] ?? en2 ?? key, params);
+  const zh = /^zh\b/i.test(language()) ? uiZh[key] : void 0;
+  return english(zh === void 0 ? en2 ?? key : inReaderScript(zh), params);
 };
 var engineViewT = createViewT(engineT);
 var viewT = (key, params) => {

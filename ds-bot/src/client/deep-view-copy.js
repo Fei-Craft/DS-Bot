@@ -1,5 +1,5 @@
 import { createViewT, english, uiEn, uiZh } from '../deep-view/react.js'
-import { language, t } from './i18n.js'
+import { inReaderScript, language, t } from './i18n.js'
 
 // ds-bot's dictionary first, then the engine's own copy, so a card never falls back to
 // English or a raw key for wording only the engine knows.
@@ -9,9 +9,8 @@ export const engineT = (key, params) => {
     const translated = t(en, params)
     if (translated !== english(en, params)) return translated
   }
-  const active = language() || (typeof document !== 'undefined' ? document.documentElement?.lang || '' : '')
-  const dict = /^zh\b/i.test(active) ? uiZh : uiEn
-  return english(dict[key] ?? en ?? key, params)
+  const zh = /^zh\b/i.test(language()) ? uiZh[key] : undefined
+  return english(zh === undefined ? en ?? key : inReaderScript(zh), params)
 }
 
 const engineViewT = createViewT(engineT)

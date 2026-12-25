@@ -82,6 +82,7 @@ const stepOption = (event) => {
   const { target } = event
   if (isImeComposing(event) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
   if (isTypingTarget(target)) {
+    if (typeof target.value !== 'string') return
     const atEdge = event.key === 'ArrowUp' ? target.selectionEnd === 0 : event.key === 'ArrowDown' && target.selectionStart === target.value.length
     if (!atEdge) return
   }
