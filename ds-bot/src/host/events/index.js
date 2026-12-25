@@ -1145,26 +1145,6 @@ export function install(rt) {
     internal.onSessionReleased(sid)
   })
 
-  const offSaved = rt.onSaved?.(() => {
-    void internal.onStateSaved().catch((err) => {
-      if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
-      rt.warn?.('ds-bot: state watch diff failed: %s', err)
-    })
-  })
-  const offSessionReleased = rt.onSessionReleased?.((sessionId) => {
-    clearSessionCausal(sessionId)
-    internal.onSessionReleased(sessionId)
-  })
-  const offBotDelete = rt.onBotDelete?.((id) => {
-    clearBotCausal(id)
-    internal.onEntityDeleted('bot', id)
-    router.handleTargetRemoved('bot', id)
-  })
-  const offRoomDelete = rt.onRoomDelete?.((id) => {
-    clearRoomCausal(id)
-    internal.onEntityDeleted('room', id)
-    router.handleTargetRemoved('room', id)
-  })
   rt.addInboxSource?.(() => [...pauseAlerts, ...router.inboxItems()])
 
   // --- Register Bot native tools (`watch`, `unwatch`, `list_watches`, `read_event`) ---
@@ -1415,6 +1395,30 @@ export function install(rt) {
     })
     const offLoad = rt.onLoad?.(() => {
       if (!effectDisposed) sync()
+    })
+    const offSaved = rt.onSaved?.(() => {
+      if (effectDisposed) return
+      void internal.onStateSaved().catch((err) => {
+        if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
+        rt.warn?.('ds-bot: state watch diff failed: %s', err)
+      })
+    })
+    const offSessionReleased = rt.onSessionReleased?.((sessionId) => {
+      if (effectDisposed) return
+      clearSessionCausal(sessionId)
+      internal.onSessionReleased(sessionId)
+    })
+    const offBotDelete = rt.onBotDelete?.((id) => {
+      if (effectDisposed) return
+      clearBotCausal(id)
+      internal.onEntityDeleted('bot', id)
+      router.handleTargetRemoved('bot', id)
+    })
+    const offRoomDelete = rt.onRoomDelete?.((id) => {
+      if (effectDisposed) return
+      clearRoomCausal(id)
+      internal.onEntityDeleted('room', id)
+      router.handleTargetRemoved('room', id)
     })
     const timer = setInterval(sync, LOCK_SYNC_MS)
     timer.unref?.()

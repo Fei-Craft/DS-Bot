@@ -559,7 +559,9 @@ export function createEventRouter(rt, eventLedger, {
       results.push({ entry: dlqEntry, inserted: true })
     }
     if (insertedAny || pruned) {
-      writeFenced(dlqPath, next, token)
+      if (!writeFenced(dlqPath, next, token)) {
+        return { results: [], insertedAny: false, pruned: false }
+      }
       deadLetters = next
     }
     return { results, insertedAny, pruned }
@@ -569,7 +571,7 @@ export function createEventRouter(rt, eventLedger, {
     const filtered = active.filter(item => item?.id !== dlqId)
     const removed = filtered.length !== active.length
     if (removed || pruned) {
-      writeFenced(dlqPath, filtered, token)
+      if (!writeFenced(dlqPath, filtered, token)) return false
       deadLetters = filtered
     }
     return removed
@@ -671,6 +673,10 @@ export function createEventRouter(rt, eventLedger, {
         const dueAt = Number.isFinite(Number(item.dueAt)) ? Number(item.dueAt) : nowMs
         const delayMs = Math.max(1, dueAt - nowMs)
         const key = item.coalesceKey
+        const hasAttemptOrReceipt = Boolean(
+          item.targetAccepted
+          || (Array.isArray(item.attemptedSessionIds) && item.attemptedSessionIds.length > 0),
+        )
         const entry = {
           watchId: item.watchId,
           watchVersion: item.watchVersion ?? null,
@@ -683,13 +689,27 @@ export function createEventRouter(rt, eventLedger, {
           dueAt,
           createdAt,
           token,
-          timer: setTimeout(() => {
+          timer: null,
+        }
+        if (hasAttemptOrReceipt || coalesceMap.has(key)) {
+          // Legacy pre-upgrade attempted/accepted coalescing item or duplicate coalesceKey:
+          // isolate into coalesceRetryMap by deliveryKey so it never collides with an active window.
+          clearCoalesceRetry(item.deliveryKey)
+          entry.timer = setTimeout(() => {
+            coalesceRetryMap.delete(item.deliveryKey)
+            if (!isTokenValid(token)) return
+            void flushCoalescedEntry(entry, { token }).catch(err => rt.warn?.('ds-bot: coalesce retry flush failed: %s', err))
+          }, delayMs)
+          entry.timer.unref?.()
+          coalesceRetryMap.set(item.deliveryKey, entry)
+        } else {
+          entry.timer = setTimeout(() => {
             if (!isTokenValid(token)) return
             void flushCoalesced(key, { token }).catch(err => rt.warn?.('ds-bot: coalesce flush failed: %s', err))
-          }, delayMs),
+          }, delayMs)
+          entry.timer.unref?.()
+          coalesceMap.set(key, entry)
         }
-        entry.timer.unref?.()
-        coalesceMap.set(key, entry)
       }
     }
     if (deferredQueue.size > 0) ensureQuietDrainTimer(token)
@@ -796,8 +816,9 @@ export function createEventRouter(rt, eventLedger, {
 
   function upsertPending(item, token) {
     const next = mergePendingEntry(pendingDeliveries, item)
-    savePendingDeliveries(token, next)
+    if (!savePendingDeliveries(token, next)) return false
     pendingDeliveries = next
+    return true
   }
 
   function upsertPendingBatch(items, token) {
@@ -810,28 +831,29 @@ export function createEventRouter(rt, eventLedger, {
       any = true
     }
     if (!any) return false
-    savePendingDeliveries(token, next)
+    if (!savePendingDeliveries(token, next)) return false
     pendingDeliveries = next
     return true
   }
 
   function recordPendingAttemptedSession(deliveryKey, sessionId, token) {
-    if (!deliveryKey || typeof sessionId !== 'string' || sessionId === '') return
+    if (!deliveryKey || typeof sessionId !== 'string' || sessionId === '') return false
     const idx = pendingDeliveries.findIndex(p => p.deliveryKey === deliveryKey)
-    if (idx === -1) return
+    if (idx === -1) return false
     const item = pendingDeliveries[idx]
     const list = Array.isArray(item.attemptedSessionIds) ? item.attemptedSessionIds : []
-    if (list.includes(sessionId)) return
+    if (list.includes(sessionId)) return false
     const next = pendingDeliveries.slice()
     next[idx] = { ...item, attemptedSessionIds: [...list, sessionId], updatedAt: Date.now() }
-    savePendingDeliveries(token, next)
+    if (!savePendingDeliveries(token, next)) return false
     pendingDeliveries = next
+    return true
   }
 
   function markPendingTargetAccepted(deliveryKey, receipt, token) {
-    if (!deliveryKey || !receipt) return
+    if (!deliveryKey || !receipt) return false
     const idx = pendingDeliveries.findIndex(p => p.deliveryKey === deliveryKey)
-    if (idx === -1) return
+    if (idx === -1) return false
     const item = pendingDeliveries[idx]
     const next = pendingDeliveries.slice()
     next[idx] = {
@@ -844,31 +866,34 @@ export function createEventRouter(rt, eventLedger, {
       },
       updatedAt: Date.now(),
     }
-    savePendingDeliveries(token, next)
+    if (!savePendingDeliveries(token, next)) return false
     pendingDeliveries = next
+    return true
   }
 
   function removePending(deliveryKey, token) {
-    if (!deliveryKey) return false
-    clearCoalesceRetry(deliveryKey)
+    if (!deliveryKey || !isTokenValid(token)) return false
     const next = pendingDeliveries.filter(p => p.deliveryKey !== deliveryKey)
     if (next.length !== pendingDeliveries.length) {
-      savePendingDeliveries(token, next)
+      if (!savePendingDeliveries(token, next)) return false
       pendingDeliveries = next
+      clearCoalesceRetry(deliveryKey)
       return true
     }
+    clearCoalesceRetry(deliveryKey)
     return false
   }
 
   function removePendingKeys(keys, token) {
-    if (!keys || keys.size === 0) return false
-    for (const key of keys) clearCoalesceRetry(key)
+    if (!keys || keys.size === 0 || !isTokenValid(token)) return false
     const next = pendingDeliveries.filter(p => !keys.has(p.deliveryKey))
     if (next.length !== pendingDeliveries.length) {
-      savePendingDeliveries(token, next)
+      if (!savePendingDeliveries(token, next)) return false
       pendingDeliveries = next
+      for (const key of keys) clearCoalesceRetry(key)
       return true
     }
+    for (const key of keys) clearCoalesceRetry(key)
     return false
   }
 
@@ -1383,7 +1408,9 @@ export function createEventRouter(rt, eventLedger, {
     const nextWatches = watches.slice()
     if (existingIdx >= 0) nextWatches[existingIdx] = record
     else nextWatches.push(record)
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) {
+      throw Object.assign(new Error('ds-bot lost the state lock (events:saveWatch)'), { code: 'ELOCKLOST' })
+    }
     watches = nextWatches
 
     if (record.enabled) {
@@ -1433,7 +1460,9 @@ export function createEventRouter(rt, eventLedger, {
     delete nextWatch.claimedDeliveryKey
     const nextWatches = watches.slice()
     nextWatches[idx] = nextWatch
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) {
+      throw Object.assign(new Error('ds-bot lost the state lock (events:toggleWatch)'), { code: 'ELOCKLOST' })
+    }
     watches = nextWatches
     claimedOneShot.delete(nextWatch.id)
     if (nextEnabled) {
@@ -1478,7 +1507,9 @@ export function createEventRouter(rt, eventLedger, {
     delete nextWatch.claimedDeliveryKey
     const nextWatches = watches.slice()
     nextWatches[idx] = nextWatch
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) {
+      throw Object.assign(new Error('ds-bot lost the state lock (events:resumeWatch)'), { code: 'ELOCKLOST' })
+    }
     watches = nextWatches
     if (hourHits.delete(nextWatch.id)) {
       try { saveRateHits(token) } catch (err) { rt.warn?.('ds-bot: failed to save rate hits after resumeWatch: %s', err) }
@@ -1704,14 +1735,37 @@ export function createEventRouter(rt, eventLedger, {
     const nextWatches = watches.slice()
     nextWatches[idx] = nextWatch
 
-    const isExcluded = (dKey) => Boolean(dKey && ((excludeDeliveryKey && dKey === excludeDeliveryKey) || (keepDeliveryKeys && keepDeliveryKeys.has(dKey))))
+    const effectiveKeepKeys = new Set()
+    if (excludeDeliveryKey) effectiveKeepKeys.add(excludeDeliveryKey)
+    if (keepDeliveryKeys) {
+      for (const k of keepDeliveryKeys) {
+        if (k) effectiveKeepKeys.add(k)
+      }
+    }
+    for (const item of pendingDeliveries) {
+      if (item.watchId === nextWatch.id && matchingTargetAccepted(item.targetAccepted, item.deliveryKey)) {
+        effectiveKeepKeys.add(item.deliveryKey)
+      }
+    }
+    const isExcluded = dKey => Boolean(dKey && effectiveKeepKeys.has(dKey))
+
+    // Persist paused watch state BEFORE DLQ / ledger / memory / pending cleanup so a failed
+    // `watches.json` write never emits phantom DLQ/terminal decisions for a still-active watch.
+    if (!saveWatches(token, nextWatches)) return undefined
+    watches = nextWatches
+    claimedOneShot.delete(nextWatch.id)
+
     if (CIRCUIT_BREAK_DLQ_REASONS.has(nextWatch.pauseReason)) {
       const bufferedCandidates = []
       const queuedDeferred = deferredQueue.get(nextWatch.id)
+      const remainingDeferred = []
       if (Array.isArray(queuedDeferred) && queuedDeferred.length > 0) {
         for (const item of queuedDeferred) {
           if (!item?.event?.id) continue
-          if (isExcluded(item.deliveryKey)) continue
+          if (isExcluded(item.deliveryKey)) {
+            remainingDeferred.push(item)
+            continue
+          }
           bufferedCandidates.push({
             event: item.event,
             eventId: item.event.id,
@@ -1723,43 +1777,60 @@ export function createEventRouter(rt, eventLedger, {
       const matchingCoalesceKeys = []
       for (const [key, entry] of coalesceMap.entries()) {
         if (entry.watchId !== nextWatch.id) continue
+        if (isExcluded(entry.deliveryKey)) continue
         matchingCoalesceKeys.push([key, entry])
         for (const cand of coalesceEntryCandidates(entry)) {
           if (isExcluded(cand.deliveryKey)) continue
           bufferedCandidates.push(cand)
         }
       }
-      let flushPromise = null
+      const matchingCoalesceRetryKeys = []
+      for (const [dKey, entry] of coalesceRetryMap.entries()) {
+        if (entry.watchId !== nextWatch.id) continue
+        if (isExcluded(dKey)) continue
+        matchingCoalesceRetryKeys.push([dKey, entry])
+        for (const cand of coalesceEntryCandidates(entry)) {
+          if (isExcluded(cand.deliveryKey)) continue
+          bufferedCandidates.push(cand)
+        }
+      }
+      let dlqPreserved = true
       if (bufferedCandidates.length > 0) {
-        flushPromise = preserveEventsOnCircuitBreak(nextWatch, bufferedCandidates, {
-          pauseReason: nextWatch.pauseReason,
-          reason: nextWatch.lastError,
-          nowMs,
-          token,
-        })
+        try {
+          const flushPromise = preserveEventsOnCircuitBreak(nextWatch, bufferedCandidates, {
+            pauseReason: nextWatch.pauseReason,
+            reason: nextWatch.lastError,
+            nowMs,
+            token,
+          })
+          trackCircuitBreakFlush(nextWatch.id, flushPromise)
+        } catch (err) {
+          dlqPreserved = false
+          if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only' && isTokenValid(token)) {
+            rt.warn?.('ds-bot: failed to preserve circuit-broken buffered events to DLQ for %s: %s', nextWatch.id, err?.message ?? err)
+          }
+        }
       }
-      // Persist paused watch state BEFORE mutating in-memory watches or pruning pendingDeliveries
-      // so failed writes never diverge in-memory state from disk and crash recovery never loses buffered items.
-      saveWatches(token, nextWatches)
-      watches = nextWatches
-      claimedOneShot.delete(nextWatch.id)
-      deferredQueue.delete(nextWatch.id)
-      for (const [key, entry] of matchingCoalesceKeys) {
-        clearTimeout(entry.timer)
-        coalesceMap.delete(key)
-      }
-      if (flushPromise) trackCircuitBreakFlush(nextWatch.id, flushPromise)
-      try {
-        clearPendingForWatch(nextWatch.id, { keepDeliveryKey: excludeDeliveryKey, keepDeliveryKeys, token })
-      } catch (err) {
-        rt.warn?.('ds-bot: failed to clear pending after pauseWatch: %s', err)
+      if (dlqPreserved) {
+        if (remainingDeferred.length > 0) deferredQueue.set(nextWatch.id, remainingDeferred)
+        else deferredQueue.delete(nextWatch.id)
+        for (const [key, entry] of matchingCoalesceKeys) {
+          clearTimeout(entry.timer)
+          coalesceMap.delete(key)
+        }
+        for (const [dKey, entry] of matchingCoalesceRetryKeys) {
+          clearTimeout(entry.timer)
+          coalesceRetryMap.delete(dKey)
+        }
+        try {
+          clearPendingForWatch(nextWatch.id, { keepDeliveryKeys: effectiveKeepKeys, token })
+        } catch (err) {
+          rt.warn?.('ds-bot: failed to clear pending after pauseWatch: %s', err)
+        }
       }
     } else {
-      saveWatches(token, nextWatches)
-      watches = nextWatches
-      claimedOneShot.delete(nextWatch.id)
       try {
-        clearPendingForWatch(nextWatch.id, { keepDeliveryKey: excludeDeliveryKey, keepDeliveryKeys, token })
+        clearPendingForWatch(nextWatch.id, { keepDeliveryKeys: effectiveKeepKeys, token })
       } catch (err) {
         rt.warn?.('ds-bot: failed to clear pending after pauseWatch: %s', err)
       }
@@ -1780,7 +1851,7 @@ export function createEventRouter(rt, eventLedger, {
   }
 
   function promotePendingToImmediate(deliveryKey, { nowMs = Date.now(), token, mode, target } = {}) {
-    if (!deliveryKey) return false
+    if (!deliveryKey || !isTokenValid(token)) return false
     const idx = pendingDeliveries.findIndex(p => p.deliveryKey === deliveryKey)
     if (idx === -1 || pendingDeliveries[idx].kind === 'immediate') return false
     const cur = pendingDeliveries[idx]
@@ -1795,7 +1866,7 @@ export function createEventRouter(rt, eventLedger, {
     delete promoted.coalesceKey
     const next = pendingDeliveries.slice()
     next[idx] = promoted
-    if (isTokenValid(token)) savePendingDeliveries(token, next)
+    if (!savePendingDeliveries(token, next)) return false
     pendingDeliveries = next
     return true
   }
@@ -1821,7 +1892,7 @@ export function createEventRouter(rt, eventLedger, {
     // so crash recovery can always resume `deliveryKey` while a failed `saveWatches` NEVER
     // deletes competing pending/deferred/coalesced entries for this watch.
     promotePendingToImmediate(deliveryKey, { nowMs, token })
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) return undefined
     watches = nextWatches
     claimedOneShot.set(nextWatch.id, deliveryKey)
     try {
@@ -1854,7 +1925,7 @@ export function createEventRouter(rt, eventLedger, {
     nextWatches[idx] = nextWatch
     // Persist terminal watch state BEFORE mutating memory or pruning pending so a crash or
     // write error never leaves a claimed watch diverged from disk or without pending recovery.
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) return undefined
     watches = nextWatches
     claimedOneShot.delete(nextWatch.id)
     try {
@@ -1866,10 +1937,10 @@ export function createEventRouter(rt, eventLedger, {
     return { ...nextWatch }
   }
 
-  function finalizeClaimedOneShotIfMatches(watchId, deliveryKey, { nowMs = Date.now(), token } = {}) {
+  function finalizeClaimedOneShotIfMatches(watchId, deliveryKey, { nowMs = Date.now(), keepDeliveryKey, token } = {}) {
     const live = watches.find(w => w.id === watchId)
     if (isClaimedForDelivery(live, deliveryKey)) {
-      completeWatch(live.id, { nowMs, token })
+      completeWatch(live.id, { nowMs, keepDeliveryKey, token })
     }
   }
 
@@ -1888,7 +1959,7 @@ export function createEventRouter(rt, eventLedger, {
     }
     const nextWatches = watches.slice()
     nextWatches[idx] = nextWatch
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) return undefined
     watches = nextWatches
     return { ...nextWatch }
   }
@@ -1908,12 +1979,13 @@ export function createEventRouter(rt, eventLedger, {
     }
     const nextWatches = watches.slice()
     nextWatches[idx] = nextWatch
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) return undefined
     watches = nextWatches
     return { ...nextWatch }
   }
 
   function clearPendingForWatch(id, { keepDeliveryKey, keepDeliveryKeys, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
+    if (!isTokenValid(token)) return false
     const isKeptKey = (dKey) => Boolean(dKey && ((keepDeliveryKey && dKey === keepDeliveryKey) || (keepDeliveryKeys && keepDeliveryKeys.has(dKey))))
     let changed = false
     const next = []
@@ -1936,10 +2008,17 @@ export function createEventRouter(rt, eventLedger, {
       }
     }
     if (changed) {
-      if (isTokenValid(token)) savePendingDeliveries(token, next)
+      if (!savePendingDeliveries(token, next)) return false
       pendingDeliveries = next
     }
-    deferredQueue.delete(id)
+    const existingDeferred = deferredQueue.get(id)
+    if (Array.isArray(existingDeferred) && existingDeferred.length > 0) {
+      const keptDeferred = existingDeferred.filter(item => isKeptKey(item?.deliveryKey))
+      if (keptDeferred.length > 0 && !promoteKeptToImmediate) deferredQueue.set(id, keptDeferred)
+      else deferredQueue.delete(id)
+    } else {
+      deferredQueue.delete(id)
+    }
     for (const [key, entry] of coalesceMap.entries()) {
       if (entry.watchId === id && (promoteKeptToImmediate || !isKeptKey(entry.deliveryKey))) {
         clearTimeout(entry.timer)
@@ -1952,6 +2031,7 @@ export function createEventRouter(rt, eventLedger, {
         coalesceRetryMap.delete(dKey)
       }
     }
+    return true
   }
 
   function deleteWatch(id, { isUser = true, callerBotId, token: explicitToken } = {}) {
@@ -1963,7 +2043,9 @@ export function createEventRouter(rt, eventLedger, {
       throw forbidden('You can only remove watches that you created')
     }
     const nextWatches = watches.filter((_, i) => i !== idx)
-    saveWatches(token, nextWatches)
+    if (!saveWatches(token, nextWatches)) {
+      throw Object.assign(new Error('ds-bot lost the state lock (events:deleteWatch)'), { code: 'ELOCKLOST' })
+    }
     watches = nextWatches
     if (hourHits.delete(id)) {
       try { saveRateHits(token) } catch (err) { rt.warn?.('ds-bot: failed to save rate hits after deleteWatch: %s', err) }
@@ -2003,7 +2085,7 @@ export function createEventRouter(rt, eventLedger, {
       return w
     })
     if (changed) {
-      saveWatches(token, nextWatches)
+      if (!saveWatches(token, nextWatches)) return
       watches = nextWatches
       for (const wid of disabledIds) {
         claimedOneShot.delete(wid)
@@ -2021,12 +2103,13 @@ export function createEventRouter(rt, eventLedger, {
       }
       if (removedItems.length > 0) {
         try {
-          saveContextQueue(token, { items: nextQueue, consumedKeys: contextConsumedKeys })
-          contextQueue = nextQueue
-          for (const item of removedItems) {
-            const claims = item?.claims && typeof item.claims === 'object' ? Object.entries(item.claims) : []
-            for (const [sid, claim] of claims) {
-              activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sid, claim?.claimId))
+          if (saveContextQueue(token, { items: nextQueue, consumedKeys: contextConsumedKeys })) {
+            contextQueue = nextQueue
+            for (const item of removedItems) {
+              const claims = item?.claims && typeof item.claims === 'object' ? Object.entries(item.claims) : []
+              for (const [sid, claim] of claims) {
+                activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sid, claim?.claimId))
+              }
             }
           }
         } catch (err) {
@@ -2190,9 +2273,8 @@ export function createEventRouter(rt, eventLedger, {
       }
     }
     if (pruned > 0) {
-      if (token !== undefined && (!leaseFence || token) && isTokenValid(token)) {
-        saveContextQueue(token, { items: nextQueue, consumedKeys: nextConsumedKeys })
-      }
+      if (token === undefined || (leaseFence && !token) || !isTokenValid(token)) return 0
+      if (!saveContextQueue(token, { items: nextQueue, consumedKeys: nextConsumedKeys })) return 0
       contextQueue = nextQueue
       contextConsumedKeys = nextConsumedKeys
     }
@@ -2743,9 +2825,8 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     if (mutated) {
-      if (token !== undefined && (!leaseFence || token)) {
-        saveContextQueue(token, { items: remaining, consumedKeys: nextConsumedKeys })
-      }
+      if (token === undefined || (leaseFence && !token) || !isTokenValid(token)) return []
+      if (!saveContextQueue(token, { items: remaining, consumedKeys: nextConsumedKeys })) return []
       contextQueue = remaining
       contextConsumedKeys = nextConsumedKeys
     }
@@ -2759,7 +2840,15 @@ export function createEventRouter(rt, eventLedger, {
   function restoreContext(items, { sessionId, claimId } = {}) {
     if (!Array.isArray(items) || items.length === 0) return
     const token = tryCaptureToken()
-    const byId = new Map(contextQueue.map(item => [item.id, item]))
+    if (token === undefined || (leaseFence && !token) || !isTokenValid(token)) return
+    const nextQueue = contextQueue.map(entry => ({
+      ...entry,
+      ...(Array.isArray(entry.consumedBy) ? { consumedBy: entry.consumedBy.slice() } : {}),
+      ...(entry.claims && typeof entry.claims === 'object' ? { claims: { ...entry.claims } } : {}),
+    }))
+    const nextConsumedKeys = new Set(contextConsumedKeys)
+    const clearedFlightKeys = []
+    const byId = new Map(nextQueue.map(item => [item.id, item]))
     let mutated = false
     for (const item of items) {
       if (!item || !item.id) continue
@@ -2771,11 +2860,9 @@ export function createEventRouter(rt, eventLedger, {
             mutated = true
           }
           if (existing.claims?.[sessionId] && (!claimId || existing.claims[sessionId].claimId === claimId || existing.claims[sessionId].batchClaimId === claimId)) {
-            const nextClaims = { ...existing.claims }
-            const oldClaimId = nextClaims[sessionId]?.claimId
-            delete nextClaims[sessionId]
-            existing.claims = nextClaims
-            activeInFlightContextClaims.delete(contextClaimFlightKey(existing.id, sessionId, oldClaimId))
+            const oldClaimId = existing.claims[sessionId]?.claimId
+            delete existing.claims[sessionId]
+            clearedFlightKeys.push(contextClaimFlightKey(existing.id, sessionId, oldClaimId))
             mutated = true
           }
         }
@@ -2790,16 +2877,21 @@ export function createEventRouter(rt, eventLedger, {
             const oldClaimId = nextClaims[sessionId]?.claimId
             delete nextClaims[sessionId]
             restored.claims = nextClaims
-            activeInFlightContextClaims.delete(contextClaimFlightKey(restored.id, sessionId, oldClaimId))
+            clearedFlightKeys.push(contextClaimFlightKey(restored.id, sessionId, oldClaimId))
           }
         }
-        if (restored.deliveryKey) contextConsumedKeys.delete(restored.deliveryKey)
-        contextQueue.push(restored)
+        if (restored.deliveryKey) nextConsumedKeys.delete(restored.deliveryKey)
+        nextQueue.push(restored)
         byId.set(restored.id, restored)
         mutated = true
       }
     }
-    if (mutated && token !== undefined && (!leaseFence || token)) saveContextQueue(token)
+    if (mutated) {
+      if (!saveContextQueue(token, { items: nextQueue, consumedKeys: nextConsumedKeys })) return
+      contextQueue = nextQueue
+      contextConsumedKeys = nextConsumedKeys
+      for (const flightKey of clearedFlightKeys) activeInFlightContextClaims.delete(flightKey)
+    }
   }
 
   function listPendingContext(tKey, { includeHandedOff = false } = {}) {
@@ -3211,7 +3303,11 @@ export function createEventRouter(rt, eventLedger, {
           }
           if (!isVirtual) {
             try {
-              finalizeClaimedOneShotIfMatches(watch.id, dKey, { nowMs, token: activeToken })
+              finalizeClaimedOneShotIfMatches(watch.id, dKey, {
+                nowMs,
+                keepDeliveryKey: step0BookkeepingComplete ? undefined : dKey,
+                token: activeToken,
+              })
             } catch (err) {
               step0BookkeepingComplete = false
               if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
@@ -3458,6 +3554,7 @@ export function createEventRouter(rt, eventLedger, {
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
         const reason = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
+        let dlqPersisted = skipDlqOnError
         if (!skipDlqOnError) {
           const matchSnap = snapshotWatchMatch(liveWatch)
           const dlqEntry = {
@@ -3486,10 +3583,19 @@ export function createEventRouter(rt, eventLedger, {
             time: nowMs,
           }
           try {
-            persistDeadLetters([dlqEntry], activeToken, { nowMs })
+            const persisted = persistDeadLetters([dlqEntry], activeToken, { nowMs })
+            dlqPersisted = persisted.results.length > 0
           } catch (dlqErr) {
+            if (dlqErr?.code === 'ELOCKLOST' || dlqErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+              return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+            }
             rt.warn?.('ds-bot: failed to persist DLQ entry for %s: %s', dKey, dlqErr?.message ?? dlqErr)
           }
+        }
+        if (!dlqPersisted) {
+          // Do NOT write terminal `failed_dlq`, complete a one-shot watch, or remove pending
+          // when DLQ durability failed — retain pending for retry/recovery so the event is not lost.
+          return { outcome: 'failed_dlq', reason, bookkeepingComplete: false, privateTarget: targetPrivate }
         }
         try {
           await eventLedger.recordDecision({
@@ -3613,7 +3719,11 @@ export function createEventRouter(rt, eventLedger, {
       }
       if (!isVirtual && liveWatch.persistent === false) {
         try {
-          completeWatch(liveWatch.id, { nowMs, token: activeToken })
+          completeWatch(liveWatch.id, {
+            nowMs,
+            keepDeliveryKey: bookkeepingComplete ? undefined : dKey,
+            token: activeToken,
+          })
         } catch (err) {
           bookkeepingComplete = false
           if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
@@ -4074,6 +4184,11 @@ export function createEventRouter(rt, eventLedger, {
             return { outcome: 'aborted_lease_lost', skipped: true }
           }
           rt.warn?.('ds-bot: failed to promote coalesced pending entry %s before flush: %s', dKey, err?.message ?? err)
+          requeueCoalescedForStatusRetry(entry, token)
+          return { outcome: 'deferred_status_unknown', skipped: true }
+        }
+        if (!isTokenValid(token)) {
+          return { outcome: 'aborted_lease_lost', skipped: true }
         }
       }
       const entryFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
@@ -4101,7 +4216,11 @@ export function createEventRouter(rt, eventLedger, {
           })
         }
         removePendingKeys(coalesceEntryKeys(entry), token)
-      } else if (res?.outcome === 'deferred_status_unknown' || res?.bookkeepingComplete === false) {
+      } else if (
+        res?.outcome === 'deferred_status_unknown'
+        || res?.bookkeepingComplete === false
+        || (res?.outcome === 'in_flight' && isTokenValid(token) && pendingDeliveries.some(p => p.deliveryKey === dKey))
+      ) {
         // Keep detached `immediate` pending entry (`targetAccepted` / `attemptedSessionIds` / `folded`)
         // intact and retry independently by deliveryKey without touching coalesceMap.
         requeueCoalescedForStatusRetry(entry, token)

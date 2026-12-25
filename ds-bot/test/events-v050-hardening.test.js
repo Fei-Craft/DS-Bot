@@ -2604,3 +2604,301 @@ test('PR4697-R3-2: agent/disposed cleans up session causal chain and watchdog tr
   const wdRes = await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })
   assert.equal(wdRes.emitted, 0, 'agent/disposed with agent.session.id must clear internal activeSessions so watchdog does not alert')
 })
+
+// =============================================================================
+// PR #4697 R4-1: Lease-lost promotePendingToImmediate & clearPendingForWatch
+// never mutate in-memory pendingDeliveries without persisting
+// =============================================================================
+test('PR4697-R4-1: lease loss prevents promotePendingToImmediate and clearPendingForWatch from mutating in-memory pendingDeliveries', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Lease guard pending watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r4-lease' }, fastPath: { coalesceMs: 60_000 } },
+    },
+  })).value.watch
+
+  const r1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-lease', name: 'R4Lease' },
+    eventType: 'ping',
+    entityKey: 'ent-lease-1',
+    summary: 'Coalesced event under active lease',
+    dedupeKey: 'pr4697-r4-lease-1',
+  })
+  const k1 = h.rt.events.router.deliveryKeyOf(r1.event.id, w.id, 'bot:b1')
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  assert.equal(h.rt.events.router.listPendingDeliveries().find(p => p.deliveryKey === k1)?.kind, 'coalescing')
+
+  // Wrap teamWriteLease so we can deterministically drop the lease right at the
+  // exact call inside promotePendingToImmediate (Subcase A) and clearPendingForWatch (Subcase B)
+  // while keeping readOnly() === undefined so listPendingDeliveries() inspects raw in-memory state.
+  const origTeamLease = h.rt.teamWriteLease
+  const baseLease = origTeamLease()
+  let dropAtCall = 0
+  let leaseChecks = 0
+  h.rt.teamWriteLease = () => {
+    if (dropAtCall > 0) {
+      leaseChecks += 1
+      if (leaseChecks >= dropAtCall) {
+        return Object.freeze({ ...baseLease, serial: baseLease.serial + 99 })
+      }
+    }
+    return baseLease
+  }
+
+  // Subcase A: lease passes flushCoalescedEntry's tryCaptureToken (call 1) and drops right
+  // at promotePendingToImmediate's isTokenValid(token) (call 2) -> must NOT mutate in-memory pendingDeliveries!
+  const tokenA = h.rt.events.leaseFence.sync({ forceReload: true })
+  assert.equal(h.rt.events.router.listPendingDeliveries().find(p => p.deliveryKey === k1)?.kind, 'coalescing')
+  dropAtCall = 2
+  leaseChecks = 0
+  const flushRes = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-lease-1`, { token: tokenA })
+  dropAtCall = 0
+  assert.equal(flushRes?.outcome, 'aborted_lease_lost', 'flushCoalesced must abort when lease drops before promotePendingToImmediate')
+  assert.ok(leaseChecks >= 2, `expected promotePendingToImmediate to evaluate lease check, saw ${leaseChecks}`)
+  const memAfterLostPromote = h.rt.events.router.listPendingDeliveries().find(p => p.deliveryKey === k1)
+  assert.equal(memAfterLostPromote?.kind, 'coalescing', 'in-memory pendingDeliveries must stay coalescing when lease is lost in promotePendingToImmediate')
+  const diskAfterLostPromote = JSON.parse(readFileSync(pendingPath, 'utf8')).find(p => p.deliveryKey === k1)
+  assert.equal(diskAfterLostPromote?.kind, 'coalescing', 'on-disk pendingDeliveries must stay coalescing when lease is lost')
+
+  // Subcase B: lease passes pauseWatch's tryCaptureToken (call 1) + saveWatches writeFenced/writeJsonAtomic/replaceFileSync (calls 2-4),
+  // then drops right at clearPendingForWatch's isTokenValid(token) (call 5) -> must NOT mutate in-memory pendingDeliveries!
+  const liveToken = h.rt.events.leaseFence.sync({ forceReload: true })
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === k1), true)
+  dropAtCall = 5
+  leaseChecks = 0
+  const paused = h.rt.events.router.pauseWatch(w.id, 'manual', { token: liveToken })
+  dropAtCall = 0
+  assert.equal(paused?.status, 'paused')
+  assert.ok(leaseChecks >= 5, `expected clearPendingForWatch to observe dropped lease on call 5, saw ${leaseChecks}`)
+  const memAfterLostClear = h.rt.events.router.listPendingDeliveries()
+  const diskAfterLostClear = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  assert.equal(
+    memAfterLostClear.some(p => p.deliveryKey === k1),
+    diskAfterLostClear.some(p => p.deliveryKey === k1),
+    'in-memory pendingDeliveries must match disk when lease drops before clearPendingForWatch',
+  )
+  assert.equal(memAfterLostClear.some(p => p.deliveryKey === k1), true, 'clearPendingForWatch must not mutate in-memory pendingDeliveries without persisting')
+
+  h.rt.teamWriteLease = origTeamLease
+})
+
+// =============================================================================
+// PR #4697 R4-2: pauseWatch circuit-break preserves coalesceRetryMap to DLQ,
+// retains targetAccepted receipts, orders saveWatches before DLQ, and deliverNow
+// protects DLQ-write failure & one-shot recordDecision failure
+// =============================================================================
+test('PR4697-R4-2: pauseWatch circuit-break preserves coalesceRetryMap to DLQ, retains targetAccepted receipts, avoids phantom DLQ on saveWatches failure, and preserves pending on DLQ/ledger write failures', async (t) => {
+  const h = createHost(t, { eventsConfig: { statusRetryMs: 60_000 } })
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Circuit break coalesceRetryMap watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r4-cb' }, fastPath: { coalesceMs: 60_000, maxPerHour: 1 } },
+    },
+  })).value.watch
+
+  const origQueryStatus = h.rt.queryDeliveryStatus
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+
+  // Entity A: 2 folded events (a1, a2) -> flush hits `claimed` -> enters coalesceRetryMap (NO targetAccepted)
+  const a1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-cb', name: 'R4CB' },
+    eventType: 'alert',
+    entityKey: 'ent-a',
+    summary: 'Entity A folded #1',
+    dedupeKey: 'pr4697-r4-a1',
+  })
+  const a2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-cb', name: 'R4CB' },
+    eventType: 'alert',
+    entityKey: 'ent-a',
+    summary: 'Entity A leader #2',
+    dedupeKey: 'pr4697-r4-a2',
+  })
+  const kA2 = h.rt.events.router.deliveryKeyOf(a2.event.id, w.id, 'bot:b1')
+
+  h.rt.queryDeliveryStatus = async (_sid, q) => (
+    q?.idempotencyKey === kA2
+      ? { status: 'claimed', consumed: false }
+      : { status: 'not_found', consumed: false }
+  )
+  const flushARes = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-a`)
+  assert.equal(flushARes?.outcome, 'deferred_status_unknown')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'Entity A must be queued in coalesceRetryMap')
+
+  // Entity B: b1 delivers cleanly (uses the 1/hour quota + stamps targetAccepted), then recordDecision fails ->
+  // enters coalesceRetryMap WITH targetAccepted!
+  h.rt.queryDeliveryStatus = origQueryStatus
+  const b1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-cb', name: 'R4CB' },
+    eventType: 'alert',
+    entityKey: 'ent-b',
+    summary: 'Entity B delivered but ledger failed',
+    dedupeKey: 'pr4697-r4-b1',
+  })
+  const kB1 = h.rt.events.router.deliveryKeyOf(b1.event.id, w.id, 'bot:b1')
+  let failB1Decision = true
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (failB1Decision && rec?.deliveryKey === kB1 && rec?.outcome === 'delivered') {
+      throw new Error('EIO: transient ledger write failure for b1')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+  const flushBRes = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-b`)
+  assert.equal(flushBRes?.bookkeepingComplete, false)
+  assert.equal(h.followups.length, 1, 'Entity B must have delivered once')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 2, 'Entity A and Entity B must both be in coalesceRetryMap')
+
+  // Entity C: buffered in coalesceMap; Entity D: flushes and trips rate_limit circuit break!
+  const c1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-cb', name: 'R4CB' },
+    eventType: 'alert',
+    entityKey: 'ent-c',
+    summary: 'Entity C buffered in coalesceMap',
+    dedupeKey: 'pr4697-r4-c1',
+  })
+  const d1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-cb', name: 'R4CB' },
+    eventType: 'alert',
+    entityKey: 'ent-d',
+    summary: 'Entity D rate-limit trigger',
+    dedupeKey: 'pr4697-r4-d1',
+  })
+  const flushDRes = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-d`)
+  assert.equal(flushDRes?.outcome, 'paused_rate_limit')
+  assert.equal(h.rt.events.router.getWatch(w.id).status, 'paused')
+
+  const dlqIds = new Set(h.rt.events.router.listDeadLetters({ limit: 50 }).map(item => item.eventId))
+  assert.ok(dlqIds.has(a1.event.id), 'folded event a1 from coalesceRetryMap must be preserved in DLQ')
+  assert.ok(dlqIds.has(a2.event.id), 'leader event a2 from coalesceRetryMap must be preserved in DLQ')
+  assert.ok(dlqIds.has(c1.event.id), 'buffered event c1 from coalesceMap must be preserved in DLQ')
+  assert.ok(dlqIds.has(d1.event.id), 'trigger event d1 must be preserved in DLQ')
+  assert.equal(dlqIds.has(b1.event.id), false, 'already targetAccepted event b1 must NOT be enqueued into DLQ')
+
+  // b1's targetAccepted receipt must remain in pendingDeliveries for bookkeeping reconciliation!
+  const pendingAfterCb = h.rt.events.router.listPendingDeliveries()
+  assert.equal(pendingAfterCb.length, 1)
+  assert.equal(pendingAfterCb[0].deliveryKey, kB1)
+  assert.equal(pendingAfterCb[0].targetAccepted?.deliveryKey, kB1)
+
+  // Clear ledger error and recover -> b1 reconciles without double-delivering!
+  failB1Decision = false
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  const recB1 = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(recB1.deferred, 0)
+  assert.equal(h.followups.length, 1, 'b1 bookkeeping recovery must NOT double-deliver')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+  assert.ok(h.rt.events.ledger.readEvent(b1.event.id).decisions.some(d => d.deliveryKey === kB1 && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // --- Subcase B: saveWatches fails during circuit-break pauseWatch -> ZERO phantom DLQ or ledger decisions ---
+  const w2 = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Circuit break saveWatches fail watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r4-cb-fail' }, fastPath: { coalesceMs: 60_000, maxPerHour: 1 } },
+    },
+  })).value.watch
+  const eBuf = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-cb-fail', name: 'R4CBFail' },
+    eventType: 'alert',
+    entityKey: 'ent-fail',
+    summary: 'Buffered before failed saveWatches',
+    dedupeKey: 'pr4697-r4-fail-1',
+  })
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const watchesBackup = readFileSync(watchesPath, 'utf8')
+  rmSync(watchesPath, { recursive: true, force: true })
+  mkdirSync(watchesPath, { recursive: true })
+
+  assert.throws(() => h.rt.events.router.pauseWatch(w2.id, 'rate_limit', { lastError: 'Rate limit' }))
+  assert.equal(h.rt.events.router.getWatch(w2.id).status, 'active', 'watch must stay active when saveWatches fails')
+  assert.equal(h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.watchId === w2.id), false, 'failed saveWatches must NOT write phantom DLQ entries')
+  assert.equal(h.rt.events.ledger.readEvent(eBuf.event.id).decisions.some(d => d.outcome === 'paused_rate_limit'), false, 'failed saveWatches must NOT write phantom paused_rate_limit decisions')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'buffered coalesced item must stay intact when pauseWatch fails')
+
+  rmSync(watchesPath, { recursive: true, force: true })
+  writeFileSync(watchesPath, watchesBackup)
+  // Clear w2's buffered item cleanly
+  h.rt.events.router.deleteWatch(w2.id)
+
+  // --- Subcase C: One-shot watch where recordDecision fails keeps targetAccepted receipt across completeWatch,
+  //     and deliverNow DLQ persistence failure retains pending instead of writing terminal failed_dlq ---
+  const wOnce = (await h.call('events-watch-save', {
+    watch: {
+      name: 'One-shot ledger fail watch',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r4-once-ledger' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  let failOnceLedger = true
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (failOnceLedger && rec?.watchId === wOnce.id && rec?.outcome === 'delivered') {
+      throw new Error('EIO: transient ledger write error on one-shot')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+  const onceEv = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-once-ledger', name: 'R4OnceLedger' },
+    eventType: 'ping',
+    summary: 'One-shot event with ledger fail',
+    dedupeKey: 'pr4697-r4-once-1',
+  })
+  const kOnce = h.rt.events.router.deliveryKeyOf(onceEv.event.id, wOnce.id, 'bot:b2')
+  assert.equal(h.rt.events.router.getWatch(wOnce.id).status, 'completed')
+  assert.ok(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kOnce && p.targetAccepted?.deliveryKey === kOnce),
+    'completeWatch must preserve targetAccepted pending receipt when recordDecision failed',
+  )
+  failOnceLedger = false
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1, 'one-shot recovery must not double-deliver')
+  assert.ok(h.rt.events.ledger.readEvent(onceEv.event.id).decisions.some(d => d.deliveryKey === kOnce && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // DLQ write failure on deliverToTarget error: must NOT record failed_dlq or remove pending!
+  const wDlq = (await h.call('events-watch-save', {
+    watch: {
+      name: 'DLQ write failure watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r4-dlq-fail' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const dlqPath = join(h.home, 'events', 'dead-letters.json')
+  const dlqBackup = existsSync(dlqPath) ? readFileSync(dlqPath, 'utf8') : null
+  rmSync(dlqPath, { recursive: true, force: true })
+  mkdirSync(dlqPath, { recursive: true })
+  const origDeliver = h.rt.deliver
+  h.rt.deliver = async (opts) => {
+    if (opts?.toId === 'b2') throw new Error('Simulated delivery failure')
+    return await origDeliver(opts)
+  }
+  const dlqEv = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r4-dlq-fail', name: 'R4DlqFail' },
+    eventType: 'ping',
+    summary: 'Delivery + DLQ both fail',
+    dedupeKey: 'pr4697-r4-dlq-1',
+  })
+  const kDlq = h.rt.events.router.deliveryKeyOf(dlqEv.event.id, wDlq.id, 'bot:b2')
+  assert.equal(h.rt.events.ledger.readEvent(dlqEv.event.id).decisions.some(d => d.outcome === 'failed_dlq'), false, 'must NOT record terminal failed_dlq when DLQ write failed')
+  assert.ok(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kDlq), 'pending entry must stay on disk when DLQ write failed')
+
+  // Restore dead-letters.json + deliver -> recovery cleanly delivers or writes DLQ!
+  rmSync(dlqPath, { recursive: true, force: true })
+  if (dlqBackup !== null) writeFileSync(dlqPath, dlqBackup)
+  h.rt.deliver = origDeliver
+  await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kDlq), false)
+  assert.ok(h.rt.events.ledger.readEvent(dlqEv.event.id).decisions.some(d => d.deliveryKey === kDlq && d.outcome === 'delivered'))
+})
