@@ -1351,6 +1351,12 @@ export function install(rt) {
       dropOrigin(sessionId)
       return
     }
+    const claimedRoom = rt.roomOf(sessionId)
+    if (claimedRoom !== undefined && (proactiveTurns.has(sessionId) || nonImTurn.has(sessionId) || roomWebRounds.has(claimedRoom.id))) {
+      markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(connId))
+      dropOrigin(sessionId)
+      return
+    }
     for (const [token, held] of resumedOrigins) {
       if (held.activeOn === sessionId && (held.connId !== connId || held.chatKey !== chatKey || held.senderId !== senderId)) {
         resumedOrigins.delete(token)
@@ -1363,7 +1369,6 @@ export function install(rt) {
     }
     origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
     proactiveTurns.delete(sessionId)
-    const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
   }
   const forgetHeldOrigins = (sessionId) => {
@@ -1392,6 +1397,8 @@ export function install(rt) {
     withheldOrigins.delete(sessionId)
     proactiveTurns.delete(sessionId)
     proactiveTainted.delete(sessionId)
+    const resetRoom = rt.roomOf(sessionId)
+    if (resetRoom !== undefined) roomWebRounds.delete(resetRoom.id)
   }
   const warnWithheldOrigin = (sessionId, turn) => {
     const withheld = withheldOrigins.get(sessionId)
@@ -5355,9 +5362,12 @@ export function install(rt) {
       if (room === undefined) {
         resetOrigin(session.id)
       } else {
-        const working = rt.roomActive?.(room.id)
-          || [...rt.groupOwners].some(([id, owner]) => owner.roomId === room.id && rt.live.get(id)?.turn !== undefined)
-          || [...rt.switchJobs()].some(job => job.roomId === room.id)
+        const working = rt.roomHasLiveWork !== undefined
+          ? rt.roomHasLiveWork(room.id)
+          : (rt.roomActive?.(room.id)
+            || [...rt.groupOwners].some(([id, owner]) => owner.roomId === room.id
+              && (rt.live.get(id)?.turn !== undefined || rt.live.get(id)?.retrying === true || rt.hasSubagents?.(id) === true))
+            || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id))
         // A group's own Session can start a turn for the last member's late result after
         // its relay turn ended, when no work looks active. Keep the origin until the
         // turn's first message says whether it continues the work the chat asked for.
@@ -5490,7 +5500,7 @@ export function install(rt) {
               proactiveTurns.delete(session.id)
               proactiveTainted.add(session.id)
               roomWebRounds.add(room.id)
-            } else if (!origins.has(session.id)) {
+            } else if (!origins.has(session.id) && source?.kind !== REPLY_KIND) {
               roomWebRounds.add(room.id)
             }
           } else {

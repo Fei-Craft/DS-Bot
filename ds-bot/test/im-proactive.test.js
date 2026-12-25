@@ -1244,3 +1244,128 @@ test('P1-05 R2: pre-round Web turn and pre-round tainted proactive turn block ro
     label: 'clean proactive turn after idle recovery delivers to g1',
   })
 })
+
+test('P1-05 R3: IM message joining active proactive or Desktop/Web group round drops origin instead of hijacking via claimOrigin, then recovers on idle', async (t) => {
+  const s = await start(t)
+  // Keep proactive opt-in DISABLED on g1 so a proactive round must never leak to g1 even if g1 messages mid-round!
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: false, events: false })
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'dm-u1', schedules: false, events: false })
+
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  const gmG1 = async (text) => {
+    await s.fake.handlers.onMessage({
+      chat: { key: 'g1', kind: 'group', title: 'Ops IM' },
+      sender: { id: 'u1', name: 'Alice' },
+      text,
+      mentioned: true,
+    })
+    return s.prompts.at(-1).requestId
+  }
+
+  // 1a) Active proactive schedule round + IM message from opt-out g1 via `classifyRoomUserSource` (`drainRoomInbox` path):
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r3-classify' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPrivate scheduled audit' }],
+  })
+  s.emitEvent('g_b', 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'yielded' } })
+  const req1a = await gmG1('ping during proactive round via drain')
+  const classified1a = s.rt.classifyRoomUserSource(roomSid, { kind: 'user', rpcId: req1a })
+  assert.equal(classified1a.ignored, false)
+  assert.equal(classified1a.origin, undefined, 'IM message joining active proactive round via classifyRoomUserSource must not claim origin')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'roomSid IM origin must stay undefined after collision with proactive round')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Proactive audit secret must not leak to opt-out g1.' })
+  s.emitEvent('g_b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'in-flight proactive replies must not leak to g1 after mid-round IM join (classifyRoomUserSource)')
+
+  // 1b) Active proactive schedule round + IM message from opt-out g1 via `turn/start` + `user/message`:
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r3-event' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPrivate scheduled audit 2' }],
+  })
+  s.emitEvent('g_b', 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'yielded' } })
+  const req1b = await gmG1('ping during proactive round via turn/start')
+  s.emitEvent(roomSid, 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req1b }, content: [{ type: 'text', text: 'ping during proactive round via turn/start' }] })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'IM message joining active proactive round via turn/start must drop origin instead of claiming g1')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Proactive audit 2 secret must stay off g1.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'in-flight proactive replies must not leak to g1 after mid-round IM join (turn/start)')
+
+  // 2) Active Desktop/Web group round (`roomWebRounds` set, `mixed` unset) + IM message from g1:
+  //    both `classifyRoomUserSource` and `turn/start` + `user/message` must drop origin and block leaks.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Private Desktop payroll discussion' }],
+  })
+  s.emitEvent('g_b', 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'yielded' } })
+  const req2a = await gmG1('g1 joins active Desktop round via drain')
+  const classified2a = s.rt.classifyRoomUserSource(roomSid, { kind: 'user', rpcId: req2a })
+  assert.equal(classified2a.origin, undefined, 'IM message joining active Desktop round via drain must not hijack origins')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined)
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Desktop payroll answer must stay off g1.' })
+  const req2b = await gmG1('g1 joins active Desktop round via turn/start')
+  s.emitEvent(roomSid, 'turn/start', { turn: 5 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req2b }, content: [{ type: 'text', text: 'g1 joins active Desktop round via turn/start' }] })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'IM message joining active Desktop round via turn/start must not hijack origins')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Second Desktop payroll line must stay off g1.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'in-flight Desktop replies must never leak to g1')
+
+  // 3) Active external Desktop `post_to_group` round (`openingPost: true`) + IM message from g1:
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 6 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'post', roomId: 'r1', openingPost: true },
+    content: [{ type: 'text', text: 'Desktop bot opening post' }],
+  })
+  s.emitEvent('g_b', 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 6, reason: { kind: 'yielded' } })
+  const req3 = await gmG1('g1 joins active external post_to_group round')
+  s.emitEvent(roomSid, 'turn/start', { turn: 7 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req3 }, content: [{ type: 'text', text: 'g1 joins active external post_to_group round' }] })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'IM message joining external Desktop post_to_group round must not hijack origins')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'External Desktop post reply must stay off g1.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'external Desktop post_to_group replies must never leak to g1')
+
+  // 4) Once the room is truly idle (even right after a finished Desktop round before clearImOrigin),
+  //    a fresh IM message from g1 cleanly resets roomWebRounds/mixed and delivers normally!
+  s.rt.roomInbox.delete('r1')
+  s.emitEvent(roomSid, 'turn/start', { turn: 8 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Finished Desktop round' }] })
+  s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+  const req4 = await gmG1('fresh g1 question after idle')
+  s.emitEvent(roomSid, 'turn/start', { turn: 9 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req4 }, content: [{ type: 'text', text: 'fresh g1 question after idle' }] })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'fresh g1 message on truly idle room must cleanly claim origin')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Clean g1 reply after idle.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 9, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Clean g1 reply after idle.')), {
+    label: 'subsequent clean g1 message on idle room delivers normally',
+  })
+})

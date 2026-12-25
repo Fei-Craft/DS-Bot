@@ -6022,7 +6022,7 @@ export function install(rt) {
   const isLiveSessionWorkSignal = (sid, { ignoreSessionSwitch } = {}) => {
     if (typeof sid !== 'string' || sid === '') return false
     const liveEntry = rt.live.get(sid)
-    if (liveEntry?.turn !== undefined || liveEntry?.pending !== undefined) return true
+    if (liveEntry?.turn !== undefined || liveEntry?.pending !== undefined || liveEntry?.retrying === true) return true
     if ((rt.runningJobs?.(sid)?.length ?? 0) > 0) return true
     if (rt.waitsForApproval?.(sid) === true || rt.hasPendingApproval?.(sid) === true) return true
     if (rt.hasSubagents?.(sid) === true) return true
@@ -8715,12 +8715,12 @@ export function install(rt) {
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
   const pendingIdleOriginClear = new Set()
-  const isRoomTrulyIdle = (room, { ignoreRoomTurn = false, ignoreRoomInbox = false } = {}) => {
+  const isRoomTrulyIdle = (room, { ignoreRoomTurn = false, ignoreRoomInbox = false, ignoreIncomingTurn = false } = {}) => {
     if (room === undefined || disposed || rt.roomOf(room.id) !== room) return false
-    if (runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
-    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return false
+    if (rt.roomActive?.(room.id) === true || runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
+    if (!ignoreIncomingTurn && (pendingRoomPosts.get(room.id) ?? 0) > 0) return false
     if ((!ignoreRoomInbox && (rt.roomInbox.get(room.id)?.length ?? 0) > 0) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
-    if (hasPendingRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return false
+    if ((!ignoreIncomingTurn && hasPendingRoomLedgerWork(room)) || inFlightRecoveredDispatches.has(room.id)) return false
     for (const byRoom of inflightDequeuedPosts.values()) {
       if ((byRoom.get(room.id)?.length ?? 0) > 0) return false
     }
@@ -8728,10 +8728,15 @@ export function install(rt) {
       if (waiter.roomId === room.id) return false
     }
     if (hasActiveRoomCalls(room.id)) return false
-    if (roomReports.isRoomWorking(room, { ignoreRoomInbox }) || roomReports.listActiveReports(room.id).length > 0) return false
+    if (ignoreIncomingTurn) {
+      if (roomReports.isRoomWorking(room, { ignoreRoomInbox: true, ignoreQueuedRelays: true })
+        || roomReports.listActiveReports(room.id).some(report => report.status === 'tracking')) return false
+    } else if (roomReports.isRoomWorking(room, { ignoreRoomInbox }) || roomReports.listActiveReports(room.id).length > 0) {
+      return false
+    }
     const roomSid = rt.sessionOfRoom(room)
     if (roomSid !== undefined) {
-      if (!ignoreRoomTurn) {
+      if (!ignoreRoomTurn && !ignoreIncomingTurn) {
         if (isLiveSessionWorkSignal(roomSid)) return false
         const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
         if (roomAgent?.status !== undefined && roomAgent.status !== 'idle') return false
@@ -8741,8 +8746,10 @@ export function install(rt) {
         if (rt.waitsForApproval?.(roomSid) === true || rt.hasPendingApproval?.(roomSid) === true) return false
         if (rt.hasSubagents?.(roomSid) === true) return false
         if (rt.state?.questions?.[roomSid] !== undefined || rt.state?.views?.[roomSid] !== undefined) return false
-        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
-        if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
+        if (!ignoreIncomingTurn) {
+          const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+          if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
+        }
       }
     }
     for (const botId of room.members) {
@@ -8757,6 +8764,11 @@ export function install(rt) {
     }
     if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)) return false
     return true
+  }
+  rt.roomHasLiveWork = (roomId) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined) return false
+    return !isRoomTrulyIdle(room, { ignoreRoomTurn: true, ignoreRoomInbox: true, ignoreIncomingTurn: true })
   }
   const clearRoomImOriginIfIdle = (room, { ignoreRoomInbox = false } = {}) => {
     if (room === undefined) return

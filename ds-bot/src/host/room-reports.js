@@ -411,7 +411,7 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
-  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false } = {}) =>
+  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false, ignoreQueuedRelays = false } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
     || (inFlightLate.get(room.id) ?? 0) > 0
@@ -419,9 +419,10 @@ export function createRoomReports(rt, deps) {
     || (!ignoreRoomInbox && (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost)))
-    || (queuedRelays.get(room.id)?.size ?? 0) > 0
+    || (!ignoreQueuedRelays && (queuedRelays.get(room.id)?.size ?? 0) > 0)
 
-  const isRoomWorking = (room, { ignoreRoomInbox = false } = {}) => hasRoomPendingWork(room, { includeAllInbox: !ignoreRoomInbox, ignoreRoomInbox })
+  const isRoomWorking = (room, { ignoreRoomInbox = false, ignoreQueuedRelays = false } = {}) =>
+    hasRoomPendingWork(room, { includeAllInbox: !ignoreRoomInbox, ignoreRoomInbox, ignoreQueuedRelays })
     || room.members.some(id => memberBusyForReport(room, id))
     || hasActiveRoomCalls(room.id)
 

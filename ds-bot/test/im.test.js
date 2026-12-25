@@ -2968,14 +2968,23 @@ for (const working of [true, false]) test(`desktop round after IM group round, m
   s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'private desktop answer' })
   await s.flush()
   assert.deepEqual(s.fake.sent, [])
-  await gm(s, 'u1', 'later IM request')
+  // Mid-turn IM input joining an active Desktop turn fails closed so private Desktop replies
+  // cannot leak; once the Desktop turn ends, a fresh IM turn cleanly reclaims g1.
+  await gm(s, 'u1', 'mid-turn IM request during desktop')
   s.emitEvent('r1', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'mixed desktop+IM answer' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'IM message joining an active desktop turn must not hijack origins')
+
+  s.emitEvent('r1', 'turn/end', {})
+  await gm(s, 'u1', 'later IM request')
+  s.imTurn('r1')
   s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'IM answer' })
   await s.flush()
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: IM answer']])
 })
 
-test('a desktop task report before an IM group message does not poison the active round', async (t) => {
+test('a desktop task report blocks IM hijack while its round is active, and does not poison a subsequent idle IM round', async (t) => {
   const s = await start()
   t.after(s.stop)
   const { one } = await pairedConn(s)
@@ -2990,6 +2999,14 @@ test('a desktop task report before an IM group message does not poison the activ
   assert.deepEqual(s.fake.sent, [])
   await gm(s, 'u1', 'joining IM message')
   s.emitEvent('r1', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId } })
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'mixed active reply' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'IM message joining an active desktop task-report round must fail closed')
+
+  s.rt.roomActive = () => false
+  s.emitEvent('r1', 'turn/end', {})
+  await gm(s, 'u1', 'fresh IM message after desktop task report settled')
+  s.imTurn('r1')
   s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'IM reply' })
   await s.flush()
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Writer**: IM reply']])
@@ -6416,7 +6433,8 @@ test('drainRoomInbox classifies drained user messages through the IM origin stat
   assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'unknown IM rpcId drained by drainRoomInbox must drop g1 origin')
   assert.equal(s.fake.sent.some(entry => entry.text.includes('Writer follow-up reply')), false)
 
-  // 3) Active unclaimed Web round + legitimate IM message from g1 drained via drainRoomInbox -> claims g1 and delivers replies to g1!
+  // 3) Active Desktop/Web round + IM message from g1 drained via drainRoomInbox -> drops origin (fail closed)
+  //    so in-flight private Web replies never leak to g1!
   s.rt.clearImOrigin(roomSid)
   s.emitEvent(roomSid, 'turn/start', { turn: 3 })
   s.fake.sent.length = 0
@@ -6429,8 +6447,8 @@ test('drainRoomInbox classifies drained user messages through the IM origin stat
       s.rt.nudgeRoom('r1')
     },
   )
-  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'legitimate IM message drained by drainRoomInbox must claim g1 origin')
-  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'g1' && entry.text.includes('Writer follow-up reply')), 'replies after g1 joins via drainRoomInbox must reach g1')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'IM message drained into an active Web round must drop origin instead of hijacking')
+  assert.equal(s.fake.sent.some(entry => entry.text.includes('Writer follow-up reply')), false, 'in-flight Web replies must not leak to g1 when g1 joins via drainRoomInbox')
 
   // 4) Pending IM roomReport + Web user message drained via drainRoomInbox -> taints roomReport!
   s.rt.openRoomReportCall(room, {
@@ -7264,4 +7282,171 @@ test('P1-05 R2: clearRoomOriginIfIdle preserves roomWebRounds and roomOrigins wh
   s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   s.rt.dropRoomReport(repId)
+})
+
+test('P1-05 R3: turn/start does not arm pendingReset while a room member has retry backoff, active subagent, pending approval, open question, or running room task after round closes', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops IM 1', target: { roomId: 'r1' }, at: 1 }
+  one.chats.g2 = { kind: 'group', title: 'Ops IM 2', target: { roomId: 'r1' }, at: 2 }
+  await s.rt.save()
+
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  room.sessions = { ...room.sessions, a: 'ga', b: 'gb' }
+  s.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  s.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+  const chatG2 = { key: 'g2', kind: 'group', title: 'Ops IM 2' }
+
+  const startG1Turn = async (text) => {
+    s.rt.clearImOrigin(roomSid)
+    s.rt.roomInbox.delete('r1')
+    await gm(s, 'u1', text)
+    s.imTurn('r1')
+    assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1')
+  }
+  const startWebTurnAndEnd = (turn, text) => {
+    s.rt.clearImOrigin(roomSid)
+    s.rt.roomInbox.delete('r1')
+    s.emitEvent(roomSid, 'turn/start', { turn })
+    s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    s.emitEvent(roomSid, 'turn/end', { turn, reason: { kind: 'completed' } })
+  }
+
+  // 1a) Member in retry backoff (`rt.live.get('gb').retrying === true`, `turn === undefined`):
+  //     g2 sending a message must NOT reset g1 origin and steal gb's late reply!
+  await startG1Turn('g1 task before retry backoff')
+  s.rt.live.set('gb', { retrying: true })
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'yielded' } })
+  await s.flush()
+  assert.equal(s.rt.roomHasLiveWork('r1'), true, 'member in retry backoff must count as live room work')
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'g1 origin stays alive while gb is retrying')
+  s.fake.sent.length = 0
+  await gm(s, 'u1', 'g2 interrupt during gb retry', { chat: chatG2 })
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 must not hijack roomSid while gb is in retry backoff')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'g1 secret after retry must not leak to g2.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'late reply from retrying member must never leak to g2')
+
+  // 1b) Desktop/Web turn + member in retry backoff -> g1 must NOT reset roomWebRounds and hijack!
+  startWebTurnAndEnd(101, 'Desktop work before gb retry')
+  await s.flush()
+  s.fake.sent.length = 0
+  await gm(s, 'u1', 'g1 interrupt during Desktop gb retry')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g1 must not hijack Desktop work while gb is in retry backoff')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Desktop secret after retry must not leak to g1.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'Desktop retrying member reply must never leak to g1')
+  s.rt.live.delete('gb')
+
+  // 2) Member with active subagent (`rt.hasSubagents('gb') === true`, `turn === undefined`):
+  const origHasSubagents = s.rt.hasSubagents
+  try {
+    await startG1Turn('g1 task spawning subagent')
+    s.rt.hasSubagents = sid => sid === 'gb'
+    s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'yielded' } })
+    await s.flush()
+    assert.equal(s.rt.roomHasLiveWork('r1'), true, 'member with active subagent must count as live room work')
+    s.fake.sent.length = 0
+    await gm(s, 'u1', 'g2 interrupt during gb subagent', { chat: chatG2 })
+    s.imTurn('r1')
+    assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 must not hijack roomSid while gb has an active subagent')
+    s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'g1 subagent result must not leak to g2.' })
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], 'subagent late reply must never leak to g2')
+
+    // Desktop/Web + active subagent -> g1 must NOT hijack!
+    startWebTurnAndEnd(102, 'Desktop subagent work')
+    await s.flush()
+    s.fake.sent.length = 0
+    await gm(s, 'u1', 'g1 interrupt during Desktop gb subagent')
+    s.imTurn('r1')
+    assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g1 must not hijack Desktop work while gb has an active subagent')
+    s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Desktop subagent secret must not leak to g1.' })
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], 'Desktop subagent reply must never leak to g1')
+  } finally {
+    s.rt.hasSubagents = origHasSubagents
+  }
+
+  // 3) Member waiting on pending approval (`turn === undefined`):
+  await startG1Turn('g1 task hitting approval')
+  s.fake.sent.length = 0
+  const approvalPromise = s.fireApprovals(
+    { agent: s.agentOf('gb'), toolName: 'bash', callId: 'r3-appr-1', reason: 'R3_LIVE_APPROVAL', signal: new AbortController().signal },
+    () => new Promise(() => {}),
+  )
+  await waitFor(() => s.rt.approvalsView().length > 0)
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'yielded' } })
+  await s.flush()
+  assert.equal(s.rt.roomHasLiveWork('r1'), true, 'member with pending approval must count as live room work')
+  s.fake.sent.length = 0
+  await gm(s, 'u1', 'g2 interrupt during gb approval', { chat: chatG2 })
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 must not hijack roomSid while gb waits on approval')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'g1 approved work must not leak to g2.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'reply while member waits on approval must never leak to g2')
+  for (const entry of s.rt.approvalsView()) s.rt.answerApproval(entry.id, 'reject')
+  await approvalPromise
+
+  // 4) Member with open question (`state.questions.gb`, `turn === undefined`):
+  await startG1Turn('g1 task opening question')
+  s.rt.state.questions.gb = {
+    id: 'q-r3-gb-open',
+    question: 'Proceed with g1 step?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }
+  await s.rt.save()
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'yielded' } })
+  await s.flush()
+  assert.equal(s.rt.roomHasLiveWork('r1'), true, 'member with open question must count as live room work')
+  s.fake.sent.length = 0
+  await gm(s, 'u1', 'g2 interrupt during gb open question', { chat: chatG2 })
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 must not hijack roomSid while gb has an open question')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'g1 question follow-up must not leak to g2.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'reply while member has open question must never leak to g2')
+  delete s.rt.state.questions.gb
+  await s.rt.save()
+
+  // 5) Member with running room `bot.tasks` task (`status: 'running'`, `roomId: 'r1'`, `turn === undefined`):
+  s.rt.botOf('b').tasks = [{
+    id: 'rt-r3-web-bg',
+    title: 'Desktop room background task',
+    roomId: 'r1',
+    from: 'gb',
+    sessionId: 'bg-r3-web',
+    segments: [],
+    status: 'running',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  }]
+  startWebTurnAndEnd(103, 'Desktop room background task')
+  await s.flush()
+  assert.equal(s.rt.roomHasLiveWork('r1'), true, 'member with running room bot.tasks task must count as live room work')
+  s.fake.sent.length = 0
+  await gm(s, 'u1', 'g1 interrupt during Desktop gb background task')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g1 must not hijack roomSid while gb runs a Desktop room task')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Desktop background task output must not leak to g1.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'Desktop room task output must never leak to g1')
+
+  // Once gb's task finishes and the room has no live work, a fresh g1 turn arms pendingReset,
+  // resets mixed/roomWebRounds, and delivers normally!
+  s.rt.botOf('b').tasks[0].status = 'completed'
+  assert.equal(s.rt.roomHasLiveWork('r1'), false, 'room has no live work once member task completes')
+  s.fake.sent.length = 0
+  await gm(s, 'u1', 'clean g1 message after task completes')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'clean g1 message on truly idle room must reclaim g1')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Clean g1 reply after idle.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['g1', '**Writer**: Clean g1 reply after idle.']])
 })

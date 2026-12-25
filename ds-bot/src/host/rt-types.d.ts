@@ -1622,6 +1622,8 @@ export interface HostRuntime {
   roomFolderNotice: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
+  /** @owner src/host/groups.js */
+  roomHasLiveWork: any
   /** @owner src/host/turns.js */
   roomInbox: any
   /** @owner src/host/groups.js */
