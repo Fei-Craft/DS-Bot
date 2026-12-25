@@ -123,7 +123,7 @@ test('vite.config.js emits POSIX forward-slash IDs under Windows path.win32 + fi
     { source: '@shikijs/langs/python', importers: dshPrimImporters, expected: 'C:/repo/app/ui/src/dsh-primitives-shims.js' },
     { source: 'anser', importers: dshPrimImporters, expected: 'C:/repo/app/ui/src/dsh-primitives-shims.js?anser' },
     // Scoped lazy aliases (including overlays.js which imports palette.js)
-    { source: './overlays.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/overlays-lazy.js' },
+    { source: './overlays.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/overlays-shell.js' },
     { source: './avatar/live.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/lazy-client/avatar-live-lazy.js' },
     { source: '.\\avatar\\live.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/lazy-client/avatar-live-lazy.js' },
     { source: 'C:\\repo\\ds-bot\\src\\client\\model-menu.js', importers: uiImporters, expected: 'C:/repo/app/ui/src/lazy-client/model-menu-lazy.js' },
