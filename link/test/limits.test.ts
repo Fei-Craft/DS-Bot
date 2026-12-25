@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { WebSocket as WsClient } from 'ws'
-import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, createControlFrame, deviceIdFor, generateKeyPair, randomToken } from '../src/index.ts'
+import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, generateKeyPair, probeRelayCapacity, randomToken } from '../src/index.ts'
 import { startRelayServer, type RelayServerOptions } from '../server/server.ts'
 import { DeviceStore } from '../server/store.ts'
 
@@ -326,4 +326,136 @@ test('HostLink and RelayTransport recover friendly capacity copy from WebSocket 
     (error: unknown) => (error as { code?: string })?.code === 'RATE_LIMITED'
       && (error as Error).message === RELAY_ERROR_MESSAGES.RATE_LIMITED,
   )
+})
+
+test('HTTP 503 maxSockets upgrade rejection is classified as SERVER_FULL on both RelayTransport and HostLink with probe throttling', async () => {
+  clearRelayCapacityProbeCache()
+  const server = await relay({ maxSockets: 1, maxSocketsPerAddress: 10 })
+  const occupant = await open(server.url)
+  assert.ok(occupant instanceof WsClient)
+
+  // /v1/auth-info advertises capacityCode while saturated and omits it once capacity frees up.
+  const authUrl = server.url.replace(/^ws:/, 'http:').replace(/\/v1\/link$/, '/v1/auth-info')
+  const saturatedInfo = await (await fetch(authUrl)).json() as { authMode: string; capacityCode?: string }
+  assert.equal(saturatedInfo.capacityCode, 'SERVER_FULL')
+
+  const phoneKeys = generateKeyPair()
+  const hostKeys = generateKeyPair()
+  const hostIdentity = { deviceId: deviceIdFor(hostKeys.publicKey), publicKey: hostKeys.publicKey, privateKey: hostKeys.privateKey }
+
+  const transport = new RelayTransport(server.url, {
+    deviceId: deviceIdFor(phoneKeys.publicKey),
+    identityKey: phoneKeys.publicKey,
+    accessToken: randomToken(),
+    targetDeviceId: hostIdentity.deviceId,
+  })
+  await assert.rejects(
+    transport.connect(),
+    (error: unknown) => (error as { code?: string })?.code === 'SERVER_FULL'
+      && (error as Error).message === RELAY_ERROR_MESSAGES.SERVER_FULL,
+  )
+
+  const host = new HostLink({
+    url: server.url,
+    identity: hostIdentity,
+    accessToken: randomToken(),
+    retryMs: [500, 1_000],
+    admits: () => true,
+    authorize: () => true,
+    handle: async () => ({}),
+  })
+  after(() => host.stop())
+  host.start()
+  const deadline = Date.now() + 3_000
+  while (host.errorCode === undefined && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal(host.errorCode, 'SERVER_FULL')
+  assert.equal(host.error, RELAY_ERROR_MESSAGES.SERVER_FULL)
+
+  // Probe cooldown prevents repeated HTTP calls within the cooldown window.
+  let probeCalls = 0
+  const throttledUrl = 'ws://127.0.0.1:9/v1/link'
+  const fakeFetch: typeof fetch = async () => {
+    probeCalls += 1
+    return new Response('busy', { status: 429 })
+  }
+  assert.equal(await probeRelayCapacity(throttledUrl, { fetchFn: fakeFetch, cooldownMs: 15_000, now: () => 1_000 }), 'RATE_LIMITED')
+  assert.equal(await probeRelayCapacity(throttledUrl, { fetchFn: fakeFetch, cooldownMs: 15_000, now: () => 5_000 }), 'RATE_LIMITED')
+  assert.equal(probeCalls, 1)
+
+  await new Promise(resolve => { occupant.once('close', resolve); occupant.close() })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const freeInfo = await (await fetch(authUrl)).json() as { authMode: string; capacityCode?: string }
+  assert.equal(freeInfo.capacityCode, undefined)
+})
+
+test('HostLink updates close reasons across retries and clears stale authError and errorCode on subsequent attempts', async () => {
+  const hostKeys = generateKeyPair()
+  const hostIdentity = { deviceId: deviceIdFor(hostKeys.publicKey), publicKey: hostKeys.publicKey, privateKey: hostKeys.privateKey }
+  let attempt = 0
+  const host = new HostLink({
+    url: 'ws://127.0.0.1:1/v1/link',
+    identity: hostIdentity,
+    accessToken: randomToken(),
+    retryMs: [20, 40],
+    admits: () => true,
+    authorize: () => true,
+    handle: async () => ({}),
+    createSocket: () => {
+      attempt += 1
+      const currentAttempt = attempt
+      const sock: {
+        onopen?: () => void
+        onmessage?: (ev: { data: string }) => void
+        onclose?: (ev: { code?: number; reason?: string }) => void
+        readyState: number
+        binaryType?: string
+        send: () => void
+        close: () => void
+      } = {
+        readyState: 1,
+        binaryType: 'arraybuffer',
+        send() {},
+        close() { sock.readyState = 3 },
+      }
+      queueMicrotask(() => {
+        if (currentAttempt === 1) {
+          sock.onmessage?.({
+            data: JSON.stringify(createControlFrame('error', {
+              code: 'ACCOUNT_AUTH_REQUIRED',
+              message: 'Sign in required',
+              retryable: false,
+            })),
+          })
+        } else if (currentAttempt === 2) {
+          // Prior attempt left lastError & lastAuthError set; a new close reason must still be applied and clear stale authError.
+          sock.onclose?.({ code: 4001, reason: 'SLOW_CONSUMER' })
+        } else {
+          // A subsequent plain close without reason must clear stale errorCode rather than sticking on SLOW_CONSUMER.
+          sock.onclose?.({ code: 1006, reason: '' })
+        }
+      })
+      return sock as unknown as WebSocket
+    },
+  })
+  after(() => host.stop())
+  host.start()
+
+  const waitFor = async (pred: () => boolean) => {
+    const deadline = Date.now() + 2_000
+    while (!pred() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(pred(), true)
+  }
+
+  await waitFor(() => attempt >= 1 && host.authError === 'ACCOUNT_AUTH_REQUIRED')
+  assert.equal(host.errorCode, 'ACCOUNT_AUTH_REQUIRED')
+
+  host.reconnectNow()
+  await waitFor(() => attempt >= 2 && host.errorCode === 'SLOW_CONSUMER')
+  assert.equal(host.error, RELAY_ERROR_MESSAGES.SLOW_CONSUMER)
+  assert.equal(host.authError, undefined)
+
+  host.reconnectNow()
+  await waitFor(() => attempt >= 3 && host.errorCode === undefined && host.error === 'The Server closed the connection.')
 })

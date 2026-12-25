@@ -2120,6 +2120,44 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   assert.ok(scheduled.some(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared), 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
 })
 
+test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {
+  for (const scenario of [
+    {
+      code: 'RATE_LIMITED',
+      expectedError: 'The relay server is busy right now due to high traffic. Please try again later.',
+      expectedAuthError: null,
+    },
+    {
+      code: 'ACCOUNT_AUTH_REQUIRED',
+      expectedError: 'Sign in with your DS Bot account to use this Relay Server.',
+      expectedAuthError: 'ACCOUNT_AUTH_REQUIRED',
+    },
+  ]) {
+    let rejectHello!: (error: Error) => void
+    const h = mountUseTeamLink({
+      async onHelloCall() {
+        return await new Promise((_resolve, reject) => { rejectHello = reject })
+      },
+      async onStateCall() {
+        return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+      },
+    })
+    t.after(h.cleanup)
+    h.render()
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    // Mirror RpcClient.handleTransportClose(): reject in-flight hello with TRANSPORT_CLOSED and fire onClose with closeReason.
+    rejectHello(Object.assign(new Error('RPC hello ended because the link closed'), { code: 'TRANSPORT_CLOSED' }))
+    h.dropLink(Object.assign(new Error(scenario.code), { code: scenario.code }))
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    const view = h.render()
+    assert.equal(view.online, false)
+    assert.equal(view.error, scenario.expectedError, `${scenario.code}: catch(TRANSPORT_CLOSED) must not overwrite closeReason copy`)
+    assert.equal(view.authError, scenario.expectedAuthError, `${scenario.code}: catch(TRANSPORT_CLOSED) must preserve authError`)
+  }
+})
+
 test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
   const origSetTimeout = globalThis.setTimeout
   const scheduledMs: number[] = []

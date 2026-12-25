@@ -1003,6 +1003,16 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
       let json = null
       try { json = body !== null ? JSON.parse(body) : null } catch { json = null }
       if (json && typeof json === 'object' && (json.authMode === 'required' || json.authMode === 'optional' || json.authMode === 'off')) {
+        if (json.capacityCode === 'SERVER_FULL' || json.capacityCode === 'RATE_LIMITED') {
+          return {
+            ok: false,
+            url: normalized,
+            latencyMs,
+            status: authRes.status,
+            code: json.capacityCode,
+            error: relayErrorMessage(json.capacityCode),
+          }
+        }
         const authIssuer = typeof json.authIssuer === 'string' ? json.authIssuer : null
         return { ok: true, url: normalized, latencyMs, authMode: json.authMode, authIssuer, status: authRes.status }
       }

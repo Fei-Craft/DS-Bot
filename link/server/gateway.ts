@@ -148,6 +148,13 @@ export class Gateway {
     this.prune()
   }
 
+  capacityCodeFor(req: IncomingMessage): 'SERVER_FULL' | 'RATE_LIMITED' | undefined {
+    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024)) return 'SERVER_FULL'
+    const address = this.addressOf(req)
+    if ((this.sockets.get(address) ?? 0) >= (this.options.maxSocketsPerAddress ?? 256)) return 'RATE_LIMITED'
+    return undefined
+  }
+
   handleUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): void {
     if (socket.destroyed || socket.closed) return
     if (this.closed) {

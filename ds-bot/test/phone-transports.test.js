@@ -1364,4 +1364,11 @@ test('testRelayServer surfaces capacity copy on HTTP 429 and 503 without extra f
   assert.equal(res503.code, 'SERVER_FULL')
   assert.equal(res503.error, 'The relay server is currently at capacity. Please try again later.')
   assert.deepEqual(seen503, ['https://relay.example.com/v1/auth-info', 'https://relay.example.com/healthz'])
+
+  const resCapJson = await testRelayServer('wss://relay.example.com/v1/link', {
+    fetchFn: async () => new Response(JSON.stringify({ authMode: 'required', capacityCode: 'SERVER_FULL' }), { status: 200 }),
+  })
+  assert.equal(resCapJson.ok, false)
+  assert.equal(resCapJson.code, 'SERVER_FULL')
+  assert.equal(resCapJson.error, 'The relay server is currently at capacity. Please try again later.')
 })

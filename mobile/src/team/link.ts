@@ -718,11 +718,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           void client.close()
         }
         const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
-        const authFailed = isAccountAuthError(failure)
-        const capacityFailed = isCapacityError(failure)
-        if (!intentionalBgClose) {
-          const code = (failure as { code?: unknown })?.code
-          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(failure))
+        const failureCode = (failure as { code?: unknown })?.code
+        const handledByOnClose = closedAlready && failureCode === 'TRANSPORT_CLOSED'
+        const effectiveFailure = handledByOnClose && client?.closeReason !== undefined
+          ? client.closeReason
+          : failure
+        const authFailed = isAccountAuthError(effectiveFailure)
+        const capacityFailed = isCapacityError(effectiveFailure)
+        if (!intentionalBgClose && !(handledByOnClose && client?.closeReason === undefined)) {
+          const code = (effectiveFailure as { code?: unknown })?.code
+          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure))
           setAuthError(authFailed && typeof code === 'string' ? code : null)
         }
         if (rejected(failure)) {
