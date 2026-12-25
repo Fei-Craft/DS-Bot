@@ -46,7 +46,7 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, LOCAL_COMPACTION_LIMIT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
@@ -7238,6 +7238,7 @@ export function install(rt) {
     }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)
+    const atCompactionLimit = context.compactions >= LOCAL_COMPACTION_LIMIT
     // Condensed past the check line and still there: a checkpoint that did not make
     // room, so the part moves on once no below-hard live activity would be interrupted.
     if (condensedUnmeasured.has(agent.id) && tokens !== undefined) {
@@ -7256,13 +7257,13 @@ export function install(rt) {
     }
     const retryDeferredSwitch = deferredSwitch.has(agent.id) && tokens !== undefined && (tokens >= lines.hard || !activeWorkSignals(agent).hasLiveActivity)
     const past = tokens !== undefined && tokens >= lines.check && (retryDeferredSwitch || grown(agent.id, tokens, lines))
-    if (!past && !condensed) return
+    if (!past && !condensed && !atCompactionLimit) return
     const hard = tokens !== undefined && tokens >= lines.hard
     if (activeCooldown(noteFailures.get(agent.id), hard) || activeCooldown(roomRetry.get(agent.id), hard)) return
     checking.add(agent.id)
     try {
       deferredSwitch.delete(agent.id)
-      if (await decide(agent, { midTurn: false }) === 'compact') {
+      if (!atCompactionLimit && await decide(agent, { midTurn: false }) === 'compact') {
         // The CLI has just condensed: there is nothing more to do until it grows.
         if (!past) {
           partBase.set(agent.id, tokens ?? 0)

@@ -254,6 +254,41 @@ const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value :
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
+function acpUsageBaseline(live, size, acpModel) {
+  const session = live.engineSession
+  if (live.spec.kind !== 'acp' || session === undefined || session.dead === true) return
+  const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
+  return { session, model: live.model, size, ...(acpModel ?? { generation: session.modelChangeGeneration, selected }) }
+}
+
+function sameAcpUsageBaseline(sample, baseline) {
+  return sample !== undefined && baseline !== undefined && sample.session === baseline.session
+    && sample.model === baseline.model && sample.generation === baseline.generation
+    && sample.selected === baseline.selected && sample.size === baseline.size
+}
+
+function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt }) {
+  const baseline = acpUsageBaseline(live, size, acpModel)
+  const previous = live.acpUsage
+  const comparable = !acpBeforePrompt && sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
+    && previous.acpPrompt?.cancelled !== true
+  if (!comparable) live.acpUsage = undefined
+  if (live.pendingInferredCompaction !== undefined && !acpBeforePrompt) {
+    // Keep the pending completion slot across prompt boundaries until session/model/window
+    // changes or usage grows past the post-compaction floor.
+    if (!sameAcpUsageBaseline(live.pendingInferredCompaction, baseline)
+      || (used > 0 && used > live.pendingInferredCompaction.used)) {
+      live.pendingInferredCompaction = undefined
+    }
+  }
+  if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
+  const drop = comparable ? previous.used - used : 0
+  const inferred = drop >= 100_000 && drop >= previous.used / 2
+  if (inferred) live.pendingInferredCompaction = { ...baseline, used }
+  live.acpUsage = { ...baseline, used, acpPrompt }
+  return inferred
+}
+
 export class LocalAgentAdapter extends LlmAdapter {
   // deps: {rt, findExecutable, spawnEngine(kind,route,engine), record(sessionId),
   //        saveRecord, dropRecord, presetFor(sessionId), toolsFor(options), signInHint(route),
@@ -997,6 +1032,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live.push = (event) => {
       if (live.dead) return
+      if (event?.acpPrompt?.cancelled === true) {
+        // The CLI can finish changing its context after the request stops.
+        if (event.type === 'compaction' && event.status === 'completed') this.observe(live, event)
+        return
+      }
       const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         live.preDispatchAbort = undefined
@@ -1297,6 +1337,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
+      const inferred = trackAcpUsage(live, used, size, event)
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1310,24 +1351,35 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.windows.set(windowKey(live.route, live.model), reported)
         this.deps.saveWindow?.(live.route, live.model, reported)
       }
+      if (inferred) return this.recordCompletedCompaction(live)
       live.contextDirty = true
       this.deps.patchRecord?.(live.sessionId, { context: live.context })
       return
     }
     if (event?.type !== 'compaction') return
+    live.acpUsage = undefined
     if (event.status === 'started') {
+      live.pendingInferredCompaction = undefined
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
       return
     }
     const during = live.compacting
     live.compacting = undefined
+    const pendingInferred = live.pendingInferredCompaction
+    live.pendingInferredCompaction = undefined
     if (event.status !== 'completed') {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    live.compactions += 1
+    if (during === undefined && pendingInferred !== undefined
+      && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
+    this.recordCompletedCompaction(live)
+  }
+
+  recordCompletedCompaction(live) {
+    live.compactions += 1
     // An ACP agent read the team instructions as a prompt, which a compaction may
     // have condensed away: the next prompt carries them again.
     if (live.spec.kind === 'acp') live.promptHash = undefined
@@ -1575,6 +1627,16 @@ export class LocalAgentAdapter extends LlmAdapter {
   stopTurn(live, reason) {
     live.state = 'idle'
     live.stopped = true
+    if (live.spec.kind === 'acp') {
+      if (live.compacting !== undefined) {
+        if (live.context?.stale === true) live.context = live.compacting.before
+        live.compacting = undefined
+        live.acpUsage = undefined
+        live.pendingInferredCompaction = undefined
+      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn) {
+        live.acpUsage = undefined
+      }
+    }
     if (live.preDispatchAbort !== undefined) {
       const preDispatch = live.preDispatchAbort
       live.preDispatchAbort = undefined
