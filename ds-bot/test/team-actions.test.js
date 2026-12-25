@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createTeamStore } from '../src/client/team-core/store.js'
 import { createSource } from '../src/client/sources.js'
 import { sectionFoldWrites, teamActions } from '../src/client/team-actions.js'
 
@@ -493,5 +494,18 @@ test('a temporary workspace may still collapse when the lazy builder filters eve
     actions.closeSideAppTab('bot1', reader.key)
     assert.equal(ui.getSnapshot().view, 'workspace')
     assert.equal(ui.getSnapshot().collapseEmptyTabs === tabs, !visited)
+  }
+})
+
+test('leaving a restored workspace consumes the pending collapse even with the same tabs', () => {
+  for (const exit of ['browser', 'follow', 'close']) {
+    const tabs = ['plugin:gone']
+    const { ui } = createTeamStore({ extraUi: { details: 'bot1', view: 'workspace', rightPanel: { tabs }, collapseEmptyTabs: tabs } })
+    const { actions } = sideAppBench(async () => ({}), {}, { ui })
+    if (exit === 'browser') actions.setPanelView('browser')
+    if (exit === 'follow') actions.followPanel('bot2')
+    if (exit === 'close') actions.closePanel()
+    ui.set(state => ({ ...state, details: 'bot1', view: 'workspace', rightPanel: { tabs } }))
+    assert.equal(ui.getSnapshot().collapseEmptyTabs, null, exit)
   }
 })

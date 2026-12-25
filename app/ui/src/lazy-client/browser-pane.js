@@ -36,7 +36,10 @@ export function createBotPanel(loadTabs = loadRightPanelTabs) {
     const { panel, pluginEntries = EMPTY_LIST, hasSubjectDetails, localeVersion, onSelect } = workspace ?? {}
     const needsTabs = Boolean(panel?.tab || panel?.tabs?.length || pluginEntries.length)
     const [mod, setMod] = useState(loaded)
+    const [exhausted, setExhausted] = useState(false)
+    const collapseFailed = exhausted && props.pane?.collapseEmpty && props.pane.view === 'workspace'
     useEffect(() => {
+      if (!needsTabs) setExhausted(false)
       if (!needsTabs || mod !== null) return undefined
       let active = true
       const load = async () => {
@@ -54,14 +57,16 @@ export function createBotPanel(loadTabs = loadRightPanelTabs) {
           }
           return
         }
+        // A temporary restore can give up, but keep a user-opened workspace intact.
+        if (active) setExhausted(true)
       }
       void load()
       return () => { active = false }
     }, [needsTabs, mod])
     const tabs = useMemo(
       () => mod ? mod.buildWorkspaceTabs(panel, pluginEntries, { hasSubjectDetails })
-        : needsTabs ? pendingWorkspaceTabs(panel, pluginEntries) : EMPTY_LIST,
-      [mod, needsTabs, panel, pluginEntries, hasSubjectDetails, localeVersion],
+        : needsTabs && !collapseFailed ? pendingWorkspaceTabs(panel, pluginEntries) : EMPTY_LIST,
+      [mod, needsTabs, collapseFailed, panel, pluginEntries, hasSubjectDetails, localeVersion],
     )
     const menuItems = useMemo(
       () => mod ? mod.buildWorkspacePluginMenuItems(pluginEntries, onSelect, { hasSubjectDetails }) : EMPTY_LIST,

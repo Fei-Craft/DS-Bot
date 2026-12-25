@@ -47,6 +47,19 @@ function writeFileTabs(all, storage) {
   try { storage?.setItem?.(STORAGE.sideApps, JSON.stringify(persistAll(all))) } catch { /* storage unavailable */ }
 }
 
+// A temporary restore belongs only to this visit. Navigation can bypass panel
+// actions (for example, when the desktop switches surfaces or follows a chat).
+function createUiSource(initial) {
+  const source = createSource(initial)
+  const update = apply => next => apply(previous => {
+    const state = typeof next === 'function' ? next(previous) : next
+    if (state.collapseEmptyTabs == null || state === previous) return state
+    if (state.view === 'workspace' && state.details === previous.details && state.rightPanel?.tabs === state.collapseEmptyTabs) return state
+    return { ...state, collapseEmptyTabs: null }
+  })
+  return { ...source, set: update(source.set), setBatched: update(source.setBatched) }
+}
+
 export function createTeamStore({
   storage = globalThis.localStorage,
   extraUi = null,
@@ -63,7 +76,7 @@ export function createTeamStore({
 
   const roster = createSource({ ...EMPTY_ROSTER, prefs: savedPrefs })
   const botCompletions = createSource({})
-  const ui = createSource({
+  const ui = createUiSource({
     details: null,
     view: 'details',
     renaming: false,

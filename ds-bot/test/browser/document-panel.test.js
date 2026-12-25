@@ -25,22 +25,31 @@ test('Classic keeps a pending workspace until its last tab really disappears', a
         const Panel = createBotPanel(() => new Promise(resolve => {
           window.finishLoad = () => resolve(builders)
         }))
+        const Failed = createBotPanel(() => {
+          window.attempts++
+          return Promise.reject(new Error('unavailable'))
+        })
         const empty = select => select({})
-        function Frame({ open, stale }) {
+        function Frame({ open, stale, subject, fail }) {
           useEffect(() => { window.events.push(open ? 'mounted' : 'empty') }, [open])
-          return h(Panel, {
+          return h(fail ? Failed : Panel, {
             pane: { id: 'classic', view: 'workspace', collapseEmpty: stale }, room: 960,
-            roster: { browser: true, byId: {}, roomsById: {} }, actions,
+            roster: { browser: true, byId: subject ? { classic: { id: 'classic', name: 'Bot' } } : {}, roomsById: {} }, actions,
             useBrowserTabs: select => select(stale ? { classic: { ids: ['kept'], active: 'kept' } } : {}), useBrowserPages: empty,
             workspace: {
               browserId: stale ? 'classic' : null,
               panel: stale ? { tabs: ['plugin:gone', 'preview:gone', 'changes'], tab: 'changes' } : open ? { tabs: ['files'], tab: 'files' } : null,
-              hasSubjectDetails: false, render: id => 'Workspace: ' + id,
+              hasSubjectDetails: subject, render: id => 'Workspace: ' + id,
             },
           })
         }
         window.events = []
         window.openPanel = (open, stale = false) => root.render(h(Frame, { open, stale }))
+        window.restore = fail => {
+          window.events = []
+          window.attempts = 0
+          root.render(h(Frame, { open: true, stale: true, subject: true, fail }))
+        }
         window.openPanel(true)
       `,
     },
@@ -50,6 +59,14 @@ test('Classic keeps a pending workspace until its last tab really disappears', a
       'react-dom': root + '/node_modules/react-dom',
       '@deepseek-ai/dsh-client-ui-primitives': root + '/test/fixtures/side-app/reader-browser-primitives.js',
     },
+    plugins: [{
+      name: 'record-details',
+      setup(plugin) {
+        plugin.onLoad({ filter: /details-drawer[.]js$/ }, () => ({
+          contents: 'export function DetailsDrawer() { window.events.push("details"); return null }',
+        }))
+      },
+    }],
     define: { 'process.env.NODE_ENV': '"test"' },
   })
   const browser = await chromium.launch({
@@ -76,5 +93,13 @@ test('Classic keeps a pending workspace until its last tab really disappears', a
   await page.evaluate(() => { window.events = []; window.openPanel(true, true) })
   await page.waitForFunction(() => window.events.includes('closed') || window.events.includes('browser'))
   assert.deepEqual(await page.evaluate(() => window.events.filter(event => event !== 'mounted')), ['closed'])
+  await page.evaluate(() => window.restore(false))
+  await page.waitForFunction(() => window.events.includes('closed'))
+  const resolved = await page.evaluate(() => window.events)
+  await page.evaluate(() => window.restore(true))
+  await page.waitForFunction(() => window.attempts === 3)
+  await page.waitForFunction(() => window.events.includes('closed'))
+  const exhausted = await page.evaluate(() => window.events)
+  assert.deepEqual({ resolved, exhausted }, { resolved: ['closed'], exhausted: ['closed'] })
   assert.deepEqual(errors, [])
 })

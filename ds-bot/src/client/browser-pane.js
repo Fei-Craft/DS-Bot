@@ -1143,7 +1143,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     : pane.view === 'side' && sideChat !== undefined ? 'side'
       : fileTab !== undefined ? fileTab.app
         : customSideApp !== undefined ? customSideApp.id
-          : pane.view === 'workspace' && (hasWs || leaving) ? 'workspace'
+          : pane.view === 'workspace' && (hasWs || leaving || pane.collapseEmpty) ? 'workspace'
             : hasSubjectDetails ? 'details'
               : hasWs ? 'workspace'
                 : 'details'

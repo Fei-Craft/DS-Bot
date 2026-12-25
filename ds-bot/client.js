@@ -33778,6 +33778,16 @@ function writeFileTabs(all, storage) {
   } catch {
   }
 }
+function createUiSource(initial) {
+  const source = createSource(initial);
+  const update = (apply2) => (next) => apply2((previous) => {
+    const state = typeof next === "function" ? next(previous) : next;
+    if (state.collapseEmptyTabs == null || state === previous) return state;
+    if (state.view === "workspace" && state.details === previous.details && state.rightPanel?.tabs === state.collapseEmptyTabs) return state;
+    return { ...state, collapseEmptyTabs: null };
+  });
+  return { ...source, set: update(source.set), setBatched: update(source.setBatched) };
+}
 function createTeamStore({
   storage = globalThis.localStorage,
   extraUi = null,
@@ -33792,7 +33802,7 @@ function createTeamStore({
   let seenAt = seenStore.read();
   const roster = createSource({ ...EMPTY_ROSTER, prefs: savedPrefs });
   const botCompletions = createSource({});
-  const ui = createSource({
+  const ui = createUiSource({
     details: null,
     view: "details",
     renaming: false,
@@ -129155,7 +129165,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       else actions.closePanel?.();
     }
   };
-  const view = pane.view === "browser" && canBrowse ? "browser" : pane.view === "side" && sideChat !== void 0 ? "side" : fileTab !== void 0 ? fileTab.app : customSideApp !== void 0 ? customSideApp.id : pane.view === "workspace" && (hasWs || leaving) ? "workspace" : hasSubjectDetails ? "details" : hasWs ? "workspace" : "details";
+  const view = pane.view === "browser" && canBrowse ? "browser" : pane.view === "side" && sideChat !== void 0 ? "side" : fileTab !== void 0 ? fileTab.app : customSideApp !== void 0 ? customSideApp.id : pane.view === "workspace" && (hasWs || leaving || pane.collapseEmpty) ? "workspace" : hasSubjectDetails ? "details" : hasWs ? "workspace" : "details";
   const tabState = useBrowserTabs((map) => browserOwner ? map[browserOwner] ?? EMPTY_TABS2 : EMPTY_TABS2);
   const active = tabState.active;
   const page = useBrowserPages((pages) => (active ? pages[active] : null) ?? EMPTY_PAGE);
