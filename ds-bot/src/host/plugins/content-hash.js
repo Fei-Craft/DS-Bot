@@ -19,7 +19,7 @@
 // version pin and the package's own files are what executes first, and the kill
 // list covers supply-chain incidents by id, range, or hash.
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readlink, realpath } from 'node:fs/promises'
+import { lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -73,6 +73,20 @@ export function isAsarPath(dir) {
   return dir.split(/[\\/]+/).some((part) => /\.asar(?:\.unpacked)?$/i.test(part))
 }
 
+// True only for paths inside a packed `.asar` archive (excluding `.asar.unpacked`,
+// which is an ordinary directory on disk). Electron's `asar-fs-wrapper` (<= 44)
+// intercepts `fs.open` / `fs.createReadStream` via `archive.copyFileOut()`, extracting
+// every read file to `%TEMP%/<uuid>.tmp` and caching that temp path; if the temp file
+// disappears, subsequent `createReadStream` calls throw persistent `ENOENT` on the
+// stale `.tmp` path. `fs.promises.readFile` reads directly from the archive fd without
+// creating temp files.
+export function isPackedAsarPath(dir) {
+  if (typeof dir !== 'string' || !dir) return false
+  return dir.split(/[\\/]+/).some((part) => /\.asar$/i.test(part))
+}
+
+const ASAR_DIRECT_READ_MAX_BYTES = 64 * 1024 * 1024
+
 export function isTransientHashReadError(error) {
   if (!error) return false
   // A ContentHashError is normally a deterministic verdict (symlink escape, size caps)
@@ -93,11 +107,11 @@ function updateField(hash, value) {
   hash.update(buf)
 }
 
-async function hashFileDigest(filePath, remaining) {
+async function hashFileDigestStream(filePath, remaining, createReadStreamOf = createReadStream) {
   const fileHash = createHash('sha256')
   let bytes = 0
   await new Promise((resolvePromise, reject) => {
-    const stream = createReadStream(filePath)
+    const stream = createReadStreamOf(filePath)
     stream.on('error', reject)
     stream.on('data', (chunk) => {
       remaining.bytes -= chunk.byteLength
@@ -111,6 +125,22 @@ async function hashFileDigest(filePath, remaining) {
     })
     stream.on('end', resolvePromise)
   })
+  return { digest: fileHash.digest(), bytes }
+}
+
+async function hashFileDigestDirect(filePath, statSize, remaining, readFileOf = readFile) {
+  if (Number.isFinite(statSize) && statSize > remaining.bytes) {
+    throw new ContentHashError('too-large', `Plugin directory exceeds the ${formatByteLimit(remaining.limit)} content hash limit.`)
+  }
+  const raw = await readFileOf(filePath)
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+  const bytes = buf.byteLength
+  remaining.bytes -= bytes
+  if (remaining.bytes < 0) {
+    throw new ContentHashError('too-large', `Plugin directory exceeds the ${formatByteLimit(remaining.limit)} content hash limit.`)
+  }
+  const fileHash = createHash('sha256')
+  fileHash.update(buf)
   return { digest: fileHash.digest(), bytes }
 }
 
@@ -227,7 +257,7 @@ async function collectTreeMeta(rootReal, { maxFiles = CONTENT_HASH_LIMITS.maxFil
         updateField(metaHash, 'file')
         updateField(metaHash, rel)
         updateStatMeta(metaHash, stat)
-        entries.push({ kind: 'file', rel, full })
+        entries.push({ kind: 'file', rel, full, size: stat.size })
       } else {
         // Sockets, fifos and device nodes have no portable content; record kind + path only.
         updateField(metaHash, 'other')
@@ -246,7 +276,11 @@ async function collectTreeMeta(rootReal, { maxFiles = CONTENT_HASH_LIMITS.maxFil
   return { metaSig: metaHash.digest('hex'), newestTs, files, entries }
 }
 
-async function hashCollectedEntries(entries, maxBytes) {
+async function hashCollectedEntries(entries, maxBytes, {
+  packedAsar = false,
+  readFile: readFileOf = readFile,
+  createReadStream: createReadStreamOf = createReadStream,
+} = {}) {
   const hash = createHash('sha256')
   const remaining = { bytes: maxBytes, limit: maxBytes }
   let totalBytes = 0
@@ -261,7 +295,10 @@ async function hashCollectedEntries(entries, maxBytes) {
       updateField(hash, 'dir')
       updateField(hash, item.rel)
     } else if (item.kind === 'file') {
-      const { digest, bytes } = await hashFileDigest(item.full, remaining)
+      const useDirectRead = packedAsar && (!Number.isFinite(item.size) || item.size <= ASAR_DIRECT_READ_MAX_BYTES)
+      const { digest, bytes } = useDirectRead
+        ? await hashFileDigestDirect(item.full, item.size, remaining, readFileOf)
+        : await hashFileDigestStream(item.full, remaining, createReadStreamOf)
       totalBytes += bytes
       updateField(hash, 'file')
       updateField(hash, item.rel)
@@ -284,7 +321,12 @@ async function hashCollectedEntries(entries, maxBytes) {
  * @throws {ContentHashError} `symlink-escape` when a symlink resolves outside the tree,
  *   `too-many-files` / `too-large` past the caps, or rethrows fs errors for unreadable trees.
  */
-export async function hashPluginTree(dir, { maxFiles = CONTENT_HASH_LIMITS.maxFiles, maxBytes = CONTENT_HASH_LIMITS.maxBytes } = {}) {
+export async function hashPluginTree(dir, {
+  maxFiles = CONTENT_HASH_LIMITS.maxFiles,
+  maxBytes = CONTENT_HASH_LIMITS.maxBytes,
+  readFile: readFileOf = readFile,
+  createReadStream: createReadStreamOf = createReadStream,
+} = {}) {
   if (!dir || typeof dir !== 'string') throw new TypeError('hashPluginTree requires a directory path.')
   const root = resolve(dir)
   // The entry point itself may be a symlink: pnpm's isolated layout links
@@ -293,8 +335,13 @@ export async function hashPluginTree(dir, { maxFiles = CONTENT_HASH_LIMITS.maxFi
   // installation. The tree being hashed is the RESOLVED directory — validate that.
   // Symlink escapes are still caught strictly INSIDE the resolved tree below.
   const rootReal = await resolvePluginRoot(root)
+  const packedAsar = isPackedAsarPath(rootReal) || isPackedAsarPath(root)
   const meta = await collectTreeMeta(rootReal, { maxFiles })
-  const { hash, bytes } = await hashCollectedEntries(meta.entries, maxBytes)
+  const { hash, bytes } = await hashCollectedEntries(meta.entries, maxBytes, {
+    packedAsar,
+    readFile: readFileOf,
+    createReadStream: createReadStreamOf,
+  })
   return { hash, files: meta.files, bytes }
 }
 
@@ -335,10 +382,17 @@ export function createContentHashCache({
     }
   }
   return {
-    async getOrHash(dir, { maxFiles = CONTENT_HASH_LIMITS.maxFiles, maxBytes = CONTENT_HASH_LIMITS.maxBytes } = {}, { bypassCache = false } = {}) {
+    async getOrHash(dir, {
+      maxFiles = CONTENT_HASH_LIMITS.maxFiles,
+      maxBytes = CONTENT_HASH_LIMITS.maxBytes,
+      readFile: readFileOf = readFile,
+      createReadStream: createReadStreamOf = createReadStream,
+    } = {}, { bypassCache = false } = {}) {
       if (!dir || typeof dir !== 'string') throw new TypeError('hashPluginTree requires a directory path.')
       const scanStartedAt = now()
-      const rootReal = await resolvePluginRoot(resolve(dir))
+      const root = resolve(dir)
+      const rootReal = await resolvePluginRoot(root)
+      const packedAsar = isPackedAsarPath(rootReal) || isPackedAsarPath(root)
       if (bypassCache) invalidateRoot(rootReal)
       const meta = await collectTreeMeta(rootReal, { maxFiles })
       const key = `${rootReal}\0${maxFiles}:${maxBytes}`
@@ -356,7 +410,11 @@ export function createContentHashCache({
           return { hash: cached.hash, files: cached.files, bytes: cached.bytes }
         }
       }
-      const { hash, bytes } = await hashCollectedEntries(meta.entries, maxBytes)
+      const { hash, bytes } = await hashCollectedEntries(meta.entries, maxBytes, {
+        packedAsar,
+        readFile: readFileOf,
+        createReadStream: createReadStreamOf,
+      })
       const record = {
         hash,
         files: meta.files,
