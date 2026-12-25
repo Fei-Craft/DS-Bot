@@ -20,6 +20,7 @@ import {
 import { isFileTool, resolveFileTargets } from './native-targets.js'
 import { ESCALATION } from './extra-folders.js'
 import { hostShutdownSignal } from './resume.js'
+import { installAutoReviewNormalizer } from './auto-review-json.js'
 
 const OUTCOMES = { allow: 'allowed-once', reject: 'rejected' }
 const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
@@ -138,6 +139,7 @@ function extractDiagnosticOperand(command) {
 
 export function install(rt) {
   const { ctx } = rt
+  installAutoReviewNormalizer(ctx)
   const pending = new Map()
   // Set while the plugin tears down: a shutdown leaves its approval waits open for the next start.
   let shuttingDown = false
