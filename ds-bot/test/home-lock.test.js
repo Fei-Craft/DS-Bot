@@ -1295,7 +1295,7 @@ test('Windows FAT32/exFAT/SMB/WinFsp volumes with linkSync ENOSYS and ino === 0 
     const out = origWrite(fd, buf, ...rest)
     if (!hijacked && typeof buf === 'string' && buf.includes('"pid":303')) {
       hijacked = true
-      writeFileSync(racePath, JSON.stringify({ pid: 404, host: hostname(), token: 'competing-winner', since: Date.now() }))
+      writeFileSync(racePath, JSON.stringify({ pid: 404, host: hostname(), token: 'mock-competing-winner', since: Date.now() }))
     }
     return out
   }
@@ -1304,7 +1304,7 @@ test('Windows FAT32/exFAT/SMB/WinFsp volumes with linkSync ENOSYS and ino === 0 
     const loser = homeLock(racePath, { pid: 303, isAlive: pid => pid === 303 || pid === 404 })
     t.after(() => loser.release())
     const conflict = loser.claim()
-    assert.equal(conflict?.token, 'competing-winner', 'token mismatch on ino === 0 must reject ownership')
+    assert.equal(conflict?.token, 'mock-competing-winner', 'token mismatch on ino === 0 must reject ownership')
     assert.equal(loser.owns(), false)
   } finally {
     fs.writeSync = origWrite
