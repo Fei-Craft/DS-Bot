@@ -1594,9 +1594,18 @@ function expandSearchBracePatterns(input) {
   return { values: [...out], indeterminate: false }
 }
 
-const searchPatternCanEscapeBase = raw => /(?:^|[/{,])\.\.(?:$|[/},])/.test(raw)
-  || /(?:^|[{,])\s*(?:\/|~|[a-z]:)/i.test(raw)
-  || /[$%]/.test(raw)
+const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(raw)
+const hasSplitDotDotInSegment = seg => seg.includes('..')
+  || /[{,]\s*\.\s*[,}]/.test(seg)
+  || (/(?:\.[{}]|[{}]\.)/.test(seg) && hasEmptyBraceAlternative(seg))
+
+const searchPatternCanEscapeBase = (raw) => {
+  if (/[$%:]/.test(raw)) return true
+  if (raw.startsWith('/') || raw.startsWith('~') || /[{,]\s*(?:\/|~)/.test(raw)) return true
+  if (hasEmptyBraceAlternative(raw) && /(?:^|\}|,)\s*(?:\/|~)/.test(raw)) return true
+  if (raw.includes('~') && hasEmptyBraceAlternative(raw)) return true
+  return raw.split('/').some(hasSplitDotDotInSegment)
+}
 
 function buildSearchContext(target, base, cache) {
   const { where, rawPatterns } = target
@@ -1613,7 +1622,10 @@ function buildSearchContext(target, base, cache) {
       const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
       if (brace.indeterminate) {
         patMeta.indeterminate = true
-        patMeta.indeterminateWildcard = overflowWildcard
+        // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
+        if (overflowWildcard === '/**' || patMeta.indeterminateWildcard === undefined) {
+          patMeta.indeterminateWildcard = overflowWildcard
+        }
       }
       const expandedPat = patMeta.values[0] ?? normalizedPat
       const isGlob = SHELL_GLOB_RE.test(expandedPat)
@@ -6966,7 +6978,12 @@ export function install(rt) {
         // Catch wildcards placed before `..` (e.g. `*/../secret-refs/*`) and brace-alternation
         // root/traversal branches (e.g. `{/abs/secret-refs/*,ok.txt}`) where the static prefix
         // before the first wildcard is empty and cannot be resolved.
-        const hasBraceRootedSecret = /[{,]\s*(?:\/|~|[a-z]:)/i.test(pat.normalizedPat)
+        const hasBraceRootedSecret = (
+          /[$%]/.test(pat.normalizedPat)
+          || /(?:^|[{,]\s*)(?:\/|~|[a-z]:)/i.test(pat.normalizedPat)
+          || (hasEmptyBraceAlternative(pat.normalizedPat) && /(?:^|\}|,)\s*(?:\/|~|[a-z]:)/i.test(pat.normalizedPat))
+        )
+          && /[{},]/.test(pat.normalizedPat)
           && /(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(fold(pat.normalizedPat))
         if (hasBraceRootedSecret) throw closedSecret()
         if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat))) {

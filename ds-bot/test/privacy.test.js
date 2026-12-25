@@ -4889,11 +4889,18 @@ test('brace-alternation glob and grep patterns are enforced across all four guar
   assert.deepEqual(await run('glob', { path: project, pattern: 'src/{a,b}/*.{ts,js}' }, 'b', agent), { ran: true })
   const relOverflow = '{src,app,lib,pkg,test,docs,scripts}/{a,b,c,d,e}/*.{ts,tsx,js,jsx}'
   assert.deepEqual(await run('glob', { path: project, pattern: relOverflow }, 'b', agent), { ran: true })
-  // Overflow with traversal/rooted/var syntax still fails closed to /**.
-  const bomb = '../{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}'
-  const bombRes = await run('glob', { path: project, pattern: bomb }, 'b', agent)
-  assert.equal(bombRes.ran, false)
-  assert.match(bombRes.error, /API token, audit, or telemetry consent|secret reference files|host state/)
+  // Overflow with traversal/rooted/split-boundary/var syntax still fails closed to /**.
+  for (const bomb of [
+    '../{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}',
+    `{,a}{,b}{,c}{,d}{,e}{,f}{,g}${posixHome}/api-tokens.json`,
+    '{.,a}{.,b}/secrets.json{,1}{,2}{,3}{,4}{,5}{,6}',
+    '{,a}{,b}{,c}{,d}{,e}{,f}{,g}~nonexistent_dsb_user/*',
+    'c{:,_}/x{,1}{,2}{,3}{,4}{,5}{,6}',
+  ]) {
+    const bombRes = await run('glob', { path: project, pattern: bomb }, 'b', agent)
+    assert.equal(bombRes.ran, false, `expected brace overflow blocked: ${bomb}`)
+    assert.match(bombRes.error, /API token, audit, or telemetry consent|secret reference files|host state/)
+  }
 
   // Non-comma brace ranges, literal {brace} symlinks, and ${VAR...} must keep their braces intact.
   assert.match((await run('glob', { path: team, pattern: '../{a..b}pi-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
