@@ -9,6 +9,7 @@
 //   P2-8: Directory probe symlink non-following, TOCTOU protection, and hard visited/time traversal budgets
 //   P2-9: External API POST /v1/events idempotency dedup strictly isolated per principal.keyId
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -7895,7 +7896,8 @@ test('R21-P2-1: GitHub watch apiBase rejects fragment, query, credentials, and u
 })
 
 test('Windows path canonicalization: realOrResolve expands short-path ancestors, sameHostPath folds case on win32, and walkFolderSafe refuses symlinked roots and ancestors', async (t) => {
-  // 1) Simulate Windows 8.3 short-path expansion via injected native realpath for both existing & missing descendants.
+  // 1) Cross-platform unit-level ancestor-climb check via injected fake native realpath
+  //    (real NTFS 8.3 end-to-end coverage lives in the Windows-only test R24-P2b below).
   const fakeNative = (p) => {
     if (p.endsWith('missing') || p.endsWith('deep')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
     return p.replace('RUNNER~1', 'runneradmin')
@@ -8684,5 +8686,226 @@ test('R23-P2: repeated root verification failure surfaces as poll error and incr
   assert.equal(afterRuntime.errorCount, 1, 'root verification failure must increment errorCount instead of resetting it to 0')
   assert.match(String(afterRuntime.lastError ?? ''), /root verification failed/i)
   assert.equal(afterRuntime.folderSnapshot?.['src/public.txt']?.size, 6, 'baseline snapshot must survive untouched')
+})
+
+// =============================================================================
+// R24: PR #4589 round-5 review follow-ups — canonicalize path passed to rt.guarded,
+// pin child directory dev/ino across descent/readdir, decouple maxWalkMs from pre-visit
+// root verification I/O, and add a real Windows NTFS 8.3 short-path integration test.
+// =============================================================================
+test('R24-P1a: assertSafeFolderPath canonicalizes candidatePath before calling rt.guarded', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const workspaceDir = join(h.home, 'workspace')
+  const inboxDir = join(workspaceDir, 'inbox')
+  const internalDir = join(h.home, 'internal-secret')
+  mkdirSync(inboxDir, { recursive: true })
+  mkdirSync(internalDir, { recursive: true })
+  const aliasLink = join(h.home, 'worksp-alias')
+  symlinkSync(workspaceDir, aliasLink)
+
+  // Register `<rt.home>/workspace` as the active team workspace so the real folders.js
+  // `rt.guarded()` exercises the exact default-workspace-inside-data-root exception.
+  h.rt.state.workspaceId = 'w1'
+  h.ctx.workspaceRegistry.get = id => (id === 'w1' ? { id: 'w1', path: workspaceDir } : undefined)
+
+  const seenPaths = []
+  const origGuarded = h.rt.guarded
+  h.rt.guarded = async (candidatePath) => {
+    seenPaths.push(candidatePath)
+    return typeof origGuarded === 'function' ? await origGuarded(candidatePath) : false
+  }
+
+  // Passing an uncanonicalized alias under rt.home (analogous to Windows `<rt.home>\WORKSP~1\inbox`
+  // where folders.js:guarded expects an already-canonicalized path) must pass the canonicalized
+  // `<rt.home>/workspace/inbox` path to rt.guarded instead of the raw alias.
+  const saved = await h.rt.events.saveWatch({
+    name: 'R24 guarded canonicalization watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: join(aliasLink, 'inbox'), intervalSec: 3600 },
+  }, { isUser: true })
+  assert.ok(saved.id ?? saved.watch?.id, 'default team workspace path via alias must not be falsely rejected by rt.guarded')
+
+  const realInbox = (realpathSync.native ?? realpathSync)(inboxDir)
+  assert.ok(seenPaths.length >= 2, 'rt.guarded must be invoked on both pre-stat and post-realpath checks')
+  for (const p of seenPaths) {
+    assert.equal(routerMod.sameHostPath(p, realInbox), true, `rt.guarded must receive canonicalized path (got ${p})`)
+  }
+
+  // Non-workspace internal directories under rt.home must still be rejected.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'R24 guarded internal data dir',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: internalDir, intervalSec: 3600 },
+    }, { isUser: true }),
+    /internal data directories/i,
+  )
+})
+
+test('R24-P1b: real-directory rename swap of a CHILD directory (root unchanged) is caught by child dev/ino pinning', async (t) => {
+  let armed = false
+  let childDirRef = null
+  let childAwayRef = null
+  let privDirRef = null
+  let foreignAwayRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeChildDescend: ({ childReal }) => {
+        if (!armed || !childDirRef || !privDirRef) return
+        if (!routerMod.sameHostPath(childReal, childDirRef)) return
+        armed = false
+        // Swap ONLY the child directory while leaving the watched root object untouched:
+        // verifyRootObject() still passes on the unchanged root, so only child dev/ino pinning
+        // inside visit() can intercept this real-directory swap.
+        renameSync(childDirRef, childAwayRef)
+        renameSync(privDirRef, childDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r24-child-swap-root')
+  childDirRef = join(watchDir, 'src')
+  childAwayRef = join(realB1, 'r24-child-away')
+  foreignAwayRef = join(realB1, 'r24-foreign-away')
+  privDirRef = privDir
+  mkdirSync(childDirRef, { recursive: true })
+  writeFileSync(join(childDirRef, 'public.txt'), 'public')
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(childDirRef) && existsSync(childAwayRef)) renameSync(childDirRef, foreignAwayRef)
+      if (existsSync(childAwayRef)) renameSync(childAwayRef, childDirRef)
+      if (existsSync(foreignAwayRef)) renameSync(foreignAwayRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R24 child swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true)
+  assert.equal(h.rt.events.probes.readRuntime(watchId).folderSnapshot?.['src/public.txt']?.size, 6)
+  const baselineFollowups = h.followups.length
+
+  armed = true
+  const swapPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(swapPoll.ok, false, 'child directory rename swap must fail closed as a verification error')
+  assert.match(String(swapPoll.error ?? ''), /root verification failed/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).some(n => n.includes('vault-secret')),
+    false,
+    'swapped private child entries must never enter folderSnapshot',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['src/public.txt']?.size,
+    6,
+    'prior baseline snapshot must survive untouched when a child swap aborts the walk',
+  )
+  assert.equal(afterRuntime.errorCount, 1)
+  assert.equal(h.followups.slice(baselineFollowups).length, 0)
+})
+
+test('R24-P2a: pre-visit root verification time does not exhaust maxWalkMs or cause false root-verification errors', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r24-walk-budget-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'a.txt'), 'hello')
+  writeFileSync(join(watchDir, 'b.txt'), 'world')
+
+  // Simulate slow pre-visit root verification I/O: the first call to now() (function entry)
+  // and the second call (right before visit(canonicalRoot, 0)) are separated by 200ms, far
+  // exceeding maxWalkMs=50, while the traversal itself takes 0ms. Because walkStartedAt begins
+  // after initial root verification, depth-0 must still complete cleanly with a verified root.
+  let clockCalls = 0
+  const baseMs = Date.now()
+  const slowPreFlightNow = () => {
+    clockCalls += 1
+    return clockCalls === 1 ? baseMs : baseMs + 200
+  }
+
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, {
+    maxDepth: 4,
+    maxFiles: 50,
+    maxWalkMs: 50,
+    strictRootReal: true,
+    now: slowPreFlightNow,
+  })
+  assert.equal(typeof walk.canonicalRoot, 'string', 'pre-visit root verification time must not cause canonicalRoot: null')
+  assert.equal(routerMod.sameHostPath(walk.canonicalRoot, watchDir), true)
+  assert.equal(walk.snapshot['a.txt']?.size, 5)
+  assert.equal(walk.snapshot['b.txt']?.size, 5)
+})
+
+test('R24-P2b: real Windows NTFS 8.3 short-path integration covers canonicalization, strictRootReal, and private isolation', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows-only NTFS 8.3 short-path integration test')
+    return
+  }
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const longPublic = join(b1Dir, 'long-public-folder-name')
+  const longPrivate = join(privDir, 'long-private-vault-name')
+  mkdirSync(longPublic, { recursive: true })
+  mkdirSync(longPrivate, { recursive: true })
+  writeFileSync(join(longPublic, 'note.txt'), 'public')
+  writeFileSync(join(longPrivate, 'secret.txt'), 'secret')
+
+  const getShortPath = (targetPath) => execFileSync(
+    'cmd.exe',
+    ['/d', '/c', `for %I in ("${targetPath}") do @echo %~sI`],
+    { encoding: 'utf8' },
+  ).trim()
+
+  const shortPublic = getShortPath(longPublic)
+  const shortPrivate = getShortPath(longPrivate)
+  if (!shortPublic.includes('~') || !shortPrivate.includes('~')) {
+    t.skip('8.3 short-name generation is disabled on this Windows volume')
+    return
+  }
+
+  const realPublic = (realpathSync.native ?? realpathSync)(longPublic)
+  const realPrivate = (realpathSync.native ?? realpathSync)(longPrivate)
+  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPublic), realPublic), true)
+  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPrivate), realPrivate), true)
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R24 real Windows 8.3 watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: shortPublic, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+  const poll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(poll.ok, true, 'real Windows 8.3 folder watch must pass strictRootReal and baseline cleanly')
+  assert.equal(h.rt.events.probes.readRuntime(watchId).folderSnapshot?.['note.txt']?.size, 6)
+
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'R24 real Windows 8.3 private escape',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: shortPrivate, intervalSec: 3600 },
+    }, { isUser: false, callerBotId: 'b1' }),
+    /private Bot directory/i,
+  )
 })
 

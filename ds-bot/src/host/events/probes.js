@@ -606,7 +606,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (isGuardedDataPath(candidatePath)) {
         throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
       }
-      if (typeof rt.guarded === 'function' && (await rt.guarded(candidatePath))) {
+      if (typeof rt.guarded === 'function' && (await rt.guarded(realOrResolve(candidatePath)))) {
         throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
       }
 
@@ -1802,11 +1802,16 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       return { ok: true, identity: { dev: obs.dev, ino: obs.ino } }
     }
 
-    // Control-flow signal for a compromised/unreadable root detected mid-walk: the outer
-    // driver catches it, discards the whole snapshot, and fails closed.
-    const rootCompromised = () => Object.assign(new Error('folder watch root object changed or became unreadable mid-walk'), { code: 'dsbot/root-compromised' })
+    // Control-flow signal for a compromised/unreadable root or swapped child directory
+    // detected mid-walk: the outer driver catches it, discards the whole snapshot, and fails closed.
+    const rootCompromised = () => Object.assign(new Error('folder watch directory object changed or became unreadable mid-walk'), { code: 'dsbot/root-compromised' })
 
-    async function visit(dirReal, depth) {
+    // Start the traversal time budget AFTER initial root verification succeeds so slow root
+    // pre-flight syscalls cannot exhaust maxWalkMs before depth-0 is walked and misclassify a
+    // budget timeout as a root-verification security failure.
+    const walkStartedAt = now()
+
+    async function visit(dirReal, depth, expectedDirIdentity = null) {
       if (depth > maxDepth) return
       if (count >= maxFiles) {
         truncated = true
@@ -1818,7 +1823,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         truncatedReason ??= 'max_visited'
         return
       }
-      if (now() - startedAt >= maxWalkMs) {
+      if (depth > 0 && now() - walkStartedAt >= maxWalkMs) {
         truncated = true
         truncatedReason ??= 'max_walk_ms'
         return
@@ -1826,12 +1831,15 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
       const dirInfo = await verifyRealDir(dirReal, null, null, depth === 0 ? recordRootIoError : null)
       if (!dirInfo || !sameHostPath(dirInfo.real, dirReal)) return
-      // The ROOT directory carries a stronger invariant than any child: the object being
-      // traversed must remain the very same filesystem object approved at walk start. A
-      // real-directory rename swap (rename the approved root away, rename a foreign tree
-      // onto the same path) never involves a symlink and leaves every path string unchanged,
-      // so only device/inode comparison can detect it.
-      if (depth === 0 && !identityMatches({ dev: dirInfo.dev, ino: dirInfo.ino }, rootIdentity)) return
+      // Pin EVERY visited directory (depth-0 root AND every descended child directory) to the
+      // filesystem object identity verified before entering visit(). A real-directory rename
+      // swap on either the root or a child directory leaves path strings unchanged and never
+      // involves a symlink, so only device/inode comparison catches it.
+      const pinnedIdentity = depth === 0 ? rootIdentity : expectedDirIdentity
+      if (pinnedIdentity && !identityMatches({ dev: dirInfo.dev, ino: dirInfo.ino }, pinnedIdentity)) {
+        if (depth === 0) return
+        throw rootCompromised()
+      }
       if (visitedDirs.has(dirInfo.key)) return
       visitedDirs.add(dirInfo.key)
 
@@ -1867,26 +1875,51 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         return
       }
       // Post-readdir checks close swap windows: the path must still resolve to the same
-      // real location, and at depth 0 the object identity must still be the approved root.
+      // real location, and the directory object itself must still match its pinned dev/ino
+      // identity (both for the depth-0 root and for every descended child directory).
       try {
         const afterReal = await realpathAsync(dirReal)
-        if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) return
+        if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
       } catch (error) {
+        if (error?.code === 'dsbot/root-compromised') throw error
         if (depth === 0) recordRootIoError(error)
         return
       }
-      if (depth === 0) {
+      if (pinnedIdentity) {
         let afterLst
-        try { afterLst = await lstatAsync(dirReal) } catch (error) { recordRootIoError(error); afterLst = null }
-        if (!afterLst || afterLst.isSymbolicLink() || !afterLst.isDirectory()) return
+        let afterLstErr = null
+        try { afterLst = await lstatAsync(dirReal) } catch (error) {
+          afterLstErr = error
+          if (depth === 0) recordRootIoError(error)
+          afterLst = null
+        }
+        if (!afterLst) {
+          if (depth === 0 || afterLstErr?.code === 'ENOENT') return
+          throw rootCompromised()
+        }
+        if (afterLst.isSymbolicLink() || !afterLst.isDirectory()) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
         if (canNoFollowDir) {
           let afterHandle = null
           try {
             afterHandle = await openAsync(dirReal, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
             const fst = await afterHandle.stat()
-            if (!fst.isDirectory() || fst.dev !== afterLst.dev || fst.ino !== afterLst.ino) return
+            if (!fst.isDirectory() || fst.dev !== afterLst.dev || fst.ino !== afterLst.ino) {
+              if (depth === 0) return
+              throw rootCompromised()
+            }
           } catch (error) {
-            recordRootIoError(error)
+            if (error?.code === 'dsbot/root-compromised') throw error
+            if (depth === 0) {
+              recordRootIoError(error)
+              return
+            }
+            if (error?.code === 'ELOOP' || error?.code === 'ENOTDIR') throw rootCompromised()
             return
           } finally {
             if (afterHandle !== null) {
@@ -1894,8 +1927,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             }
           }
         }
-        if (!identityMatches({ dev: afterLst.dev, ino: afterLst.ino }, rootIdentity)) return
-        rootWalked = true
+        if (!identityMatches({ dev: afterLst.dev, ino: afterLst.ino }, pinnedIdentity)) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+        if (depth === 0) rootWalked = true
       }
 
       for (const entry of entries) {
@@ -1908,7 +1944,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           truncatedReason ??= 'max_visited'
           break
         }
-        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - startedAt >= maxWalkMs) {
+        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - walkStartedAt >= maxWalkMs) {
           truncated = true
           truncatedReason ??= 'max_walk_ms'
           break
@@ -1934,17 +1970,20 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (lst.isDirectory()) {
           const child = await verifyRealDir(full, dirReal, entry.name)
           if (!child) continue
+          if (!identityMatches({ dev: child.dev, ino: child.ino }, { dev: lst.dev, ino: lst.ino })) {
+            throw rootCompromised()
+          }
           // Internal seam (same discipline as _onBeforeRootReaddir): regression tests inject a
-          // deterministic swap exactly before descending into a child directory.
+          // deterministic swap (root OR child directory) exactly before descending.
           const descendHook = cfg._onBeforeChildDescend ?? eventsCfg()._onBeforeChildDescend
           if (typeof descendHook === 'function') await descendHook({ childReal: child.real, parentReal: dirReal, depth })
-          // Re-verify the ROOT object before every descent: traversal spans multiple event-loop
-          // turns, so re-checking before each child descent plus once post-walk catches sustained
-          // or cross-checkpoint directory replacements within Node.js's path-based `node:fs` API
-          // (no cross-platform `openat`/`fdopendir` primitive exists in `node:fs` or on Windows).
+          // Re-verify the ROOT object before every descent, and pass the verified child's
+          // dev/ino into visit() so swapping either the root OR the child directory is caught
+          // within Node.js's path-based `node:fs` API (no cross-platform `openat`/`fdopendir`
+          // primitive exists in `node:fs` or on Windows).
           const rootCheck = await verifyRootObject()
           if (!rootCheck.ok) throw rootCompromised()
-          await visit(child.real, depth + 1)
+          await visit(child.real, depth + 1, { dev: child.dev, ino: child.ino })
           continue
         }
         if (!lst.isFile()) continue
@@ -1962,7 +2001,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
 
     try {
-      await visit(canonicalRoot, 0)
+      await visit(canonicalRoot, 0, rootIdentity)
     } catch (error) {
       if (error?.code !== 'dsbot/root-compromised') throw error
       // The root object changed or became unreadable mid-walk: every byte already collected
