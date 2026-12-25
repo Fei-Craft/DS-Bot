@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AppState, PermissionsAndroid, Platform, ScrollView, Switch } from 'react-native'
+import { AppState, PermissionsAndroid, Platform, ScrollView, Switch, Text, View } from 'react-native'
+import { isAndroidWebRtcAvailable } from '../p2p-webrtc'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { loadCloudSession, onCloudAuthChange, type StoredCloudSession } from '../team/cloud-auth.ts'
@@ -12,12 +13,12 @@ import {
 import { t, getLang, setLang } from '../ui/i18n.ts'
 import { onPrefsChange, readPrefs, writePrefs } from '../store.ts'
 import { enterMode } from './chat/enter-key.ts'
-import { useTheme } from '../ui/tokens.ts'
+import { type as typeScale, useTheme } from '../ui/tokens.ts'
 import { SettingsChoice as Choice, SettingsRow as Row, SettingsSection as Section } from './settings-primitives.tsx'
 
 export function Settings({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
-  const { computer, authError } = useTeam()
+  const { computer, authError, online, transportPath } = useTeam()
   const appUpdate = useAppUpdate()
   const [prefs, setPrefs] = useState<Record<string, string>>({})
   const [cloudSession, setCloudSession] = useState<StoredCloudSession | null>(null)
@@ -86,6 +87,15 @@ export function Settings({ navigation }: { navigation?: any }) {
   const accountSummary = cloudSession
     ? (cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in'))
     : (authError ? t('Sign in required') : t('Sign in'))
+  const p2pSupported = Platform.OS === 'android' && isAndroidWebRtcAvailable()
+  const p2pOn = prefs.p2pDirect === 'on'
+  const p2pStatus = !p2pSupported
+    ? t('Unavailable')
+    : !p2pOn
+      ? t('Off')
+      : online
+        ? (transportPath === 'p2p' ? t('Direct · P2P') : t('Relay'))
+        : t('On')
   return (
     <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
       <Section label={t('Phone')}>
@@ -109,12 +119,34 @@ export function Settings({ navigation }: { navigation?: any }) {
               onPress={() => navigation?.navigate('NotificationsSettings')}
             />
             {Platform.OS === 'android' ? (
-              <Row
-                label={t('App update')}
-                value={updateSummary}
-                valueColor={appUpdate.hasUpdate || appUpdate.phase === 'ready' ? p.accent : undefined}
-                onPress={() => navigation?.navigate('AppUpdate')}
-              />
+              <>
+                <View>
+                  <Row
+                    label={t('Direct P2P upgrade')}
+                    value={p2pStatus}
+                    end={(
+                      <Switch
+                        value={p2pOn}
+                        disabled={!p2pSupported}
+                        onValueChange={on => set('p2pDirect', on ? 'on' : 'off')}
+                        trackColor={{ false: p.line2, true: p.accent }}
+                        thumbColor={p.knob}
+                      />
+                    )}
+                  />
+                  <Text style={[typeScale.caption, { color: p.ink3, paddingHorizontal: 16, paddingBottom: 12 }]}>
+                    {p2pSupported
+                      ? t('Upgrades after Relay auth via WebRTC DataChannel. Exposes phone and computer IPs to each other and STUN. Falls back to Relay automatically; cannot start if Relay is unreachable.')
+                      : t('WebRTC native support is not available in this build; staying on Relay.')}
+                  </Text>
+                </View>
+                <Row
+                  label={t('App update')}
+                  value={updateSummary}
+                  valueColor={appUpdate.hasUpdate || appUpdate.phase === 'ready' ? p.accent : undefined}
+                  onPress={() => navigation?.navigate('AppUpdate')}
+                />
+              </>
             ) : null}
           </>
         ) : (

@@ -5,10 +5,12 @@ import {
   SecureMessageCodec,
   acceptNegotiatedCapabilities,
   createControlFrame,
+  createMessage,
   decodeBinaryRelayFrame,
   decodeControlFrame,
   decodeMessageWithBinary,
   encodeControlFrame,
+  encodeMessage,
   uuidBytesToHex,
   uuidToBytes,
   type ConnectIncomingPayload,
@@ -24,16 +26,63 @@ import {
   HostTunnelController,
   transitionHostStatus,
   type HostLinkStatus,
+  type HostP2pSession,
   type HostRequest,
   type HostTunnel,
 } from './host-tunnels.ts'
 import { deviceIdFor, fromBase64Url, toBase64Url } from './keys.ts'
 import { NoiseIkSession, createNoisePrologue } from './noise.ts'
+import {
+  BoundedIdSet,
+  P2P_BACKPRESSURE_TIMEOUT_MS,
+  P2P_DATA_CHANNEL_LABEL,
+  P2P_FRAME_CLOSE,
+  P2P_FRAME_DATA_LAST,
+  P2P_FRAME_DATA_MORE,
+  P2P_FRAME_DATA_SINGLE,
+  P2P_FRAME_HANDSHAKE_1,
+  P2P_FRAME_HANDSHAKE_2,
+  P2P_FRAME_PING,
+  P2P_FRAME_PONG,
+  P2P_KEEPALIVE_INTERVAL_MS,
+  P2P_KEEPALIVE_TIMEOUT_MS,
+  P2P_MAX_CANDIDATES_PER_UPGRADE,
+  P2P_UPGRADE_TIMEOUT_MS,
+  P2P_WEBRTC_FEATURE,
+  P2pDataReassembler,
+  buildIceServers,
+  createP2pNoisePrologue,
+  encodeP2pControlFrame,
+  encodeP2pDataFrames,
+  encodePingNonce,
+  parseP2pSignal,
+  waitForDataChannelCapacity,
+  type P2pDataChannel,
+  type P2pIceCandidate,
+  type P2pPeerConnection,
+  type P2pSignalPayload,
+  type P2pWebRtcRuntime,
+  type TransportPath,
+} from './p2p.ts'
 import { BINARY_RPC_FEATURE, decodeHandshakeHello, encodeHandshakeHello, type HandshakeHello } from './pairing.ts'
 import type { DeviceIdentity } from './secure-transport.ts'
 import { closeSocketWithHardDeadline } from './socket-close.ts'
 
 export type { HostLinkStatus, HostRequest } from './host-tunnels.ts'
+
+export interface HostP2pOptions {
+  enabled: boolean
+  runtime?: P2pWebRtcRuntime
+  stunServers?: readonly string[]
+  upgradeTimeoutMs?: number
+  keepaliveIntervalMs?: number
+  keepaliveTimeoutMs?: number
+  backpressureTimeoutMs?: number
+  /** Re-verifies device identity, revocation, and eligibility (e.g. paired phone only, never browser). */
+  canUpgrade?: (deviceId: string, identityKey: string) => boolean
+  /** Fired whenever a connected device switches between 'relay' and 'p2p'. */
+  onDevicePathChange?: (deviceId: string, path: TransportPath) => void
+}
 
 export interface HostLinkOptions {
   url: string
@@ -50,6 +99,8 @@ export interface HostLinkOptions {
   authorize(deviceId: string, identityKey: string, hello: HandshakeHello): boolean | Promise<boolean>
   handle(method: string, params: unknown, request: HostRequest): Promise<unknown>
   createSocket?: (url: string) => WebSocket
+  /** Optional post-authentication public-network WebRTC DataChannel upgrade (off by default). */
+  p2p?: HostP2pOptions
   maxTunnels?: number
   /** Half-open Noise handshakes across the Relay control channel; a full pool evicts the oldest. */
   maxPendingTunnels?: number
@@ -113,6 +164,8 @@ export class HostLink {
       getSocket: () => this.socket,
       sendBinary: (socket, frame) => socket.send(frame),
       sendText: (socket, frame) => socket.send(frame),
+      sendP2p: (tunnel, data) => this.sendSecureP2p(tunnel, data),
+      onP2pSendFailure: (tunnel, reason) => this.teardownTunnelP2p(tunnel, reason, true),
       getLimits: () => this.limits,
       handle: (method, params, request) => this.options.handle(method, params, request),
       onReadyCount: options.onReadyCount,
@@ -178,6 +231,11 @@ export class HostLink {
   /** Phones with a finished handshake. */
   connectedDevices(): string[] {
     return this.tunnels.connectedDevices()
+  }
+
+  /** Active transport path ('relay' or 'p2p') per connected device. */
+  connectedDevicePaths(): Map<string, TransportPath> {
+    return this.tunnels.connectedDevicePaths()
   }
 
   /** Ends every link of a device, for example when the user removes it. */
@@ -424,7 +482,11 @@ export class HostLink {
       const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext))
       if (plain === undefined) return
       const { message, binary } = decodeMessageWithBinary(plain)
-      void this.tunnels.serve(tunnel, message, binary)
+      if (message.type === 'p2p.signal') {
+        this.handleP2pSignal(tunnel, message.payload)
+        return
+      }
+      void this.tunnels.serve(tunnel, message, binary, 'relay')
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : 'INVALID_MESSAGE')
     }
@@ -485,6 +547,9 @@ export class HostLink {
       lastCounter: -1,
       sendTail: Promise.resolve(),
       calls: new Map(),
+      activePath: 'relay',
+      p2pNegotiated: false,
+      recentRequestIds: new BoundedIdSet(512),
     }
     const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS
     if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
@@ -518,9 +583,14 @@ export class HostLink {
       if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return
       if (!allowed) throw new TunnelError('NOT_PAIRED', 'The phone is not paired.')
       tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true
+      const canOfferP2p = hello.pairingCode === undefined && this.canTunnelUpgradeP2p(tunnel)
+      tunnel.p2pNegotiated = canOfferP2p && hello.features?.includes(P2P_WEBRTC_FEATURE) === true
+      const replyFeatures: string[] = []
+      if (tunnel.binaryRpc) replyFeatures.push(BINARY_RPC_FEATURE)
+      if (tunnel.p2pNegotiated) replyFeatures.push(P2P_WEBRTC_FEATURE)
       const replyHello: HandshakeHello = {
         ...(this.options.name === undefined ? {} : { name: this.options.name }),
-        ...(tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}),
+        ...(replyFeatures.length > 0 ? { features: replyFeatures } : {}),
       }
       const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello))
       if (tunnel.handshakeTimer !== undefined) {
@@ -556,13 +626,424 @@ export class HostLink {
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)))
     if (plain === undefined) return
     const { message, binary } = decodeMessageWithBinary(plain)
-    void this.tunnels.serve(tunnel, message, binary)
+    if (message.type === 'p2p.signal') {
+      this.handleP2pSignal(tunnel, message.payload)
+      return
+    }
+    void this.tunnels.serve(tunnel, message, binary, 'relay')
+  }
+
+  private canTunnelUpgradeP2p(tunnel: HostTunnel): boolean {
+    const p2p = this.options.p2p
+    if (p2p?.enabled !== true || p2p.runtime === undefined) return false
+    if (p2p.canUpgrade !== undefined && !p2p.canUpgrade(tunnel.deviceId, tunnel.identityKey)) return false
+    return true
+  }
+
+  private sendP2pSignal(tunnel: HostTunnel, payload: P2pSignalPayload): void {
+    if (this.tunnels.readyTunnels.get(tunnel.connectionId) !== tunnel) return
+    void this.tunnels.sendSecure(tunnel, encodeMessage(createMessage('p2p.signal', payload))).catch(() => {
+      if (tunnel.p2p?.upgradeId === payload.upgradeId) {
+        this.teardownTunnelP2p(tunnel, 'signal_failed', false)
+      }
+    })
+  }
+
+  private handleP2pSignal(tunnel: HostTunnel, rawPayload: unknown): void {
+    let signal: P2pSignalPayload
+    try {
+      signal = parseP2pSignal(rawPayload)
+    } catch {
+      return
+    }
+    if (signal.kind === 'close' || signal.kind === 'reject') {
+      if (tunnel.p2p?.upgradeId === signal.upgradeId) {
+        this.teardownTunnelP2p(tunnel, signal.kind === 'close' ? (signal.reason ?? 'peer_closed') : 'peer_rejected', false)
+      }
+      return
+    }
+    if (!tunnel.p2pNegotiated || !this.canTunnelUpgradeP2p(tunnel) || !this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+      if (signal.kind === 'offer') {
+        this.sendP2pSignal(tunnel, { upgradeId: signal.upgradeId, kind: 'reject', code: 'P2P_UNSUPPORTED' })
+      }
+      return
+    }
+    if (signal.kind === 'offer') {
+      void this.acceptP2pOffer(tunnel, signal.upgradeId, signal.sdp)
+      return
+    }
+    if (signal.kind === 'ice') {
+      const session = tunnel.p2p
+      if (session === undefined || session.upgradeId !== signal.upgradeId || session.stage === 'closed') return
+      if (session.remoteCandidateCount >= P2P_MAX_CANDIDATES_PER_UPGRADE) return
+      const cand: P2pIceCandidate | null = signal.endOfCandidates === true || signal.candidate === ''
+        ? null
+        : {
+            candidate: signal.candidate,
+            sdpMid: signal.sdpMid ?? null,
+            sdpMLineIndex: signal.sdpMLineIndex ?? null,
+          }
+      if (cand !== null) session.remoteCandidateCount += 1
+      if (!session.remoteDescriptionSet) {
+        if (session.pendingRemoteCandidates.length < P2P_MAX_CANDIDATES_PER_UPGRADE + 1) {
+          session.pendingRemoteCandidates.push(cand)
+        }
+        return
+      }
+      void session.pc.addIceCandidate(cand).catch(() => undefined)
+    }
+  }
+
+  private async acceptP2pOffer(tunnel: HostTunnel, upgradeId: string, sdp: string): Promise<void> {
+    const p2pOpts = this.options.p2p
+    if (p2pOpts?.enabled !== true || p2pOpts.runtime === undefined) return
+    this.teardownTunnelP2p(tunnel, 'superseded', false)
+
+    let pc: P2pPeerConnection
+    try {
+      const iceServers = buildIceServers(p2pOpts.stunServers)
+      pc = p2pOpts.runtime.createPeerConnection({ iceServers })
+    } catch {
+      this.sendP2pSignal(tunnel, { upgradeId, kind: 'reject', code: 'P2P_UNAVAILABLE' })
+      return
+    }
+
+    const session: HostP2pSession = {
+      upgradeId,
+      pc,
+      stage: 'signaling',
+      reassembler: new P2pDataReassembler(),
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      sendTail: Promise.resolve(),
+      remoteDescriptionSet: false,
+      localDescriptionSent: false,
+      pendingLocalCandidates: [],
+      pendingRemoteCandidates: [],
+      remoteCandidateCount: 0,
+      localCandidateCount: 0,
+      lastHeard: Date.now(),
+      pingSentAt: 0,
+    }
+    tunnel.p2p = session
+
+    const timeoutMs = p2pOpts.upgradeTimeoutMs ?? P2P_UPGRADE_TIMEOUT_MS
+    session.upgradeTimer = setTimeout(() => {
+      if (tunnel.p2p !== session || session.stage === 'ready') return
+      this.teardownTunnelP2p(tunnel, 'upgrade_timeout', true)
+    }, timeoutMs)
+    ;(session.upgradeTimer as { unref?: () => void }).unref?.()
+
+    const emitLocalCandidate = (candidate: P2pIceCandidate | null): void => {
+      if (candidate === null) {
+        this.sendP2pSignal(tunnel, { upgradeId, kind: 'ice', candidate: '', endOfCandidates: true })
+        return
+      }
+      if (session.localCandidateCount >= P2P_MAX_CANDIDATES_PER_UPGRADE) return
+      session.localCandidateCount += 1
+      this.sendP2pSignal(tunnel, {
+        upgradeId,
+        kind: 'ice',
+        candidate: candidate.candidate,
+        ...(candidate.sdpMid !== undefined ? { sdpMid: candidate.sdpMid } : {}),
+        ...(candidate.sdpMLineIndex !== undefined ? { sdpMLineIndex: candidate.sdpMLineIndex } : {}),
+      })
+    }
+
+    pc.onicecandidate = (candidate) => {
+      if (tunnel.p2p !== session || session.stage === 'closed') return
+      if (!session.localDescriptionSent) {
+        if (session.pendingLocalCandidates.length < P2P_MAX_CANDIDATES_PER_UPGRADE + 1) {
+          session.pendingLocalCandidates.push(candidate)
+        }
+        return
+      }
+      emitLocalCandidate(candidate)
+    }
+
+    const onPcState = () => {
+      if (tunnel.p2p !== session || session.stage === 'closed') return
+      const cs = pc.connectionState
+      const ics = pc.iceConnectionState
+      if (cs === 'failed' || cs === 'disconnected' || cs === 'closed' || ics === 'failed' || ics === 'disconnected' || ics === 'closed') {
+        this.teardownTunnelP2p(tunnel, `ice_${cs || ics}`, true)
+      }
+    }
+    pc.onconnectionstatechange = onPcState
+    pc.oniceconnectionstatechange = onPcState
+
+    pc.ondatachannel = (channel) => {
+      if (tunnel.p2p !== session || session.stage === 'closed') {
+        try { channel.close() } catch {}
+        return
+      }
+      if (session.dc !== undefined || channel.label !== P2P_DATA_CHANNEL_LABEL || channel.ordered === false) {
+        try { channel.close() } catch {}
+        return
+      }
+      this.attachHostDataChannel(tunnel, session, channel)
+    }
+
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp })
+      if (tunnel.p2p !== session) return
+      session.remoteDescriptionSet = true
+      const queued = session.pendingRemoteCandidates.splice(0)
+      for (const item of queued) {
+        if (tunnel.p2p !== session) return
+        await pc.addIceCandidate(item).catch(() => undefined)
+      }
+      const answer = await pc.createAnswer()
+      if (tunnel.p2p !== session) return
+      await pc.setLocalDescription(answer)
+      if (tunnel.p2p !== session) return
+      session.stage = 'connecting'
+      const answerSdp = pc.localDescription?.sdp || answer.sdp
+      this.sendP2pSignal(tunnel, { upgradeId, kind: 'answer', sdp: answerSdp })
+      session.localDescriptionSent = true
+      for (const queued of session.pendingLocalCandidates.splice(0)) {
+        if (tunnel.p2p !== session) return
+        emitLocalCandidate(queued)
+      }
+    } catch {
+      if (tunnel.p2p === session) {
+        this.sendP2pSignal(tunnel, { upgradeId, kind: 'reject', code: 'OFFER_FAILED' })
+        this.teardownTunnelP2p(tunnel, 'offer_failed', false)
+      }
+    }
+  }
+
+  private attachHostDataChannel(tunnel: HostTunnel, session: HostP2pSession, dc: P2pDataChannel): void {
+    session.dc = dc
+    dc.onclose = () => {
+      if (tunnel.p2p !== session || session.stage === 'closed') return
+      this.teardownTunnelP2p(tunnel, 'datachannel_closed', true)
+    }
+    dc.onerror = () => {
+      if (tunnel.p2p !== session || session.stage === 'closed') return
+      this.teardownTunnelP2p(tunnel, 'datachannel_error', true)
+    }
+    dc.onmessage = (raw) => {
+      if (tunnel.p2p !== session || session.stage === 'closed') return
+      this.handleHostP2pFrame(tunnel, session, raw)
+    }
+  }
+
+  private handleHostP2pFrame(tunnel: HostTunnel, session: HostP2pSession, raw: Uint8Array): void {
+    if (raw.byteLength === 0) {
+      this.teardownTunnelP2p(tunnel, 'invalid_frame', true)
+      return
+    }
+    session.lastHeard = Date.now()
+    session.pingSentAt = 0
+    const frameType = raw[0]!
+    const body = raw.subarray(1)
+
+    if (frameType === P2P_FRAME_CLOSE) {
+      this.teardownTunnelP2p(tunnel, 'peer_closed', false)
+      return
+    }
+    if (frameType === P2P_FRAME_HANDSHAKE_1) {
+      if (session.stage !== 'connecting' && session.stage !== 'signaling') {
+        this.teardownTunnelP2p(tunnel, 'handshake_out_of_order', true)
+        return
+      }
+      // Live re-verification of identity, revocation, and device kind right before
+      // establishing the upgraded Noise session on the DataChannel.
+      if (!this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+        this.dropTunnel(tunnel, 'DEVICE_REVOKED')
+        return
+      }
+      if (!this.canTunnelUpgradeP2p(tunnel)) {
+        this.teardownTunnelP2p(tunnel, 'p2p_revoked', true)
+        return
+      }
+      session.stage = 'authenticating'
+      try {
+        const { identity } = this.options
+        const p2pNoise = new NoiseIkSession({
+          role: 'responder',
+          localPrivateKey: identity.privateKey,
+          localPublicKey: identity.publicKey,
+          remotePublicKey: tunnel.identityKey,
+          prologue: createP2pNoisePrologue(tunnel.connectionId, session.upgradeId, identity.deviceId, tunnel.deviceId),
+        })
+        session.noise = p2pNoise
+        decodeHandshakeHello(p2pNoise.readHandshake(body))
+        const replyHello: HandshakeHello = {
+          ...(this.options.name === undefined ? {} : { name: this.options.name }),
+          features: [
+            ...(tunnel.binaryRpc ? [BINARY_RPC_FEATURE] : []),
+            P2P_WEBRTC_FEATURE,
+          ],
+        }
+        const reply = p2pNoise.writeHandshake(encodeHandshakeHello(replyHello))
+        if (!p2pNoise.complete || session.dc === undefined || session.dc.readyState !== 'open') {
+          throw new Error('P2P Noise handshake did not complete')
+        }
+        session.dc.send(encodeP2pControlFrame(P2P_FRAME_HANDSHAKE_2, reply))
+      } catch {
+        this.teardownTunnelP2p(tunnel, 'p2p_auth_failed', true)
+        return
+      }
+      if (session.upgradeTimer !== undefined) {
+        clearTimeout(session.upgradeTimer)
+        session.upgradeTimer = undefined
+      }
+      session.stage = 'ready'
+      tunnel.activePath = 'p2p'
+      this.startHostP2pKeepalive(tunnel, session)
+      try { this.options.p2p?.onDevicePathChange?.(tunnel.deviceId, 'p2p') } catch {}
+      return
+    }
+    if (session.stage !== 'ready' || session.noise === undefined) {
+      this.teardownTunnelP2p(tunnel, 'unexpected_frame', true)
+      return
+    }
+    if (frameType === P2P_FRAME_PING) {
+      if (body.byteLength !== 8) {
+        this.teardownTunnelP2p(tunnel, 'invalid_ping', true)
+        return
+      }
+      try {
+        if (session.dc?.readyState === 'open') session.dc.send(encodeP2pControlFrame(P2P_FRAME_PONG, body))
+      } catch {
+        this.teardownTunnelP2p(tunnel, 'pong_failed', true)
+      }
+      return
+    }
+    if (frameType === P2P_FRAME_PONG) {
+      if (body.byteLength !== 8) this.teardownTunnelP2p(tunnel, 'invalid_pong', true)
+      return
+    }
+    if (frameType === P2P_FRAME_DATA_SINGLE || frameType === P2P_FRAME_DATA_MORE || frameType === P2P_FRAME_DATA_LAST) {
+      let plain: Uint8Array | undefined
+      try {
+        const ciphertext = session.reassembler.push(frameType, body)
+        if (ciphertext === undefined) return
+        plain = session.incoming.decode(session.noise.decrypt(ciphertext))
+      } catch {
+        this.teardownTunnelP2p(tunnel, 'decrypt_failed', true)
+        return
+      }
+      if (plain === undefined) return
+      try {
+        const { message, binary } = decodeMessageWithBinary(plain)
+        if (message.type === 'p2p.signal') return
+        void this.tunnels.serve(tunnel, message, binary, 'p2p')
+      } catch {
+        this.teardownTunnelP2p(tunnel, 'invalid_message', true)
+      }
+      return
+    }
+    this.teardownTunnelP2p(tunnel, 'unknown_frame', true)
+  }
+
+  private startHostP2pKeepalive(tunnel: HostTunnel, session: HostP2pSession): void {
+    const intervalMs = this.options.p2p?.keepaliveIntervalMs ?? P2P_KEEPALIVE_INTERVAL_MS
+    const timeoutMs = this.options.p2p?.keepaliveTimeoutMs ?? P2P_KEEPALIVE_TIMEOUT_MS
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) return
+    session.keepaliveTimer = setInterval(() => {
+      if (tunnel.p2p !== session || session.stage !== 'ready') return
+      const now = Date.now()
+      if (session.pingSentAt > 0 && now - Math.max(session.lastHeard, session.pingSentAt) >= timeoutMs) {
+        this.teardownTunnelP2p(tunnel, 'keepalive_timeout', true)
+        return
+      }
+      if (now - session.lastHeard >= intervalMs) {
+        if (session.dc?.readyState !== 'open') {
+          this.teardownTunnelP2p(tunnel, 'datachannel_not_open', true)
+          return
+        }
+        if (session.pingSentAt === 0) session.pingSentAt = now
+        try {
+          session.dc.send(encodeP2pControlFrame(P2P_FRAME_PING, encodePingNonce(now)))
+        } catch {
+          this.teardownTunnelP2p(tunnel, 'ping_failed', true)
+        }
+      }
+    }, Math.max(100, Math.min(intervalMs, 5_000)))
+    ;(session.keepaliveTimer as { unref?: () => void }).unref?.()
+  }
+
+  private sendSecureP2p(tunnel: HostTunnel, data: Uint8Array): Promise<void> {
+    const session = tunnel.p2p
+    if (session === undefined || session.stage !== 'ready' || session.dc === undefined || session.noise === undefined) {
+      return Promise.reject(new Error('Host P2P channel is not ready.'))
+    }
+    const backpressureTimeoutMs = this.options.p2p?.backpressureTimeoutMs ?? P2P_BACKPRESSURE_TIMEOUT_MS
+    const run = session.sendTail.then(async () => {
+      for (const plaintext of session.outgoing.encode(data)) {
+        if (tunnel.p2p !== session || session.stage !== 'ready' || session.dc === undefined || session.noise === undefined) {
+          throw new Error('Host P2P channel closed.')
+        }
+        const ciphertext = session.noise.encrypt(plaintext)
+        const wireFrames = encodeP2pDataFrames(ciphertext)
+        for (const frame of wireFrames) {
+          await waitForDataChannelCapacity(session.dc, backpressureTimeoutMs)
+          if (tunnel.p2p !== session || session.stage !== 'ready' || session.dc.readyState !== 'open') {
+            throw new Error('Host P2P channel closed while draining.')
+          }
+          session.dc.send(frame)
+        }
+      }
+    })
+    session.sendTail = run.catch(() => undefined)
+    return run
+  }
+
+  private teardownTunnelP2p(tunnel: HostTunnel, reason: string, notifyPeer: boolean): void {
+    const session = tunnel.p2p
+    if (session === undefined) return
+    tunnel.p2p = undefined
+    const wasReady = session.stage === 'ready'
+    const wasActive = tunnel.activePath === 'p2p'
+    session.stage = 'closed'
+    tunnel.activePath = 'relay'
+    if (session.upgradeTimer !== undefined) {
+      clearTimeout(session.upgradeTimer)
+      session.upgradeTimer = undefined
+    }
+    if (session.keepaliveTimer !== undefined) {
+      clearInterval(session.keepaliveTimer)
+      session.keepaliveTimer = undefined
+    }
+    session.pendingLocalCandidates.length = 0
+    session.pendingRemoteCandidates.length = 0
+    session.reassembler.reset()
+    session.incoming.reset()
+    session.outgoing.reset()
+    session.noise?.destroy()
+    session.noise = undefined
+    if (session.dc !== undefined) {
+      session.dc.onopen = null
+      session.dc.onclose = null
+      session.dc.onerror = null
+      session.dc.onmessage = null
+      session.dc.onbufferedamountlow = null
+      if (notifyPeer && wasReady && session.dc.readyState === 'open') {
+        try { session.dc.send(encodeP2pControlFrame(P2P_FRAME_CLOSE)) } catch {}
+      }
+      try { session.dc.close() } catch {}
+    }
+    session.pc.onicecandidate = null
+    session.pc.ondatachannel = null
+    session.pc.onconnectionstatechange = null
+    session.pc.oniceconnectionstatechange = null
+    try { void session.pc.close() } catch {}
+    if (notifyPeer && this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel) {
+      this.sendP2pSignal(tunnel, { upgradeId: session.upgradeId, kind: 'close', reason })
+    }
+    if (wasActive) {
+      try { this.options.p2p?.onDevicePathChange?.(tunnel.deviceId, 'relay') } catch {}
+    }
   }
 
   private dropTunnel(tunnel: HostTunnel, code: string | undefined): void {
     const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel
     const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel
     if (!wasPending && !wasReady) return
+    this.teardownTunnelP2p(tunnel, code ?? 'tunnel_dropped', false)
     if (tunnel.handshakeTimer !== undefined) {
       clearTimeout(tunnel.handshakeTimer)
       tunnel.handshakeTimer = undefined
@@ -574,6 +1055,7 @@ export class HostLink {
     if (wasReady) this.tunnels.notifyReadyCount()
     for (const controller of tunnel.calls.values()) controller.abort(new Error('The phone link closed.'))
     tunnel.calls.clear()
+    tunnel.recentRequestIds?.clear()
     tunnel.noise.destroy()
     tunnel.incoming.reset()
     tunnel.outgoing.reset()

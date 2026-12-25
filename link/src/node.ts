@@ -2,3 +2,4 @@
 // Keep `index.ts` free of Node built-ins so React Native and browsers import it cleanly.
 export * from './index.ts'
 export * from './direct-host.ts'
+export * from './p2p-webrtc-node.ts'

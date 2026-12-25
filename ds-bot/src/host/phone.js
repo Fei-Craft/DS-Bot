@@ -12,6 +12,7 @@ import { request as httpsRequest } from 'node:https'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import {
+  DEFAULT_P2P_STUN_SERVERS,
   DeviceRegistry,
   DirectHostLink,
   HostLink,
@@ -21,6 +22,8 @@ import {
   isPublicIpAddress,
   isUrgentNoticeKind,
   isValidPushEndpoint,
+  loadNodeWebRtcRuntime,
+  normalizeStunServers,
   pairingUri,
   randomToken,
   sealPushEnvelope,
@@ -271,7 +274,7 @@ const REMOTE_LOCAL_FIELDS = [
   'corruptSessions',
   'cloudAuth',
 ]
-const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
+const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'p2p']
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
@@ -645,6 +648,7 @@ export function install(rt, {
   execFileFn,
   spawnFn,
   sshReadyGraceMs,
+  loadWebRtcRuntimeFn,
 } = {}) {
   const path = join(rt.home, FILE)
   let data
@@ -666,6 +670,23 @@ export function install(rt, {
   let readyCount = 0
   let probeSnapshot = null
   let probeInFlight = null
+  let p2pRuntime = undefined
+  let p2pRuntimePromise = null
+  const ensureP2pRuntime = () => {
+    if (p2pRuntime !== undefined) return Promise.resolve(p2pRuntime)
+    if (p2pRuntimePromise === null) {
+      p2pRuntimePromise = Promise.resolve()
+        .then(() => (loadWebRtcRuntimeFn ?? loadNodeWebRtcRuntime)())
+        .then(runtime => {
+          p2pRuntime = runtime ?? null
+          return p2pRuntime
+        }, () => {
+          p2pRuntime = null
+          return null
+        })
+    }
+    return p2pRuntimePromise
+  }
   const pushQueues = new Map()
   const pushDraining = new Set()
   let pushAbort = new AbortController()
@@ -1201,6 +1222,17 @@ export function install(rt, {
       publicUrl: typeof cfg.publicUrl === 'string' ? cfg.publicUrl : '',
     }
   }
+  const p2pConfig = () => {
+    const raw = data.p2p && typeof data.p2p === 'object' ? data.p2p : {}
+    let stunServers = [...DEFAULT_P2P_STUN_SERVERS]
+    if (Array.isArray(raw.stunServers)) {
+      try { stunServers = normalizeStunServers(raw.stunServers) } catch {}
+    }
+    return {
+      enabled: raw.enabled === true,
+      stunServers,
+    }
+  }
   const serverUrl = () => {
     const mode = effectiveMode()
     if (mode === 'official') return DEFAULT_SERVER
@@ -1253,8 +1285,10 @@ export function install(rt, {
   }
   const configKey = () => {
     const mode = effectiveMode()
-    if (mode === 'official') return `official:${DEFAULT_SERVER}`
-    if (mode === 'custom-relay') return `custom-relay:${data.server || ''}`
+    const p2p = p2pConfig()
+    const p2pTag = p2p.enabled ? `:p2p=1:${p2p.stunServers.join(',')}` : ':p2p=0'
+    if (mode === 'official') return `official:${DEFAULT_SERVER}${p2pTag}`
+    if (mode === 'custom-relay') return `custom-relay:${data.server || ''}${p2pTag}`
     if (mode === 'tailscale') {
       const ts = tailscaleConfig()
       return `tailscale:${ts.useServe ? 'serve' : 'ip'}:${ts.servePort}:${ts.localPort}:${ts.publicUrl}`
@@ -1598,32 +1632,69 @@ export function install(rt, {
       return
     }
     const allowCloudToken = canSendCloudTokenToRelay(targetServer)
-    link = new HostLink({
-      ...commonHandlers(myGen),
-      url: targetServer,
-      accessToken: data.accessToken,
-      ...(allowCloudToken ? {
-        getAccountToken: async (opts) => {
-          const view = rt.cloudAuthView?.()
-          if (!view?.signedIn || !view.issuer) return undefined
-          const expectedIssuer = await resolveRelayCloudIssuer(targetServer, {
-            fetchFn: fetchFn ?? fetch,
-            bypassCache: opts?.forceRefresh === true,
-            cache: authInfoCache,
-            sessionIssuer: view.issuer,
-          })
-          if (!expectedIssuer || expectedIssuer !== view.issuer) return undefined
-          return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
+    const p2p = p2pConfig()
+    const launch = (runtime) => {
+      if (myGen !== runGen) return
+      link = new HostLink({
+        ...commonHandlers(myGen),
+        url: targetServer,
+        accessToken: data.accessToken,
+        ...(p2p.enabled && runtime !== null ? {
+          p2p: {
+            enabled: true,
+            runtime,
+            stunServers: p2p.stunServers,
+            // Only authenticated paired phones may upgrade; browsers and revoked devices never qualify.
+            canUpgrade: (deviceId, identityKey) => {
+              const dev = lookupDevice(deviceId)
+              return dev !== undefined && dev.kind === 'phone' && dev.identityKey === identityKey
+            },
+            onDevicePathChange: () => {
+              if (myGen !== runGen) return
+              rt.notifyLive?.()
+            },
+          },
+        } : {}),
+        ...(allowCloudToken ? {
+          getAccountToken: async (opts) => {
+            const view = rt.cloudAuthView?.()
+            if (!view?.signedIn || !view.issuer) return undefined
+            const expectedIssuer = await resolveRelayCloudIssuer(targetServer, {
+              fetchFn: fetchFn ?? fetch,
+              bypassCache: opts?.forceRefresh === true,
+              cache: authInfoCache,
+              sessionIssuer: view.issuer,
+            })
+            if (!expectedIssuer || expectedIssuer !== view.issuer) return undefined
+            return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
+          },
+        } : {}),
+        onAuthError: () => {
+          if (myGen !== runGen) return
+          authInfoCache.clear()
+          rt.notifyLive?.()
         },
-      } : {}),
-      onAuthError: () => {
-        if (myGen !== runGen) return
-        authInfoCache.clear()
-        rt.notifyLive?.()
-      },
+      })
+      link.start()
+      reconcileFeed()
+    }
+    if (!p2p.enabled) {
+      launch(null)
+      return
+    }
+    if (p2pRuntime !== undefined) {
+      launch(p2pRuntime)
+      return
+    }
+    transportStatus = 'connecting'
+    const job = stopTail.then(async () => {
+      const runtime = await ensureP2pRuntime()
+      if (myGen !== runGen) return
+      transportStatus = null
+      launch(runtime)
+      rt.notifyLive?.()
     })
-    link.start()
-    reconcileFeed()
+    stopTail = job.then(() => undefined, () => undefined)
   }
 
   const startTailscaleLink = (myGen) => {
@@ -1907,7 +1978,12 @@ export function install(rt, {
     const mode = effectiveMode()
     const ts = tailscaleConfig()
     const ssh = sshConfig()
+    const p2p = p2pConfig()
+    if (p2p.enabled && p2pRuntime === undefined) {
+      void ensureP2pRuntime().then(() => rt.notifyLive?.())
+    }
     const connected = new Set(link?.connectedDevices() ?? [])
+    const devicePaths = typeof link?.connectedDevicePaths === 'function' ? link.connectedDevicePaths() : new Map()
     const authError = link?.authError
     const authRequired = authError === 'ACCOUNT_AUTH_REQUIRED' || authError === 'ACCOUNT_AUTH_INVALID'
     const reason = blocked ?? transportError ?? link?.error
@@ -1919,6 +1995,11 @@ export function install(rt, {
       on: data.on === true,
       status: combinedStatus(),
       webSupported: mode === 'official' || mode === 'custom-relay',
+      p2p: {
+        enabled: p2p.enabled,
+        stunServers: p2p.stunServers,
+        available: p2pRuntime === undefined ? true : p2pRuntime !== null,
+      },
       ...(link?.listeningHost !== undefined && link?.listeningPort !== undefined
         ? { listening: { host: link.listeningHost, port: link.listeningPort } }
         : {}),
@@ -1946,6 +2027,7 @@ export function install(rt, {
           pairedAt,
           kind,
           connected: connected.has(deviceId),
+          ...(connected.has(deviceId) ? { transport: devicePaths.get(deviceId) ?? 'relay' } : {}),
           ...(push !== undefined ? { push: { kind: push.kind } } : {}),
         })),
         // A device whose revocation persistence failed is revoked for real —
@@ -2034,6 +2116,18 @@ export function install(rt, {
             remotePort,
             localPort,
             publicUrl,
+          }
+        }
+        if (body.p2p !== undefined && body.p2p !== null && typeof body.p2p === 'object') {
+          const prev = p2pConfig()
+          const patch = body.p2p
+          let stunServers = prev.stunServers
+          if (patch.stunServers !== undefined) {
+            try { stunServers = normalizeStunServers(patch.stunServers) } catch (error) { throw invalid(error.message) }
+          }
+          data.p2p = {
+            enabled: patch.enabled !== undefined ? patch.enabled === true : prev.enabled,
+            stunServers,
           }
         }
         if (body.on !== undefined) data.on = body.on === true

@@ -1,4 +1,5 @@
 import { MAX_RELAY_FRAME_BYTES, MAX_RELAY_BYTES_PER_SECOND, MAX_RELAY_FRAMES_PER_SECOND, type TransportStats } from './frames.ts'
+import type { TransportPath } from './p2p.ts'
 
 export interface RemoteTransport {
   connect(): Promise<void>
@@ -7,6 +8,12 @@ export interface RemoteTransport {
   onClose?(cb: () => void): () => void
   /** Whether the peer negotiated binary sidecar payloads inside the encrypted channel. */
   supportsBinary?(): boolean
+  /** Current active data path ('relay' or upgraded 'p2p'). */
+  transportPath?(): TransportPath
+  /** Fired whenever the active data path switches between 'relay' and 'p2p'. */
+  onPathChange?(cb: (path: TransportPath, reason?: string) => void): () => void
+  /** Gracefully drops any active/pending P2P channel and keeps the Relay path alive. */
+  fallbackToRelay?(reason?: string): void
   /** Ask the far end for a liveness reply now, when the transport supports it. */
   probe?(timeoutMs?: number): void
   close(): Promise<void>

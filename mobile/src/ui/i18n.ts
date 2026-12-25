@@ -463,6 +463,12 @@ const MOBILE_ZH: Record<string, string> = {
   '1 Bot also working': '还有 1 个 Bot 也在跑',
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
   'Stuck': '卡住',
+  'Direct P2P upgrade': '公网 P2P 直连升级',
+  'Direct · P2P': '直连 · P2P',
+  'Relay': '中转',
+  'Upgrades after Relay auth via WebRTC DataChannel. Exposes phone and computer IPs to each other and STUN. Falls back to Relay automatically; cannot start if Relay is unreachable.': '在中转认证成功后通过 WebRTC DataChannel 尝试直连。会向对端与 STUN 服务器暴露手机和电脑的 IP 地址。失败时自动回落中转；中转完全不可达时无法冷启动。',
+  'WebRTC native support is not available in this build; staying on Relay.': '当前构建未包含 WebRTC 原生支持，将继续使用中转连接。',
+  'Direct P2P connection dropped and fell back to Relay. Please retry if needed.': 'P2P 直连已断开并回落至中转连接，如需请重试。',
 }
 
 const systemZh = (): boolean => {

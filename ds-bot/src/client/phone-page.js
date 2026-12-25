@@ -5,6 +5,8 @@ import { dateLocale, hostText, t } from './i18n.js'
 import { browserPairingUrl } from './phone-browser.js'
 
 const OFFICIAL_RELAY = 'wss://relay.dsbot.app/v1/link'
+const DEFAULT_P2P_STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']
+const DEFAULT_P2P = { enabled: false, stunServers: DEFAULT_P2P_STUN, available: true }
 const DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' }
 const DEFAULT_SSH = {
   managed: false,
@@ -27,6 +29,7 @@ const OFF = {
   on: false,
   status: 'off',
   webSupported: true,
+  p2p: DEFAULT_P2P,
   tailscale: DEFAULT_TS,
   ssh: DEFAULT_SSH,
   phones: [],
@@ -115,6 +118,8 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
   const mode = effectiveMode(phone)
+  const p2p = { ...DEFAULT_P2P, ...(phone.p2p ?? {}) }
+  const savedStunText = Array.isArray(p2p.stunServers) ? p2p.stunServers.join(', ') : DEFAULT_P2P_STUN.join(', ')
   const ts = { ...DEFAULT_TS, ...(phone.tailscale ?? {}) }
   const ssh = { ...DEFAULT_SSH, ...(phone.ssh ?? {}), commands: { ...DEFAULT_SSH.commands, ...(phone.ssh?.commands ?? {}) } }
   const cloudAuth = roster.cloudAuth ?? null
@@ -125,6 +130,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
 
   const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY ? phone.server : '')
   const [server, setServer] = useState(savedCustomServer)
+  const [stunText, setStunText] = useState(savedStunText)
   const [tsServePort, setTsServePort] = useState(String(ts.servePort))
   const [tsLocalPort, setTsLocalPort] = useState(String(ts.localPort))
   const [tsPublicUrl, setTsPublicUrl] = useState(ts.publicUrl)
@@ -150,6 +156,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const [, tick] = useState(0)
 
   useEffect(() => { setServer(savedCustomServer) }, [savedCustomServer])
+  useEffect(() => { setStunText(savedStunText) }, [savedStunText])
   useEffect(() => {
     setTsServePort(String(ts.servePort))
     setTsLocalPort(String(ts.localPort))
@@ -228,6 +235,12 @@ export function PhonePage({ roster, actions, Section, Row }) {
     testGen.current += 1
     setTestResult(null)
     void run(actions.phoneSet({ mode: 'custom-relay', server: server.trim() }))
+  }
+
+  const stunDirty = stunText.trim() !== savedStunText.trim()
+  const saveStunServers = () => {
+    if (readOnly || busy || !stunDirty) return
+    void run(actions.phoneSet({ p2p: { stunServers: stunText.trim() } }))
   }
 
   const runRelayTest = () => {
@@ -415,6 +428,42 @@ export function PhonePage({ roster, actions, Section, Row }) {
       }, h('span', { className: 'bt-set-hint' }, testResult.ok
         ? t('Reachable ({ms} ms)', { ms: testResult.latencyMs })
         : (testResult.error ? hostText(testResult.error) : t('Could not reach the Server')))) : null,
+
+      // Optional public-network P2P DataChannel upgrade (off by default, relay modes only)
+      (mode === 'official' || mode === 'custom-relay') ? [
+        h(Row, {
+          key: 'p2p-toggle',
+          label: t('Direct P2P upgrade'),
+          settingId: 'phone-p2p',
+          hint: p2p.available === false
+            ? t('WebRTC runtime is unavailable on this host; staying on Relay.')
+            : t('Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.'),
+          className: p2p.available === false && p2p.enabled ? 'bt-phone-warn' : '',
+        },
+        h(Switch, {
+          on: p2p.enabled,
+          label: t('Direct P2P upgrade'),
+          disabled: busy || readOnly,
+          onChange: (enabled) => {
+            if (readOnly) return
+            void run(actions.phoneSet({ p2p: { enabled } }))
+          },
+        })),
+        p2p.enabled ? h('form', { key: 'p2p-stun', className: 'bt-phone-fields', onSubmit: e => { e.preventDefault(); saveStunServers() } },
+          h('label', { className: 'bt-set-field' },
+            h('span', { className: 'bt-set-hint' }, t('STUN servers')),
+            h('input', {
+              className: 'bt-input bt-la-code-input',
+              value: stunText,
+              placeholder: DEFAULT_P2P_STUN.join(', '),
+              spellCheck: false,
+              disabled: busy || readOnly,
+              'aria-label': t('STUN servers'),
+              onChange: e => setStunText(e.target.value),
+            })),
+          stunDirty && !readOnly ? h('div', { className: 'bt-phone-form-foot' },
+            h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: busy }, t('Save'))) : null) : null,
+      ] : null,
 
       // Tailscale mesh details
       mode === 'tailscale' ? [
@@ -702,6 +751,8 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : phone.phones.map(entry => h(Row, {
         key: entry.id,
         label: entry.kind === 'browser' ? t('Web browser') : entry.name || t('Phone'),
-        hint: entry.connected ? t('Connected') : t('Paired on {date}', { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: 'medium' }) }),
+        hint: entry.connected
+          ? (entry.transport === 'p2p' ? t('Connected · P2P') : t('Connected'))
+          : t('Paired on {date}', { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: 'medium' }) }),
       }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => { if (!readOnly) void run(actions.phoneRemove(entry.id)) } }, t('Remove'))))))
 }

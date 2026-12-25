@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { Platform } from 'react-native'
+import type { TransportPath } from '../../../link/src/index.ts'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
-import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
+import { listComputers, onPrefsChange, peekPrefs, readPrefs } from '../store.ts'
+import { loadAndroidWebRtcRuntime } from '../p2p-webrtc'
 import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
@@ -30,6 +32,7 @@ export interface TeamCtx {
   call: (endpoint: string, payload?: unknown) => Promise<unknown>
   callBinary?: BinaryCall
   supportsBinary?: boolean
+  transportPath?: TransportPath
   refresh?: () => void
   computer: SavedComputer | null
   hello?: { api: number | null; capabilities: string[]; boot: string; seq: number } | null
@@ -41,17 +44,30 @@ export const useTeam = () => useContext(Ctx)
 
 export function TeamProvider({ computer, identity, children }: { computer: SavedComputer; identity: PhoneIdentity; children: ReactNode }) {
   const keepAliveBg = useRef(false)
+  const p2pDirect = useRef(Platform.OS === 'android' && peekPrefs()?.p2pDirect === 'on')
+  const p2pListeners = useRef(new Set<(enabled: boolean) => void>())
   useEffect(() => {
     if (Platform.OS !== 'android') return
     const sync = () => void readPrefs().then(prefs => {
       const parsed = readNotifyPrefsFromRecord(prefs)
       keepAliveBg.current = parsed.enabled && parsed.bgMode === 'instant'
+      const nextP2p = prefs.p2pDirect === 'on'
+      if (nextP2p !== p2pDirect.current) {
+        p2pDirect.current = nextP2p
+        for (const listener of p2pListeners.current) listener(nextP2p)
+      }
     }).catch(() => {})
     sync()
     return onPrefsChange(sync)
   }, [])
   const hooks = useMemo<TeamLinkHooks>(() => ({
     keepAliveInBackground: () => Platform.OS === 'web' || keepAliveBg.current,
+    p2pEnabled: () => Platform.OS === 'android' && p2pDirect.current,
+    p2pRuntime: () => loadAndroidWebRtcRuntime(),
+    subscribeP2pPref: (listener) => {
+      p2pListeners.current.add(listener)
+      return () => { p2pListeners.current.delete(listener) }
+    },
     subscribeCloudAuth: onCloudAuthChange,
     onDialState: (dialing) => {
       setForegroundLinkDialing(computer.hostDeviceId, dialing)
@@ -95,11 +111,12 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     call: link.call,
     callBinary: link.supportsBinary ? link.callBinary : undefined,
     supportsBinary: link.supportsBinary,
+    transportPath: link.transportPath,
     refresh: link.refresh,
     computer,
     hello: link.hello,
     onFeed: link.onFeed,
-  }), [link.team, link.online, link.linked, link.error, link.authError, link.call, link.callBinary, link.supportsBinary, link.refresh, link.hello, link.onFeed, computer])
+  }), [link.team, link.online, link.linked, link.error, link.authError, link.call, link.callBinary, link.supportsBinary, link.transportPath, link.refresh, link.hello, link.onFeed, computer])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

@@ -248,10 +248,17 @@ Khan Academy and other contributors), @xterm/xterm and @xterm/addon-fit (MIT,
 Copyright (c) The xterm.js authors), qrcode-generator (MIT, Copyright (c) 2009
 Kazuhiko Arase), and deep-view (Apache-2.0). Vite is a build tool only. The mobile app in
 mobile/ bundles, from npm, Expo and React Native (MIT, Copyright (c) 650
-Industries, Inc. and Meta Platforms, Inc. and affiliates). The phone link in
+Industries, Inc. and Meta Platforms, Inc. and affiliates), and optionally uses
+react-native-webrtc (https://github.com/react-native-webrtc/react-native-webrtc,
+MIT License, Copyright (c) react-native-webrtc contributors; Android native
+artifact org.jitsi:webrtc under BSD-3-Clause) for opt-in Android WebRTC
+DataChannel upgrades. The phone link in
 link/, which the mobile app bundles and the Relay Server runs, uses from npm
 @noble/ciphers, @noble/curves and @noble/hashes (MIT, Copyright (c) Paul
-Miller), @lukeburns/clatterjs (MIT, Copyright (c) 2025 Joni Lepistö) and, in
+Miller), @lukeburns/clatterjs (MIT, Copyright (c) 2025 Joni Lepistö), werift
+(https://github.com/shinyoshiaki/werift-webrtc, MIT License, Copyright (c)
+Yuki Shindo; optional runtime dependency on ds-bot desktop hosts for WebRTC
+DataChannel upgrades) and, in
 the Server only, ws (MIT, Copyright (c) 2011 Einar Otto Stangvik, (c) 2013
 Arnout Kazemier and contributors, (c) 2016 Luigi Pinca and contributors).
 

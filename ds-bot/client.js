@@ -4213,7 +4213,12 @@ var init_zh = __esm({
       "SSH target": "SSH 目标主机",
       "Remote port": "远端端口",
       "SSH port": "SSH 端口",
-      "Identity file": "私钥路径"
+      "Identity file": "私钥路径",
+      "Direct P2P upgrade": "公网 P2P 直连升级",
+      "WebRTC runtime is unavailable on this host; staying on Relay.": "当前宿主未安装 WebRTC 运行时，将继续使用中转连接。",
+      "Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.": "在中转认证成功后，为已配对的 Android 设备尝试通过 WebRTC DataChannel 升级直连。会向对端和 STUN 服务器暴露双方 IP 地址。失败时自动回落中转；中转完全不可达时无法冷启动。",
+      "STUN servers": "STUN 服务器",
+      "Connected · P2P": "已连接 · P2P"
     };
     Object.assign(ZH, HOST_ZH);
   }
@@ -8097,6 +8102,11 @@ var init_ja = __esm({
       "Remote port": "リモートポート",
       "SSH port": "SSH ポート",
       "Identity file": "秘密鍵ファイル",
+      "Direct P2P upgrade": "直接 P2P アップグレード",
+      "WebRTC runtime is unavailable on this host; staying on Relay.": "このホストでは WebRTC ランタイムが利用できないため、リレー接続を維持します。",
+      "Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.": "リレー認証後にペアリング済みの Android 接続を WebRTC DataChannel へアップグレードします。双方の IP アドレスが相手側と STUN サーバーに開示されます。失敗時はリレーへ自動フォールバックし、リレー到達不可時は接続できません。",
+      "STUN servers": "STUN サーバー",
+      "Connected · P2P": "接続中 · P2P",
       "OpenSSH not found": "OpenSSH が見つかりません",
       "Exposes port on all interfaces; use a wss:// proxy": "すべてのインターフェースにポートを公開します。wss:// プロキシと併用してください",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "公式リレー、カスタムリレーサーバー、Tailscale、または SSH トンネルを選択します。",
@@ -12858,6 +12868,11 @@ var init_ko = __esm({
       "Remote port": "원격 포트",
       "SSH port": "SSH 포트",
       "Identity file": "키 파일 경로",
+      "Direct P2P upgrade": "직접 P2P 업그레이드",
+      "WebRTC runtime is unavailable on this host; staying on Relay.": "이 호스트에서 WebRTC 런타임을 사용할 수 없어 릴레이 연결을 유지합니다.",
+      "Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.": "릴레이 인증 후 페어링된 Android 연결을 WebRTC DataChannel로 업그레이드합니다. 양쪽 IP 주소가 상대 기기와 STUN 서버에 노출됩니다. 실패 시 릴레이로 자동 전환되며 릴레이에 연결할 수 없으면 시작할 수 없습니다.",
+      "STUN servers": "STUN 서버",
+      "Connected · P2P": "연결됨 · P2P",
       "OpenSSH not found": "OpenSSH를 찾을 수 없습니다",
       "Exposes port on all interfaces; use a wss:// proxy": "모든 인터페이스에 포트가 노출됩니다. wss:// 프록시와 함께 사용하세요",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "공식 릴레이, 사용자 지정 릴레이 서버, Tailscale 또는 SSH 터널을 선택하세요.",
@@ -17620,6 +17635,11 @@ var init_es = __esm({
       "Remote port": "Puerto remoto",
       "SSH port": "Puerto SSH",
       "Identity file": "Archivo de clave",
+      "Direct P2P upgrade": "Actualización P2P directa",
+      "WebRTC runtime is unavailable on this host; staying on Relay.": "El entorno WebRTC no está disponible en este equipo; se mantiene el relé.",
+      "Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.": "Actualiza las conexiones Android emparejadas mediante WebRTC DataChannel tras autenticar en el relé. Expone las direcciones IP entre pares y al servidor STUN. Vuelve automáticamente al relé; no puede conectar si el relé es inaccesible.",
+      "STUN servers": "Servidores STUN",
+      "Connected · P2P": "Conectado · P2P",
       "OpenSSH not found": "No se encontró OpenSSH",
       "Exposes port on all interfaces; use a wss:// proxy": "Expone el puerto en todas las interfaces; usa un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Elige el relé oficial, un servidor de relé personalizado, Tailscale o un túnel SSH.",
@@ -22338,6 +22358,11 @@ var init_fr = __esm({
       "Remote port": "Port distant",
       "SSH port": "Port SSH",
       "Identity file": "Fichier de clé",
+      "Direct P2P upgrade": "Mise à niveau P2P directe",
+      "WebRTC runtime is unavailable on this host; staying on Relay.": "L’environnement WebRTC est indisponible sur cet hôte ; maintien du relais.",
+      "Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.": "Met à niveau les connexions Android appairées via WebRTC DataChannel après authentification sur le relais. Expose les adresses IP des pairs entre eux et au serveur STUN. Bascule automatiquement sur le relais ; impossible de démarrer si le relais est injoignable.",
+      "STUN servers": "Serveurs STUN",
+      "Connected · P2P": "Connecté · P2P",
       "OpenSSH not found": "OpenSSH introuvable",
       "Exposes port on all interfaces; use a wss:// proxy": "Expose le port sur toutes les interfaces ; utilisez un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Choisissez le relais officiel, un serveur relais personnalisé, Tailscale ou un tunnel SSH.",
@@ -27099,6 +27124,11 @@ var init_de = __esm({
       "Remote port": "Remote-Port",
       "SSH port": "SSH-Port",
       "Identity file": "Schlüsseldatei",
+      "Direct P2P upgrade": "Direktes P2P-Upgrade",
+      "WebRTC runtime is unavailable on this host; staying on Relay.": "WebRTC-Laufzeit ist auf diesem Host nicht verfügbar; Relay bleibt aktiv.",
+      "Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.": "Wertet gekoppelte Android-Verbindungen nach der Relay-Authentifizierung per WebRTC DataChannel auf. Legt Peer-IP-Adressen gegenseitig und gegenüber dem STUN-Server offen. Fällt automatisch auf Relay zurück; kein Kaltstart, wenn das Relay nicht erreichbar ist.",
+      "STUN servers": "STUN-Server",
+      "Connected · P2P": "Verbunden · P2P",
       "OpenSSH not found": "OpenSSH nicht gefunden",
       "Exposes port on all interfaces; use a wss:// proxy": "Gibt den Port auf allen Schnittstellen frei; nutze einen wss://-Proxy",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Wähle das offizielle Relay, einen eigenen Relay-Server, Tailscale oder einen SSH-Tunnel.",
@@ -97262,6 +97292,8 @@ function browserPairingUrl(server, browserUri) {
 var import_react95 = require("react");
 init_i18n();
 var OFFICIAL_RELAY = "wss://relay.dsbot.app/v1/link";
+var DEFAULT_P2P_STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
+var DEFAULT_P2P = { enabled: false, stunServers: DEFAULT_P2P_STUN, available: true };
 var DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 8789, publicUrl: "" };
 var DEFAULT_SSH = {
   managed: false,
@@ -97284,6 +97316,7 @@ var OFF2 = {
   on: false,
   status: "off",
   webSupported: true,
+  p2p: DEFAULT_P2P,
   tailscale: DEFAULT_TS,
   ssh: DEFAULT_SSH,
   phones: [],
@@ -97367,6 +97400,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
   const mode = effectiveMode(phone);
+  const p2p = { ...DEFAULT_P2P, ...phone.p2p ?? {} };
+  const savedStunText = Array.isArray(p2p.stunServers) ? p2p.stunServers.join(", ") : DEFAULT_P2P_STUN.join(", ");
   const ts = { ...DEFAULT_TS, ...phone.tailscale ?? {} };
   const ssh = { ...DEFAULT_SSH, ...phone.ssh ?? {}, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands ?? {} } };
   const cloudAuth = roster.cloudAuth ?? null;
@@ -97374,6 +97409,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const showCloudRow = Boolean(actions.openSettings) && (mode === "official" || mode === "custom-relay" && (cloudSignedIn || phone.authRequired));
   const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY ? phone.server : "");
   const [server, setServer] = (0, import_react95.useState)(savedCustomServer);
+  const [stunText, setStunText] = (0, import_react95.useState)(savedStunText);
   const [tsServePort, setTsServePort] = (0, import_react95.useState)(String(ts.servePort));
   const [tsLocalPort, setTsLocalPort] = (0, import_react95.useState)(String(ts.localPort));
   const [tsPublicUrl, setTsPublicUrl] = (0, import_react95.useState)(ts.publicUrl);
@@ -97399,6 +97435,9 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   (0, import_react95.useEffect)(() => {
     setServer(savedCustomServer);
   }, [savedCustomServer]);
+  (0, import_react95.useEffect)(() => {
+    setStunText(savedStunText);
+  }, [savedStunText]);
   (0, import_react95.useEffect)(() => {
     setTsServePort(String(ts.servePort));
     setTsLocalPort(String(ts.localPort));
@@ -97477,6 +97516,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     testGen.current += 1;
     setTestResult(null);
     void run2(actions.phoneSet({ mode: "custom-relay", server: server.trim() }));
+  };
+  const stunDirty = stunText.trim() !== savedStunText.trim();
+  const saveStunServers = () => {
+    if (readOnly || busy || !stunDirty) return;
+    void run2(actions.phoneSet({ p2p: { stunServers: stunText.trim() } }));
   };
   const runRelayTest = () => {
     if (!actions.phoneTest || testing) return;
@@ -97662,6 +97706,54 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         role: "status",
         "aria-live": "polite"
       }, (0, import_react95.createElement)("span", { className: "bt-set-hint" }, testResult.ok ? t("Reachable ({ms} ms)", { ms: testResult.latencyMs }) : testResult.error ? hostText(testResult.error) : t("Could not reach the Server"))) : null,
+      // Optional public-network P2P DataChannel upgrade (off by default, relay modes only)
+      mode === "official" || mode === "custom-relay" ? [
+        (0, import_react95.createElement)(
+          Row4,
+          {
+            key: "p2p-toggle",
+            label: t("Direct P2P upgrade"),
+            settingId: "phone-p2p",
+            hint: p2p.available === false ? t("WebRTC runtime is unavailable on this host; staying on Relay.") : t("Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable."),
+            className: p2p.available === false && p2p.enabled ? "bt-phone-warn" : ""
+          },
+          (0, import_react95.createElement)(Switch, {
+            on: p2p.enabled,
+            label: t("Direct P2P upgrade"),
+            disabled: busy || readOnly,
+            onChange: (enabled) => {
+              if (readOnly) return;
+              void run2(actions.phoneSet({ p2p: { enabled } }));
+            }
+          })
+        ),
+        p2p.enabled ? (0, import_react95.createElement)(
+          "form",
+          { key: "p2p-stun", className: "bt-phone-fields", onSubmit: (e) => {
+            e.preventDefault();
+            saveStunServers();
+          } },
+          (0, import_react95.createElement)(
+            "label",
+            { className: "bt-set-field" },
+            (0, import_react95.createElement)("span", { className: "bt-set-hint" }, t("STUN servers")),
+            (0, import_react95.createElement)("input", {
+              className: "bt-input bt-la-code-input",
+              value: stunText,
+              placeholder: DEFAULT_P2P_STUN.join(", "),
+              spellCheck: false,
+              disabled: busy || readOnly,
+              "aria-label": t("STUN servers"),
+              onChange: (e) => setStunText(e.target.value)
+            })
+          ),
+          stunDirty && !readOnly ? (0, import_react95.createElement)(
+            "div",
+            { className: "bt-phone-form-foot" },
+            (0, import_react95.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy }, t("Save"))
+          ) : null
+        ) : null
+      ] : null,
       // Tailscale mesh details
       mode === "tailscale" ? [
         (0, import_react95.createElement)(
@@ -98050,7 +98142,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     (0, import_react95.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, phone.phones.length === 0 ? (0, import_react95.createElement)("div", { className: "bt-set-row" }, (0, import_react95.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react95.createElement)(Row4, {
       key: entry.id,
       label: entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone"),
-      hint: entry.connected ? t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
+      hint: entry.connected ? entry.transport === "p2p" ? t("Connected · P2P") : t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
     }, (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => {
       if (!readOnly) void run2(actions.phoneRemove(entry.id));
     } }, t("Remove")))))

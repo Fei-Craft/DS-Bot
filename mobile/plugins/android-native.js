@@ -76,6 +76,10 @@ function upsertByName(list, entry) {
 
 function patchManifest(manifest) {
   const root = manifest.manifest
+  root.$ = root.$ ?? {}
+  if (!root.$['xmlns:tools']) {
+    root.$['xmlns:tools'] = 'http://schemas.android.com/tools'
+  }
   const perms = ensureList(root, 'uses-permission')
   for (const name of REQUIRED_PERMISSIONS) {
     if (!perms.some(item => item?.$?.['android:name'] === name)) {
@@ -142,6 +146,14 @@ function patchManifest(manifest) {
       'android:name': `${SYSTEM_PKG}.DsBotSyncJobService`,
       'android:exported': 'false',
       'android:permission': 'android.permission.BIND_JOB_SERVICE',
+    },
+  })
+  // DS Bot uses WebRTC strictly for ordered reliable DataChannels, never screen capture.
+  // Strip react-native-webrtc's unused mediaProjection foreground service from the merged manifest.
+  upsertByName(services, {
+    $: {
+      'android:name': 'com.oney.WebRTCModule.MediaProjectionService',
+      'tools:node': 'remove',
     },
   })
 

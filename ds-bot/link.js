@@ -3759,7 +3759,7 @@ var controlFrameTypes = [
   "pong",
   "error"
 ];
-var messageTypes = ["rpc.request", "rpc.response", "rpc.error", "event"];
+var messageTypes = ["rpc.request", "rpc.response", "rpc.error", "event", "p2p.signal"];
 function acceptNegotiatedCapabilities(offered, selected) {
   if (!Array.isArray(selected) || !selected.every((item) => typeof item === "string")) return [];
   const chosen = new Set(selected);
@@ -6492,6 +6492,293 @@ function fromBase64Url(value) {
   return out;
 }
 
+// src/p2p.ts
+var P2P_WEBRTC_FEATURE = "p2p-webrtc";
+var P2P_DATA_CHANNEL_LABEL = "dsbot-link";
+var DEFAULT_P2P_STUN_SERVERS = [
+  "stun:stun.cloudflare.com:3478",
+  "stun:stun.l.google.com:19302"
+];
+var P2P_MAX_STUN_SERVERS = 4;
+var P2P_MAX_SDP_BYTES = 32 * 1024;
+var P2P_MAX_CANDIDATE_BYTES = 1024;
+var P2P_MAX_CANDIDATES_PER_UPGRADE = 64;
+var P2P_CHUNK_BYTES = 16 * 1024;
+var P2P_MAX_FRAME_BYTES = 65535 + 16;
+var P2P_BUFFERED_HIGH_WATER = 512 * 1024;
+var P2P_BUFFERED_LOW_WATER = 128 * 1024;
+var P2P_BACKPRESSURE_TIMEOUT_MS = 1e4;
+var P2P_UPGRADE_TIMEOUT_MS = 15e3;
+var P2P_KEEPALIVE_INTERVAL_MS = 1e4;
+var P2P_KEEPALIVE_TIMEOUT_MS = 15e3;
+var P2P_FRAME_HANDSHAKE_1 = 1;
+var P2P_FRAME_HANDSHAKE_2 = 2;
+var P2P_FRAME_DATA_SINGLE = 3;
+var P2P_FRAME_DATA_MORE = 4;
+var P2P_FRAME_DATA_LAST = 5;
+var P2P_FRAME_PING = 6;
+var P2P_FRAME_PONG = 7;
+var P2P_FRAME_CLOSE = 8;
+var STUN_URL_RE = /^stun:(?:(?<host>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)|\[(?<ipv6>[0-9a-f:]+)\])(?::(?<port>\d{1,5}))?$/i;
+var UPGRADE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+var CODE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+var textEncoder2 = new TextEncoder();
+function hasControlChars(text, allowLineBreaks = false) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (allowLineBreaks && (code === 10 || code === 13)) continue;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+function normalizeStunServerUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed.length === 0 || trimmed.length > 256 || hasControlChars(trimmed)) {
+    throw new Error("STUN server address is invalid");
+  }
+  const match = STUN_URL_RE.exec(trimmed);
+  if (match === null || match.groups === void 0) {
+    throw new Error("Only stun: server addresses without credentials are allowed");
+  }
+  const portText = match.groups.port;
+  if (portText !== void 0) {
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("STUN server port must be between 1 and 65535");
+    }
+  }
+  const host = match.groups.host !== void 0 ? match.groups.host.toLowerCase() : `[${match.groups.ipv6.toLowerCase()}]`;
+  return portText === void 0 ? `stun:${host}` : `stun:${host}:${Number(portText)}`;
+}
+function normalizeStunServers(raw, fallback = DEFAULT_P2P_STUN_SERVERS) {
+  if (raw === void 0 || raw === null) return [...fallback];
+  let items;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return [];
+    items = trimmed.split(/[\s,]+/).filter(Boolean);
+  } else if (Array.isArray(raw)) {
+    items = raw;
+  } else {
+    throw new Error("STUN servers must be a list of stun: addresses");
+  }
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    const normalized = normalizeStunServerUrl(item);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length > P2P_MAX_STUN_SERVERS) {
+      throw new Error(`At most ${P2P_MAX_STUN_SERVERS} STUN servers are allowed`);
+    }
+  }
+  return out;
+}
+function buildIceServers(stunServers) {
+  const list = stunServers === void 0 ? [...DEFAULT_P2P_STUN_SERVERS] : normalizeStunServers(stunServers);
+  return list.map((urls) => ({ urls }));
+}
+function createP2pNoisePrologue(connectionId, upgradeId, hostDeviceId, clientDeviceId) {
+  for (const [name, value] of Object.entries({ connectionId, upgradeId, hostDeviceId, clientDeviceId })) {
+    if (value.length === 0 || value.includes("\0")) {
+      throw new TypeError(`${name} is not safe for a P2P Noise prologue`);
+    }
+  }
+  return textEncoder2.encode(
+    `DS-BOT-P2P\0v=1\0connection=${connectionId}\0upgrade=${upgradeId}\0host=${hostDeviceId}\0client=${clientDeviceId}`
+  );
+}
+function parseP2pSignal(payload) {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new Error("P2P signal payload is invalid.");
+  }
+  const obj = payload;
+  const upgradeId = obj.upgradeId;
+  const kind = obj.kind;
+  if (typeof upgradeId !== "string" || !UPGRADE_ID_RE.test(upgradeId)) {
+    throw new Error("P2P signal upgradeId is invalid.");
+  }
+  if (kind === "offer" || kind === "answer") {
+    const sdp = obj.sdp;
+    if (typeof sdp !== "string" || sdp.length === 0 || textEncoder2.encode(sdp).byteLength > P2P_MAX_SDP_BYTES || hasControlChars(sdp, true)) {
+      throw new Error("P2P signal SDP is invalid.");
+    }
+    return { upgradeId, kind, sdp };
+  }
+  if (kind === "ice") {
+    const endOfCandidates = obj.endOfCandidates === true;
+    const candidate = obj.candidate;
+    if (typeof candidate !== "string" || textEncoder2.encode(candidate).byteLength > P2P_MAX_CANDIDATE_BYTES || hasControlChars(candidate)) {
+      throw new Error("P2P signal ICE candidate is invalid.");
+    }
+    if (!endOfCandidates && candidate.length > 0 && !candidate.startsWith("candidate:")) {
+      throw new Error("P2P signal ICE candidate format is invalid.");
+    }
+    const sdpMid = obj.sdpMid;
+    if (sdpMid !== void 0 && sdpMid !== null && (typeof sdpMid !== "string" || sdpMid.length > 32 || hasControlChars(sdpMid))) {
+      throw new Error("P2P signal sdpMid is invalid.");
+    }
+    const sdpMLineIndex = obj.sdpMLineIndex;
+    if (sdpMLineIndex !== void 0 && sdpMLineIndex !== null && (typeof sdpMLineIndex !== "number" || !Number.isSafeInteger(sdpMLineIndex) || sdpMLineIndex < 0 || sdpMLineIndex > 64)) {
+      throw new Error("P2P signal sdpMLineIndex is invalid.");
+    }
+    return {
+      upgradeId,
+      kind: "ice",
+      candidate,
+      ...sdpMid !== void 0 ? { sdpMid } : {},
+      ...sdpMLineIndex !== void 0 ? { sdpMLineIndex } : {},
+      ...endOfCandidates ? { endOfCandidates: true } : {}
+    };
+  }
+  if (kind === "reject") {
+    const code = obj.code;
+    if (typeof code !== "string" || !CODE_RE.test(code)) {
+      throw new Error("P2P signal reject code is invalid.");
+    }
+    const message = typeof obj.message === "string" && !hasControlChars(obj.message) ? obj.message.slice(0, 128) : void 0;
+    return { upgradeId, kind: "reject", code, ...message !== void 0 ? { message } : {} };
+  }
+  if (kind === "close") {
+    const reason = typeof obj.reason === "string" && !hasControlChars(obj.reason) ? obj.reason.slice(0, 128) : void 0;
+    return { upgradeId, kind: "close", ...reason !== void 0 ? { reason } : {} };
+  }
+  throw new Error("P2P signal kind is invalid.");
+}
+function encodeP2pControlFrame(type, payload = new Uint8Array(0)) {
+  const out = new Uint8Array(1 + payload.byteLength);
+  out[0] = type;
+  out.set(payload, 1);
+  return out;
+}
+function encodeP2pDataFrames(ciphertext, chunkBytes = P2P_CHUNK_BYTES) {
+  if (ciphertext.byteLength === 0 || ciphertext.byteLength > P2P_MAX_FRAME_BYTES) {
+    throw new Error("P2P ciphertext exceeds frame bounds.");
+  }
+  if (ciphertext.byteLength <= chunkBytes) {
+    return [encodeP2pControlFrame(P2P_FRAME_DATA_SINGLE, ciphertext)];
+  }
+  const frames = [];
+  for (let offset = 0; offset < ciphertext.byteLength; offset += chunkBytes) {
+    const end = Math.min(ciphertext.byteLength, offset + chunkBytes);
+    const isLast = end >= ciphertext.byteLength;
+    const slice = ciphertext.subarray(offset, end);
+    frames.push(encodeP2pControlFrame(isLast ? P2P_FRAME_DATA_LAST : P2P_FRAME_DATA_MORE, slice));
+  }
+  return frames;
+}
+var P2pDataReassembler = class {
+  chunks = [];
+  totalBytes = 0;
+  push(frameType, payload) {
+    if (frameType === P2P_FRAME_DATA_SINGLE) {
+      if (this.chunks.length > 0 || payload.byteLength === 0 || payload.byteLength > P2P_MAX_FRAME_BYTES) {
+        this.reset();
+        throw new Error("P2P single data frame is invalid.");
+      }
+      return payload;
+    }
+    if (frameType === P2P_FRAME_DATA_MORE || frameType === P2P_FRAME_DATA_LAST) {
+      if (payload.byteLength === 0 || frameType === P2P_FRAME_DATA_LAST && this.chunks.length === 0) {
+        this.reset();
+        throw new Error("P2P data chunk sequence is invalid.");
+      }
+      const nextTotal = this.totalBytes + payload.byteLength;
+      if (nextTotal > P2P_MAX_FRAME_BYTES) {
+        this.reset();
+        throw new Error("P2P reassembled frame exceeds limit.");
+      }
+      this.chunks.push(Uint8Array.from(payload));
+      this.totalBytes = nextTotal;
+      if (frameType === P2P_FRAME_DATA_MORE) return void 0;
+      const out = new Uint8Array(this.totalBytes);
+      let offset = 0;
+      for (const part of this.chunks) {
+        out.set(part, offset);
+        offset += part.byteLength;
+      }
+      this.reset();
+      return out;
+    }
+    this.reset();
+    throw new Error("Unknown P2P data frame type.");
+  }
+  reset() {
+    this.chunks = [];
+    this.totalBytes = 0;
+  }
+};
+function encodePingNonce(nonce) {
+  const buf = new Uint8Array(8);
+  const view = new DataView(buf.buffer);
+  view.setFloat64(0, nonce);
+  return buf;
+}
+async function waitForDataChannelCapacity(dc, timeoutMs = P2P_BACKPRESSURE_TIMEOUT_MS, highWater = P2P_BUFFERED_HIGH_WATER, lowWater = P2P_BUFFERED_LOW_WATER) {
+  if (dc.readyState !== "open") throw new Error("P2P data channel is not open");
+  if ((dc.bufferedAmount ?? 0) <= highWater) return;
+  try {
+    dc.bufferedAmountLowThreshold = Math.min(lowWater, highWater);
+  } catch {
+  }
+  const started = Date.now();
+  let waitMs = 15;
+  while ((dc.bufferedAmount ?? 0) > highWater) {
+    const elapsed = Date.now() - started;
+    if (dc.readyState !== "open" || elapsed >= timeoutMs) {
+      throw new Error("P2P data channel backpressure timed out or closed");
+    }
+    const remaining = Math.max(1, timeoutMs - elapsed);
+    const stepMs = Math.min(waitMs, remaining);
+    await new Promise((resolve) => {
+      let settled = false;
+      const prevLow = dc.onbufferedamountlow;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (dc.onbufferedamountlow === onLow) dc.onbufferedamountlow = prevLow ?? null;
+        resolve();
+      };
+      const onLow = () => {
+        prevLow?.();
+        done();
+      };
+      const timer = setTimeout(done, stepMs);
+      timer.unref?.();
+      dc.onbufferedamountlow = onLow;
+    });
+    waitMs = Math.min(waitMs * 2, 100);
+  }
+  if (dc.readyState !== "open") throw new Error("P2P data channel closed while draining");
+}
+var BoundedIdSet = class {
+  maxSize;
+  ids = /* @__PURE__ */ new Set();
+  constructor(maxSize = 512) {
+    this.maxSize = maxSize;
+  }
+  has(id) {
+    return this.ids.has(id);
+  }
+  add(id) {
+    if (this.ids.has(id)) return false;
+    if (this.ids.size >= this.maxSize) {
+      const oldest = this.ids.values().next().value;
+      if (oldest !== void 0) this.ids.delete(oldest);
+    }
+    this.ids.add(id);
+    return true;
+  }
+  clear() {
+    this.ids.clear();
+  }
+};
+function isLikelyJsonRemoteMessage(data) {
+  return data.byteLength > 0 && data[0] === 123;
+}
+
 // src/transport.ts
 var BaseTransport = class {
   handlers = /* @__PURE__ */ new Set();
@@ -6558,6 +6845,15 @@ var HostTunnelController = class {
   connectedDevices() {
     return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
   }
+  /** Active transport path per connected device ('p2p' when upgraded, else 'relay'). */
+  connectedDevicePaths() {
+    const out = /* @__PURE__ */ new Map();
+    for (const tunnel of this.readyTunnels.values()) {
+      const path = tunnel.activePath === "p2p" ? "p2p" : "relay";
+      if (out.get(tunnel.deviceId) !== "p2p") out.set(tunnel.deviceId, path);
+    }
+    return out;
+  }
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId) {
     for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
@@ -6581,7 +6877,11 @@ var HostTunnelController = class {
         message = encodeMessage(createMessage("event", { event, data: deviceData }));
       }
       tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
-      void this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
+      const useP2p = tunnel.activePath === "p2p" && this.options.sendP2p !== void 0;
+      const sendTask = useP2p ? this.options.sendP2p(tunnel, message).catch(() => {
+        this.options.onP2pSendFailure?.(tunnel, "emit_send_failed");
+      }) : this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
+      void sendTask.finally(() => {
         if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
       });
     }
@@ -6627,8 +6927,10 @@ var HostTunnelController = class {
       this.options.dropTunnel(oldest, "PENDING_EVICTED");
     }
   }
-  async serve(tunnel, message, binary) {
+  async serve(tunnel, message, binary, replyPath = "relay") {
     if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
+    const recent = tunnel.recentRequestIds ??= new BoundedIdSet(512);
+    if (!recent.add(message.id)) return;
     const { method, params } = message.payload;
     const requestId = message.id;
     let reply;
@@ -6662,7 +6964,14 @@ var HostTunnelController = class {
       if (controller.signal.aborted) return;
     }
     if (this.tunnelFor(tunnel.connectionId) !== tunnel) return;
-    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
+    const encoded = encodeMessage(reply, replyBinary);
+    if (replyPath === "p2p" && this.options.sendP2p !== void 0) {
+      await this.options.sendP2p(tunnel, encoded).catch(() => {
+        this.options.onP2pSendFailure?.(tunnel, "reply_send_failed");
+      });
+      return;
+    }
+    await this.sendSecure(tunnel, encoded).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
   }
   /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
   sendSecure(tunnel, data) {
@@ -11938,6 +12247,8 @@ var HostLink = class {
       getSocket: () => this.socket,
       sendBinary: (socket, frame) => socket.send(frame),
       sendText: (socket, frame) => socket.send(frame),
+      sendP2p: (tunnel, data) => this.sendSecureP2p(tunnel, data),
+      onP2pSendFailure: (tunnel, reason) => this.teardownTunnelP2p(tunnel, reason, true),
       getLimits: () => this.limits,
       handle: (method, params, request) => this.options.handle(method, params, request),
       onReadyCount: options.onReadyCount
@@ -11999,6 +12310,10 @@ var HostLink = class {
   /** Phones with a finished handshake. */
   connectedDevices() {
     return this.tunnels.connectedDevices();
+  }
+  /** Active transport path ('relay' or 'p2p') per connected device. */
+  connectedDevicePaths() {
+    return this.tunnels.connectedDevicePaths();
   }
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId) {
@@ -12229,7 +12544,11 @@ var HostLink = class {
       const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
       if (plain === void 0) return;
       const { message, binary } = decodeMessageWithBinary(plain);
-      void this.tunnels.serve(tunnel, message, binary);
+      if (message.type === "p2p.signal") {
+        this.handleP2pSignal(tunnel, message.payload);
+        return;
+      }
+      void this.tunnels.serve(tunnel, message, binary, "relay");
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
     }
@@ -12302,7 +12621,10 @@ var HostLink = class {
       counter: 0,
       lastCounter: -1,
       sendTail: Promise.resolve(),
-      calls: /* @__PURE__ */ new Map()
+      calls: /* @__PURE__ */ new Map(),
+      activePath: "relay",
+      p2pNegotiated: false,
+      recentRequestIds: new BoundedIdSet(512)
     };
     const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
     if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
@@ -12335,9 +12657,14 @@ var HostLink = class {
       if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
       if (!allowed) throw new TunnelError("NOT_PAIRED", "The phone is not paired.");
       tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const canOfferP2p = hello.pairingCode === void 0 && this.canTunnelUpgradeP2p(tunnel);
+      tunnel.p2pNegotiated = canOfferP2p && hello.features?.includes(P2P_WEBRTC_FEATURE) === true;
+      const replyFeatures = [];
+      if (tunnel.binaryRpc) replyFeatures.push(BINARY_RPC_FEATURE);
+      if (tunnel.p2pNegotiated) replyFeatures.push(P2P_WEBRTC_FEATURE);
       const replyHello = {
         ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+        ...replyFeatures.length > 0 ? { features: replyFeatures } : {}
       };
       const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
       if (tunnel.handshakeTimer !== void 0) {
@@ -12369,12 +12696,422 @@ var HostLink = class {
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
     if (plain === void 0) return;
     const { message, binary } = decodeMessageWithBinary(plain);
-    void this.tunnels.serve(tunnel, message, binary);
+    if (message.type === "p2p.signal") {
+      this.handleP2pSignal(tunnel, message.payload);
+      return;
+    }
+    void this.tunnels.serve(tunnel, message, binary, "relay");
+  }
+  canTunnelUpgradeP2p(tunnel) {
+    const p2p = this.options.p2p;
+    if (p2p?.enabled !== true || p2p.runtime === void 0) return false;
+    if (p2p.canUpgrade !== void 0 && !p2p.canUpgrade(tunnel.deviceId, tunnel.identityKey)) return false;
+    return true;
+  }
+  sendP2pSignal(tunnel, payload) {
+    if (this.tunnels.readyTunnels.get(tunnel.connectionId) !== tunnel) return;
+    void this.tunnels.sendSecure(tunnel, encodeMessage(createMessage("p2p.signal", payload))).catch(() => {
+      if (tunnel.p2p?.upgradeId === payload.upgradeId) {
+        this.teardownTunnelP2p(tunnel, "signal_failed", false);
+      }
+    });
+  }
+  handleP2pSignal(tunnel, rawPayload) {
+    let signal;
+    try {
+      signal = parseP2pSignal(rawPayload);
+    } catch {
+      return;
+    }
+    if (signal.kind === "close" || signal.kind === "reject") {
+      if (tunnel.p2p?.upgradeId === signal.upgradeId) {
+        this.teardownTunnelP2p(tunnel, signal.kind === "close" ? signal.reason ?? "peer_closed" : "peer_rejected", false);
+      }
+      return;
+    }
+    if (!tunnel.p2pNegotiated || !this.canTunnelUpgradeP2p(tunnel) || !this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+      if (signal.kind === "offer") {
+        this.sendP2pSignal(tunnel, { upgradeId: signal.upgradeId, kind: "reject", code: "P2P_UNSUPPORTED" });
+      }
+      return;
+    }
+    if (signal.kind === "offer") {
+      void this.acceptP2pOffer(tunnel, signal.upgradeId, signal.sdp);
+      return;
+    }
+    if (signal.kind === "ice") {
+      const session = tunnel.p2p;
+      if (session === void 0 || session.upgradeId !== signal.upgradeId || session.stage === "closed") return;
+      if (session.remoteCandidateCount >= P2P_MAX_CANDIDATES_PER_UPGRADE) return;
+      const cand = signal.endOfCandidates === true || signal.candidate === "" ? null : {
+        candidate: signal.candidate,
+        sdpMid: signal.sdpMid ?? null,
+        sdpMLineIndex: signal.sdpMLineIndex ?? null
+      };
+      if (cand !== null) session.remoteCandidateCount += 1;
+      if (!session.remoteDescriptionSet) {
+        if (session.pendingRemoteCandidates.length < P2P_MAX_CANDIDATES_PER_UPGRADE + 1) {
+          session.pendingRemoteCandidates.push(cand);
+        }
+        return;
+      }
+      void session.pc.addIceCandidate(cand).catch(() => void 0);
+    }
+  }
+  async acceptP2pOffer(tunnel, upgradeId, sdp) {
+    const p2pOpts = this.options.p2p;
+    if (p2pOpts?.enabled !== true || p2pOpts.runtime === void 0) return;
+    this.teardownTunnelP2p(tunnel, "superseded", false);
+    let pc;
+    try {
+      const iceServers = buildIceServers(p2pOpts.stunServers);
+      pc = p2pOpts.runtime.createPeerConnection({ iceServers });
+    } catch {
+      this.sendP2pSignal(tunnel, { upgradeId, kind: "reject", code: "P2P_UNAVAILABLE" });
+      return;
+    }
+    const session = {
+      upgradeId,
+      pc,
+      stage: "signaling",
+      reassembler: new P2pDataReassembler(),
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      sendTail: Promise.resolve(),
+      remoteDescriptionSet: false,
+      localDescriptionSent: false,
+      pendingLocalCandidates: [],
+      pendingRemoteCandidates: [],
+      remoteCandidateCount: 0,
+      localCandidateCount: 0,
+      lastHeard: Date.now(),
+      pingSentAt: 0
+    };
+    tunnel.p2p = session;
+    const timeoutMs = p2pOpts.upgradeTimeoutMs ?? P2P_UPGRADE_TIMEOUT_MS;
+    session.upgradeTimer = setTimeout(() => {
+      if (tunnel.p2p !== session || session.stage === "ready") return;
+      this.teardownTunnelP2p(tunnel, "upgrade_timeout", true);
+    }, timeoutMs);
+    session.upgradeTimer.unref?.();
+    const emitLocalCandidate = (candidate) => {
+      if (candidate === null) {
+        this.sendP2pSignal(tunnel, { upgradeId, kind: "ice", candidate: "", endOfCandidates: true });
+        return;
+      }
+      if (session.localCandidateCount >= P2P_MAX_CANDIDATES_PER_UPGRADE) return;
+      session.localCandidateCount += 1;
+      this.sendP2pSignal(tunnel, {
+        upgradeId,
+        kind: "ice",
+        candidate: candidate.candidate,
+        ...candidate.sdpMid !== void 0 ? { sdpMid: candidate.sdpMid } : {},
+        ...candidate.sdpMLineIndex !== void 0 ? { sdpMLineIndex: candidate.sdpMLineIndex } : {}
+      });
+    };
+    pc.onicecandidate = (candidate) => {
+      if (tunnel.p2p !== session || session.stage === "closed") return;
+      if (!session.localDescriptionSent) {
+        if (session.pendingLocalCandidates.length < P2P_MAX_CANDIDATES_PER_UPGRADE + 1) {
+          session.pendingLocalCandidates.push(candidate);
+        }
+        return;
+      }
+      emitLocalCandidate(candidate);
+    };
+    const onPcState = () => {
+      if (tunnel.p2p !== session || session.stage === "closed") return;
+      const cs = pc.connectionState;
+      const ics = pc.iceConnectionState;
+      if (cs === "failed" || cs === "disconnected" || cs === "closed" || ics === "failed" || ics === "disconnected" || ics === "closed") {
+        this.teardownTunnelP2p(tunnel, `ice_${cs || ics}`, true);
+      }
+    };
+    pc.onconnectionstatechange = onPcState;
+    pc.oniceconnectionstatechange = onPcState;
+    pc.ondatachannel = (channel) => {
+      if (tunnel.p2p !== session || session.stage === "closed") {
+        try {
+          channel.close();
+        } catch {
+        }
+        return;
+      }
+      if (session.dc !== void 0 || channel.label !== P2P_DATA_CHANNEL_LABEL || channel.ordered === false) {
+        try {
+          channel.close();
+        } catch {
+        }
+        return;
+      }
+      this.attachHostDataChannel(tunnel, session, channel);
+    };
+    try {
+      await pc.setRemoteDescription({ type: "offer", sdp });
+      if (tunnel.p2p !== session) return;
+      session.remoteDescriptionSet = true;
+      const queued = session.pendingRemoteCandidates.splice(0);
+      for (const item of queued) {
+        if (tunnel.p2p !== session) return;
+        await pc.addIceCandidate(item).catch(() => void 0);
+      }
+      const answer = await pc.createAnswer();
+      if (tunnel.p2p !== session) return;
+      await pc.setLocalDescription(answer);
+      if (tunnel.p2p !== session) return;
+      session.stage = "connecting";
+      const answerSdp = pc.localDescription?.sdp || answer.sdp;
+      this.sendP2pSignal(tunnel, { upgradeId, kind: "answer", sdp: answerSdp });
+      session.localDescriptionSent = true;
+      for (const queued2 of session.pendingLocalCandidates.splice(0)) {
+        if (tunnel.p2p !== session) return;
+        emitLocalCandidate(queued2);
+      }
+    } catch {
+      if (tunnel.p2p === session) {
+        this.sendP2pSignal(tunnel, { upgradeId, kind: "reject", code: "OFFER_FAILED" });
+        this.teardownTunnelP2p(tunnel, "offer_failed", false);
+      }
+    }
+  }
+  attachHostDataChannel(tunnel, session, dc) {
+    session.dc = dc;
+    dc.onclose = () => {
+      if (tunnel.p2p !== session || session.stage === "closed") return;
+      this.teardownTunnelP2p(tunnel, "datachannel_closed", true);
+    };
+    dc.onerror = () => {
+      if (tunnel.p2p !== session || session.stage === "closed") return;
+      this.teardownTunnelP2p(tunnel, "datachannel_error", true);
+    };
+    dc.onmessage = (raw) => {
+      if (tunnel.p2p !== session || session.stage === "closed") return;
+      this.handleHostP2pFrame(tunnel, session, raw);
+    };
+  }
+  handleHostP2pFrame(tunnel, session, raw) {
+    if (raw.byteLength === 0) {
+      this.teardownTunnelP2p(tunnel, "invalid_frame", true);
+      return;
+    }
+    session.lastHeard = Date.now();
+    session.pingSentAt = 0;
+    const frameType = raw[0];
+    const body = raw.subarray(1);
+    if (frameType === P2P_FRAME_CLOSE) {
+      this.teardownTunnelP2p(tunnel, "peer_closed", false);
+      return;
+    }
+    if (frameType === P2P_FRAME_HANDSHAKE_1) {
+      if (session.stage !== "connecting" && session.stage !== "signaling") {
+        this.teardownTunnelP2p(tunnel, "handshake_out_of_order", true);
+        return;
+      }
+      if (!this.options.admits(tunnel.deviceId, tunnel.identityKey)) {
+        this.dropTunnel(tunnel, "DEVICE_REVOKED");
+        return;
+      }
+      if (!this.canTunnelUpgradeP2p(tunnel)) {
+        this.teardownTunnelP2p(tunnel, "p2p_revoked", true);
+        return;
+      }
+      session.stage = "authenticating";
+      try {
+        const { identity } = this.options;
+        const p2pNoise = new NoiseIkSession({
+          role: "responder",
+          localPrivateKey: identity.privateKey,
+          localPublicKey: identity.publicKey,
+          remotePublicKey: tunnel.identityKey,
+          prologue: createP2pNoisePrologue(tunnel.connectionId, session.upgradeId, identity.deviceId, tunnel.deviceId)
+        });
+        session.noise = p2pNoise;
+        decodeHandshakeHello(p2pNoise.readHandshake(body));
+        const replyHello = {
+          ...this.options.name === void 0 ? {} : { name: this.options.name },
+          features: [
+            ...tunnel.binaryRpc ? [BINARY_RPC_FEATURE] : [],
+            P2P_WEBRTC_FEATURE
+          ]
+        };
+        const reply = p2pNoise.writeHandshake(encodeHandshakeHello(replyHello));
+        if (!p2pNoise.complete || session.dc === void 0 || session.dc.readyState !== "open") {
+          throw new Error("P2P Noise handshake did not complete");
+        }
+        session.dc.send(encodeP2pControlFrame(P2P_FRAME_HANDSHAKE_2, reply));
+      } catch {
+        this.teardownTunnelP2p(tunnel, "p2p_auth_failed", true);
+        return;
+      }
+      if (session.upgradeTimer !== void 0) {
+        clearTimeout(session.upgradeTimer);
+        session.upgradeTimer = void 0;
+      }
+      session.stage = "ready";
+      tunnel.activePath = "p2p";
+      this.startHostP2pKeepalive(tunnel, session);
+      try {
+        this.options.p2p?.onDevicePathChange?.(tunnel.deviceId, "p2p");
+      } catch {
+      }
+      return;
+    }
+    if (session.stage !== "ready" || session.noise === void 0) {
+      this.teardownTunnelP2p(tunnel, "unexpected_frame", true);
+      return;
+    }
+    if (frameType === P2P_FRAME_PING) {
+      if (body.byteLength !== 8) {
+        this.teardownTunnelP2p(tunnel, "invalid_ping", true);
+        return;
+      }
+      try {
+        if (session.dc?.readyState === "open") session.dc.send(encodeP2pControlFrame(P2P_FRAME_PONG, body));
+      } catch {
+        this.teardownTunnelP2p(tunnel, "pong_failed", true);
+      }
+      return;
+    }
+    if (frameType === P2P_FRAME_PONG) {
+      if (body.byteLength !== 8) this.teardownTunnelP2p(tunnel, "invalid_pong", true);
+      return;
+    }
+    if (frameType === P2P_FRAME_DATA_SINGLE || frameType === P2P_FRAME_DATA_MORE || frameType === P2P_FRAME_DATA_LAST) {
+      let plain;
+      try {
+        const ciphertext = session.reassembler.push(frameType, body);
+        if (ciphertext === void 0) return;
+        plain = session.incoming.decode(session.noise.decrypt(ciphertext));
+      } catch {
+        this.teardownTunnelP2p(tunnel, "decrypt_failed", true);
+        return;
+      }
+      if (plain === void 0) return;
+      try {
+        const { message, binary } = decodeMessageWithBinary(plain);
+        if (message.type === "p2p.signal") return;
+        void this.tunnels.serve(tunnel, message, binary, "p2p");
+      } catch {
+        this.teardownTunnelP2p(tunnel, "invalid_message", true);
+      }
+      return;
+    }
+    this.teardownTunnelP2p(tunnel, "unknown_frame", true);
+  }
+  startHostP2pKeepalive(tunnel, session) {
+    const intervalMs = this.options.p2p?.keepaliveIntervalMs ?? P2P_KEEPALIVE_INTERVAL_MS;
+    const timeoutMs = this.options.p2p?.keepaliveTimeoutMs ?? P2P_KEEPALIVE_TIMEOUT_MS;
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) return;
+    session.keepaliveTimer = setInterval(() => {
+      if (tunnel.p2p !== session || session.stage !== "ready") return;
+      const now = Date.now();
+      if (session.pingSentAt > 0 && now - Math.max(session.lastHeard, session.pingSentAt) >= timeoutMs) {
+        this.teardownTunnelP2p(tunnel, "keepalive_timeout", true);
+        return;
+      }
+      if (now - session.lastHeard >= intervalMs) {
+        if (session.dc?.readyState !== "open") {
+          this.teardownTunnelP2p(tunnel, "datachannel_not_open", true);
+          return;
+        }
+        if (session.pingSentAt === 0) session.pingSentAt = now;
+        try {
+          session.dc.send(encodeP2pControlFrame(P2P_FRAME_PING, encodePingNonce(now)));
+        } catch {
+          this.teardownTunnelP2p(tunnel, "ping_failed", true);
+        }
+      }
+    }, Math.max(100, Math.min(intervalMs, 5e3)));
+    session.keepaliveTimer.unref?.();
+  }
+  sendSecureP2p(tunnel, data) {
+    const session = tunnel.p2p;
+    if (session === void 0 || session.stage !== "ready" || session.dc === void 0 || session.noise === void 0) {
+      return Promise.reject(new Error("Host P2P channel is not ready."));
+    }
+    const backpressureTimeoutMs = this.options.p2p?.backpressureTimeoutMs ?? P2P_BACKPRESSURE_TIMEOUT_MS;
+    const run = session.sendTail.then(async () => {
+      for (const plaintext of session.outgoing.encode(data)) {
+        if (tunnel.p2p !== session || session.stage !== "ready" || session.dc === void 0 || session.noise === void 0) {
+          throw new Error("Host P2P channel closed.");
+        }
+        const ciphertext = session.noise.encrypt(plaintext);
+        const wireFrames = encodeP2pDataFrames(ciphertext);
+        for (const frame of wireFrames) {
+          await waitForDataChannelCapacity(session.dc, backpressureTimeoutMs);
+          if (tunnel.p2p !== session || session.stage !== "ready" || session.dc.readyState !== "open") {
+            throw new Error("Host P2P channel closed while draining.");
+          }
+          session.dc.send(frame);
+        }
+      }
+    });
+    session.sendTail = run.catch(() => void 0);
+    return run;
+  }
+  teardownTunnelP2p(tunnel, reason, notifyPeer) {
+    const session = tunnel.p2p;
+    if (session === void 0) return;
+    tunnel.p2p = void 0;
+    const wasReady = session.stage === "ready";
+    const wasActive = tunnel.activePath === "p2p";
+    session.stage = "closed";
+    tunnel.activePath = "relay";
+    if (session.upgradeTimer !== void 0) {
+      clearTimeout(session.upgradeTimer);
+      session.upgradeTimer = void 0;
+    }
+    if (session.keepaliveTimer !== void 0) {
+      clearInterval(session.keepaliveTimer);
+      session.keepaliveTimer = void 0;
+    }
+    session.pendingLocalCandidates.length = 0;
+    session.pendingRemoteCandidates.length = 0;
+    session.reassembler.reset();
+    session.incoming.reset();
+    session.outgoing.reset();
+    session.noise?.destroy();
+    session.noise = void 0;
+    if (session.dc !== void 0) {
+      session.dc.onopen = null;
+      session.dc.onclose = null;
+      session.dc.onerror = null;
+      session.dc.onmessage = null;
+      session.dc.onbufferedamountlow = null;
+      if (notifyPeer && wasReady && session.dc.readyState === "open") {
+        try {
+          session.dc.send(encodeP2pControlFrame(P2P_FRAME_CLOSE));
+        } catch {
+        }
+      }
+      try {
+        session.dc.close();
+      } catch {
+      }
+    }
+    session.pc.onicecandidate = null;
+    session.pc.ondatachannel = null;
+    session.pc.onconnectionstatechange = null;
+    session.pc.oniceconnectionstatechange = null;
+    try {
+      void session.pc.close();
+    } catch {
+    }
+    if (notifyPeer && this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel) {
+      this.sendP2pSignal(tunnel, { upgradeId: session.upgradeId, kind: "close", reason });
+    }
+    if (wasActive) {
+      try {
+        this.options.p2p?.onDevicePathChange?.(tunnel.deviceId, "relay");
+      } catch {
+      }
+    }
   }
   dropTunnel(tunnel, code) {
     const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
     const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
     if (!wasPending && !wasReady) return;
+    this.teardownTunnelP2p(tunnel, code ?? "tunnel_dropped", false);
     if (tunnel.handshakeTimer !== void 0) {
       clearTimeout(tunnel.handshakeTimer);
       tunnel.handshakeTimer = void 0;
@@ -12386,6 +13123,7 @@ var HostLink = class {
     if (wasReady) this.tunnels.notifyReadyCount();
     for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
     tunnel.calls.clear();
+    tunnel.recentRequestIds?.clear();
     tunnel.noise.destroy();
     tunnel.incoming.reset();
     tunnel.outgoing.reset();
@@ -13817,10 +14555,13 @@ var RpcClientError = class extends Error {
 };
 var RpcClient = class {
   pending = /* @__PURE__ */ new Map();
+  seenEvents = new BoundedIdSet(512);
   eventHandlers = /* @__PURE__ */ new Set();
   closeHandlers = /* @__PURE__ */ new Set();
+  pathHandlers = /* @__PURE__ */ new Set();
   unsubscribeTransport;
   unsubscribeClose;
+  unsubscribePath;
   closeNotified = false;
   transport;
   timeoutMs;
@@ -13831,8 +14572,10 @@ var RpcClient = class {
   async connect() {
     if (this.unsubscribeTransport !== void 0) return;
     this.closeNotified = false;
+    this.seenEvents.clear();
     this.unsubscribeTransport = this.transport.onMessage((data) => this.handleMessage(data));
     this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
+    this.unsubscribePath = this.transport.onPathChange?.((path, reason) => this.handlePathChange(path, reason));
     try {
       await this.transport.connect();
     } catch (error) {
@@ -13840,11 +14583,23 @@ var RpcClient = class {
       this.unsubscribeTransport = void 0;
       this.unsubscribeClose?.();
       this.unsubscribeClose = void 0;
+      this.unsubscribePath?.();
+      this.unsubscribePath = void 0;
       throw error;
     }
   }
   supportsBinary() {
     return this.transport.supportsBinary?.() === true;
+  }
+  transportPath() {
+    return this.transport.transportPath?.() ?? "relay";
+  }
+  onPathChange(handler) {
+    this.pathHandlers.add(handler);
+    return () => this.pathHandlers.delete(handler);
+  }
+  fallbackToRelay(reason) {
+    this.transport.fallbackToRelay?.(reason);
   }
   rpc(method, params, options = {}) {
     return this.sendRpc(method, params, void 0, false, options);
@@ -13860,11 +14615,19 @@ var RpcClient = class {
     if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
     const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
     const request = createRpcRequest(method, params);
+    const sendPath = this.transportPath();
     const result = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      const pending = { method, binaryResult, resolve, reject, timer };
+      const pending = {
+        method,
+        path: sendPath,
+        binaryResult,
+        resolve,
+        reject,
+        timer
+      };
       if (signal !== void 0) {
         const onAbort = () => {
           if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
@@ -13905,6 +14668,8 @@ var RpcClient = class {
     this.unsubscribeTransport = void 0;
     this.unsubscribeClose?.();
     this.unsubscribeClose = void 0;
+    this.unsubscribePath?.();
+    this.unsubscribePath = void 0;
     this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
     this.notifyClose();
     await this.transport.close();
@@ -13912,6 +14677,25 @@ var RpcClient = class {
   handleTransportClose() {
     this.rejectAll((pending) => new RpcClientError("TRANSPORT_CLOSED", `RPC ${pending.method} ended because the link closed`));
     this.notifyClose();
+  }
+  handlePathChange(path, reason) {
+    if (path === "relay") {
+      for (const requestId of [...this.pending.keys()]) {
+        const pending = this.pending.get(requestId);
+        if (pending !== void 0 && pending.path === "p2p") {
+          this.rejectPending(
+            requestId,
+            new RpcClientError("TRANSPORT_FALLBACK", `RPC ${pending.method} ended because P2P fell back to Relay`)
+          );
+        }
+      }
+    }
+    for (const handler of [...this.pathHandlers]) {
+      try {
+        handler(path, reason);
+      } catch {
+      }
+    }
   }
   handleMessage(data) {
     const { message, binary } = decodeMessageWithBinary(data);
@@ -13925,6 +14709,7 @@ var RpcClient = class {
       const payload = message.payload;
       this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code }));
     } else if (message.type === "event") {
+      if (!this.seenEvents.add(message.id)) return;
       for (const handler of this.eventHandlers) handler(message.payload);
     }
   }
@@ -13965,6 +14750,9 @@ function sendError(error) {
 var SecureTransport = class {
   noise;
   unsubscribeInner;
+  unsubscribeInnerClose;
+  messageHandler;
+  pathHandlers = /* @__PURE__ */ new Set();
   incoming = new SecureMessageCodec();
   outgoing = new SecureMessageCodec();
   closed = false;
@@ -13974,6 +14762,12 @@ var SecureTransport = class {
   host;
   options;
   remoteHello;
+  localFeatures = [BINARY_RPC_FEATURE];
+  activePath = "relay";
+  p2pSession;
+  p2pBytesSent = 0;
+  p2pBytesReceived = 0;
+  p2pState = "idle";
   constructor(inner, identity, host, options = {}) {
     this.inner = inner;
     this.identity = identity;
@@ -13983,6 +14777,9 @@ var SecureTransport = class {
   }
   async connect() {
     this.closed = false;
+    this.activePath = "relay";
+    this.p2pBytesSent = 0;
+    this.p2pBytesReceived = 0;
     this.incoming.reset();
     this.outgoing.reset();
     await this.inner.connect();
@@ -13999,56 +14796,95 @@ var SecureTransport = class {
       prologue: createNoisePrologue(info.connectionId, this.host.deviceId, this.identity.deviceId)
     });
     this.noise = noise;
+    this.unsubscribeInner?.();
+    this.unsubscribeInner = this.inner.onMessage((data) => this.handleRelayCiphertext(data));
+    this.unsubscribeInnerClose?.();
+    this.unsubscribeInnerClose = this.inner.onClose?.(() => {
+      this.teardownP2p("relay_closed", false);
+    });
+    const baseFeatures = this.options.hello?.features ?? [BINARY_RPC_FEATURE];
+    const canOfferP2p = this.canOfferP2p();
+    const features = canOfferP2p && !baseFeatures.includes(P2P_WEBRTC_FEATURE) ? [...baseFeatures, P2P_WEBRTC_FEATURE] : [...baseFeatures];
+    this.localFeatures = features;
     try {
       const localHello = {
         ...this.options.hello,
-        features: this.options.hello?.features ?? [BINARY_RPC_FEATURE]
+        features
       };
       const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(localHello), this.options.handshakeTimeoutMs ?? 1e4);
       this.remoteHello = decodeHandshakeHello(reply);
     } catch (error) {
+      this.unsubscribeInner?.();
+      this.unsubscribeInner = void 0;
+      this.unsubscribeInnerClose?.();
+      this.unsubscribeInnerClose = void 0;
       noise.destroy();
       this.noise = void 0;
       await this.inner.close();
       throw error;
     }
+    if (canOfferP2p) {
+      if (this.remoteHello?.features?.includes(P2P_WEBRTC_FEATURE) === true) {
+        void this.startP2pUpgrade(info.connectionId);
+      } else {
+        this.setP2pState("unsupported");
+      }
+    } else if (this.options.p2p?.enabled === true) {
+      this.setP2pState("unsupported");
+    } else {
+      this.setP2pState("disabled");
+    }
   }
   /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
   async send(data) {
-    const run = this.sendTail.then(() => this.sendNow(data));
+    const session = this.activePath === "p2p" ? this.p2pSession : void 0;
+    if (session !== void 0 && session.stage === "ready") {
+      const run2 = session.sendTail.then(() => this.sendOverP2p(session, data));
+      session.sendTail = run2.catch(() => void 0);
+      return run2;
+    }
+    const run = this.sendTail.then(() => this.sendOverRelay(data));
     this.sendTail = run.catch(() => void 0);
     return run;
   }
   onMessage(cb) {
-    this.unsubscribeInner?.();
-    this.unsubscribeInner = this.inner.onMessage((data) => {
-      const noise = this.noise;
-      if (noise === void 0 || !noise.complete || this.closed) return;
-      let message;
-      try {
-        message = this.incoming.decode(noise.decrypt(data));
-      } catch {
-        void this.close();
-        return;
-      }
-      if (message !== void 0) cb(message);
-    });
+    this.messageHandler = cb;
     return () => {
-      this.unsubscribeInner?.();
-      this.unsubscribeInner = void 0;
+      if (this.messageHandler === cb) this.messageHandler = void 0;
     };
   }
   onClose(handler) {
     return this.inner.onClose?.(handler) ?? (() => void 0);
   }
+  transportPath() {
+    return this.activePath;
+  }
+  p2pUpgradeState() {
+    return this.p2pState;
+  }
+  onPathChange(cb) {
+    this.pathHandlers.add(cb);
+    return () => this.pathHandlers.delete(cb);
+  }
+  fallbackToRelay(reason = "fallback") {
+    this.teardownP2p(reason, true);
+  }
   probe(timeoutMs) {
     this.inner.probe?.(timeoutMs);
+    const session = this.p2pSession;
+    if (session !== void 0 && session.stage === "ready") {
+      this.probeP2p(session, timeoutMs);
+    }
   }
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.teardownP2p("client_closed", false);
     this.unsubscribeInner?.();
     this.unsubscribeInner = void 0;
+    this.unsubscribeInnerClose?.();
+    this.unsubscribeInnerClose = void 0;
+    this.messageHandler = void 0;
     this.incoming.reset();
     this.outgoing.reset();
     this.noise?.destroy();
@@ -14056,17 +14892,467 @@ var SecureTransport = class {
     await this.inner.close();
   }
   getStats() {
-    return this.inner.getStats();
+    const base = this.inner.getStats();
+    const mode = !base.connected ? "Disconnected" : this.activePath === "p2p" ? "P2P" : "Relay";
+    return {
+      mode,
+      connected: base.connected,
+      bytesSent: base.bytesSent + this.p2pBytesSent,
+      bytesReceived: base.bytesReceived + this.p2pBytesReceived
+    };
   }
   /** Whether both sides negotiated raw binary sidecar RPC payloads over Noise. */
   supportsBinary() {
     return this.remoteHello?.features?.includes(BINARY_RPC_FEATURE) === true;
   }
+  /** Whether both sides negotiated optional WebRTC P2P upgrade. */
+  supportsP2p() {
+    return this.canOfferP2p() && this.remoteHello?.features?.includes(P2P_WEBRTC_FEATURE) === true;
+  }
   /** What the computer said about itself in the handshake, such as its name. */
   hostHello() {
     return this.remoteHello;
   }
-  async sendNow(data) {
+  canOfferP2p() {
+    return this.options.p2p?.enabled === true && this.options.p2p.runtime !== void 0 && this.options.hello?.pairingCode === void 0;
+  }
+  setP2pState(next) {
+    if (this.p2pState === next) return;
+    this.p2pState = next;
+    try {
+      this.options.p2p?.onStateChange?.(next);
+    } catch {
+    }
+  }
+  emitPathChange(path, reason) {
+    for (const handler of [...this.pathHandlers]) {
+      try {
+        handler(path, reason);
+      } catch {
+      }
+    }
+  }
+  handleRelayCiphertext(data) {
+    const noise = this.noise;
+    if (noise === void 0 || !noise.complete || this.closed) return;
+    let message;
+    try {
+      message = this.incoming.decode(noise.decrypt(data));
+    } catch {
+      void this.close();
+      return;
+    }
+    if (message === void 0) return;
+    if (isLikelyJsonRemoteMessage(message)) {
+      try {
+        const parsed = decodeMessage(message);
+        if (parsed.type === "p2p.signal") {
+          this.handleP2pSignal(parsed.payload);
+          return;
+        }
+      } catch {
+      }
+    }
+    this.messageHandler?.(message);
+  }
+  sendSignal(payload) {
+    if (this.closed || this.noise === void 0 || !this.noise.complete) return;
+    const encoded = encodeMessage(createMessage("p2p.signal", payload));
+    const run = this.sendTail.then(() => this.sendOverRelay(encoded));
+    this.sendTail = run.catch(() => void 0);
+    void run.catch(() => {
+      if (this.p2pSession?.upgradeId === payload.upgradeId) {
+        this.teardownP2p("signal_failed", false);
+      }
+    });
+  }
+  async startP2pUpgrade(connectionId) {
+    const p2pOpts = this.options.p2p;
+    if (this.closed || p2pOpts?.enabled !== true || p2pOpts.runtime === void 0) return;
+    this.teardownP2p("superseded", false);
+    const upgradeId = globalThis.crypto.randomUUID();
+    let pc;
+    let dc;
+    try {
+      const iceServers = buildIceServers(p2pOpts.stunServers);
+      pc = p2pOpts.runtime.createPeerConnection({ iceServers });
+      dc = pc.createDataChannel(P2P_DATA_CHANNEL_LABEL, { ordered: true });
+    } catch {
+      this.setP2pState("fallback");
+      return;
+    }
+    const session = {
+      upgradeId,
+      connectionId,
+      pc,
+      dc,
+      stage: "signaling",
+      reassembler: new P2pDataReassembler(),
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      sendTail: Promise.resolve(),
+      remoteDescriptionSet: false,
+      localDescriptionSent: false,
+      pendingLocalCandidates: [],
+      pendingRemoteCandidates: [],
+      remoteCandidateCount: 0,
+      localCandidateCount: 0,
+      lastHeard: Date.now(),
+      pingSentAt: 0
+    };
+    this.p2pSession = session;
+    this.setP2pState("signaling");
+    const timeoutMs = p2pOpts.upgradeTimeoutMs ?? P2P_UPGRADE_TIMEOUT_MS;
+    session.upgradeTimer = setTimeout(() => {
+      if (this.p2pSession !== session || session.stage === "ready") return;
+      this.teardownP2p("upgrade_timeout", true);
+    }, timeoutMs);
+    session.upgradeTimer.unref?.();
+    const emitLocalCandidate = (candidate) => {
+      if (candidate === null) {
+        this.sendSignal({ upgradeId, kind: "ice", candidate: "", endOfCandidates: true });
+        return;
+      }
+      if (session.localCandidateCount >= P2P_MAX_CANDIDATES_PER_UPGRADE) return;
+      session.localCandidateCount += 1;
+      this.sendSignal({
+        upgradeId,
+        kind: "ice",
+        candidate: candidate.candidate,
+        ...candidate.sdpMid !== void 0 ? { sdpMid: candidate.sdpMid } : {},
+        ...candidate.sdpMLineIndex !== void 0 ? { sdpMLineIndex: candidate.sdpMLineIndex } : {}
+      });
+    };
+    pc.onicecandidate = (candidate) => {
+      if (this.p2pSession !== session || session.stage === "closed") return;
+      if (!session.localDescriptionSent) {
+        if (session.pendingLocalCandidates.length < P2P_MAX_CANDIDATES_PER_UPGRADE + 1) {
+          session.pendingLocalCandidates.push(candidate);
+        }
+        return;
+      }
+      emitLocalCandidate(candidate);
+    };
+    const onPcState = () => {
+      if (this.p2pSession !== session || session.stage === "closed") return;
+      const cs = pc.connectionState;
+      const ics = pc.iceConnectionState;
+      if (cs === "failed" || cs === "disconnected" || cs === "closed" || ics === "failed" || ics === "disconnected" || ics === "closed") {
+        this.teardownP2p(`ice_${cs || ics}`, true);
+      }
+    };
+    pc.onconnectionstatechange = onPcState;
+    pc.oniceconnectionstatechange = onPcState;
+    dc.onopen = () => {
+      if (this.p2pSession !== session || session.stage === "closed") return;
+      this.startP2pNoiseHandshake(session);
+    };
+    dc.onclose = () => {
+      if (this.p2pSession !== session || session.stage === "closed") return;
+      this.teardownP2p("datachannel_closed", true);
+    };
+    dc.onerror = () => {
+      if (this.p2pSession !== session || session.stage === "closed") return;
+      this.teardownP2p("datachannel_error", true);
+    };
+    dc.onmessage = (raw) => {
+      if (this.p2pSession !== session || session.stage === "closed") return;
+      this.handleP2pFrame(session, raw);
+    };
+    try {
+      const offer = await pc.createOffer();
+      if (this.p2pSession !== session) return;
+      await pc.setLocalDescription(offer);
+      if (this.p2pSession !== session) return;
+      const offerSdp = pc.localDescription?.sdp || offer.sdp;
+      this.sendSignal({ upgradeId, kind: "offer", sdp: offerSdp });
+      session.localDescriptionSent = true;
+      for (const queued of session.pendingLocalCandidates.splice(0)) {
+        if (this.p2pSession !== session) return;
+        emitLocalCandidate(queued);
+      }
+    } catch {
+      if (this.p2pSession === session) this.teardownP2p("offer_failed", true);
+    }
+  }
+  handleP2pSignal(rawPayload) {
+    let signal;
+    try {
+      signal = parseP2pSignal(rawPayload);
+    } catch {
+      return;
+    }
+    const session = this.p2pSession;
+    if (session === void 0 || session.upgradeId !== signal.upgradeId || session.stage === "closed") return;
+    if (signal.kind === "reject") {
+      this.teardownP2p(`rejected_${signal.code}`, false);
+      return;
+    }
+    if (signal.kind === "close") {
+      this.teardownP2p(signal.reason ?? "peer_closed", false);
+      return;
+    }
+    if (signal.kind === "answer") {
+      if (session.stage !== "signaling" || session.remoteDescriptionSet) return;
+      session.stage = "connecting";
+      this.setP2pState("connecting");
+      void session.pc.setRemoteDescription({ type: "answer", sdp: signal.sdp }).then(async () => {
+        if (this.p2pSession !== session) return;
+        session.remoteDescriptionSet = true;
+        const queued = session.pendingRemoteCandidates.splice(0);
+        for (const item of queued) {
+          if (this.p2pSession !== session) return;
+          await session.pc.addIceCandidate(item).catch(() => void 0);
+        }
+      }).catch(() => {
+        if (this.p2pSession === session) this.teardownP2p("answer_failed", true);
+      });
+      return;
+    }
+    if (signal.kind === "ice") {
+      if (session.remoteCandidateCount >= P2P_MAX_CANDIDATES_PER_UPGRADE) return;
+      const cand = signal.endOfCandidates === true || signal.candidate === "" ? null : {
+        candidate: signal.candidate,
+        sdpMid: signal.sdpMid ?? null,
+        sdpMLineIndex: signal.sdpMLineIndex ?? null
+      };
+      if (cand !== null) session.remoteCandidateCount += 1;
+      if (!session.remoteDescriptionSet) {
+        if (session.pendingRemoteCandidates.length < P2P_MAX_CANDIDATES_PER_UPGRADE + 1) {
+          session.pendingRemoteCandidates.push(cand);
+        }
+        return;
+      }
+      void session.pc.addIceCandidate(cand).catch(() => void 0);
+    }
+  }
+  startP2pNoiseHandshake(session) {
+    if (session.stage === "authenticating" || session.stage === "ready" || session.stage === "closed") return;
+    session.stage = "authenticating";
+    this.setP2pState("authenticating");
+    try {
+      const p2pNoise = new NoiseIkSession({
+        role: "initiator",
+        localPrivateKey: this.identity.privateKey,
+        localPublicKey: this.identity.publicKey,
+        remotePublicKey: this.host.identityKey,
+        prologue: createP2pNoisePrologue(session.connectionId, session.upgradeId, this.host.deviceId, this.identity.deviceId)
+      });
+      session.noise = p2pNoise;
+      const helloBytes = encodeHandshakeHello({
+        ...this.options.hello?.name !== void 0 ? { name: this.options.hello.name } : {},
+        features: this.localFeatures
+      });
+      const step1 = p2pNoise.writeHandshake(helloBytes);
+      session.dc.send(encodeP2pControlFrame(P2P_FRAME_HANDSHAKE_1, step1));
+    } catch {
+      this.teardownP2p("p2p_handshake_failed", true);
+    }
+  }
+  handleP2pFrame(session, raw) {
+    if (raw.byteLength === 0) {
+      this.teardownP2p("invalid_frame", true);
+      return;
+    }
+    session.lastHeard = Date.now();
+    session.pingSentAt = 0;
+    if (session.probeTimer !== void 0) {
+      clearTimeout(session.probeTimer);
+      session.probeTimer = void 0;
+    }
+    const frameType = raw[0];
+    const body = raw.subarray(1);
+    if (frameType === P2P_FRAME_CLOSE) {
+      this.teardownP2p("peer_closed", false);
+      return;
+    }
+    if (frameType === P2P_FRAME_HANDSHAKE_2) {
+      if (session.stage !== "authenticating" || session.noise === void 0) {
+        this.teardownP2p("handshake_out_of_order", true);
+        return;
+      }
+      try {
+        const reply = session.noise.readHandshake(body);
+        if (!session.noise.complete) throw new Error("P2P Noise handshake incomplete");
+        decodeHandshakeHello(reply);
+      } catch {
+        this.teardownP2p("p2p_auth_failed", true);
+        return;
+      }
+      if (session.upgradeTimer !== void 0) {
+        clearTimeout(session.upgradeTimer);
+        session.upgradeTimer = void 0;
+      }
+      session.stage = "ready";
+      this.activePath = "p2p";
+      this.setP2pState("active");
+      this.startP2pKeepalive(session);
+      this.emitPathChange("p2p", "upgraded");
+      return;
+    }
+    if (session.stage !== "ready" || session.noise === void 0) {
+      this.teardownP2p("unexpected_frame", true);
+      return;
+    }
+    if (frameType === P2P_FRAME_PING) {
+      if (body.byteLength !== 8) {
+        this.teardownP2p("invalid_ping", true);
+        return;
+      }
+      try {
+        if (session.dc.readyState === "open") session.dc.send(encodeP2pControlFrame(P2P_FRAME_PONG, body));
+      } catch {
+        this.teardownP2p("pong_failed", true);
+      }
+      return;
+    }
+    if (frameType === P2P_FRAME_PONG) {
+      if (body.byteLength !== 8) this.teardownP2p("invalid_pong", true);
+      return;
+    }
+    if (frameType === P2P_FRAME_DATA_SINGLE || frameType === P2P_FRAME_DATA_MORE || frameType === P2P_FRAME_DATA_LAST) {
+      let message;
+      try {
+        const ciphertext = session.reassembler.push(frameType, body);
+        if (ciphertext === void 0) return;
+        this.p2pBytesReceived += ciphertext.byteLength;
+        message = session.incoming.decode(session.noise.decrypt(ciphertext));
+      } catch {
+        this.teardownP2p("decrypt_failed", true);
+        return;
+      }
+      if (message !== void 0) this.messageHandler?.(message);
+      return;
+    }
+    this.teardownP2p("unknown_frame", true);
+  }
+  startP2pKeepalive(session) {
+    const intervalMs = this.options.p2p?.keepaliveIntervalMs ?? P2P_KEEPALIVE_INTERVAL_MS;
+    const timeoutMs = this.options.p2p?.keepaliveTimeoutMs ?? P2P_KEEPALIVE_TIMEOUT_MS;
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) return;
+    session.keepaliveTimer = setInterval(() => {
+      if (this.p2pSession !== session || session.stage !== "ready") return;
+      const now = Date.now();
+      if (session.pingSentAt > 0 && now - Math.max(session.lastHeard, session.pingSentAt) >= timeoutMs) {
+        this.teardownP2p("keepalive_timeout", true);
+        return;
+      }
+      if (now - session.lastHeard >= intervalMs) {
+        this.sendP2pPing(session, now);
+      }
+    }, Math.max(100, Math.min(intervalMs, 5e3)));
+    session.keepaliveTimer.unref?.();
+  }
+  probeP2p(session, timeoutMs) {
+    const limit = timeoutMs ?? (this.options.p2p?.keepaliveTimeoutMs ?? P2P_KEEPALIVE_TIMEOUT_MS);
+    this.sendP2pPing(session, Date.now());
+    if (session.probeTimer !== void 0) clearTimeout(session.probeTimer);
+    session.probeTimer = setTimeout(() => {
+      session.probeTimer = void 0;
+      if (this.p2pSession !== session || session.stage !== "ready" || session.pingSentAt === 0) return;
+      this.teardownP2p("probe_timeout", true);
+    }, Math.max(50, limit));
+    session.probeTimer.unref?.();
+  }
+  sendP2pPing(session, now) {
+    if (session.dc.readyState !== "open") {
+      this.teardownP2p("datachannel_not_open", true);
+      return;
+    }
+    if (session.pingSentAt === 0) session.pingSentAt = now;
+    try {
+      session.dc.send(encodeP2pControlFrame(P2P_FRAME_PING, encodePingNonce(now)));
+    } catch {
+      this.teardownP2p("ping_failed", true);
+    }
+  }
+  teardownP2p(reason, notifyPeer) {
+    const session = this.p2pSession;
+    if (session === void 0) return;
+    this.p2pSession = void 0;
+    const wasReady = session.stage === "ready";
+    session.stage = "closed";
+    if (session.upgradeTimer !== void 0) {
+      clearTimeout(session.upgradeTimer);
+      session.upgradeTimer = void 0;
+    }
+    if (session.keepaliveTimer !== void 0) {
+      clearInterval(session.keepaliveTimer);
+      session.keepaliveTimer = void 0;
+    }
+    if (session.probeTimer !== void 0) {
+      clearTimeout(session.probeTimer);
+      session.probeTimer = void 0;
+    }
+    session.pendingLocalCandidates.length = 0;
+    session.pendingRemoteCandidates.length = 0;
+    session.reassembler.reset();
+    session.incoming.reset();
+    session.outgoing.reset();
+    session.noise?.destroy();
+    session.noise = void 0;
+    session.dc.onopen = null;
+    session.dc.onclose = null;
+    session.dc.onerror = null;
+    session.dc.onmessage = null;
+    session.dc.onbufferedamountlow = null;
+    session.pc.onicecandidate = null;
+    session.pc.ondatachannel = null;
+    session.pc.onconnectionstatechange = null;
+    session.pc.oniceconnectionstatechange = null;
+    if (notifyPeer && wasReady && session.dc.readyState === "open") {
+      try {
+        session.dc.send(encodeP2pControlFrame(P2P_FRAME_CLOSE));
+      } catch {
+      }
+    }
+    try {
+      session.dc.close();
+    } catch {
+    }
+    try {
+      void session.pc.close();
+    } catch {
+    }
+    if (notifyPeer && !this.closed && this.noise !== void 0 && this.noise.complete) {
+      this.sendSignal({ upgradeId: session.upgradeId, kind: "close", reason });
+    }
+    if (this.activePath === "p2p") {
+      this.activePath = "relay";
+      this.setP2pState("fallback");
+      this.emitPathChange("relay", reason);
+    } else if (!this.closed) {
+      this.setP2pState("fallback");
+    }
+  }
+  async sendOverP2p(session, data) {
+    if (this.p2pSession !== session || session.stage !== "ready" || session.noise === void 0 || this.closed) {
+      throw new Error("P2P channel is no longer active.");
+    }
+    const plaintextFrames = session.outgoing.encode(data);
+    const backpressureTimeoutMs = this.options.p2p?.backpressureTimeoutMs ?? P2P_BACKPRESSURE_TIMEOUT_MS;
+    try {
+      for (const plaintext of plaintextFrames) {
+        if (this.p2pSession !== session || session.stage !== "ready") {
+          throw new Error("P2P channel closed during send.");
+        }
+        const ciphertext = session.noise.encrypt(plaintext);
+        const wireFrames = encodeP2pDataFrames(ciphertext);
+        for (const frame of wireFrames) {
+          await waitForDataChannelCapacity(session.dc, backpressureTimeoutMs);
+          if (this.p2pSession !== session || session.stage !== "ready" || session.dc.readyState !== "open") {
+            throw new Error("P2P channel closed while waiting for buffer capacity.");
+          }
+          session.dc.send(frame);
+        }
+        this.p2pBytesSent += ciphertext.byteLength;
+      }
+    } catch (error) {
+      this.teardownP2p("send_failed", true);
+      throw error;
+    }
+  }
+  async sendOverRelay(data) {
     const plaintextFrames = this.outgoing.encode(data);
     try {
       for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext));
@@ -14968,11 +16254,180 @@ function rawToUint8Array(raw) {
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   return Buffer.concat(raw);
 }
+
+// src/p2p-webrtc-node.ts
+function toBytes3(raw) {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  return void 0;
+}
+function wrapDataChannel(raw) {
+  const wrapper = {
+    get label() {
+      return raw.label;
+    },
+    get ordered() {
+      return raw.ordered;
+    },
+    get readyState() {
+      return raw.readyState;
+    },
+    get bufferedAmount() {
+      return raw.bufferedAmount;
+    },
+    get bufferedAmountLowThreshold() {
+      return raw.bufferedAmountLowThreshold;
+    },
+    set bufferedAmountLowThreshold(value) {
+      raw.bufferedAmountLowThreshold = value;
+    },
+    onopen: null,
+    onclose: null,
+    onerror: null,
+    onmessage: null,
+    onbufferedamountlow: null,
+    send(data) {
+      raw.send(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+    },
+    close() {
+      try {
+        raw.close();
+      } catch {
+      }
+    }
+  };
+  raw.onopen = () => {
+    wrapper.onopen?.();
+  };
+  raw.onclose = () => {
+    wrapper.onclose?.();
+  };
+  raw.onerror = (event) => {
+    wrapper.onerror?.(event);
+  };
+  raw.onbufferedamountlow = () => {
+    wrapper.onbufferedamountlow?.();
+  };
+  raw.onmessage = (event) => {
+    const bytes = toBytes3(event.data);
+    if (bytes !== void 0) wrapper.onmessage?.(bytes);
+  };
+  return wrapper;
+}
+function wrapPeerConnection(raw) {
+  const wrapper = {
+    get connectionState() {
+      return raw.connectionState;
+    },
+    get iceConnectionState() {
+      return raw.iceConnectionState;
+    },
+    get localDescription() {
+      const ld = raw.localDescription;
+      if (!ld || ld.type !== "offer" && ld.type !== "answer" || typeof ld.sdp !== "string") return null;
+      return { type: ld.type, sdp: ld.sdp };
+    },
+    onicecandidate: null,
+    ondatachannel: null,
+    onconnectionstatechange: null,
+    oniceconnectionstatechange: null,
+    createDataChannel(label, init) {
+      return wrapDataChannel(raw.createDataChannel(label, { ordered: init.ordered }));
+    },
+    async createOffer() {
+      const desc = await raw.createOffer();
+      return { type: "offer", sdp: desc.sdp };
+    },
+    async createAnswer() {
+      const desc = await raw.createAnswer();
+      return { type: "answer", sdp: desc.sdp };
+    },
+    async setLocalDescription(desc) {
+      await raw.setLocalDescription(desc);
+    },
+    async setRemoteDescription(desc) {
+      await raw.setRemoteDescription(desc);
+    },
+    async addIceCandidate(candidate) {
+      if (candidate === null) {
+        await raw.addIceCandidate(null);
+        return;
+      }
+      await raw.addIceCandidate({
+        candidate: candidate.candidate,
+        sdpMid: candidate.sdpMid ?? void 0,
+        sdpMLineIndex: candidate.sdpMLineIndex ?? void 0
+      });
+    },
+    close() {
+      raw.onicecandidate = null;
+      raw.ondatachannel = null;
+      raw.onconnectionstatechange = null;
+      raw.oniceconnectionstatechange = null;
+      return raw.close().catch(() => void 0);
+    }
+  };
+  raw.onicecandidate = (event) => {
+    const c = event?.candidate;
+    if (!c || typeof c.candidate !== "string" || c.candidate.length === 0) {
+      wrapper.onicecandidate?.(null);
+      return;
+    }
+    wrapper.onicecandidate?.({
+      candidate: c.candidate,
+      sdpMid: c.sdpMid ?? null,
+      sdpMLineIndex: c.sdpMLineIndex ?? null
+    });
+  };
+  raw.ondatachannel = (event) => {
+    if (event?.channel) wrapper.ondatachannel?.(wrapDataChannel(event.channel));
+  };
+  raw.onconnectionstatechange = () => {
+    wrapper.onconnectionstatechange?.();
+  };
+  raw.oniceconnectionstatechange = () => {
+    wrapper.oniceconnectionstatechange?.();
+  };
+  return wrapper;
+}
+var cachedPromise = null;
+function loadNodeWebRtcRuntime() {
+  if (cachedPromise !== null) return cachedPromise;
+  cachedPromise = (async () => {
+    try {
+      const specifier = "werift";
+      const mod3 = await import(specifier);
+      if (typeof mod3.RTCPeerConnection !== "function") return null;
+      const PeerCtor = mod3.RTCPeerConnection;
+      return {
+        createPeerConnection(config) {
+          const pc = new PeerCtor({
+            iceServers: config.iceServers.map((s) => ({ urls: s.urls })),
+            // Never secretly contact a hard-coded third-party STUN server when the user
+            // configured custom or empty STUN servers; use W3C standard Trickle ICE.
+            iceUseDefaultStunServer: false,
+            iceGatheringCompletion: "standard"
+          });
+          return wrapPeerConnection(pc);
+        }
+      };
+    } catch {
+      return null;
+    }
+  })();
+  return cachedPromise;
+}
+async function isNodeWebRtcAvailable() {
+  return await loadNodeWebRtcRuntime() !== null;
+}
 export {
   BINARY_RELAY_HEADER_BYTES,
   BINARY_RELAY_VERSION,
   BINARY_RPC_FEATURE,
   BaseTransport,
+  BoundedIdSet,
+  DEFAULT_P2P_STUN_SERVERS,
   DeviceRegistry,
   DirectHostLink,
   HostLink,
@@ -14987,6 +16442,29 @@ export {
   NOISE_IK_PROTOCOL,
   NoiseIkSession,
   NoiseSessionError,
+  P2P_BACKPRESSURE_TIMEOUT_MS,
+  P2P_BUFFERED_HIGH_WATER,
+  P2P_BUFFERED_LOW_WATER,
+  P2P_CHUNK_BYTES,
+  P2P_DATA_CHANNEL_LABEL,
+  P2P_FRAME_CLOSE,
+  P2P_FRAME_DATA_LAST,
+  P2P_FRAME_DATA_MORE,
+  P2P_FRAME_DATA_SINGLE,
+  P2P_FRAME_HANDSHAKE_1,
+  P2P_FRAME_HANDSHAKE_2,
+  P2P_FRAME_PING,
+  P2P_FRAME_PONG,
+  P2P_KEEPALIVE_INTERVAL_MS,
+  P2P_KEEPALIVE_TIMEOUT_MS,
+  P2P_MAX_CANDIDATES_PER_UPGRADE,
+  P2P_MAX_CANDIDATE_BYTES,
+  P2P_MAX_FRAME_BYTES,
+  P2P_MAX_SDP_BYTES,
+  P2P_MAX_STUN_SERVERS,
+  P2P_UPGRADE_TIMEOUT_MS,
+  P2P_WEBRTC_FEATURE,
+  P2pDataReassembler,
   PROTOCOL_VERSION,
   PUSH_ENVELOPE_VERSION,
   RELAY_BINARY_CAPABILITY,
@@ -14999,10 +16477,12 @@ export {
   SecureMessageCodec,
   SecureTransport,
   acceptNegotiatedCapabilities,
+  buildIceServers,
   controlFrameTypes,
   createControlFrame,
   createMessage,
   createNoisePrologue,
+  createP2pNoisePrologue,
   createRpcRequest,
   decodeBinaryRelayFrame,
   decodeControlFrame,
@@ -15014,15 +16494,24 @@ export {
   encodeControlFrame,
   encodeHandshakeHello,
   encodeMessage,
+  encodeP2pControlFrame,
+  encodeP2pDataFrames,
+  encodePingNonce,
   fromBase64Url,
   generateKeyPair,
   isBinaryReply,
+  isLikelyJsonRemoteMessage,
+  isNodeWebRtcAvailable,
   isPublicIpAddress,
   isUrgentNoticeKind,
   isValidPushEndpoint,
+  loadNodeWebRtcRuntime,
   messageTypes,
+  normalizeStunServerUrl,
+  normalizeStunServers,
   openPushEnvelope,
   pairingUri,
+  parseP2pSignal,
   parsePairingUri,
   parsePushEnvelope,
   randomToken,
@@ -15031,6 +16520,7 @@ export {
   utf8ByteLength,
   uuidBytesToHex,
   uuidToBytes,
+  waitForDataChannelCapacity,
   waitForRelayCapacity,
   withBinary
 };

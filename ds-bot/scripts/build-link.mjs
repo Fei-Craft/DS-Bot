@@ -19,6 +19,9 @@ export async function bundleLink() {
     preserveSymlinks: true,
     entryPoints: ['src/node.ts'],
     bundle: true,
+    // Pure-JS WebRTC runtime (`werift`) is an optional runtime dependency so link.js
+    // stays compact and hosts without it degrade safely to Relay.
+    external: ['werift'],
     format: 'esm',
     platform: 'node',
     target: 'node22',

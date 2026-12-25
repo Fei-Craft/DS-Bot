@@ -137,8 +137,10 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   const app = patchedManifest.manifest.application[0]
   assert.equal(app.provider.length, 1)
   assert.equal(app.provider[0].$['android:authorities'], '${applicationId}.dsbot.apkprovider')
-  assert.equal(app.service.length, 2)
+  assert.equal(app.service.length, 3)
   assert.equal(app.service[0].$['android:foregroundServiceType'], 'remoteMessaging')
+  assert.equal(app.service[2].$['android:name'], 'com.oney.WebRTCModule.MediaProjectionService')
+  assert.equal(app.service[2].$['tools:node'], 'remove')
   assert.equal(app.receiver.length, 2)
   assert.equal(app.receiver[0].$['android:exported'], 'true')
   const queryIntents = patchedManifest.manifest.queries[0].intent
@@ -156,7 +158,7 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   // Re-running patchManifest does not duplicate entries.
   const again = patchManifest(patchedManifest)
   assert.equal(again.manifest.application[0].provider.length, 1)
-  assert.equal(again.manifest.application[0].service.length, 2)
+  assert.equal(again.manifest.application[0].service.length, 3)
   assert.equal(again.manifest.application[0].receiver.length, 2)
   assert.equal(again.manifest.queries[0].intent.length, queryIntents.length)
   assert.ok(KOTLIN_FILES.length >= 16)
