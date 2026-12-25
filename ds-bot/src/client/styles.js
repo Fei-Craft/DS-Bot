@@ -210,8 +210,8 @@ body[data-ds-dark-theme] .bt-bubble .bt-md{color:color-mix(in srgb,var(--bt-ink)
 /* line-height:1 keeps the monospace line box from making an inline code line taller. */
 .bt-bubble .bt-md :not(pre)>code{line-height:1;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .bt-bubble :is(img,video),.bt-ububble :is(img,video){max-width:100%;height:auto}
-.bt-bubble a[href^="${MENTION_ORIGIN}"]{text-decoration:none;font-weight:400;cursor:pointer;white-space:nowrap}
-.bt-bubble a[href^="${MENTION_ORIGIN}"]::before{content:"";display:inline-block;width:16px;height:16px;margin-right:3px;vertical-align:-3px;background:currentColor;-webkit-mask:${DEFAULT_MASK} center/contain no-repeat;mask:${DEFAULT_MASK} center/contain no-repeat}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"]{text-decoration:none;font-weight:400;cursor:pointer;white-space:nowrap}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"]::before{content:"";display:inline-block;width:16px;height:16px;margin-right:3px;vertical-align:-3px;background:currentColor;-webkit-mask:${DEFAULT_MASK} center/contain no-repeat;mask:${DEFAULT_MASK} center/contain no-repeat}
 .bt-group-msg{display:flex;flex-direction:column;gap:4px;margin:16px 0 0}
 .bt-group-msg:first-child{margin-top:0}
 .bt-group-msg[data-chain-prev]{margin-top:4px}
@@ -2109,7 +2109,7 @@ body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collap
 // Rules that re-skin the shell's own elements (the `[class*=…]` overrides) drop out, so
 // Settings can show in Agent mode without dressing DSH's page in Bot mode.
 const ROOT_SELECTOR = /^(?:html\s+)?(?:body|:root)(?:\[[^\]]*\])*$/
-const ownSelector = selector => selector.includes('.bt-') && !/\[class[*^$]?=/.test(selector)
+const ownSelector = selector => (selector.includes('.bt-') || selector.includes('[data-status-ind]')) && !/\[class[*^$]?=/.test(selector)
 function splitTopLevel(text, separator) {
   const parts = []
   let depth = 0

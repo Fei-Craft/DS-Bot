@@ -45277,8 +45277,8 @@ body[data-ds-dark-theme] .bt-bubble .bt-md{color:color-mix(in srgb,var(--bt-ink)
 /* line-height:1 keeps the monospace line box from making an inline code line taller. */
 .bt-bubble .bt-md :not(pre)>code{line-height:1;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .bt-bubble :is(img,video),.bt-ububble :is(img,video){max-width:100%;height:auto}
-.bt-bubble a[href^="${MENTION_ORIGIN}"]{text-decoration:none;font-weight:400;cursor:pointer;white-space:nowrap}
-.bt-bubble a[href^="${MENTION_ORIGIN}"]::before{content:"";display:inline-block;width:16px;height:16px;margin-right:3px;vertical-align:-3px;background:currentColor;-webkit-mask:${DEFAULT_MASK} center/contain no-repeat;mask:${DEFAULT_MASK} center/contain no-repeat}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"]{text-decoration:none;font-weight:400;cursor:pointer;white-space:nowrap}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"]::before{content:"";display:inline-block;width:16px;height:16px;margin-right:3px;vertical-align:-3px;background:currentColor;-webkit-mask:${DEFAULT_MASK} center/contain no-repeat;mask:${DEFAULT_MASK} center/contain no-repeat}
 .bt-group-msg{display:flex;flex-direction:column;gap:4px;margin:16px 0 0}
 .bt-group-msg:first-child{margin-top:0}
 .bt-group-msg[data-chain-prev]{margin-top:4px}
@@ -47168,7 +47168,7 @@ body[data-bt-effects=off] .bt-typing-task:active:not(:disabled){scale:none!impor
 body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label,.bt-event-group-panel){animation:none!important}
 `;
 var ROOT_SELECTOR = /^(?:html\s+)?(?:body|:root)(?:\[[^\]]*\])*$/;
-var ownSelector = (selector) => selector.includes(".bt-") && !/\[class[*^$]?=/.test(selector);
+var ownSelector = (selector) => (selector.includes(".bt-") || selector.includes("[data-status-ind]")) && !/\[class[*^$]?=/.test(selector);
 function splitTopLevel(text, separator) {
   const parts = [];
   let depth = 0;
@@ -47471,10 +47471,11 @@ var GLYPHS = {
   ],
   error: [RING, ["path", { d: "M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8" }]],
   unread: [RING, ["circle", { cx: 6, cy: 6, r: 2.25, ...DOT_PROPS }]],
-  ok: [RING, ["path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5" }]]
+  ok: [RING, ["path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5" }]],
+  muted: [RING, ["path", { d: "M3.8 6h4.4" }]]
 };
-function StatusIndicator({ state = "ok", size = "sm", label, decorative = false, className = "" }) {
-  const safeState = Object.hasOwn(GLYPHS, state) ? state : "ok";
+function StatusIndicator({ state = "muted", size = "sm", label, decorative = false, className = "" }) {
+  const safeState = Object.hasOwn(GLYPHS, state) ? state : "muted";
   return (0, import_react7.createElement)("span", {
     className: className || "bt-status-ind",
     "data-status-ind": "",
@@ -47494,6 +47495,7 @@ var STATUS_INDICATOR_CSS = `
 :where([data-status-ind][data-state=error]){color:var(--bt-danger)}
 :where([data-status-ind][data-state=ok]){color:color-mix(in srgb,var(--bt-green) 62%,var(--bt-ink))}
 :where(body[data-ds-dark-theme] [data-status-ind][data-state=ok]){color:var(--bt-green)}
+:where([data-status-ind][data-state=muted]){color:var(--bt-ink-2)}
 :where([data-status-ind][data-state=working] svg){animation:bt-status-spin 1.1s linear infinite}
 @keyframes bt-status-spin{to{transform:rotate(360deg)}}
 :where(body[data-bt-effects=reduced] [data-status-ind][data-state=working] svg),:where(body[data-bt-effects=off] [data-status-ind][data-state=working] svg){animation:none}
@@ -47528,7 +47530,7 @@ function DeepViewRow({
   children = null
 }) {
   const running = phase === "preparing" || phase === "start";
-  const statusState = running ? "working" : isError ? "error" : "ok";
+  const statusState = running ? "working" : isError || tone === "error" || tone === "danger" ? "error" : tone === "warn" ? "alert" : tone === "muted" ? "muted" : "ok";
   const interactive = hasBody || typeof onToggle === "function";
   const headContent = [
     (0, import_react8.createElement)(StatusIndicator, {
@@ -48295,7 +48297,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-dot{margin-top:4px}
 .bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
-.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
+.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:18px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
 @media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,.dsb-tool-chev,:where(.bt-q-foot>button){transition:none}}

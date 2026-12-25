@@ -16,11 +16,11 @@ const { outputFiles } = await build({
     contents: [
       "export { StatusIndicator, CONTROLS_CSS } from './src/client/ui/controls.js'",
       "export { STATUS_INDICATOR_CSS } from './src/client/ui/status-indicator.js'",
-      "export { StatusIndicator as IndexedStatusIndicator } from './src/client/ui/index.js'",
+      "export { StatusIndicator as IndexedStatusIndicator, UI_CSS } from './src/client/ui/index.js'",
       "export { DeepViewRow } from './src/client/ui/deep-view-row.js'",
       "export { TeamSidebar } from './src/client/sidebar.js'",
       "export { SettingsPages } from './src/client/settings.js'",
-      "export { SHELL_CSS } from './src/client/styles.js'",
+      "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
       "export { themeVars } from './src/client/themes.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -63,7 +63,7 @@ runInNewContext(outputFiles[0].text, {
       : new Proxy({}, { get: () => () => null })),
 })
 
-const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, STATUS_INDICATOR_CSS, DeepViewRow, TeamSidebar, SettingsPages, SHELL_CSS, themeVars } = mod.exports
+const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, STATUS_INDICATOR_CSS, UI_CSS, DeepViewRow, TeamSidebar, SettingsPages, SHELL_CSS, botOwnCss, themeVars } = mod.exports
 
 const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
@@ -98,12 +98,13 @@ const serializeSvg = (node) => {
 
 test('StatusIndicator is exported from ui/index.js and renders a distinct SVG shape for every state', () => {
   assert.equal(StatusIndicator, IndexedStatusIndicator)
-  const states = ['working', 'alert', 'error', 'unread', 'ok']
+  const states = ['working', 'alert', 'error', 'unread', 'ok', 'muted']
   const shapes = new Set()
   for (const state of states) {
     const tree = expand(react.createElement(StatusIndicator, { state, size: 'md', label: `State ${state}` }))
     assert.equal(tree.props['data-state'], state)
     assert.equal(tree.props['data-size'], 'md')
+    assert.equal(tree.props.className, 'bt-status-ind')
     assert.equal(tree.props.role, 'img')
     assert.equal(tree.props['aria-label'], `State ${state}`)
     assert.equal(tree.props['aria-hidden'], undefined)
@@ -113,6 +114,9 @@ test('StatusIndicator is exported from ui/index.js and renders a distinct SVG sh
     shapes.add(serializeSvg(svg))
   }
   assert.equal(shapes.size, states.length, 'Every StatusIndicator state must render a unique SVG shape')
+
+  const unknownTree = expand(react.createElement(StatusIndicator, { state: 'nonexistent' }))
+  assert.equal(unknownTree.props['data-state'], 'muted', 'Unknown states must fall back to neutral muted instead of ok')
 })
 
 test('StatusIndicator sets aria-hidden when decorative or unlabeled to avoid duplicate speech', () => {
@@ -127,7 +131,7 @@ test('StatusIndicator sets aria-hidden when decorative or unlabeled to avoid dup
   assert.equal(unlabeled.props['aria-label'], undefined)
 })
 
-test('DeepViewRow maps running, isError, and completed states to StatusIndicator glyphs', () => {
+test('DeepViewRow maps running, isError, tone, and completed states to StatusIndicator glyphs', () => {
   const runningTree = expand(react.createElement(DeepViewRow, { label: 'Read', phase: 'start' }))
   const [runningInd] = walk(runningTree, node => node.props?.['data-status-ind'] !== undefined)
   assert.equal(runningInd.props['data-state'], 'working')
@@ -137,6 +141,20 @@ test('DeepViewRow maps running, isError, and completed states to StatusIndicator
   const [errorInd] = walk(errorTree, node => node.props?.['data-status-ind'] !== undefined)
   assert.equal(errorInd.props['data-state'], 'error')
   assert.equal(errorInd.props['aria-hidden'], true)
+
+  const warnTree = expand(react.createElement(DeepViewRow, { label: 'Question', phase: 'result', tone: 'warn' }))
+  const [warnInd] = walk(warnTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(warnInd.props['data-state'], 'alert')
+  assert.equal(warnInd.props['aria-hidden'], true)
+
+  const mutedTree = expand(react.createElement(DeepViewRow, { label: 'Plan', phase: 'result', tone: 'muted' }))
+  const [mutedInd] = walk(mutedTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(mutedInd.props['data-state'], 'muted')
+  assert.equal(mutedInd.props['aria-hidden'], true)
+
+  const dangerToneTree = expand(react.createElement(DeepViewRow, { label: 'Plan', phase: 'result', tone: 'danger' }))
+  const [dangerToneInd] = walk(dangerToneTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(dangerToneInd.props['data-state'], 'error')
 
   const okTree = expand(react.createElement(DeepViewRow, { label: 'Read', phase: 'end', duration: '0.4s' }))
   const [okInd] = walk(okTree, node => node.props?.['data-status-ind'] !== undefined)
@@ -247,15 +265,29 @@ test('SettingsPages renders StatusIndicator glyphs for models, connect, and plug
   ])
 })
 
-test('app.css applies persistent default underlines to markdown and code URL links while excluding button/card anchors', () => {
+test('app.css applies persistent default underlines to markdown and code URL links while excluding button/card/mention anchors', () => {
   const css = readFileSync(join(ROOT, 'app/ui/src/app.css'), 'utf8')
   assert.match(css, /\.md_markdown a\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
-  assert.match(css, /\.md_markdown a:is\(\[role=button\],\[class\*="btn"\],\[class\*="card"\]\)\{text-decoration:none\}/)
+  assert.match(css, /\.md_markdown a:is\(\[role=button\],\[class\*="btn"\],\[class\*="card"\],\[href\^="https:\/\/bots\.local\/"\]\)\{text-decoration:none\}/)
+  assert.match(SHELL_CSS, /:is\(\.bt-bubble,\.bt-ububble\) a\[href\^="https:\/\/bots\.local\/"\]\{text-decoration:none;/)
   assert.match(css, /\.md_markdown a\.dsb-code-url\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
   assert.match(css, /@keyframes dsb-tool-pulse\{0%,100%\{opacity:1\}50%\{opacity:\.35\}\}/)
   assert.match(css, /body\[data-bt-effects=off\] :is\([^)]*\.dsb-pending-dot[^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot[^)]*\)\{animation:none\}/)
   assert.match(css, /body\[data-bt-effects=reduced\] :is\([^)]*\.dsb-pending-dot[^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot[^)]*\)\{animation:none\}/)
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^\n]*\.dsb-pending-dot,[^\n]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot[^\n]*\{animation:none\}\}/)
+})
+
+test('botOwnCss(UI_CSS + SHELL_CSS) preserves StatusIndicator sizing, colors, and motion-gating rules in Agent mode Settings', () => {
+  const agentCss = botOwnCss(UI_CSS + SHELL_CSS)
+  assert.match(agentCss, /:where\(\[data-status-ind\]\)\{[^}]*display:inline-flex/)
+  assert.match(agentCss, /:where\(\[data-status-ind\]\[data-size=sm\]\)\{width:10px;height:10px\}/)
+  assert.match(agentCss, /:where\(\[data-status-ind\]\[data-size=md\]\)\{width:12px;height:12px\}/)
+  assert.match(agentCss, /:where\(\[data-status-ind\] svg\)\{display:block;width:100%;height:100%;overflow:visible\}/)
+  assert.match(agentCss, /:where\(\[data-status-ind\]\[data-state=alert\]\)\{color:var\(--bt-warn\)\}/)
+  assert.match(agentCss, /:where\(\[data-status-ind\]\[data-state=ok\]\)\{color:color-mix\(/)
+  assert.match(agentCss, /:where\(\[data-status-ind\]\[data-state=muted\]\)\{color:var\(--bt-ink-2\)\}/)
+  assert.match(agentCss, /:where\(body\[data-bt-effects=reduced\] \[data-status-ind\]\[data-state=working\] svg\)/)
+  assert.match(agentCss, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\[data-status-ind\]\[data-state=working\] svg/)
 })
 
 test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=reduced|off], and meets >=3:1 contrast from real CSS tokens across all 10 built-in theme modes', () => {
@@ -301,21 +333,29 @@ test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=reduced|o
   const hexToRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
   const rgbToHex = rgb => `#${rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
 
-  const resolveCssColor = (expr, vars, depth = 0) => {
+  const resolveCssColor = (expr, vars, bgHex = null, depth = 0) => {
     assert.ok(depth < 8, `Cyclic CSS color expression: ${expr}`)
     const trimmed = expr.trim()
     if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase()
+    const rgbaMatch = trimmed.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d*(?:\.\d+)?))?\s*\)$/i)
+    if (rgbaMatch) {
+      const rgb = [Number(rgbaMatch[1]), Number(rgbaMatch[2]), Number(rgbaMatch[3])]
+      const alpha = rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4])
+      if (alpha >= 1 || !bgHex) return rgbToHex(rgb)
+      const bg = hexToRgb(bgHex)
+      return rgbToHex(rgb.map((v, i) => v * alpha + bg[i] * (1 - alpha)))
+    }
     const varMatch = trimmed.match(/^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)$/i)
     if (varMatch) {
       const raw = vars[varMatch[1]] ?? varMatch[2]
       assert.ok(raw, `Missing CSS variable ${varMatch[1]}`)
-      return resolveCssColor(raw, vars, depth + 1)
+      return resolveCssColor(raw, vars, bgHex, depth + 1)
     }
     const mixMatch = trimmed.match(/^color-mix\(\s*in srgb\s*,\s*(.+?)\s+(\d+(?:\.\d+)?)%\s*,\s*(.+?)\s*\)$/i)
     if (mixMatch) {
-      const c1 = hexToRgb(resolveCssColor(mixMatch[1], vars, depth + 1))
+      const c1 = hexToRgb(resolveCssColor(mixMatch[1], vars, bgHex, depth + 1))
       const p1 = Number(mixMatch[2]) / 100
-      const c2 = hexToRgb(resolveCssColor(mixMatch[3], vars, depth + 1))
+      const c2 = hexToRgb(resolveCssColor(mixMatch[3], vars, bgHex, depth + 1))
       return rgbToHex(c1.map((v, i) => v * p1 + c2[i] * (1 - p1)))
     }
     assert.fail(`Unsupported CSS color expression in STATUS_INDICATOR_CSS: ${expr}`)
@@ -326,11 +366,11 @@ test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=reduced|o
       const dark = modeName === 'dark'
       const m = theme[modeName]
       const vars = { ...(dark ? baseDarkVars : baseLightVars), ...themeVars(m, dark) }
-      for (const state of ['working', 'unread', 'alert', 'error', 'ok']) {
+      for (const state of ['working', 'unread', 'alert', 'error', 'ok', 'muted']) {
         const expr = (dark && statusExprs.dark[state]) || statusExprs.light[state]
         assert.ok(expr, `STATUS_INDICATOR_CSS must declare color for state=${state}`)
-        const fg = resolveCssColor(expr, vars)
         for (const surface of ['bg', 'sidebar', 'card']) {
+          const fg = resolveCssColor(expr, vars, m[surface])
           const ratio = contrast(fg, m[surface])
           assert.ok(ratio >= 3.0, `${id}/${modeName} ${state} (${expr} -> ${fg}) on ${surface} (${m[surface]}): ${ratio.toFixed(2)} < 3.0`)
         }

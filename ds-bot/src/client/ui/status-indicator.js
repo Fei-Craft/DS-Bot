@@ -21,12 +21,13 @@ const GLYPHS = {
   error: [RING, ['path', { d: 'M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8' }]],
   unread: [RING, ['circle', { cx: 6, cy: 6, r: 2.25, ...DOT_PROPS }]],
   ok: [RING, ['path', { d: 'M3.7 6.15 5.25 7.7 8.4 4.5' }]],
+  muted: [RING, ['path', { d: 'M3.8 6h4.4' }]],
 }
 
 // Pass `label` for standalone indicators (`role="img"`); pass `decorative` when the
 // enclosing button already carries the status in its accessible name.
-export function StatusIndicator({ state = 'ok', size = 'sm', label, decorative = false, className = '' }) {
-  const safeState = Object.hasOwn(GLYPHS, state) ? state : 'ok'
+export function StatusIndicator({ state = 'muted', size = 'sm', label, decorative = false, className = '' }) {
+  const safeState = Object.hasOwn(GLYPHS, state) ? state : 'muted'
   return h('span', {
     className: className || 'bt-status-ind',
     'data-status-ind': '',
@@ -47,6 +48,7 @@ export const STATUS_INDICATOR_CSS = `
 :where([data-status-ind][data-state=error]){color:var(--bt-danger)}
 :where([data-status-ind][data-state=ok]){color:color-mix(in srgb,var(--bt-green) 62%,var(--bt-ink))}
 :where(body[data-ds-dark-theme] [data-status-ind][data-state=ok]){color:var(--bt-green)}
+:where([data-status-ind][data-state=muted]){color:var(--bt-ink-2)}
 :where([data-status-ind][data-state=working] svg){animation:bt-status-spin 1.1s linear infinite}
 @keyframes bt-status-spin{to{transform:rotate(360deg)}}
 :where(body[data-bt-effects=reduced] [data-status-ind][data-state=working] svg),:where(body[data-bt-effects=off] [data-status-ind][data-state=working] svg){animation:none}

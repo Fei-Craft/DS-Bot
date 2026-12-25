@@ -191,6 +191,7 @@ export function AskQuestionToolView({ block, phase, useDisclosure }) {
     badges,
     phase,
     isError,
+    tone: statusMeta.tone ?? 'muted',
     duration: formatToolDuration(block, phase),
     expanded: disclosure.expanded,
     onToggle: disclosure.toggle,

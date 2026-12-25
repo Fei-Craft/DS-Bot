@@ -33,7 +33,11 @@ export function DeepViewRow({
   children = null,
 }) {
   const running = phase === 'preparing' || phase === 'start'
-  const statusState = running ? 'working' : isError ? 'error' : 'ok'
+  const statusState = running ? 'working'
+    : isError || tone === 'error' || tone === 'danger' ? 'error'
+      : tone === 'warn' ? 'alert'
+        : tone === 'muted' ? 'muted'
+          : 'ok'
   const interactive = hasBody || typeof onToggle === 'function'
   const headContent = [
     h(StatusIndicator, {
