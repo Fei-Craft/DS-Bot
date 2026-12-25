@@ -132,6 +132,7 @@ export const KO = {
   'Session statistics': '세션 통계',
   'System prompt': '시스템 프롬프트',
   'Enter while running': '실행 중 Enter',
+  'Always open full settings': '항상 전체 설정 열기',
   'Queue': '대기열',
   'Steer': '즉시 개입',
   'Open a side chat': '사이드 채팅 열기',

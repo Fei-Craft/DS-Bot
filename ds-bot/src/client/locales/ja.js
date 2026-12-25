@@ -132,6 +132,7 @@ export const JA = {
   'Session statistics': 'セッション統計',
   'System prompt': 'システムプロンプト',
   'Enter while running': '実行中の Enter',
+  'Always open full settings': '常にフル設定を開く',
   'Queue': 'キュー',
   'Steer': '割り込み',
   'Open a side chat': 'サイドチャットを開く',

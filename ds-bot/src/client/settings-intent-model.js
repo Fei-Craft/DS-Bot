@@ -122,6 +122,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
   if (!(dsh?.items ?? []).some(item => item.id === 'composer-enter')) {
     pref('enter-while-running', 'Enter while running', 'General', { kind: 'choice', value: runningEnterMode(prefs), options: [['queue', t('Queue')], ['steer', t('Steer')]] }, runningEnter => ({ runningEnter }))
   }
+  pref('settings-expanded', 'Always open full settings', 'General', { kind: 'switch', value: prefs.settingsExpanded === true }, settingsExpanded => ({ settingsExpanded }))
   pref('default-model', 'Default model', 'New Bots', { kind: 'model', value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, defaultBotModel => ({ defaultBotModel }))
   pref('approval-model', 'Approval model', 'Approvals', { kind: 'model', value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, approvalModel => ({ approvalModel }))
   pref('memory', 'Bring up related memory', 'Memory', { kind: 'switch', value: prefs.memoryAutoRecall !== false }, memoryAutoRecall => ({ memoryAutoRecall }))
@@ -211,14 +212,17 @@ export function intentCatalog(context) {
   const controls = settingControls(context)
   const places = new Map()
   const homes = new Map()
-  for (const entry of settingEntries(context)) {
+  const settings = settingEntries(context)
+  const entities = entityEntries(context)
+  for (const entry of settings) {
     if (controls.has(entry.id)) homes.set(entry.id, entry)
     else if (!places.has(entry.id)) places.set(entry.id, entry)
   }
-  for (const entry of entityEntries(context)) places.set(`go:${entry.id}`, entry)
+  for (const entry of entities) places.set(`go:${entry.id}`, entry)
   for (const bot of context.roster.bots ?? []) places.set(`go:bot:${bot.id}`, { id: `bot:${bot.id}`, kind: 'bot', bot, title: bot.name, meta: t('Bot settings'), page: 'bots', target: bot.id })
   for (const room of context.roster.rooms ?? []) places.set(`go:room:${room.id}`, { id: `room:${room.id}`, kind: 'room', room, title: room.name, meta: t('Group settings'), page: 'groups', target: room.id })
-  return { controls, places, homes, models: intentModels(context.roster) }
+  const namedEntries = [...homes.values(), ...places.values()].map(hit => ({ id: placeId(hit), hit }))
+  return { controls, places, homes, namedEntries, searchIndex: { settings, entities }, models: intentModels(context.roster) }
 }
 
 const both = (source, shown) => (source && source !== shown ? `${source} (${shown})` : shown)
@@ -299,15 +303,25 @@ const byValue = (clause, controls) => [...controls.values()]
 export function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   const rows = []
   const clauses = String(text ?? '').split(CLAUSE).map(part => part?.trim()).filter(Boolean)
+  const hitCache = new Map()
+  const lookup = (words) => {
+    if (words === '') return []
+    let cached = hitCache.get(words)
+    if (cached === undefined) {
+      cached = searchHits(words, context, catalog.searchIndex)
+      hitCache.set(words, cached)
+    }
+    return cached
+  }
   // The figure in "font size 16" is a value, so the words before it are what to look for.
   // Wishes set apart by spaces alone find nothing as one phrase.
-  const finds = words => words !== '' && searchHits(words, context).length > 0
+  const finds = words => lookup(words).length > 0
   const phrases = clauses.flatMap((clause) => {
     const words = clause.replace(FIGURE, '').replace(ASK, '').trim()
     return finds(clause) ? [clause] : finds(words) ? [words] : (words || clause).split(/\s+/)
   })
   const found = phrases.map((phrase) => {
-    const hits = searchHits(phrase, context).map(hit => ({ id: placeId(hit), hit }))
+    const hits = lookup(phrase).map(hit => ({ id: placeId(hit), hit }))
     // A name in full brings what has it and nothing else; a page comes with all its settings.
     const named = namedRows(phrase, catalog)
     if (named.length > 0) return named
@@ -339,8 +353,8 @@ function rowsNamed(text, rows) {
   return named.length > 0 ? named : rows.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta))
 }
 /** The rows for words that are a name in full. It needs no model to find them. */
-export const namedRows = (text, { homes, places }) => (plain(text) === '' ? []
-  : rowsNamed(text, [...homes.values(), ...places.values()].map(hit => ({ id: placeId(hit), hit }))))
+export const namedRows = (text, { homes, places, namedEntries }) => (plain(text) === '' ? []
+  : rowsNamed(text, namedEntries ?? [...homes.values(), ...places.values()].map(hit => ({ id: placeId(hit), hit }))))
 
 export const holdsSecret = text => detectSecrets(String(text ?? '')).length > 0
 

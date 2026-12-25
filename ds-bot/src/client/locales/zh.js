@@ -3908,6 +3908,7 @@ const HOST_ZH = {
   'Open config file': '打开配置文件',
   'Open folder': '打开文件夹',
   'Enter while running': '运行中按 Enter',
+  'Always open full settings': '默认展开完整设置页',
   'Queue': '排队',
   'Steer': '插话',
   'Open a side chat': '打开侧边对话',
