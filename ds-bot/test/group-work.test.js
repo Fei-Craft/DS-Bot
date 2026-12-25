@@ -11473,3 +11473,55 @@ test('delete_group binds descendant works of a room work', async (t) => {
   assert.match(String(refused), /The group changed since you read the list/, 'a new descendant under a room work voids the delete receipt')
   assert.notEqual(rt.coordDb.getWork(w2.workId)?.status, 'stopped')
 })
+
+// A member active only because a registered approval source (Computer Use) already has
+// a pending ask for its session: the pending approval is not in approvalsView and
+// must still be listed, bound and change the snapshot.
+test('a newly pending Computer Use approval changes the stop snapshot', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const first = host.round('c1', host.say('@Writer 整理文档'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const pendingBySession = new Map()
+  const off = rt.registerApprovalSource?.({
+    waitsForApproval: sid => (pendingBySession.get(sid)?.size ?? 0) > 0,
+    pendingApprovalIds: sid => [...(pendingBySession.get(sid) ?? [])],
+    cancelApprovals: sid => { pendingBySession.delete(sid); return true },
+  })
+  t.after(() => { off?.() })
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  pendingBySession.set('gb', new Set(['cu-ask-1']))
+  const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new source pending approval voids the receipt')
+  const fresh = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.match(String(fresh), /pending approval cu-ask-1/, 'the source pending approval is listed')
+  pendingBySession.clear()
+  host.finish('gb', '整理好了。')
+  await waitRound(first)
+})
+
+test('an effort replay alone is listed and binds the receipt, not called nothing', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'ga')
+  const realReplay = rt.effortReplayTurn
+  let replayOn = true
+  rt.effortReplayTurn = sid => (replayOn && sid === 'gb' ? 1 : realReplay?.call?.(rt, sid))
+  t.after(() => { rt.effortReplayTurn = realReplay })
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  assert.doesNotMatch(String(seen), /nothing is running/, 'replay work means the room is not empty')
+  assert.match(String(seen), /replay/, 'the effort replay is listed')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  replayOn = false
+  const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.match(String(refused), /The group changed since you read the list/, 'the replay ending voids the receipt')
+})

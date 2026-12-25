@@ -11459,6 +11459,7 @@ export function install(rt) {
       approvalsPending,
       approvalIds,
       secretRequestIds,
+      effortReplay: sessionId !== undefined && rt.effortReplayTurn?.(sessionId) !== undefined,
     }
   }
 
@@ -11484,6 +11485,9 @@ export function install(rt) {
         workIds: [...scope.workIds].sort(),
         jobIds: [...scope.jobIds].sort(),
         approvalIds: [...scope.approvalIds].sort(),
+        approvalSourceIds: [...(scope.sessionId === undefined ? [] : (rt.approvalSourcePendingIds?.(scope.sessionId) ?? []))].sort(),
+        approvalsPending: scope.approvalsPending === true,
+        effortReplay: scope.effortReplay === true,
         secretRequestIds: [...scope.secretRequestIds].sort(),
       })
     }

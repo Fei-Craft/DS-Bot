@@ -113,6 +113,8 @@ export interface HostRuntime {
   /** @owner src/host/approvals.js */
   approvalReviewsView: any
   /** @owner src/host/approvals.js */
+  approvalSourcePendingIds: any
+  /** @owner src/host/approvals.js */
   approvalsView: any
   /** @owner src/host/extra-folders.js */
   approveExtraDirs: any

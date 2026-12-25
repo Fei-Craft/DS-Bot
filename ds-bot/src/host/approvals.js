@@ -1065,6 +1065,19 @@ export function install(rt) {
     }
     return false
   }
+  // Read-only: the pending approval ids contribution sources hold for a session.
+  // `approvalsView` only projects this module's own pending map; a source (Computer
+  // Use's pending asks) keeps its ids privately and offers them through this hook.
+  const approvalSourcePendingIds = (sessionId) => {
+    const ids = new Set()
+    for (const source of [...approvalSources]) {
+      if (typeof source.pendingApprovalIds !== 'function') continue
+      for (const id of source.pendingApprovalIds(sessionId) ?? []) {
+        if (typeof id === 'string' && id !== '') ids.add(id)
+      }
+    }
+    return [...ids].sort()
+  }
   const hasPendingApproval = sessionId => [...pending.values()].some(
     entry => entry.sessionId === sessionId
       || entry.ownerSessionId === sessionId
@@ -1280,5 +1293,5 @@ export function install(rt) {
       return false
     }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, registerApprovalSource, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, approvalSourcePendingIds, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, registerApprovalSource, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
 }

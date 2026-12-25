@@ -178,6 +178,7 @@ const impactOf = (rt, tool, args, exec) => {
         for (const member of preview.members) {
           const name = rt.botOf?.(member.botId)?.name ?? member.botId
           const alreadyShown = shown.has(member.botId)
+          let memberNamed = alreadyShown
           if (!alreadyShown) {
             shown.add(member.botId)
             addFact(`bot:${member.botId}`)
@@ -189,19 +190,45 @@ const impactOf = (rt, tool, args, exec) => {
             const refs = member.workIds.map(id => workRef.get(id) ?? id)
             const shownRefs = refs.length > 3 ? `${refs.slice(0, 3).join(', ')} and ${refs.length - 3} more` : refs.join(', ')
             lines.push(`stops ${name}'s queued room work ${shownRefs}`)
+            memberNamed = true
           }
           for (const jobId of member.jobIds) {
             addFact(`job:${jobId}`)
             lines.push(`drops ${name}'s background job ${jobId}`)
+            memberNamed = true
           }
           for (const approvalId of member.approvalIds) {
             addFact(`approval:${approvalId}`)
             lines.push(`drops ${name}'s pending approval ${approvalId}`)
+            memberNamed = true
+          }
+          // Pending approvals a source (Computer Use) holds are not in approvalsView:
+          // list their ids explicitly, and keep a status fact for a pending source
+          // approval that exposes no id, so the snapshot still changes with it.
+          for (const approvalId of member.approvalSourceIds ?? []) {
+            addFact(`approval:${approvalId}`)
+            lines.push(`drops ${name}'s pending approval ${approvalId}`)
+            memberNamed = true
+          }
+          if (member.approvalsPending === true && (member.approvalIds?.length ?? 0) === 0 && (member.approvalSourceIds?.length ?? 0) === 0) {
+            addFact(`approvals:${member.botId}`)
+            lines.push(`drops ${name}'s pending approval`)
+            memberNamed = true
+          }
+          // An effort replay is active work even without a live turn or a work id.
+          if (member.effortReplay === true) {
+            addFact(`replay:${member.botId}`)
+            lines.push(`cancels ${name}'s replay turn`)
+            memberNamed = true
           }
           for (const secretId of member.secretRequestIds) {
             addFact(`secret:${secretId}`)
             lines.push(`withdraws ${name}'s pending secret request ${secretId}`)
+            memberNamed = true
           }
+          // A member active only through a status with no dedicated line above must
+          // still be named, or the stop would read as "nothing is running".
+          if (!memberNamed) lines.push(`stops ${name}'s in-flight work`)
         }
         for (const relay of preview.goalRelays ?? []) addFact(`goalrelay:${relay.key}`)
         if ((preview.goalRelays ?? []).length > 0) {

@@ -4051,6 +4051,7 @@ export function install(rt) {
   // its pending asks so removed members or retired group Sessions never leave stale cards.
   const offApprovalSource = rt.registerApprovalSource?.({
     waitsForApproval: (sessionId) => [...pendingAsks.values()].some(ask => ask.sessionId === sessionId),
+    pendingApprovalIds: (sessionId) => [...pendingAsks.entries()].filter(([, ask]) => ask.sessionId === sessionId).map(([id]) => id),
     cancelApprovals: (sessionId, turnOrOptions) => {
       const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
       const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
