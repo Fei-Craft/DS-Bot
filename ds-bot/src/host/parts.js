@@ -6171,6 +6171,7 @@ export function install(rt) {
       await rt.reconcileWedgedRoomWorks?.(room.id, bot.id, { ignoreSessionSwitch: agent.id })?.catch?.(() => {})
     }
     const carry = []
+    let forwardedMessages = []
     let folder
     let budgeted = carried
     try {
@@ -6250,6 +6251,7 @@ export function install(rt) {
         ? unreadRequestsForRuntimeLost(session, agent.id, job, { markOriginSent: true })
         : []
       const toForward = [...runtimeLostUnread, ...carry, ...held]
+      forwardedMessages = toForward
       if (job.toolHistoryRepair === true) {
         registerToolHistoryRecoveryMessages(freshId, toForward)
       }
@@ -6282,7 +6284,7 @@ export function install(rt) {
       lateForwarded.push(...late)
     }
     if (hasRuntimeLostUnread && job.info?.exchangeId && job.kept !== true && room !== undefined && bot !== undefined) {
-      const forwardedHasExchange = toForward.some(m => m?.source?.exchangeId === job.info.exchangeId)
+      const forwardedHasExchange = forwardedMessages.some(m => m?.source?.exchangeId === job.info.exchangeId)
         || lateForwarded.some(m => m?.source?.exchangeId === job.info.exchangeId)
       if (!forwardedHasExchange) {
         rt.noteOrphanedHandoffExchange?.(freshId, { ...job.info, role: 'handoff', handoff: true, handoffFrom: agent.id, roomId: room.id })
