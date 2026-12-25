@@ -127,6 +127,8 @@ export function createRoomReports(rt, deps) {
       stopped: merged.stopped === true,
       neverStarted: merged.neverStarted === true,
       at: merged.at ?? work.createdAt ?? Date.now(),
+      ...(merged.duty === true || merged.forDuty === true ? { forDuty: true } : {}),
+      ...(merged.userWrote === true ? { userWrote: true } : {}),
       ...(merged.sub ? { sub: merged.sub } : {}),
       ...(merged.fromTaskId ? { fromTaskId: merged.fromTaskId } : {}),
       ...(merged.fromRoomId ? { fromRoomId: merged.fromRoomId } : {}),
@@ -208,7 +210,7 @@ export function createRoomReports(rt, deps) {
     fromPart,
     imOrigin,
     imOriginMixed = false,
-    duty = false,
+    given,
   }) => {
     const handle = writableDb()
     if (handle === null) return undefined
@@ -257,7 +259,7 @@ export function createRoomReports(rt, deps) {
         returnAddress: lockedReturn,
         ...(effectiveOrigin ? { imOrigin: effectiveOrigin } : {}),
         ...(imOriginMixed ? { imOriginMixed: true } : {}),
-        ...(duty ? { duty: true } : {}),
+        ...given,
       }
       const created = handle.createWork({
         workId: wId,
@@ -421,7 +423,11 @@ export function createRoomReports(rt, deps) {
   const noteRoomUserOrigin = (room, incomingOrigin) => {
     if (room === undefined) return
     applyIncomingOrigin(room, incomingOrigin)
+    for (const report of listActiveReports(room.id)) if (report.forDuty) patchReport(report.id, { userWrote: true })
   }
+
+  // Whether the group is at something a Bot asked for in its own time, and the user has not written there since.
+  const roomAskedByOwn = roomId => listActiveReports(roomId).some(report => report.status === 'tracking' && report.forDuty && !report.userWrote)
 
   const snapshotOriginState = (roomId) => {
     const priorRoom = roomOrigins.get(roomId)
@@ -471,8 +477,10 @@ export function createRoomReports(rt, deps) {
       fromPart: postExtra.fromPart,
       imOrigin,
       imOriginMixed: tainted,
-      // Asked for from the Bot's own chat, in a turn it started itself.
-      duty: postExtra.fromRoomId === undefined && postExtra.fromTaskId === undefined && rt.startedItself?.(rt.chatOf(sender.id)) === true,
+      // Whether the turn it is asked for in was started by a Bot itself (`givenBy`).
+      given: postExtra.fromTaskId === undefined
+        ? rt.givenBy?.(postExtra.fromRoomId === undefined ? rt.chatOf(sender.id) : rt.roomOf(postExtra.fromRoomId)?.sessions?.[sender.id])
+        : undefined,
     })
     return reportId
   }
@@ -1056,6 +1064,7 @@ export function createRoomReports(rt, deps) {
     roomReportImOrigin,
     taintRoomReportOrigins,
     noteRoomUserOrigin,
+    roomAskedByOwn,
     applyIncomingOrigin,
     snapshotOriginState,
     restoreOriginState,

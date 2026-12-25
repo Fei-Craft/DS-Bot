@@ -90,8 +90,8 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
     seq += 1
     for (const listener of ctx.listeners.get('session/event') ?? []) listener(agentOf(id).session, { type, seq, time: Date.now(), data })
   }
-  const open = (id, message) => {
-    turn += 1
+  const open = (id, message, number = turn + 1) => {
+    turn = number
     agentOf(id).status = 'running'
     emit(id, 'turn/start', { turn })
     for (const listener of ctx.listeners.get('agent/inbox/claimed') ?? []) listener({ agent: agentOf(id), turn, message })
@@ -590,10 +590,11 @@ test('a watch set for a new duty goes with it, also when that turn is cut in two
   await gives(); host.say('b', UNFINISHED_CALL); host.end('b')
   host.open('b', (await host.until(() => host.started('retry')[0], 'the second try')).message)
   await watches(); host.end('b')
-  // In a new part of the chat (`handoffSource`).
-  await gives(); host.movesOn('b')
+  // In a new part of the chat (`handoffSource`), which counts its turns from the start.
+  const number = host.open('b', host.userWrites('b', 'Take care of the checks'))
+  await host.call('update_bot', { duty: DUTY }); host.movesOn('b')
   host.bot().sessionId = 'b2'; host.rt.chatOwners.set('b2', 'b')
-  host.open('b2', { content: textBlock('What was said so far'), source: { kind: SOURCE_KIND, role: 'handoff', handoff: true, resume: true, exchangeId: 'over', handoffFrom: 'b', byUser: true } })
+  host.open('b2', { content: textBlock('What was said so far'), source: { kind: SOURCE_KIND, role: 'handoff', handoff: true, resume: true, exchangeId: 'over', handoffFrom: 'b', byUser: true } }, number)
   await watches('b2'); host.end('b2')
   assert.deepEqual(duties, ['b', 'b', 'b', 'b'])
   // The next thing the user asks for is another matter.
@@ -747,6 +748,33 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
     host.joins(third, 'Yes, every morning')
     assert.equal(refused(third), undefined)
     host.end(third)
+  }
+})
+
+test('nor has it a group do that', async (t) => {
+  // From its own chat, and from that of a teammate it gave the work to.
+  for (const [own, from] of [[true, 'b'], [true, 'a'], [false, 'b']]) {
+    const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+    const refused = id => ['group_schedule_create', 'schedule_create'].map(name => host.ctx.guards
+      .map(check => check({ name, arguments: {}, agent: { id } })).some(reason => /for the user to decide/.test(reason)))
+    const relay = () => { host.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: host.agentOf('g'), callId: `relay-${host.steps.length}`, signal: AbortSignal.timeout(60_000) }).catch(() => {}) }
+    const next = (what, id) => host.until(() => host.steps.find(id), what)
+    if (own) await host.look()
+    else host.open('b', host.userWrites('b', 'Have the group remind me every morning'))
+    if (from === 'a') {
+      await host.call('delegate_work', { to: 'Chief', goal: 'Have the group remind them every morning' })
+      host.end('b')
+      host.open('a', (await next('the work for Chief', step => step.sessionId === 'a')).message)
+    }
+    await host.call('post_to_group', { group: 'g', message: `@${from === 'a' ? 'Writer' : 'Chief'} remind them every morning`, intent: 'request' }, from)
+    host.end(from)
+    host.open('g', (await next('the post', step => step.sessionId === 'g')).message); relay()
+    const { sessionId: member, message } = await next('the turn in the group', step => step.message.source.role === 'room')
+    host.open(member, message)
+    assert.deepEqual(refused(member), [own, own])
+    // The user writes there: from then on it is for them as well.
+    host.open('g', host.userWrites('g', 'Yes, every morning')); relay()
+    await host.until(() => refused(member)[0] === false, 'the user heard')
   }
 })
 

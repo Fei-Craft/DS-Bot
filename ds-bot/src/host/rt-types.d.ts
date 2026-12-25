@@ -704,6 +704,8 @@ export interface HostRuntime {
   forkManagedSession: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
+  /** @owner src/host/initiative.js */
+  givenBy: any
   /** @owner src/host/goals.js */
   goalAdminCleared: any
   /** @owner src/host/goals.js */
@@ -1616,6 +1618,8 @@ export interface HostRuntime {
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
   roomActive: any
+  /** @owner src/host/groups.js */
+  roomAskedByOwn: any
   /** @owner src/host/groups.js */
   roomBatchPending: any
   /** @owner src/host/roster.js */

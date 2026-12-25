@@ -12474,6 +12474,7 @@ export function install(rt) {
   rt.stopRoomWork = stopRoomWork
 
   Object.assign(rt, {
+    roomAskedByOwn: roomReports.roomAskedByOwn,
     workingInRoom: workingIn,
     roomBatchPending: roomId => hasActiveRoomCalls(roomId),
     openRoomCall,

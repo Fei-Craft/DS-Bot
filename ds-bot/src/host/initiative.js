@@ -171,27 +171,26 @@ export function install(rt) {
     return info.role === OWN_TIME || info.duty === true || (RETURNS.has(info.role) && sentByOwn(info.askWork ?? info.replyTo))
   }
 
-  // Whether this turn does what a Bot asked for in its own time, however many Bots it went through.
+  // Whether this turn does what a Bot asked for in its own time, however many Bots and groups it
+  // went through.
   function askedByOwn(id) {
     const entry = rt.live?.get(id)
     if (entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
-    const db = rt.existingCoordDb?.()
-    const been = new Set()
-    let workId = entry.info?.coordWorkId
-    while (typeof workId === 'string' && !been.has(workId)) {
-      been.add(workId)
-      if (sentByOwn(workId)) return true
-      workId = db?.getWork(workId)?.parentWorkId
-    }
-    return false
+    const { info } = entry
+    const roomId = rt.groupOwners?.get(id)?.roomId
+    if (roomId !== undefined && info?.userOriginated !== true && rt.roomAskedByOwn?.(roomId) === true) return true
+    return [info?.coordWorkId, info?.askWork, info?.replyTo].map(givenAs).some(given => given?.duty === true || given?.forDuty === true)
   }
 
-  // Whether a turn of the Bot's own gave this to a teammate or a group: saved with the work.
-  function sentByOwn(workId) {
-    if (typeof workId !== 'string') return false
+  // What is saved with the work a turn gives to a teammate or a group: whether that turn was the
+  // Bot's own, or did what another one asked for in its own time.
+  const givenBy = id => (startedItself(id) ? { duty: true } : askedByOwn(id) ? { forDuty: true } : {})
+  function givenAs(workId) {
+    if (typeof workId !== 'string') return undefined
     const db = rt.existingCoordDb?.()
-    return (db?.getWork(workId) ?? db?.getWork(reportWorkId(workId)))?.meta?.duty === true
+    return (db?.getWork(workId) ?? db?.getWork(reportWorkId(workId)))?.meta
   }
+  const sentByOwn = workId => givenAs(workId)?.duty === true
 
   ctx.on('session/event', ({ id }, { type, data }) => {
     if (type === 'turn/end') {
@@ -204,7 +203,7 @@ export function install(rt) {
       const { source } = data ?? {}
       // Tried again, gone on with after a failure or in a new part, it is still the same turn.
       const from = [id, source?.handoffFrom].find(part => givenIn.has(part))
-      if (from !== undefined && givenIn.get(from) !== rt.live?.get(id)?.turn) {
+      if (from !== undefined && (from !== id || givenIn.get(id) !== rt.live?.get(id)?.turn)) {
         givenIn.delete(from)
         if (source?.byUser === true) givenIn.set(id, rt.live?.get(id)?.turn)
       }
@@ -651,5 +650,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { startedItself, askedByOwn, dutyOver, dutyEnded, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { startedItself, askedByOwn, givenBy, dutyOver, dutyEnded, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
 }
