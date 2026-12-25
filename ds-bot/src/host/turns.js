@@ -86,7 +86,8 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const target = back ?? part
   const fromId = rt.selfOf(id)
   const toId = source.senderSessionId
-  const name = rt.botOf(fromId)?.name ?? 'The other Bot'
+  const deletedSender = options.deletedSender === true
+  const name = options.senderName ?? rt.botOf(fromId)?.name ?? 'The other Bot'
   const deliveredReply = rt.deliveredReplyOf?.(fromId, toId, source.exchangeId)
   const alreadySent = deliveredReply !== undefined
     || (rt.deliveredReplyOf === undefined && rt.wasReplyDelivered?.(fromId, toId, source.exchangeId) === true)
@@ -126,6 +127,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ? options.failure.requestId
     : undefined
   const exchangeId = randomUUID()
+  const deletedSenderFields = deletedSender ? { fromName: name, recordExchange: false, allowDeletedSender: true } : {}
   void rt.deliver({
     fromId,
     toId,
@@ -135,6 +137,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     role: 'reply',
     replyTo: source.exchangeId,
     exchangeId,
+    ...deletedSenderFields,
     ...(work ? { work } : {}),
     ...(workRef ? { workRef } : {}),
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
@@ -152,6 +155,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: said.length + long.displayLength } : {}) }),
       role: 'reply',
       replyTo: source.exchangeId,
+      ...deletedSenderFields,
       ...(work ? { work } : {}),
       ...(failureRequestId === undefined ? {} : { failureRequestId }),
     }).catch((again) => {
@@ -3190,7 +3194,7 @@ export function install(rt) {
     for (const source of rt.forgetBotWork?.(botId, { onOutgoing: items => outgoing.push(...items) }) ?? []) {
       if (!waiting.has(source.exchangeId)) waiting.set(source.exchangeId, [rt.chatOf(botId), source])
     }
-    for (const [id, source] of waiting.values()) tellSender(id, source, text)
+    for (const [id, source] of waiting.values()) tellSender(id, source, text, undefined, { deletedSender: true, senderName: deletedName })
     if (ownedExecutions.length > 0) {
       await rt.abortWorkExecution?.({ executionSnapshots: ownedExecutions }, { reason: cancelReason, by: 'system' }).catch(() => {})
     }
@@ -5580,7 +5584,7 @@ export function install(rt) {
           } else if (!stopped && reason?.kind !== 'aborted') {
             roomWaiters.delete(info.exchangeId)
             rt.finishLateRoomExchange?.(info.exchangeId, { publishing: true })
-            if (failure !== undefined) void rt.lateRoomFailure?.(id, info, failure)
+            if (failure !== undefined) void Promise.resolve(rt.lateRoomFailure?.(id, info, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
             else {
               const split = groupReply()
               void Promise.resolve(rt.lateRoomReply?.(id, info, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
@@ -5625,7 +5629,7 @@ export function install(rt) {
                 if (claimedRoom?.exchangeId !== undefined) {
                   rt.finishLateRoomExchange?.(claimedRoom.exchangeId, { publishing: true })
                 }
-                void rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)
+                void Promise.resolve(rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
               }
             } else {
               settleUncommittedClaimedRoom(
@@ -5756,6 +5760,7 @@ export function install(rt) {
             ...(item.info.senderRoomId ? { fromRoomId: item.info.senderRoomId } : {}),
             ...(item.info.senderPart ? { fromPart: item.info.senderPart } : {}),
             ...coordDeliveryFields(item.info),
+            ...(item.info.role === 'reply' || item.info.role === 'result' ? { allowDeletedSender: true } : {}),
             ...(isCoordLater ? { shouldEnqueue: () => isCoordDeliveryActive(item.info) } : {}),
             deferred: true,
           })).catch((error) => {
@@ -5814,7 +5819,7 @@ export function install(rt) {
                 if (waiter !== undefined) waiter.fail(failure)
                 else {
                   rt.finishLateRoomExchange?.(request.info.exchangeId, { publishing: true })
-                  void rt.lateRoomFailure?.(id, request.info, failure)
+                  void Promise.resolve(rt.lateRoomFailure?.(id, request.info, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
                 }
                 continue
               }

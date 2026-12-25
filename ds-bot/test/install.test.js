@@ -136,7 +136,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: group rounds',
     'on session/event',
     'effect ds-bot: group step lines',
-    'effect ds-bot: clean room scan cache on agent dispose',
+    'effect ds-bot: clean group session state on release or dispose',
     'on agent/disposed',
     // groups.js: group inbox-to-ledger ownership handover, dispatch recovery, and pre-step backstop.
     'on agent/created',
