@@ -13,6 +13,7 @@ import {
   errorSessionId,
   extractRawLogPath,
   isCorruptSessionError,
+  isDirectPersistenceCorruptError,
   isExplicitCorruptSessionError,
   isForeignRawLogPath,
   isForeignSessionError,
@@ -275,8 +276,8 @@ export function install(rt) {
   // when DSH's client session store reports a corrupt open error. Never accepts a file path
   // or error text from the client, and never quarantines a healthy or missing session:
   // without an existing quarantine record, first verifies host-side DSH corruption via a
-  // passive cold-safe `sessionController.events` read (falling back to structural violations
-  // only when `sessionController.events` is absent).
+  // passive cold-safe `sessionController.events` read (falling back to `sessionQuery.observeSession`,
+  // then `sessionPersistence.open`, and finally structural violations when none are available).
   async function inspectCorruptSession(sessionId, { bypassCache = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return undefined
     const existing = quarantined.get(sessionId)
@@ -284,14 +285,20 @@ export function install(rt) {
 
     const gen = generationOf(sessionId)
     const controller = serviceOf(ctx, 'sessionController')
-    const handleProbeCorrupt = async (probeError) => {
+    const handleProbeCorrupt = async (probeError, { directPersistence = false } = {}) => {
       if (disposed || generationOf(sessionId) !== gen) return undefined
       const ownership = analyzeSessionErrorOwnership(probeError, sessionId)
       if (ownership.foreignId || ownership.unattributedListing) return undefined
       const explicitDshCorrupt = isExplicitCorruptSessionError(probeError)
       const gatewayWrappedCorrupt = isGatewayWrappedCorruptSessionError(probeError)
       const persistenceWrappedCorrupt = isPersistenceWrappedCorruptSessionError(probeError)
-      if (!explicitDshCorrupt && !persistenceWrappedCorrupt && !isCorruptSessionError(probeError)) return undefined
+      const directPersistenceCorrupt = directPersistence && isDirectPersistenceCorruptError(probeError)
+      if (!explicitDshCorrupt
+        && !persistenceWrappedCorrupt
+        && !directPersistenceCorrupt
+        && !isCorruptSessionError(probeError)) {
+        return undefined
+      }
       if (ownership.suspiciousPaths.length > 0) {
         const resolved = await resolveLogLocation(sessionId, probeError)
         if (disposed || generationOf(sessionId) !== gen) return undefined
@@ -303,9 +310,15 @@ export function install(rt) {
       // Keep live DSH corruption confirmation separate from cached structural status
       // so callers never trust a cached `unknown` or `unverified` quarantine record on its own.
       // Passive read-only probes never run Bot startup/preset hooks, so explicit DSH
-      // corruption errors, gateway-wrapped DSH corruption errors, and persistence-wrapped
-      // DSH corruption errors all confirm live corruption.
-      return record !== undefined && (explicitDshCorrupt || gatewayWrappedCorrupt || persistenceWrappedCorrupt)
+      // corruption errors, gateway-wrapped DSH corruption errors, persistence-wrapped
+      // DSH corruption errors, and direct `sessionPersistence.open` corruption errors
+      // all confirm live corruption.
+      return record !== undefined && (
+        explicitDshCorrupt
+        || gatewayWrappedCorrupt
+        || persistenceWrappedCorrupt
+        || directPersistenceCorrupt
+      )
         ? { ...record, confirmedByDsh: true }
         : record
     }
@@ -316,22 +329,6 @@ export function install(rt) {
         return undefined
       } catch (probeError) {
         return handleProbeCorrupt(probeError)
-      }
-    }
-
-    const persistence = serviceOf(ctx, 'sessionPersistence')
-    if (typeof persistence?.open === 'function') {
-      let handle
-      try {
-        const signal = AbortSignal.timeout(RECOVERY_PROBE_TIMEOUT_MS)
-        handle = await persistence.open(sessionId, 'read', { signal })
-        await handle.read(0, undefined, { signal })
-        if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
-        return undefined
-      } catch (probeError) {
-        return handleProbeCorrupt(probeError)
-      } finally {
-        closeQuietly(handle, 'close')
       }
     }
 
@@ -346,6 +343,22 @@ export function install(rt) {
         return handleProbeCorrupt(probeError)
       } finally {
         closeQuietly(obs, 'dispose')
+      }
+    }
+
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.open === 'function') {
+      let handle
+      try {
+        const signal = AbortSignal.timeout(RECOVERY_PROBE_TIMEOUT_MS)
+        handle = await persistence.open(sessionId, 'read', { signal })
+        await handle.read(0, undefined, { signal })
+        if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
+        return undefined
+      } catch (probeError) {
+        return handleProbeCorrupt(probeError, { directPersistence: true })
+      } finally {
+        closeQuietly(handle, 'close')
       }
     }
 

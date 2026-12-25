@@ -20,6 +20,7 @@ import {
   errorSessionId,
   hasExplicitCorruptSessionCode,
   isCorruptSessionError,
+  isDirectPersistenceCorruptError,
   isExplicitCorruptSessionError,
   isForeignRawLogPath,
   isForeignSessionError,
@@ -2571,4 +2572,294 @@ test('PR #4203 P1-1 & P1-2: serialized duplicate-id and corrupt [Zstandard] sess
   assert.equal(createdSeq, 1)
   assert.equal(rt.chatOf('m1'), 's-fresh-1')
   assert.equal(rt.corruptSessionOf('bot-a'), undefined)
+})
+
+test('PR #4203 P1: direct sessionPersistence.open probe confirms unwrapped DSH corruption errors, enforces foreign-session guards, and prefers query.observeSession', async (t) => {
+  // 1) Unit contract for isDirectPersistenceCorruptError: accepts unwrapped DSH
+  //    persistence corruption errors and rejects coded, transient, and unrelated errors.
+  const directCorruptCases = [
+    ['generation filename/header mismatch', new Error('session generation filename identifies v4, but its header identifies v3')],
+    ['retired policy baseline fields', new Error('session header uses retired policy baseline fields')],
+    ['duplicate JSONL session id', new Error('duplicate JSONL session id "bot-a" appears in multiple project directories')],
+    ['corrupt session log requested id mismatch', new Error('corrupt session log "/data/sessions/bot-a/session.v4.jsonl.zstd": requested id "bot-a" does not match header id "other-id"')],
+    ['corrupt session log invalid JSON with SyntaxError cause', new Error('corrupt session log: header line is not valid JSON', { cause: new SyntaxError('Unexpected token') })],
+    [
+      'corrupt Zstandard session log with ZSTD decode error cause',
+      new Error('corrupt Zstandard session log: frame at byte 0 failed validation', {
+        cause: Object.assign(new Error('Unknown frame descriptor'), { code: 'ZSTD_error_prefix_unknown', errno: 10 }),
+      }),
+    ],
+  ]
+  for (const [label, err] of directCorruptCases) {
+    assert.equal(isDirectPersistenceCorruptError(err), true, `isDirectPersistenceCorruptError must accept: ${label}`)
+  }
+
+  const directRejectedCases = [
+    ['undefined', undefined],
+    ['null', null],
+    ['primitive string', 'session header uses retired policy baseline fields'],
+    ['coded EACCES with corrupt message', Object.assign(new Error('corrupt session log "/tmp/bot-a"'), { code: 'EACCES' })],
+    ['coded unrelated error with corrupt message', Object.assign(new Error('session header uses retired policy baseline fields'), { code: 'ERR_UNRELATED' })],
+    ['coded SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('session header uses retired policy baseline fields'), { code: 'SESSION_QUERY_PERSISTENCE_FAILED' })],
+    ['unwrapped corrupt message with EIO cause', new Error('corrupt session log: truncated', { cause: Object.assign(new Error('EIO'), { code: 'EIO', errno: -5, syscall: 'read' }) })],
+    ['unwrapped corrupt message with AbortError cause', new Error('corrupt session log: truncated', { cause: new DOMException('aborted', 'AbortError') })],
+    ['unwrapped corrupt message with TimeoutError cause', new Error('corrupt session log: truncated', { cause: new DOMException('timed out', 'TimeoutError') })],
+    ['unwrapped corrupt message with SQLITE_BUSY cause', new Error('corrupt session log: truncated', { cause: Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }) })],
+    ['bare errno without code', Object.assign(new Error('corrupt session log "/tmp/bot-a"'), { errno: -13, syscall: 'open' })],
+    ['unanchored hostile path without code', new Error('EACCES: permission denied, open "/tmp/corrupt session log/bot-a"')],
+    ['whole-root flat-file layout', new Error('session artifact "/tmp/proj/bot-a.jsonl.zstd" uses the unsupported flat-file layout')],
+    ['whole-root compression mismatch', new Error('session artifact "/tmp/proj/bot-a/session.v4.jsonl" uses .jsonl, but this backend is configured for compression "zstd"')],
+    ['future unsupported format version', Object.assign(new Error('session "bot-a" uses log format v99'), { name: 'SessionFormatUnsupportedError' })],
+    ['generic storage error', new Error('temporary storage stall')],
+  ]
+  for (const [label, err] of directRejectedCases) {
+    assert.equal(isDirectPersistenceCorruptError(err), false, `isDirectPersistenceCorruptError must reject: ${label}`)
+  }
+
+  // 2) Host integration: no controller.events; test query.observeSession precedence over
+  //    persistence.open AND direct persistence.open unwrapped error confirmation + recovery.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-direct-persist-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const botDir = join(home, 'sessions', 'bot-a')
+  mkdirSync(botDir, { recursive: true })
+  const botLogPath = join(botDir, 'session.v4.jsonl.zstd')
+  const botHeader = { version: 4, id: 'bot-a', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }
+  writeV4ZstdLog(botLogPath, botHeader, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'bot-a', name: 'Chief', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let createdSeq = 0
+  let observeCalls = 0
+  let observeDisposed = 0
+  let openCalls = 0
+  let closeCalls = 0
+  let observeBehavior = () => ({ dispose: () => { observeDisposed += 1 } })
+  let openBehavior = async () => ({ read: async () => ({ events: [] }), close: async () => { closeCalls += 1 } })
+  let resolveErr
+
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionPersistence = {
+    stat: async id => (id === 'bot-a' ? { header: botHeader, location: { kind: 'jsonl', path: botLogPath } } : undefined),
+    open: async (id) => {
+      openCalls += 1
+      return openBehavior(id)
+    },
+  }
+  ctx.sessionQuery = {
+    observeSession: async (id) => {
+      observeCalls += 1
+      return observeBehavior(id)
+    },
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    // Intentionally omit `events` to test query.observeSession -> persistence.open ordering.
+    resolveAgent: async (id) => {
+      if (id === 'bot-a') return { error: resolveErr }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+
+  // 2a) When BOTH query.observeSession and persistence.open are mounted, observeSession
+  //     runs first (never touching raw persistence.open).
+  observeBehavior = () => ({ dispose: () => { observeDisposed += 1 } })
+  const healthyProbe = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+  assert.equal(healthyProbe, undefined)
+  assert.equal(observeCalls, 1, 'query.observeSession must be preferred ahead of persistence.open')
+  assert.equal(observeDisposed, 1)
+  assert.equal(openCalls, 0, 'persistence.open must not be called when query.observeSession is available')
+
+  const wrappedRetiredErr = Object.assign(
+    new Error('failed to observe session "bot-a": session header uses retired policy baseline fields', {
+      cause: new Error('session header uses retired policy baseline fields'),
+    }),
+    { name: 'SessionQueryError', code: 'SESSION_QUERY_PERSISTENCE_FAILED' },
+  )
+  observeBehavior = () => { throw wrappedRetiredErr }
+  const observedCorrupt = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+  assert.equal(observedCorrupt?.confirmedByDsh, true)
+  assert.equal(observeCalls, 2)
+  assert.equal(openCalls, 0, 'corrupt query.observeSession result must not fall through to persistence.open')
+  rt.clearCorruptSession('bot-a')
+
+  // 2b) When query.observeSession is absent and only persistence.open is mounted:
+  //     unwrapped plain DSH corruption errors for the target session MUST quarantine with
+  //     confirmedByDsh: true (even though structural scan sees a valid v4 log -> unverified).
+  ctx.sessionQuery = undefined
+  const targetDirectErrors = [
+    ['open throws generation version mismatch', () => { throw new Error('session generation filename identifies v4, but its header identifies v3') }],
+    ['open throws retired policy baseline fields', () => { throw new Error('session header uses retired policy baseline fields') }],
+    ['open throws own duplicate session id', () => { throw new Error('duplicate JSONL session id "bot-a" appears in multiple project directories') }],
+    ['open throws own corrupt session log requested-id mismatch', () => { throw new Error(`corrupt session log "${botLogPath}": requested id "bot-a" does not match header id "other-id"`) }],
+    [
+      'handle.read throws own corrupt Zstandard session log',
+      () => ({
+        read: async () => { throw new Error(`corrupt Zstandard session log "${botLogPath}": invalid frame magic at byte 0`) },
+        close: async () => { closeCalls += 1 },
+      }),
+    ],
+  ]
+  for (const [label, behavior] of targetDirectErrors) {
+    openBehavior = behavior
+    const probed = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+    assert.equal(probed?.confirmedByDsh, true, `persistence.open must confirm corruption for: ${label}`)
+    assert.equal(probed?.status, 'unverified', `structurally ok log must quarantine as unverified for: ${label}`)
+    assert.equal(rt.corruptSessionOf('bot-a')?.status, 'unverified')
+    rt.clearCorruptSession('bot-a')
+  }
+  assert.equal(closeCalls, 1, 'handle.close() must run when handle.read() throws direct persistence error')
+
+  // 2c) Foreign session errors and transient/OS errors thrown by persistence.open MUST still
+  //     be rejected (never quarantined by the probe, never confirmed, never replace bot-a).
+  resolveErr = wrappedRetiredErr
+  const rejectedDirectErrors = [
+    ['foreign duplicate session id', new Error('duplicate JSONL session id "other-id" appears in multiple project directories')],
+    ['foreign corrupt session log path', new Error('corrupt session log "/data/sessions/other-id/session.v4.jsonl.zstd": header id "other-id" and cwd identify "/other"')],
+    ['foreign requested id on target path', new Error(`corrupt session log "${botLogPath}": requested id "other-id" does not match header id "bot-a"`)],
+    ['foreign structured sessionId on retired baseline error', Object.assign(new Error('session header uses retired policy baseline fields'), { sessionId: 'other-id' })],
+    ['transient EIO cause under corrupt log message', new Error('corrupt session log: truncated', { cause: Object.assign(new Error('EIO'), { code: 'EIO', errno: -5, syscall: 'read' }) })],
+  ]
+  for (const [label, err] of rejectedDirectErrors) {
+    rt.clearCorruptSession('bot-a')
+    openBehavior = () => { throw err }
+    const probed = await rt.inspectCorruptSession('bot-a', { bypassCache: true })
+    assert.equal(probed, undefined, `persistence.open must reject: ${label}`)
+    assert.equal(rt.corruptSessionOf('bot-a'), undefined, `must not quarantine bot-a for: ${label}`)
+    const refused = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(refused.ok, false, `recover-session must refuse replacement for: ${label}`)
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('m1'), 'bot-a')
+  }
+  rt.clearCorruptSession('bot-a')
+
+  // 2d) End-to-end recovery via verifyLostOrCorruptSession when resolveAgent fails with
+  //     SESSION_QUERY_PERSISTENCE_FAILED and persistence.open throws an unwrapped plain DSH error.
+  resolveErr = Object.assign(
+    new Error('failed to observe session "bot-a": session generation filename identifies v4, but its header identifies v3', {
+      cause: new Error('session generation filename identifies v4, but its header identifies v3'),
+    }),
+    { name: 'SessionQueryError', code: 'SESSION_QUERY_PERSISTENCE_FAILED' },
+  )
+  openBehavior = () => { throw new Error('session generation filename identifies v4, but its header identifies v3') }
+  const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(recovered.ok, true, recovered.error?.message)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+  assert.equal(rt.corruptSessionOf('bot-a'), undefined)
+})
+
+test('PR #4203 P2: SessionRecoveryCard handles rejecting or throwing copyText without unhandled rejections and clears stale Copied state', async (t) => {
+  const { container, root } = makeDom(t)
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => {
+    process.off('unhandledRejection', onUnhandled)
+  })
+
+  let copyImpl = async () => true
+  const copyText = text => copyImpl(text)
+  const record = {
+    sessionId: 's-copy-reject',
+    status: 'repairable',
+    repairable: true,
+    violationCount: 1,
+    violationSummary: '1x tool-result-outside-turn',
+    shell: 'posix',
+    hasPath: true,
+    logPath: '/var/tmp/s-copy-reject.v4.jsonl.zstd',
+    checkCommand: 'ds-bot repair-session --check /var/tmp/s-copy-reject.v4.jsonl.zstd',
+    repairCommand: 'ds-bot repair-session --in-place /var/tmp/s-copy-reject.v4.jsonl.zstd',
+    recoveryCommand: 'ds-bot repair-session /var/tmp/s-copy-reject.v4.jsonl.zstd /var/tmp/s-copy-reject.repaired',
+    docsUrl: OFFLINE_REPAIR_DOCS_URL,
+  }
+
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record, copyText }))
+  })
+  await act(async () => {
+    container.querySelector('.bt-q-foot button').click()
+  })
+
+  const primaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  const inlineBtn = container.querySelector('.dsb-tool-copy')
+  assert.ok(primaryBtn, 'expected primary copy button')
+  assert.ok(inlineBtn, 'expected embedded DeepViewCode copy button')
+
+  // 1) Initial copy succeeds -> button displays Copied.
+  await act(async () => { primaryBtn.click() })
+  assert.equal(primaryBtn.textContent?.trim(), 'Copied')
+
+  // 2) Subsequent click where copyText returns a rejected Promise -> clears Copied, zero unhandled rejections.
+  copyImpl = () => Promise.reject(new Error('clipboard permission denied'))
+  await act(async () => {
+    primaryBtn.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.equal(primaryBtn.textContent?.trim(), 'Copy repair command', 'rejected copyText must clear stale Copied state')
+  assert.equal(unhandled.length, 0, 'rejected copyText must not emit unhandledRejection')
+
+  // 3) Re-establish Copied, then click when copyText throws synchronously -> clears Copied, zero unhandled rejections.
+  copyImpl = async () => true
+  await act(async () => { primaryBtn.click() })
+  assert.equal(primaryBtn.textContent?.trim(), 'Copied')
+
+  copyImpl = () => { throw new Error('clipboard threw synchronously') }
+  await act(async () => {
+    primaryBtn.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.equal(primaryBtn.textContent?.trim(), 'Copy repair command', 'synchronously throwing copyText must clear stale Copied state')
+  assert.equal(unhandled.length, 0, 'synchronously throwing copyText must not emit unhandledRejection')
+
+  // 4) Embedded DeepViewCode inline copy button with rejecting copyText -> stays Copy, zero unhandled rejections.
+  copyImpl = () => Promise.reject(new Error('inline clipboard rejected'))
+  await act(async () => {
+    inlineBtn.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.equal(inlineBtn.getAttribute('aria-label'), 'Copy', 'embedded DeepViewCode copy button must stay Copy when copyText rejects')
+  assert.equal(unhandled.length, 0, 'embedded DeepViewCode rejecting copyText must not emit unhandledRejection')
 })

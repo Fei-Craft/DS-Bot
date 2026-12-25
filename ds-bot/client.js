@@ -123164,6 +123164,11 @@ function hasExcludedCause(chain) {
   }
   return false;
 }
+function isUnwrappedPersistenceCorruptNode(node) {
+  if (node.code !== void 0 && node.code !== null && node.code !== "") return false;
+  const msg = String(node.message ?? "");
+  return PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg);
+}
 function hasPersistenceCorruptCause(chain) {
   for (let i = 1; i < chain.length; i += 1) {
     const node = chain[i];
@@ -123178,10 +123183,7 @@ function hasPersistenceCorruptCause(chain) {
       }
       continue;
     }
-    if (node.code === void 0 || node.code === null || node.code === "") {
-      const msg = String(node.message ?? "");
-      if (PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg)) return true;
-    }
+    if (isUnwrappedPersistenceCorruptNode(node)) return true;
   }
   return false;
 }
@@ -123341,6 +123343,11 @@ function isPersistenceWrappedCorruptSessionError(error) {
     return SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
   }
   return false;
+}
+function isDirectPersistenceCorruptError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (!isUnwrappedPersistenceCorruptNode(error)) return false;
+  return !hasExcludedCause(collectErrorChain(error));
 }
 function isGatewayWrappedCorruptSessionError(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
@@ -123566,11 +123573,12 @@ function SessionRecoveryCard({
   if (!record) return null;
   const docsUrl = typeof record.docsUrl === "string" && /^https:\/\//i.test(record.docsUrl) ? record.docsUrl : OFFLINE_REPAIR_DOCS_URL;
   const hasViolations = typeof record.violationSummary === "string" && record.violationSummary !== "" && record.violationSummary !== "none";
+  const runCopyText = (text) => Promise.resolve().then(() => copyText(text)).catch(() => false);
   const copy2 = (key, text) => {
     if (!text) return;
     const targetSessionId = record.sessionId ?? null;
     const seq = ++copySeqRef.current;
-    void Promise.resolve(copyText(text)).then((ok) => {
+    void runCopyText(text).then((ok) => {
       if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq || copyTargetsRef.current[key] !== text) {
         return;
       }
@@ -123666,7 +123674,7 @@ function SessionRecoveryCard({
           text: primaryCommand,
           foldLines: 4,
           foldChars: 1400,
-          onCopy: (text) => copyText(text)
+          onCopy: runCopyText
         }),
         record.logPath ? (0, import_react131.createElement)(
           "div",

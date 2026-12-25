@@ -157,11 +157,13 @@ export function SessionRecoveryCard({
     : OFFLINE_REPAIR_DOCS_URL
   const hasViolations = typeof record.violationSummary === 'string' && record.violationSummary !== '' && record.violationSummary !== 'none'
 
+  const runCopyText = text => Promise.resolve().then(() => copyText(text)).catch(() => false)
+
   const copy = (key, text) => {
     if (!text) return
     const targetSessionId = record.sessionId ?? null
     const seq = ++copySeqRef.current
-    void Promise.resolve(copyText(text)).then((ok) => {
+    void runCopyText(text).then((ok) => {
       if (!mountedRef.current
         || activeSessionRef.current !== targetSessionId
         || copySeqRef.current !== seq
@@ -273,7 +275,7 @@ export function SessionRecoveryCard({
             text: primaryCommand,
             foldLines: 4,
             foldChars: 1400,
-            onCopy: text => copyText(text),
+            onCopy: runCopyText,
           }),
           record.logPath
             ? h('div', { className: 'bt-sr-path' },

@@ -187,6 +187,12 @@ function hasExcludedCause(chain) {
   return false
 }
 
+function isUnwrappedPersistenceCorruptNode(node) {
+  if (node.code !== undefined && node.code !== null && node.code !== '') return false
+  const msg = String(node.message ?? '')
+  return PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg)
+}
+
 function hasPersistenceCorruptCause(chain) {
   for (let i = 1; i < chain.length; i += 1) {
     const node = chain[i]
@@ -201,10 +207,7 @@ function hasPersistenceCorruptCause(chain) {
       }
       continue
     }
-    if (node.code === undefined || node.code === null || node.code === '') {
-      const msg = String(node.message ?? '')
-      if (PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg)) return true
-    }
+    if (isUnwrappedPersistenceCorruptNode(node)) return true
   }
   return false
 }
@@ -437,6 +440,19 @@ export function isPersistenceWrappedCorruptSessionError(error) {
     return SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ''))
   }
   return false
+}
+
+/**
+ * True when an unwrapped persistence error thrown directly by DSH
+ * (`sessionPersistence.open` / `handle.read`) carries no non-empty error code
+ * and matches DSH's permanent on-disk persistence corruption or duplicate-id
+ * messages (excluding aborts, timeouts, OS errno, SQLite, whole-root
+ * misconfiguration, and cross-session migration failures).
+ */
+export function isDirectPersistenceCorruptError(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return false
+  if (!isUnwrappedPersistenceCorruptNode(error)) return false
+  return !hasExcludedCause(collectErrorChain(error))
 }
 
 /**
