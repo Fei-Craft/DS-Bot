@@ -347,6 +347,20 @@ export function install(rt) {
     return true
   }
   const unknown = { status: 'needs_verification', summary: 'Execution outcome unknown. Inspect before continuing; no automatic retry.' }
+  async function reconcileMissingTurn(w, session) {
+    // An end event can belong to the preceding run. Never release a new
+    // dispatch on that signal while its Agent is still processing the inbox.
+    const agent = ctx.get('agents')?.get(session.id)
+    if (agent?.status === 'running') await agent.whenIdle?.()
+    const active = () => workerOf(session.id)?.status === 'running' && current(w) && agent?.status !== 'running'
+    if (!active()) return
+    const queued = message => message.source?.idempotencyKey === w.runId
+    if (agent?.inbox?.nextStep?.some(queued) || agent?.inbox?.nextTurn?.some(queued)) return
+    const evidence = await rt.readSessionEvidence?.(session.id).catch(() => undefined)
+    if (!active()) return
+    if (!evidence?.events || !await checkTurn(w, evidence.events, session)) finish(w, unknown)
+  }
+
   ctx.on('session/event', function trackWorkerTurn(session, event) {
     // DSH captures declarations before pre-step and commits user/message later.
     // Preview only the first waking source; execution still requires the live claim.
@@ -384,8 +398,14 @@ export function install(rt) {
       const live = workerOf(session.id)
       if (live?.runId !== run) return
       try {
-        if (live.status === 'running') await checkTurn(live, session.snapshotEvents(), session)
-        else if (jobEnded && live.status === 'stopping') {
+        if (live.status === 'running') {
+          let events
+          try { events = session.snapshotEvents() } catch (error) {
+            rt.warn('ds-bot: Worker snapshot unavailable: %s', error.message)
+          }
+          const matched = events && await checkTurn(live, events, session)
+          if (!matched && !jobEnded) await reconcileMissingTurn(live, session)
+        } else if (jobEnded && live.status === 'stopping') {
           const report = jobChecks.get(run)?.stopReport
           if (report) finish(live, report)
         }

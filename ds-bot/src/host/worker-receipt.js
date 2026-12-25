@@ -1,13 +1,16 @@
 import { realpath } from 'node:fs/promises'
 import { relative } from 'node:path'
-import { readFileWithinRoot, rootedAccessPath } from './safe-file.js'
+import { openFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { stripReasoning, textOf } from './text.js'
+
+const replaced = event => event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
 
 // Keep the large transcript in DSH. Only an explicit inspection reads it.
 // Never hand tool arguments, raw tool output or reasoning to the Router.
 export function workerHistory(events, redact) {
   const lines = []
   for (const e of events) {
+    if (replaced(e)) continue
     if (e.type === 'user/message' && e.data?.source?.role === 'worker') {
       lines.push({ role: 'request', text: redact(textOf(e.data.content)) })
     } else if (e.type === 'tool/call' && !['worker_report', 'worker_ask_router'].includes(e.data?.name)) {
@@ -23,7 +26,7 @@ export function workerHistory(events, redact) {
 // Only read the turn that consumed this delivery. A CLI can replay older turns on
 // resume, and a late turn/end from before a revision must not close the new one.
 export function workerTurn(events, runId) {
-  const at = events.findLastIndex(e => e.type === 'user/message' && e.data?.source?.idempotencyKey === runId)
+  const at = events.findLastIndex(e => e.type === 'user/message' && !replaced(e) && e.data?.source?.idempotencyKey === runId)
   if (at < 0) return undefined
   const end = events.findIndex((e, i) => i > at && (e.type === 'turn/end' || e.type === 'turn/start'))
   if (end < 0 || events[end].type !== 'turn/end') return undefined
@@ -52,24 +55,62 @@ export function workerJobOutcome(turn, events) {
   if (failed) return { status: 'failed', errors: failed, summary: 'A background command failed or was interrupted.' }
 }
 
+// Exact distinct counts retain unique lines. Use the workspace text preview
+// budget for verification, not as a limit on what a Worker can write.
+const measurementBytes = 512 * 1024
+const tooLarge = Symbol('oversized write')
+
+async function matchesWrite(root, target, content, size) {
+  const { handle, stat } = await openFileWithinRoot(root, target)
+  try {
+    if (stat.size !== size) return false
+    const actual = Buffer.alloc(64 * 1024)
+    const expected = Buffer.alloc(actual.length)
+    const encoder = new TextEncoder()
+    let offset = 0
+    while (offset < content.length) {
+      const { read, written } = encoder.encodeInto(content.slice(offset), expected)
+      let filled = 0
+      while (filled < written) {
+        const { bytesRead } = await handle.read(actual, filled, written - filled, null)
+        if (!bytesRead) return false
+        filled += bytesRead
+      }
+      if (!actual.subarray(0, written).equals(expected.subarray(0, written))) return false
+      offset += read
+    }
+    return (await handle.read(actual, 0, 1, null)).bytesRead === 0
+  } finally {
+    await handle.close()
+  }
+}
+
 // Only measure a successful write from this run. A filename in model output
 // alone never authorizes a read, and another writer's bytes cannot prove this run.
 async function measureWrite(check, writes, workDir, isProtectedData) {
   const root = await realpath(workDir)
-  const target = await rootedAccessPath(check.file, workDir, root)
-  if (!target || await isProtectedData(target)) return
   for (const call of writes.reverse()) {
+    // Escaped JSON may expand each input byte into a six-character escape.
+    if (typeof call.arguments === 'string' && Buffer.byteLength(call.arguments) > 6 * measurementBytes) return tooLarge
     const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments
     if (typeof args?.file_path !== 'string' || typeof args.content !== 'string') continue
-    if (await rootedAccessPath(args.file_path, workDir, root) !== target) continue
-    const expected = Buffer.from(args.content)
-    const bytes = await readFileWithinRoot(root, target, expected.length)
-    if (!bytes.equals(expected)) return
+    const target = await rootedAccessPath(args.file_path, workDir, root)
+    if (!target || (check && await rootedAccessPath(check.file, workDir, root) !== target)) continue
+    if (await isProtectedData(target)) return
+    const bytes = Buffer.byteLength(args.content)
+    if (bytes > measurementBytes) return tooLarge
+    if (!await matchesWrite(root, target, args.content, bytes)) return
     const file = relative(root, target)
-    const lines = args.content.split(/\r?\n/).filter(line => line.trim())
-    const distinct = new Set(lines).size
-    const count = check.metric === 'lines' ? lines.length : distinct
-    return { file, bytes: bytes.length, lines: lines.length, distinct, count, metric: check.metric ?? 'distinct_lines' }
+    const unique = new Set()
+    let lines = 0
+    for (const [raw] of args.content.matchAll(/[^\n]+/g)) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (!line.trim()) continue
+      lines++
+      unique.add(line)
+    }
+    const metric = check?.metric ?? 'distinct_lines'
+    return { file, bytes, lines, distinct: unique.size, count: metric === 'lines' ? lines : unique.size, metric }
   }
 }
 
@@ -94,7 +135,7 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     if (end?.kind === 'error') return { status: 'failed', summary: clean(end.error?.code) || 'Worker failed' }
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
   }
-  const final = clean(textOf(turn.findLast(e => e.type === 'assistant/message')?.data?.message?.content))
+  const final = clean(textOf(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
   const summary = clean(candidate?.summary) || final
   const calls = new Map()
   const results = []
@@ -102,12 +143,13 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   const dispatchRoots = new Set()
   let transports = 0
   for (const e of turn) {
+    if (replaced(e)) continue
     if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {
       const id = e.data?.subCallId ?? e.data?.callId
       if (id) calls.set(id, e.data)
       continue
     }
-    if (!['tool/result', 'tool/ptc-dispatch'].includes(e.type) || e.surfaceOp === 'replace' || e.surfaceOp?.op === 'replace') continue
+    if (!['tool/result', 'tool/ptc-dispatch'].includes(e.type)) continue
     const msg = e.data?.message
     const callId = e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId
     const call = calls.get(callId)
@@ -133,18 +175,15 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   // Only a legacy explicit measurement or an unambiguous count-only answer
   // can be replaced with the measurement; prose stays attributed to the Worker.
   const explicit = Boolean(check)
-  if (!check && workDir && writes.length === 1 && results.length - transports === 1 && candidate?.status === 'completed') {
-    const args = writes[0].arguments
-    const file = (typeof args === 'string' ? JSON.parse(args) : args)?.file_path
-    if (file) check = { file }
-  }
+  const infer = workDir && writes.length === 1 && results.length - transports === 1 && candidate?.status === 'completed'
   let observed
-  if (check && !['blocked', 'needs_input', 'failed'].includes(candidate?.status)) {
+  if ((explicit || infer) && !['blocked', 'needs_input', 'failed'].includes(candidate?.status)) {
     const measured = await measureWrite(check, writes, workDir, isProtectedData).catch(() => undefined)
     // An inferred check is optional evidence, not a new requirement to read the file.
-    if (!measured && explicit) return {
+    if (measured === tooLarge || (!measured && explicit)) return {
       ...trail, status: 'needs_verification', summary: summary || 'No result was returned.', reported: true,
-      gap: [clean(candidate?.gap), 'Could not verify the output against a successful write in this run.'].filter(Boolean).join(' '),
+      gap: [clean(candidate?.gap), measured === tooLarge ? 'Output too large for automatic verification.'
+        : 'Could not verify the output against a successful write in this run.'].filter(Boolean).join(' '),
     }
     if (measured) observed = { ...measured, file: clean(measured.file) }
     if (observed && (explicit || conflictsWithWrite(summary, observed))) {

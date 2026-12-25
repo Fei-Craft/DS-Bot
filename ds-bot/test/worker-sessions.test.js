@@ -654,6 +654,75 @@ test('a real DSH job keeps a Worker running and stoppable after model turn/end',
   assert.deepEqual(rt.runningJobs(row().sessionId), [])
 })
 
+test('in-place surface replacements never reset a Worker run or hide earlier failures', async () => {
+  const start = { type: 'user/message', data: { source: { idempotencyKey: 'run' } } }
+  const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+  for (const surfaceOp of ['replace', { op: 'replace', startSeq: 1, endSeq: 1 }]) {
+    const replacement = { ...start, surfaceOp }
+    const events = [
+      start,
+      { type: 'tool/result', data: { name: 'read', ok: false } },
+      { type: 'job/registered', data: { jobId: 'compile' } },
+      replacement, end,
+    ]
+    const turn = workerTurn(events, 'run')
+    assert.equal(workerJobOutcome(turn, events)?.status, 'needs_verification')
+    events.push({ type: 'job/settled', data: { jobId: 'compile', status: 'failed' } })
+    assert.equal(workerJobOutcome(turn, events)?.status, 'failed')
+    assert.equal((await workerReceipt(turn, done, s => s)).errors, 1)
+    assert.equal(workerTurn([...events, replacement], 'run')[0], start)
+    assert.equal(workerTurn([replacement, end], 'run'), undefined)
+  }
+})
+
+test('a live Worker with no matching evidence after idle releases its slot without claiming success', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const run = begin(db, 'lost', 'missing')
+  const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+  const events = [{ type: 'user/message', data: { source: { idempotencyKey: 'older' } } }, end]
+  const session = { id: run.sessionId, snapshotEvents: () => events }
+  const idle = Promise.withResolvers()
+  const agent = { status: 'running', whenIdle: () => idle.promise }
+  const get = ctx.get.bind(ctx)
+  ctx.get = name => name === 'agents' ? { get: () => agent } : get(name)
+  runtime(ctx, db, { onAdopted: index => { index() }, readSessionEvidence: async () => ({ status: 'ok', events }) })
+  ctx.emit('session/event', session, end)
+  await delay(0)
+  assert.equal(db.workers.get(run.id).status, 'running')
+  agent.status = 'idle'
+  idle.resolve()
+  await settle(() => db.workers.get(run.id).status !== 'running')
+  assert.equal(db.workers.get(run.id).status, 'needs_verification')
+  assert.equal(db.workers.hasPending(bot.id), false)
+  assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+})
+
+test('an older turn ending does not close a still queued Worker or lose later committed evidence', async t => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  t.after(async () => { await ctx.fiber.dispose(); db.close() })
+  const run = begin(db, 'late', 'session')
+  db.workers.change(run, ['running'], { candidate: done, answerOnly: true })
+  const message = { source: { idempotencyKey: run.runId } }
+  const agent = { status: 'idle', inbox: { nextTurn: [message] } }
+  const get = ctx.get.bind(ctx)
+  ctx.get = name => name === 'agents' ? { get: () => agent } : get(name)
+  const session = { id: run.sessionId, snapshotEvents: () => [] }
+  const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+  const events = []
+  runtime(ctx, db, { onAdopted: index => { index() }, readSessionEvidence: async () => ({ status: 'ok', events }) })
+  ctx.emit('session/event', session, end)
+  await delay(0)
+  assert.equal(db.workers.get(run.id).status, 'running')
+  agent.inbox.nextTurn.pop()
+  events.push({ type: 'user/message', data: message }, end)
+  ctx.emit('session/event', session, end)
+  await settle(() => db.workers.get(run.id).status !== 'running')
+  assert.equal(db.workers.get(run.id).status, 'completed')
+})
+
 test('a teardown or missing exit record is not a verified job outcome, even when a previous run succeeded', () => {
   const events = [
     { type: 'job/settled', data: { jobId: 'old', status: 'completed' } },
@@ -962,6 +1031,32 @@ test('PTC write and report wrappers do not hide file evidence or mask unrelated 
   const failed = await inspect([])
   assert.equal(failed.errors, 1)
   assert.equal(failed.status, 'partial')
+})
+
+test('Worker write evidence counts UTF-8 lines across chunks and reports oversized outputs as unverified', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-size-'))
+  const file = 'rows.txt'
+  const inspect = async (content, serialized) => {
+    writeFileSync(join(dir.path, file), content)
+    const args = { file_path: file, content }
+    return workerReceipt([
+      { type: 'tool/call', data: { name: 'write', callId: 'w', arguments: serialized ? JSON.stringify(args) : args } },
+      { type: 'tool/result', data: { message: { toolCallId: 'w' } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ], done, s => s, { workDir: dir.path, check: { file } }, () => false)
+  }
+  const line = 'x'.repeat(65535) + '行'
+  const text = `${line}\r\n \n${line}\nnext`
+  const { measured } = await inspect(text, true)
+  assert.equal(measured.lines, 3)
+  assert.equal(measured.distinct, 2)
+  assert.equal(measured.bytes, Buffer.byteLength(text))
+  for (const serialized of [true, false]) {
+    const report = await inspect('行'.repeat(200000), serialized)
+    assert.equal(report.status, 'needs_verification')
+    assert.equal(report.measured, undefined)
+    assert.match(report.gap, /too large/i)
+  }
 })
 
 test('a count comes from the matching write and file, not the report, an old turn or a later overwrite', async () => {
