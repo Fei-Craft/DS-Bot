@@ -1470,7 +1470,7 @@ export function apply(ctx) {
     () => installCompiledStyles(ANNOTATION_CSS, 'text-annotation'),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow('conversation.chat.text-interaction', { key: 'quote', priority: BOT_PRIORITY, locale: 'messageQuotes', inject: face }, TextSelectionAction),
     () => shadow('conversation.chat.node', { key: 'assistant-step', priority: BOT_PRIORITY, locale: 'chat', inject: assistantFace }, AssistantCell),
