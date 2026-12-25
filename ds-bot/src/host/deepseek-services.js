@@ -114,23 +114,24 @@ export function install(rt) {
         const origin = originOf(value)
         return origin !== undefined && origin !== OFFICIAL_ORIGIN
       }))
-    if (entry === undefined) {
-      // Without a route there is no profile to name another ref, so DEEPSEEK_API_KEY
-      // is the only credential an independent service could mean — unless the env
-      // points the route elsewhere: then a DEEPSEEK_API_KEY set for that env is the
-      // gateway's key under the official name.
-      if (envGatewayActive) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
-      return { ref: DEFAULT_REF }
-    }
-    const section = ctx.get?.('settings')?.describe?.({ redactSecrets: true })?.find(section => section.ns === entry.settingsNs)
-    const profile = entry.settingsPath.reduce((value, key) => value?.[key], section?.value)
-    if (typeof profile?.apiKeyEnv === 'string' && isRef(profile.apiKeyEnv)) ref = profile.apiKeyEnv
     // The adapter's real endpoint: the profile's baseURL, then the env override
     // (the names the adapter publishes, plus the one this repo's adapter reads),
     // then the shipped default. Any origin that is not api.deepseek.com is another
     // server whose key must not leave under the official name.
     const envURL = envUrlNames
       .map(name => env?.get?.(name)?.value).find(value => typeof value === 'string' && value.trim() !== '')
+    if (entry === undefined) {
+      // Without a route there is no profile to name another ref, so DEEPSEEK_API_KEY
+      // is the only credential an independent service could mean — unless the env
+      // points the route elsewhere: then a DEEPSEEK_API_KEY set for that env is the
+      // gateway's key under the official name.
+      const envOrigin = originOf(envURL)
+      if (envOrigin !== undefined && envOrigin !== OFFICIAL_ORIGIN) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
+      return { ref: DEFAULT_REF, envGatewayActive }
+    }
+    const section = ctx.get?.('settings')?.describe?.({ redactSecrets: true })?.find(section => section.ns === entry.settingsNs)
+    const profile = entry.settingsPath.reduce((value, key) => value?.[key], section?.value)
+    if (typeof profile?.apiKeyEnv === 'string' && isRef(profile.apiKeyEnv)) ref = profile.apiKeyEnv
     // The descriptor carries no defaultBaseURL: the shipped endpoint is the
     // adapter's own default (dsh-llm-deepseek's PUBLIC_BASE_URL), which is
     // api.deepseek.com — used only when neither profile nor env overrides it.

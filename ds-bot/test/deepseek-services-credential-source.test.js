@@ -266,3 +266,29 @@ test('credential describe/resolve errors fail closed and a get()-only launchEnvi
   assert.equal(fetches[0].url, 'https://api.deepseek.com/v1/tools/tts')
   assert.equal(allowed.calls.get.length, 0)
 })
+
+test('without a model provider, a gateway URL masked by an official winner still gates only env-sourced keys', async (t) => {
+  const fetches = stubFetch(t)
+  const layers = { process: { DEEPSEEK_BASE_URL: OFFICIAL_BASE }, ...gatewayEnv() }
+
+  // A managed credential file key is independent of the missing provider and stays usable.
+  const managed = harness({ directory: [], layers, ...credentialAt('file') })
+  assert.equal((await managed.rt.servicesStatus()).key.configured, true)
+  await managed.rt.deepseekEndpoint('deepseek-synthesize', { text: 'hi' })
+  assert.equal(fetches.length, 1)
+
+  // The same layer stack must still reject a key sourced from the gateway environment.
+  const envSource = harness({ directory: [], layers, ...credentialAt('user-env') })
+  await assertBlocked(envSource.rt, envSource.calls, 'no provider / user-env key')
+
+  // A blank higher-layer placeholder masks the lower gateway URL the same way.
+  const masked = harness({ directory: [], layers: { process: { DEEPSEEK_BASE_URL: '' }, ...gatewayEnv() }, ...credentialAt('file') })
+  assert.equal((await masked.rt.servicesStatus()).key.configured, true)
+  await masked.rt.deepseekEndpoint('deepseek-synthesize', { text: 'hi' })
+  assert.equal(fetches.length, 2)
+
+  // No route and an effective winner that IS the gateway keeps the pre-existing block.
+  const gatewayWins = harness({ directory: [], layers: gatewayEnv(), ...credentialAt('file') })
+  await assertBlocked(gatewayWins.rt, gatewayWins.calls, 'no provider / gateway wins')
+  assert.equal(fetches.length, 2)
+})
