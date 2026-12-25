@@ -1696,3 +1696,79 @@ test('#4620-R16: unread sibling inbox declines raw adoption & suppressed turn wa
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
 })
+
+test('#4620-R17: early child error uses non-interrupting result kind during yieldWork, and user steer preserves all absorbed receipts', async (t) => {
+  const { rt, agents, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // 1) P1: During Turn 1, Bot B spawns BOTH `early-c1` and `early-c2`; `early-c1` crashes BEFORE Turn 1 ends.
+  //    When Turn 1 finishes, `yieldWork({ nextStatus: 'waiting' })` must hold `#W1` in `waiting` (because `early-c2`
+  //    is still open and `early-c1`'s error was written as non-interrupting `kind: 'result'`, NOT `'revise'`).
+  await tool('delegate_work', { to: 'Writer', goal: 'Early sibling error must not bypass yieldWork', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-e1', name: 'create_session', arguments: '{"title":"early-c1"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-e1', content: [{ type: 'text', text: '{"session_id":"early-c1"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-e2', name: 'create_session', arguments: '{"title":"early-c2"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-e2', content: [{ type: 'text', text: '{"session_id":"early-c2"}' }] } })
+  // early-c1 fails mid-Turn-1 while early-c2 is still open.
+  emit('early-c1', 'turn/start', { turn: 1 })
+  emit('early-c1', 'turn/end', { turn: 1, reason: { kind: 'error', message: 'early crash' } })
+  emit('b', 'assistant/message', assistantText('Waiting on remaining sibling early-c2.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  await delay(30)
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting', 'early sibling error must NOT bypass yieldWork while early-c2 is still open')
+  assert.equal(followupsOf('b').length, 1, 'must NOT prematurely dispatch Turn 2 while early-c2 is open')
+  assert.ok(rt.coordDb.listInbox(w1Id, { unreadOnly: true }).some(m => m.kind === 'result' && /early-c1.*error/i.test(m.bodyPreview ?? '')))
+  await tool('cancel_work', { target: 'W1', reason: 'cleanup' }, 'a')
+
+  // 2) P2: Two receipts (`abs-c1` and `abs-c2`) drain sequentially in one adopted Turn 2, then a human `user` message
+  //    steers Turn 2 -> BOTH receipts must be persisted into `#W2`'s SQLite inbox and delivered in Turn 3.
+  await tool('delegate_work', { to: 'Writer', goal: 'Multi-receipt steer preservation', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 2)
+  const w2Msg = followupsOf('b')[1]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-a1', name: 'create_session', arguments: '{"title":"abs-c1"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-a1', content: [{ type: 'text', text: '{"session_id":"abs-c1"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-a2', name: 'create_session', arguments: '{"title":"abs-c2"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-a2', content: [{ type: 'text', text: '{"session_id":"abs-c2"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on abs-c1 and abs-c2.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  const callsBeforeAdopt = followupsOf('b').length
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Receipt from abs-c1 alpha.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'abs-c1' },
+  })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Receipt from abs-c2 beta.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'abs-c2' },
+  })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Quick human question' }],
+    source: { kind: 'user', rpcId: 'human-multi-1' },
+  })
+  emit('b', 'assistant/message', assistantText('Answering human question.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+  await settled(() => followupsOf('b').length > callsBeforeAdopt)
+  const w2Unified = followupsOf('b').at(-1)
+  assert.equal(w2Unified.source.coordWorkId, w2Id)
+  const w2UnifiedText = textOf(w2Unified.content)
+  assert.match(w2UnifiedText, /Receipt from abs-c1 alpha/, 'first absorbed receipt must be persisted')
+  assert.match(w2UnifiedText, /Receipt from abs-c2 beta/, 'second absorbed receipt must also be persisted')
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: w2Unified.content, source: w2Unified.source })
+  emit('b', 'assistant/message', assistantText('Settled W2 with both receipts.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
+})

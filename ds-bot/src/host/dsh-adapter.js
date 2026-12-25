@@ -3698,10 +3698,11 @@ export function install(rt) {
     try {
       // Even while sibling dispatched sessions or blocking required waits/cards remain
       // active, persist this child's terminal outcome or concurrent receipt into SQLite
-      // inbox (`wake: false`) so it is never swallowed and never bypasses blocking waits.
+      // inbox (`kind: 'result'`, `wake: false`) so it is never swallowed and never
+      // bypasses blocking waits or `yieldWork({ nextStatus: 'waiting' })`.
       coordDb.receiveMessage({
         workId,
-        kind: 'revise',
+        kind: 'result',
         dedupKey: `dispatched-end:${workId}:${childKey ?? childSessionId ?? randomUUID()}:${outcome ?? 'ended'}`,
         bodyPreview: headOf(renderedText, 400),
         payload: {
@@ -3718,7 +3719,7 @@ export function install(rt) {
     if (shouldWake && kick) void kickScheduler({ workId })
   }
 
-  const releaseAdoptedDispatchedContinuation = (sessionId, { workId, claimToken, childSessionId, childKey, label, receiptText, kick = true } = {}) => {
+  const releaseAdoptedDispatchedContinuation = (sessionId, { workId, claimToken, receipts, childSessionId, childKey, label, receiptText, kick = true } = {}) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return false
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || coordDb.readonly) return false
@@ -3737,15 +3738,21 @@ export function install(rt) {
         warnPersistenceError(rt, `releasing adopted dispatched continuation for work ${workId}`, error, { disposed })
       }
     }
-    onDispatchedSessionEnded(sessionId, {
-      workId,
-      childSessionId,
-      childKey,
-      outcome: 'receipt',
-      label,
-      receiptText,
-      kick,
-    })
+    const items = Array.isArray(receipts) && receipts.length > 0
+      ? receipts
+      : [{ childSessionId, childKey, label, receiptText }]
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]
+      onDispatchedSessionEnded(sessionId, {
+        workId,
+        childSessionId: item.childSessionId,
+        childKey: item.childKey,
+        outcome: 'receipt',
+        label: item.label,
+        receiptText: item.receiptText,
+        kick: kick && i === items.length - 1,
+      })
+    }
     return true
   }
 

@@ -4270,8 +4270,15 @@ export function install(rt) {
           const receiptBody = textOf(event.data?.content)
           const settledRecord = settleDispatchedSession(id, matchedDispatched.childKey, { outcome: 'receipt', notify: false })
           if (settledRecord?.workId) {
-            const alreadyRunningThisWork = entry.turn !== undefined
-              && (entry.info?.coordWorkId === settledRecord.workId || rt.workOf?.(entry.info) === settledRecord.workId)
+            const alreadyRunningThisWork = (entry.turn !== undefined
+              && (entry.info?.coordWorkId === settledRecord.workId || rt.workOf?.(entry.info) === settledRecord.workId))
+              || (entry.turn === undefined && entry.pending?.coordWorkId === settledRecord.workId)
+            const receiptItem = {
+              childSessionId: settledRecord.childSessionId,
+              childKey: settledRecord.childKey,
+              label: settledRecord.label,
+              receiptText: receiptBody,
+            }
             // Adopt `#W` whenever a verified dispatched-session receipt opens an idle/unclaimed
             // turn — even when sibling dispatched sessions remain open — so hidden Bot-to-Bot
             // work stays hidden (`claimTrigger`/`markExchangeTurn`) and owns the coordDb claim;
@@ -4296,26 +4303,29 @@ export function install(rt) {
                   work: adopted.workId,
                   dispatchedAdopted: true,
                 }
-                const adoptedReceipt = {
+                const adoptedState = {
                   workId: settledRecord.workId,
                   claimToken: adopted.claimToken,
-                  childSessionId: settledRecord.childSessionId,
-                  childKey: settledRecord.childKey,
-                  label: settledRecord.label,
-                  receiptText: receiptBody,
+                  receipts: [receiptItem],
                 }
                 if (entry.turn === undefined) {
                   entry.pending = adoptedInfo
-                  entry.pendingDispatchedAdopted = adoptedReceipt
+                  entry.pendingDispatchedAdopted = adoptedState
                 } else {
                   entry.opened = true
                   entry.answers = true
                   entry.hadUserMessage = true
-                  entry.dispatchedAdopted = adoptedReceipt
+                  entry.dispatchedAdopted = adoptedState
                   claimTrigger(id, entry, adoptedInfo)
                   if (activity[id] === undefined) setActivity(id, 'thinking')
                 }
                 dispatchedReceiptAdopted = true
+              }
+            } else if (alreadyRunningThisWork) {
+              if (entry.turn === undefined && entry.pending?.dispatchedAdopted === true && entry.pendingDispatchedAdopted?.workId === settledRecord.workId) {
+                entry.pendingDispatchedAdopted.receipts.push(receiptItem)
+              } else if (entry.turn !== undefined && entry.info?.dispatchedAdopted === true && entry.dispatchedAdopted?.workId === settledRecord.workId) {
+                entry.dispatchedAdopted.receipts.push(receiptItem)
               }
             }
             // Only stamp `dispatchedWorkId` when this turn actually owns `settledRecord.workId`,
