@@ -246,6 +246,7 @@ const SECRETS_RETRIED = Symbol('secrets retried')
 // Carries cross-account quota failover state across recursive stream/ask attempts.
 const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
+const FAILOVER_CWD = Symbol('failover cwd')
 const FAILOVER_IDENTITY_CHANGED = Symbol('failover identity changed')
 const FAILOVER_ORIGIN_EPOCH = Symbol('failover origin epoch')
 const FAILOVER_ORIGIN_GATED = Symbol('failover origin gated')
@@ -888,7 +889,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  createLive({ sessionId, route, spec, engine, secrets = {}, record, effectivePreset, model, carriedContext, orphanedPending }) {
+  createLive({ sessionId, route, spec, engine, secrets = {}, record, effectivePreset, model, carriedContext, orphanedPending, cwd }) {
     // A persisted CLI session belongs strictly to the account route that created
     // it; when failing over to a sibling account of the same engine, keep the
     // workspace folder and staged context but start a clean CLI thread so the
@@ -906,7 +907,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     const customProvider = typeof this.deps.isCustomProviderRoute === 'function'
-      ? this.deps.isCustomProviderRoute(route, spec)
+      ? this.deps.isCustomProviderRoute(route, spec, cwd === undefined ? undefined : { cwd })
       : undefined
     if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const live = {
@@ -1071,7 +1072,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // ---------------------------------------------------------------------------
   // The live bridge for one DS Bot Session.
-  async liveFor(options, preset, { checkTools = false, skipMaintainBarrier = false, onClaim } = {}) {
+  async liveFor(options, preset, { checkTools = false, skipMaintainBarrier = false, onClaim, cwd } = {}) {
     const sessionId = String(options.sessionId)
     const route = options.provider
     const resolvePreset = typeof preset === 'function'
@@ -1299,6 +1300,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         model: options.model,
         carriedContext,
         orphanedPending,
+        cwd,
       })
       live._registered = true
       this.live.set(sessionId, live)
@@ -2300,18 +2302,29 @@ export class LocalAgentAdapter extends LlmAdapter {
     const requestedRoute = options.provider
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
+    const existingLive = this.live.get(String(sessionId))
+    const routeSpec = this.specOf(effectiveRoute) ?? this.specOf(requestedRoute)
+    const needsQuotaCwd = typeof this.deps.resolveQuotaRoute === 'function' || typeof this.deps.isCustomProviderRoute === 'function'
+    let quotaCwd = options[FAILOVER_CWD]
+    if (quotaCwd === undefined && needsQuotaCwd && (routeSpec?.kind === 'claude' || routeSpec?.kind === 'codex')) {
+      quotaCwd = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined && existingLive.cwd !== undefined
+        ? existingLive.cwd
+        : (typeof this.deps.cwdFor === 'function'
+          ? await Promise.resolve(this.deps.cwdFor(sessionId, options.session)).catch(() => existingLive?.cwd)
+          : existingLive?.cwd)
+    }
+    if (quotaCwd !== undefined && routeSpec?.kind === 'codex') {
+      const baseRoute = routeSpec.baseRoute ?? effectiveRoute
+      if (this.deps.versionForBase?.(baseRoute) === undefined
+        && this.deps.needsCodexVersionForCwd?.(effectiveRoute, routeSpec, { cwd: quotaCwd }) === true) {
+        await this.deps.ensureVersionForBase?.(baseRoute)?.catch(() => {})
+      }
+    }
     let resolution
-    let quotaCwd
     if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
-      const existingLive = this.live.get(String(sessionId))
       const warmRoute = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined
         ? existingLive.route
         : undefined
-      const requestedSpec = this.specOf(requestedRoute)
-      if (requestedSpec?.kind === 'claude') {
-        quotaCwd = existingLive?.cwd
-          ?? (typeof this.deps.cwdFor === 'function' ? await Promise.resolve(this.deps.cwdFor(sessionId, options.session)).catch(() => undefined) : undefined)
-      }
       resolution = this.deps.resolveQuotaRoute(requestedRoute, {
         sessionId: String(sessionId),
         exclude: triedRoutes,
@@ -2339,7 +2352,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // multi-account pool (custom/ACP/unknown) never reaches this branch: its
     // resolution is not `route: null` but its own name or nothing at all.
     if (resolution?.route == null && resolution?.allExhausted === true) {
-      throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
+      throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes, quotaCwd), 'LOCAL_AGENT_QUOTA')
     }
     const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
     // The cooldown generation of the route this attempt runs on, noted before any CLI
@@ -2372,6 +2385,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
     live = await this.liveFor(effectiveOptions, undefined, {
       checkTools: true,
+      ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
       onClaim: (target) => {
         target.activeStreams += 1
         claimedLive = target
@@ -2712,9 +2726,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         yield chunk
       }
       if (!effectiveOptions.signal?.aborted) {
+        const effectiveCwd = live?.cwd ?? quotaCwd
         this.deps.onQuotaHealthy?.(effectiveRoute, {
           generation: quotaEpoch,
           customProvider: live?.customProvider ?? quotaCustomProvider,
+          ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
         })
       }
     } catch (error) {
@@ -2796,11 +2812,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
+        const effectiveCwd = live?.cwd ?? quotaCwd
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
           this.deps.onQuotaExhausted?.(effectiveRoute, {
             error: llmError,
             customProvider: live?.customProvider ?? quotaCustomProvider,
+            ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
           })
         }
         if (
@@ -2814,7 +2832,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           const next = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: nextTried,
-            ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
+            ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
           })
           if (next?.route && !nextTried.has(next.route)) {
             releaseClaim()
@@ -2832,6 +2850,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               ...options,
               [FAILOVER_ROUTE]: next.route,
               [FAILOVER_TRIED]: nextTried,
+              ...(effectiveCwd === undefined ? {} : { [FAILOVER_CWD]: effectiveCwd }),
               ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
             })
             return
@@ -2840,6 +2859,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             const enriched = this.deps.formatQuotaExhausted(requestedRoute, {
               triedRoutes: nextTried,
               error: llmError,
+              ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
             })
             if (typeof enriched === 'string' && enriched !== '') {
               throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
@@ -2849,7 +2869,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           const standby = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: new Set([effectiveRoute]),
-            ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
+            ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
           })
           if (standby?.route && standby.route !== effectiveRoute) {
             this.deps.onQuotaFailover?.({
@@ -3846,7 +3866,11 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (event.error?.cancelRecovery === true) llmError.cancelRecovery = true
           if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
             llmError[QUOTA_REPORTED] = true
-            this.deps.onQuotaExhausted?.(live.route, { error: llmError, customProvider: live.customProvider })
+            this.deps.onQuotaExhausted?.(live.route, {
+              error: llmError,
+              customProvider: live.customProvider,
+              ...(live.cwd === undefined ? {} : { cwd: live.cwd }),
+            })
           }
           const staleAttempt = live.staleRecovery?.attempt ?? (live.pendingAttempt?.fromDrain === true ? live.pendingAttempt : undefined)
           const stashedStaleQueue = live.staleRecovery?.queue
@@ -4654,7 +4678,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (supportsSecretEnv(live.spec) && live.spec.kind !== 'codex' && hasSecretEnv(live.secrets)) {
         openArgs.env = live.secrets
       }
-      if (live.spec.kind === 'claude' && live.customProvider !== undefined) {
+      if ((live.spec.kind === 'claude' || live.spec.kind === 'codex') && live.customProvider !== undefined) {
         openArgs.customProvider = live.customProvider
       }
       if (isSharedAcp && openArgs.mcp !== undefined) {
@@ -4947,12 +4971,15 @@ export class LocalAgentAdapter extends LlmAdapter {
   // cooldown: names the pool members that are actually usable (signed in), carries
   // the earliest known recovery moment, and falls back to the generic quota wording
   // when the pool data is thin.
-  allExhaustedMessage(requestedRoute, resolution, triedRoutes = new Set()) {
+  allExhaustedMessage(requestedRoute, resolution, triedRoutes = new Set(), cwd) {
     if (typeof this.deps.formatQuotaExhausted === 'function') {
       const poolTried = resolution.signedInPool !== undefined && resolution.signedInPool.length > 0
         ? new Set(resolution.signedInPool)
         : triedRoutes
-      const enriched = this.deps.formatQuotaExhausted(requestedRoute, { triedRoutes: poolTried })
+      const enriched = this.deps.formatQuotaExhausted(requestedRoute, {
+        triedRoutes: poolTried,
+        ...(cwd === undefined ? {} : { cwd }),
+      })
       if (typeof enriched === 'string' && enriched !== '') return enriched
     }
     return 'The local agent is out of quota'
@@ -5045,7 +5072,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(spec.kind === 'acp' && spec.sessionPerProcess === true ? { signal: effectiveSignal } : {}),
         instructions: spec.kind === 'codex' ? system : undefined,
         system: spec.kind === 'claude' ? system : undefined,
-        ...(spec.kind === 'claude' && quotaCustomProvider !== undefined ? { customProvider: quotaCustomProvider } : {}),
+        ...((spec.kind === 'claude' || spec.kind === 'codex') && quotaCustomProvider !== undefined ? { customProvider: quotaCustomProvider } : {}),
       }).catch((error) => {
         effectiveSignal.throwIfAborted()
         throw toLlmError(error, { spec, route, _signInVersion: signInVersion })
@@ -5060,14 +5087,22 @@ export class LocalAgentAdapter extends LlmAdapter {
       const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${effectivePrompt}` : effectivePrompt }], { signal: effectiveSignal, effort }))
         .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
       const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
-      this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch, customProvider: quotaCustomProvider })
+      this.deps.onQuotaHealthy?.(route, {
+        generation: quotaEpoch,
+        customProvider: quotaCustomProvider,
+        ...(probeDir === undefined ? {} : { cwd: probeDir }),
+      })
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
       const llmError = toLlmError(error, { spec, route, _signInVersion: signInVersion })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(route, { error: llmError, customProvider: quotaCustomProvider })
+          this.deps.onQuotaExhausted?.(route, {
+            error: llmError,
+            customProvider: quotaCustomProvider,
+            ...(probeDir === undefined ? {} : { cwd: probeDir }),
+          })
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])

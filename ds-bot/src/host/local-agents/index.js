@@ -40,7 +40,14 @@ import {
 } from './engines.js'
 import { findEngineExecutable, findExecutable, probeEnv, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
 import { QuotaFailoverPool, baseRouteOf, formatCooldownRemaining } from './failover.js'
-import { QuotaProbes, isCustomProviderRoute as isCustomProviderSpec, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupportedQuota } from './quota.js'
+import {
+  QuotaProbes,
+  isCustomProviderRoute as isCustomProviderSpec,
+  needsCodexVersionForProjectConfig,
+  parseClaudeRateLimitEvent,
+  parseCodexRateLimits,
+  unsupportedQuota,
+} from './quota.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -182,6 +189,10 @@ export function install(rt, {
   const found = new Map()
   const quotaProbes = new QuotaProbes(now)
   const quotaFailover = new QuotaFailoverPool({ now })
+  // Routes whose global config is custom while a project-level override reverted a
+  // session to the official backend and armed an official cooldown/live meter reading;
+  // custom-cwd turns on the same route must not clear that official cooldown.
+  const projectOfficialCooldownRoutes = new Set()
   // Isolated probe state per profile route (`route -> { signedIn, signedInAt, signInProbe, signInEpoch, signInAbort }`).
   const profileProbes = new Map()
   let nextProbeEpoch = 0
@@ -192,6 +203,7 @@ export function install(rt, {
     profileProbes.delete(route)
     quotaProbes.invalidate(route)
     quotaFailover.clear(route)
+    projectOfficialCooldownRoutes.delete(route)
   }
   const clearEngineProfileProbes = (baseRoute) => {
     for (const route of profileProbes.keys()) {
@@ -483,12 +495,24 @@ export function install(rt, {
     if (routeOrSpec === undefined || routeOrSpec === null || routeOrSpec === '') return false
     try {
       const spec = typeof routeOrSpec === 'string' ? adapter.specOf(routeOrSpec) : routeOrSpec
-      return isCustomProviderSpec(spec, options)
+      if (spec === undefined) return false
+      const routeHint = typeof routeOrSpec === 'string'
+        ? routeOrSpec
+        : (typeof options?.route === 'string'
+            ? options.route
+            : (spec.baseRoute ?? (typeof spec.id === 'string' ? `local-${spec.id}` : undefined)))
+      const baseRoute = routeHint === undefined ? undefined : (baseRouteOf(routeHint) ?? routeHint)
+      const version = options?.version ?? (baseRoute ? found.get(baseRoute)?.version : undefined)
+      return isCustomProviderSpec(spec, {
+        platform,
+        ...options,
+        ...(version === undefined ? {} : { version }),
+      })
     } catch {
       return false
     }
   }
-  const peekQuotaFor = route => (isCustomRoute(route) ? null : quotaProbes.peek(route))
+  const peekQuotaFor = (route, options) => (isCustomRoute(route, options) ? null : quotaProbes.peek(route))
   // Callers that already resolved `customProxy` or `quota` pass them in so a listing
   // or route selection checks the provider config at most once per route.
   const cooldownStatusFor = (route, { customProxy, quota } = {}) => {
@@ -518,18 +542,25 @@ export function install(rt, {
       void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting of %s not sent again: %s', bot.name, error))
     }
   }
-  const releaseCustomRouteCooldown = (route) => {
+  const releaseCustomRouteCooldown = (route, { force = false } = {}) => {
     if (!isCustomRoute(route)) return false
+    if (!force && projectOfficialCooldownRoutes.has(route)) {
+      if (quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) return true
+      projectOfficialCooldownRoutes.delete(route)
+    }
+    projectOfficialCooldownRoutes.delete(route)
     quotaFailover.clear(route)
     unblockSameEngineBots(route, { exactRoute: true })
     return true
   }
 
-  const onQuotaUpdate = (route, payload, { customProvider } = {}) => {
+  const onQuotaUpdate = (route, payload, { customProvider, cwd } = {}) => {
     if (disposed || typeof route !== 'string' || route === '') return
-    const customNow = isCustomRoute(route)
+    const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+    const routeLevelCustom = isCustomRoute(route)
+    const customNow = cwdOpts === undefined ? routeLevelCustom : isCustomRoute(route, cwdOpts)
     if (customNow) {
-      releaseCustomRouteCooldown(route)
+      if (routeLevelCustom) releaseCustomRouteCooldown(route)
       return
     }
     // Telemetry from a process started while pointing at a custom endpoint must not
@@ -549,8 +580,13 @@ export function install(rt, {
         view = quotaProbes.ingestLive(route, windows)
       }
     }
-    if (view !== null && quotaFailover.observeQuota(route, view)) {
-      unblockSameEngineBots(route)
+    if (view !== null) {
+      if (quotaFailover.observeQuota(route, view)) {
+        if (!quotaFailover.isCoolingDown(route, { quotaView: view })) projectOfficialCooldownRoutes.delete(route)
+        unblockSameEngineBots(route)
+      } else if (routeLevelCustom && quotaFailover.statusOf(route, { quotaView: view }) !== null) {
+        projectOfficialCooldownRoutes.add(route)
+      }
     }
   }
   const spawnEngine = (kind, route, spec) => {
@@ -558,6 +594,7 @@ export function install(rt, {
     return spawnEngineWithHooks(kind, route, spec, {
       onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
         customProvider: meta?.customProvider ?? engineCustomProvider,
+        ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
       }),
     })
   }
@@ -570,18 +607,25 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
+    ensureVersionForBase,
     primeVersionForBase: primeAntigravityVersion,
-    isCustomProviderRoute: (route, spec, options) => isCustomRoute(spec ?? route, options),
+    needsCodexVersionForCwd: (route, spec, opts) => needsCodexVersionForProjectConfig(spec ?? adapter.specOf(route), { platform, ...opts }),
+    isCustomProviderRoute: (route, spec, options) => isCustomRoute(spec ?? route, {
+      ...options,
+      ...(typeof route === 'string' ? { route } : {}),
+    }),
     resolveQuotaRoute: (requestedRoute, opts = {}) => {
       // Custom/third-party API routes serve their own limits and never enter the
       // official subscription failover pool (nor fail over out into official accounts).
-      // Only clear the route-wide official cooldown when the route config itself moved
-      // to a custom API — a project-level .claude/settings.json override must not wipe
-      // another official session's real subscription cooldown.
+      // Evaluate the effective backend for `opts.cwd` when present so both directions
+      // work: global official + project custom bypasses official gates without clearing
+      // another session's real cooldown, while global custom + project official retains
+      // full official cooldown and failover protection.
+      const hasCwd = typeof opts.cwd === 'string' && opts.cwd !== ''
+      const cwdOpts = hasCwd ? { cwd: opts.cwd } : undefined
       const routeLevelCustom = isCustomRoute(requestedRoute)
-      const cwdCustom = !routeLevelCustom && typeof opts.cwd === 'string' && opts.cwd !== ''
-        && isCustomRoute(requestedRoute, { cwd: opts.cwd })
-      if (routeLevelCustom || cwdCustom) {
+      const effectiveCustom = hasCwd ? isCustomRoute(requestedRoute, cwdOpts) : routeLevelCustom
+      if (effectiveCustom) {
         if (routeLevelCustom) releaseCustomRouteCooldown(requestedRoute)
         const excluded = opts.exclude instanceof Set ? opts.exclude : new Set(opts.exclude ?? [])
         return {
@@ -595,32 +639,41 @@ export function install(rt, {
         }
       }
       // Official subscription failover must never silently route into custom-API profiles.
-      const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate))
+      const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate, cwdOpts))
       return quotaFailover.selectRoute(requestedRoute, {
         ...opts,
         candidates,
         hasRouteGate: candidate => adapter.hasRouteGate(candidate),
         signInState: signInStateOf,
-        peekQuota: candidate => peekQuotaFor(candidate),
+        peekQuota: candidate => peekQuotaFor(candidate, cwdOpts),
       })
     },
-    onQuotaExhausted: (route, { error, customProvider } = {}) => {
+    onQuotaExhausted: (route, { error, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      if (isCustomRoute(route)) {
-        releaseCustomRouteCooldown(route)
+      const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+      const routeLevelCustom = isCustomRoute(route)
+      const customNow = cwdOpts === undefined ? routeLevelCustom : isCustomRoute(route, cwdOpts)
+      if (customNow) {
+        if (routeLevelCustom) releaseCustomRouteCooldown(route)
         return
       }
       // A 429 from a turn that started while pointing at a custom endpoint must not
       // poison the official subscription pool after a mid-turn config edit.
       if (customProvider === true) return
-      quotaFailover.markExhausted(route, { error, quotaView: peekQuotaFor(route) })
+      quotaFailover.markExhausted(route, { error, quotaView: peekQuotaFor(route, cwdOpts) })
+      if (routeLevelCustom) {
+        projectOfficialCooldownRoutes.add(route)
+        return
+      }
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
-    onQuotaHealthy: (route, { generation, customProvider } = {}) => {
+    onQuotaHealthy: (route, { generation, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      if (customProvider === true || isCustomRoute(route)) return
+      const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+      if (customProvider === true || isCustomRoute(route, cwdOpts)) return
       quotaFailover.markHealthy(route, { generation })
+      if (!quotaFailover.isCoolingDown(route)) projectOfficialCooldownRoutes.delete(route)
     },
     quotaEpochOf: route => quotaFailover.generationOf(route),
     onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
@@ -645,14 +698,17 @@ export function install(rt, {
       rt.warn?.('ds-bot: local-agent failover on %s: %s', sessionId, statusText)
       rt.noteLocalAgentEvent?.(sessionId, { type: 'status', text: statusText })
     },
-    formatQuotaExhausted: (requestedRoute, { triedRoutes, error } = {}) => {
+    formatQuotaExhausted: (requestedRoute, { triedRoutes, error, cwd } = {}) => {
       const baseRoute = baseRouteOf(requestedRoute)
-      const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate))
+      const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       let earliestResetAt = null
-      for (const candidate of candidates) {
-        const active = quotaFailover.cooldownOf(candidate, { quotaView: peekQuotaFor(candidate) })
-        if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
-          if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
+      if (!isCustomRoute(requestedRoute, cwdOpts)) {
+        const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate, cwdOpts))
+        for (const candidate of candidates) {
+          const active = quotaFailover.cooldownOf(candidate, { quotaView: peekQuotaFor(candidate, cwdOpts) })
+          if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
+            if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
+          }
         }
       }
       const triedNames = [...(triedRoutes ?? [])].map(route => adapter.providerInfo(route)?.name ?? route)
@@ -1098,8 +1154,8 @@ export function install(rt, {
   async function readRouteQuota(route, { refresh = false } = {}) {
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
-    if (isCustomProviderSpec(target.spec)) {
-      quotaProbes.invalidate(route, { dropLastGood: true })
+    if (isCustomRoute(target.spec)) {
+      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       releaseCustomRouteCooldown(route)
       return unsupportedQuota('custom-provider')
     }
@@ -1137,6 +1193,12 @@ export function install(rt, {
         })
       },
     })
+    // Re-check after awaiting the probe in case the route hot-flipped to custom mid-probe.
+    if (isCustomRoute(target.spec)) {
+      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
+      releaseCustomRouteCooldown(route)
+      return unsupportedQuota('custom-provider')
+    }
     if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
     return view
   }
@@ -1173,7 +1235,7 @@ export function install(rt, {
         await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         for (const agent of list.detected) {
-          const custom = releaseCustomRouteCooldown(agent.route)
+          const custom = releaseCustomRouteCooldown(agent.route, { force: true })
           quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false || custom })
           if (custom) continue
           if (agent.signedIn === true) quotaFailover.clear(agent.route)
@@ -1181,7 +1243,7 @@ export function install(rt, {
           agent.cooldown = cooldownStatusFor(agent.route, { customProxy: false, quota: agent.quota })
         }
         for (const profile of list.profiles) {
-          const custom = releaseCustomRouteCooldown(profile.route)
+          const custom = releaseCustomRouteCooldown(profile.route, { force: true })
           quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false || custom })
           if (custom) continue
           if (profile.signedIn === true) quotaFailover.clear(profile.route)

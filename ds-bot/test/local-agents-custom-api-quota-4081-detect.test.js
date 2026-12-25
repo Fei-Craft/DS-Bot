@@ -105,15 +105,33 @@ requires_openai_auth = true
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: { OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1' } }), true)
 
   // Built-in non-OpenAI providers bypass ChatGPT meter; undefined table fails closed.
-  for (const builtin of ['oss', 'ollama', 'lmstudio']) {
+  for (const builtin of ['oss', 'ollama', 'lmstudio', 'amazon-bedrock', 'amazon-bedrock-runtime', 'gcp']) {
     writeFresh(file, `model_provider = "${builtin}"\n`)
     assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true, builtin)
   }
+  // Built-in cloud providers with override tables also bypass ChatGPT meter.
+  writeFresh(file, `model_provider = "amazon-bedrock"
+[model_providers.amazon-bedrock]
+aws = { profile = "work", region = "us-west-2" }
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+  writeFresh(file, `model_provider = "gcp"
+[model_providers.gcp]
+project_id = "my-gcp-project"
+location = "us-central1"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+  // Unused built-in cloud override table without selecting it keeps default openai official.
+  writeFresh(file, `[model_providers.amazon-bedrock]
+aws = { region = "us-east-1" }
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+
   writeFresh(file, 'model_provider = "nonexistent"\n')
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
 })
 
-test('Codex TOML supports quoted dotted profiles, inline tables, mixed-case OpenAI table, BOM, and resists multiline spoofing', (t) => {
+test('Codex TOML supports quoted dotted profiles, inline tables, case-sensitive provider IDs, BOM, and resists multiline spoofing', (t) => {
   const { home, codexHome } = makeSandbox(t)
   const file = join(codexHome, 'config.toml')
 
@@ -131,8 +149,28 @@ base_url = "http://127.0.0.1:8080/v1"
 `)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
 
-  writeFresh(file, `model_providers.OpenAI = { base_url = "http://127.0.0.1:8081/v1" }\n`)
+  // Provider IDs are case-sensitive in TOML/Rust HashMap: an unused capitalized
+  // `model_providers.OpenAI` table must NOT hijack default lowercase `openai`.
+  writeFresh(file, `model_providers.OpenAI = { name = "Upper", base_url = "http://127.0.0.1:8081/v1" }\n`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+
+  // Exact lowercase `model_providers.openai` override still applies for older Codex builds.
+  writeFresh(file, `model_providers.openai = { base_url = "http://127.0.0.1:8081/v1" }\n`)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  // Explicitly selecting `model_provider = "OpenAI"` matches its own custom table (not built-in `openai`).
+  writeFresh(file, `model_provider = "OpenAI"
+model_providers.OpenAI = { name = "Upper", base_url = "https://api.openai.com/v1", env_key = "MY_KEY" }
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  // Case mismatches fail closed instead of matching another casing.
+  writeFresh(file, `model_provider = "OpenAI"\n`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+  writeFresh(file, `model_provider = "custom"\n[model_providers.Custom]\nbase_url = "http://127.0.0.1:8081/v1"\n`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+  writeFresh(file, `model_provider = "Amazon-Bedrock"\n`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
 
   // Selected profile returning to official openai overrides top-level custom provider.
   writeFresh(file, `model_provider = "custom"
@@ -374,4 +412,155 @@ test('Claude project-level .claude/settings.json and settings.local.json overrid
   writeFresh(join(repoDir, '.claude', 'settings.json'), JSON.stringify({ env: {} }))
   writeFresh(join(subDir, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: '' } }))
   assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), false)
+})
+
+test('Codex project-scoped .codex/config.toml respects trust, precedence, inverse overrides, worktrees, and >=0.129.0 denylist', (t) => {
+  const { root, home, codexHome } = makeSandbox(t, 'dsb-4081-codex-proj-')
+  const userConfig = join(codexHome, 'config.toml')
+
+  const outerDir = join(root, 'outer')
+  const repoDir = join(outerDir, 'repo')
+  const subDir = join(repoDir, 'packages', 'app')
+  const untrustedSub = join(repoDir, 'packages', 'untrusted')
+  mkdirSync(join(outerDir, '.codex'), { recursive: true })
+  mkdirSync(join(repoDir, '.git'), { recursive: true })
+  mkdirSync(join(repoDir, '.codex'), { recursive: true })
+  mkdirSync(join(subDir, '.codex'), { recursive: true })
+  mkdirSync(join(untrustedSub, '.codex'), { recursive: true })
+
+  // Project config is ignored unless trusted in user config.toml.
+  writeFresh(userConfig, 'model_provider = "openai"\n')
+  writeFresh(join(repoDir, '.codex', 'config.toml'), `model_provider = "proj-proxy"
+[model_providers.proj-proxy]
+base_url = "http://127.0.0.1:4100/v1"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir, version: 'codex-cli 0.128.0' }), false)
+
+  // Explicit untrusted entry still ignores project config.
+  writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "untrusted"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir, version: 'codex-cli 0.128.0' }), false)
+
+  // Trusted project root applies .codex/config.toml to root and subdirectories (pre-0.129.0 & omitted version).
+  writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+[projects.${JSON.stringify(untrustedSub)}]
+trust_level = "untrusted"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir, version: 'codex-cli 0.128.0' }), true)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir }), true)
+
+  // Ancestor outside .git root does not leak even if trusted.
+  writeFresh(join(outerDir, '.codex', 'config.toml'), 'model_provider = "ollama"\n')
+  writeFresh(join(repoDir, '.codex', 'config.toml'), '')
+  writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(outerDir)}]
+trust_level = "trusted"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir, version: 'codex-cli 0.128.0' }), false)
+
+  // Subdirectory .codex/config.toml overrides repo-root .codex/config.toml; untrusted subdir is skipped.
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "ollama"\n')
+  writeFresh(join(subDir, '.codex', 'config.toml'), 'model_provider = "openai"\n')
+  writeFresh(join(untrustedSub, '.codex', 'config.toml'), 'model_provider = "openai"\n')
+  writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+[projects.${JSON.stringify(untrustedSub)}]
+trust_level = "untrusted"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir, version: 'codex-cli 0.128.0' }), false)
+  // For untrustedSub, repoDir layer is trusted (ollama) while untrustedSub's own .codex/config.toml is skipped.
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: untrustedSub, version: 'codex-cli 0.128.0' }), true)
+
+  // Inverse case: global custom user config + trusted project switching back to official openai.
+  writeFresh(userConfig, `model_provider = "custom"
+[model_providers.custom]
+base_url = "http://127.0.0.1:4200/v1"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+`)
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "openai"\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), false)
+  // Without cwd (route-level), global config remains custom.
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, version: 'codex-cli 0.128.0' }), true)
+
+  // Project config can select a provider table defined in user config.toml.
+  writeFresh(userConfig, `model_provider = "openai"
+[model_providers.shared-gw]
+base_url = "http://127.0.0.1:4300/v1"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+`)
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "shared-gw"\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true)
+
+  // Upstream Codex >= 0.129.0 (PR #20098 PROJECT_LOCAL_CONFIG_DENYLIST) strips provider/profile
+  // keys from project layers even when trusted, so both forward and inverse stay on user config.
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.129.0' }), false)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.179.0' }), false)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: '0.181.0-alpha.22' }), false)
+  writeFresh(userConfig, `model_provider = "custom"
+[model_providers.custom]
+base_url = "http://127.0.0.1:4200/v1"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+`)
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "openai"\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.179.0' }), true)
+
+  // Custom project_root_markers and empty project_root_markers = [] disable parent traversal.
+  writeFresh(userConfig, `model_provider = "openai"
+project_root_markers = []
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+`)
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "ollama"\n')
+  writeFresh(join(subDir, '.codex', 'config.toml'), '')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: subDir, version: 'codex-cli 0.128.0' }), false)
+
+  // Malformed trusted project config fails closed; malformed untrusted project config is ignored.
+  writeFresh(userConfig, `model_provider = "custom"
+[model_providers.custom]
+base_url = "http://127.0.0.1:4200/v1"
+[projects.${JSON.stringify(repoDir)}]
+trust_level = "trusted"
+`)
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "broken\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), false)
+  writeFresh(userConfig, `model_provider = "custom"
+[model_providers.custom]
+base_url = "http://127.0.0.1:4200/v1"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true)
+
+  // Linked git worktree inherits trust from its main repository checkout root.
+  const mainRepo = join(root, 'main-repo')
+  const wtGitDir = join(mainRepo, '.git', 'worktrees', 'wt1')
+  const wtDir = join(root, 'wt1')
+  mkdirSync(wtGitDir, { recursive: true })
+  mkdirSync(join(wtDir, '.codex'), { recursive: true })
+  writeFresh(join(wtGitDir, 'commondir'), '../..\n')
+  writeFresh(join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`)
+  writeFresh(join(wtDir, '.codex', 'config.toml'), 'model_provider = "amazon-bedrock"\n')
+  writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(mainRepo)}]
+trust_level = "trusted"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: wtDir, version: 'codex-cli 0.128.0' }), true)
+
+  // Windows trust keys match case-insensitively while POSIX stays case-sensitive.
+  writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "ollama"\n')
+  writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(repoDir.toUpperCase())}]
+trust_level = "trusted"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'linux', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), false)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'win32', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true)
 })

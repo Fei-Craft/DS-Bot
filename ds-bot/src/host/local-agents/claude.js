@@ -108,6 +108,7 @@ export class ClaudeEngine {
       this.sessions.set(dshSessionId, session)
     }
     if (customProvider !== undefined) session.customProvider = customProvider
+    if (typeof cwd === 'string' && cwd !== '') session.quotaCwd = cwd
     return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs, env })
   }
 
@@ -672,7 +673,10 @@ class ClaudeSession {
         this.checkMcpReconnectResponse(event)
         break
       case 'rate_limit_event': {
-        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event, { customProvider: this.customProvider })
+        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event, {
+          customProvider: this.customProvider,
+          ...(this.quotaCwd === undefined ? {} : { cwd: this.quotaCwd }),
+        })
         break
       }
       case 'result':

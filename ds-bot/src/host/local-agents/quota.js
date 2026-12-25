@@ -19,6 +19,7 @@ import { satisfies } from 'semver'
 import {
   CODEX_CONFIG_MAX_BYTES,
   PROBE_FORCE_KILL_AFTER_MS,
+  hasCodexTrustedProjectConfig,
   inspectCodexProviderConfig,
   launchOf,
   probeEnv,
@@ -118,20 +119,37 @@ function resolveEffectiveEnvValue(specEnv, env, key, platform) {
 }
 
 /**
+ * Whether `cwd` contains a trusted project `.codex/config.toml` whose provider-routing
+ * keys depend on the Codex CLI version (`< 0.129.0` vs `>= 0.129.0` denylist).
+ */
+export function needsCodexVersionForProjectConfig(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
+  try {
+    if (spec?.kind !== 'codex' || typeof cwd !== 'string' || cwd.trim() === '') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const isolated = spec.profile === true
+    const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
+    const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
+    return hasCodexTrustedProjectConfig(home, platform, fileEnv, isolated, { cwd })
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether a Codex CLI route runs outside official OpenAI/ChatGPT subscription quota —
  * a custom `model_provider` (without OpenAI auth, or with a non-OpenAI `base_url`),
  * `[model_providers.openai]` with `requires_openai_auth = false`, or a non-OpenAI
  * `OPENAI_BASE_URL` / `openai_base_url`. Shares `inspectCodexProviderConfig` with
  * `discover.js` (#4080) so sign-in probing and quota gating never drift.
  */
-export function isCodexCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform } = {}) {
+export function isCodexCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd, version } = {}) {
   try {
     if (spec?.kind !== 'codex') return false
     const specEnv = isRecord(spec.env) ? spec.env : {}
     const isolated = spec.profile === true
     const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
     const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
-    const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated)
+    const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated, { cwd, version })
     if (info.status === 'malformed' || info.status === 'relative-override') return false
 
     // Codex loads `$CODEX_HOME/.env` after spawning, overriding inherited env values.

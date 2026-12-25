@@ -348,7 +348,14 @@ export class CodexEngine {
         break
       }
       case 'account/rateLimits/updated': {
-        this.onQuotaUpdate?.(this.route, params)
+        const active = [...this.threads.values()].filter(entry => !entry.dead)
+        const only = thread ?? (active.length === 1 ? active[0] : undefined)
+        const customProvider = only?.customProvider ?? this.lastCustomProvider
+        const cwd = only?.quotaCwd ?? only?.cwd ?? this.lastQuotaCwd
+        const meta = customProvider === undefined && cwd === undefined
+          ? undefined
+          : { ...(customProvider === undefined ? {} : { customProvider }), ...(cwd === undefined ? {} : { cwd }) }
+        this.onQuotaUpdate?.(this.route, params, meta)
         break
       }
       case 'thread/tokenUsage/updated': {
@@ -445,11 +452,19 @@ export class CodexEngine {
     return Promise.reject({ code: -32601, message: `method not found: ${method}` })
   }
 
-  async open(dshSessionId, { cwd, mcp, resumeId, resumeOnly = false, mode, instructions, model, review, ephemeral }) {
+  async open(dshSessionId, { cwd, mcp, resumeId, resumeOnly = false, mode, instructions, model, review, ephemeral, customProvider }) {
     const peer = await this.ensure()
     const prior = this.threads.get(dshSessionId)
     const created = prior === undefined || prior.dead
     const thread = this.threadFor(dshSessionId)
+    if (customProvider !== undefined) {
+      thread.customProvider = customProvider
+      this.lastCustomProvider = customProvider
+    }
+    if (typeof cwd === 'string' && cwd !== '') {
+      thread.quotaCwd = cwd
+      this.lastQuotaCwd = cwd
+    }
     if (resumeId !== undefined) thread.threadId = resumeId
     // Codex 0.166 reads `ThreadStartParams` from the top level and takes the MCP
     // servers from `config`; it drops unknown keys without a word. So the fields keep

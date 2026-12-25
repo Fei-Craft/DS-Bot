@@ -103,7 +103,14 @@ function patchPrototypeEngine(t, Proto, handler) {
   let seq = 0
   Proto.open = async function open(_sessionId, opts) {
     const sess = makeFakeSession(this.route, ++seq)
-    if (opts?.customProvider !== undefined) sess.customProvider = opts.customProvider
+    if (opts?.customProvider !== undefined) {
+      sess.customProvider = opts.customProvider
+      this.lastCustomProvider = opts.customProvider
+    }
+    if (typeof opts?.cwd === 'string' && opts.cwd !== '') {
+      sess.quotaCwd = opts.cwd
+      this.lastQuotaCwd = opts.cwd
+    }
     if (opts?.resumeId) {
       sess.acpSessionId = opts.resumeId
       sess.cliSessionId = opts.resumeId
@@ -144,6 +151,7 @@ async function setupHost(t, {
   bots = {},
   signInMap = {},
   engineKey = 'local-codex-cli',
+  version = '9.9.9',
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsb-4081-host-'))
   const home = join(root, 'bot-home')
@@ -211,7 +219,7 @@ async function setupHost(t, {
   })
 
   installLocalAgents(rt, {
-    probeVersion: async () => ({ ok: true, version: '9.9.9' }),
+    probeVersion: async () => ({ ok: true, version }),
     probeSignIn: async (_exe, _check, opts) => {
       const dir = opts?.extraEnv?.CODEX_HOME ?? opts?.extraEnv?.CLAUDE_CONFIG_DIR
       if (dir && Object.hasOwn(signInMap, dir)) return signInMap[dir]
@@ -746,4 +754,315 @@ test('local-agent-refresh drops lastGood official quota after hot flip to custom
   const res = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
   assert.notEqual(res.status, 'ok', 'stale pre-custom lastGood snapshot must have been dropped by local-agent-refresh')
   assert.ok(readCount >= 0)
+})
+
+test('Codex project-scoped .codex/config.toml isolates trusted proxy cwd from official cwd (pre-0.129.0) and enforces >=0.129.0 denylist', async (t) => {
+  const proxyRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-codex-proj-proxy-'))
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-codex-proj-official-'))
+  t.after(() => {
+    rmSync(proxyRepo, { recursive: true, force: true })
+    rmSync(officialRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(proxyRepo, '.git'), { recursive: true })
+  mkdirSync(join(proxyRepo, '.codex'), { recursive: true })
+  writeFresh(join(proxyRepo, '.codex', 'config.toml'), CUSTOM_CODEX_TOML)
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+
+  const cwdBySession = { 'x-proxy': proxyRepo, 'x-official': officialRepo }
+  const observedOpenFlags = {}
+  let proxyAttempts = 0
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    onOpen(_engine, session, opts) {
+      observedOpenFlags[session.quotaCwd] = opts?.customProvider
+    },
+    async onPrompt(engine, session, blocks) {
+      const promptText = blocks?.[0]?.text ?? ''
+      if (promptText.includes('proxy-1')) {
+        assert.equal(session.customProvider, true, 'adapter must pass customProvider:true for Codex project-proxy cwd')
+        engine.onQuotaUpdate?.(engine.route, exhaustedCodexPayload(), { customProvider: session.customProvider, cwd: session.quotaCwd })
+        proxyAttempts += 1
+        session.push({ type: 'error', error: Object.assign(new Error('429 project proxy'), { status: 429 }) })
+        return
+      }
+      if (promptText.includes('official-1')) {
+        assert.equal(session.customProvider, false, 'adapter must pass customProvider:false for Codex official cwd')
+        engine.onQuotaUpdate?.(engine.route, exhaustedCodexPayload(), { customProvider: session.customProvider, cwd: session.quotaCwd })
+      }
+      session.push({ type: 'text', text: promptText.includes('proxy-2') ? 'codex-proxy-2' : 'codex-official-1' })
+      session.push({ type: 'done' })
+    },
+  })
+
+  const userToml = `model_provider = "openai"
+[projects.${JSON.stringify(proxyRepo)}]
+trust_level = "trusted"
+`
+  const { adapter, rt } = await setupHost(t, {
+    codexConfig: userToml,
+    version: 'codex-cli 0.128.0',
+  })
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? officialRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? officialRepo } } })
+
+  // Project-proxy 429 and live telemetry must not cool the official route.
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'x-proxy', messages: [{ role: 'user', content: [{ type: 'text', text: 'proxy-1' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(proxyAttempts, 1)
+  assert.equal(observedOpenFlags[proxyRepo], true)
+  assert.equal((await rt.localAgentsEndpoint('local-agents', {})).detected.find(e => e.route === 'local-codex-cli')?.cooldown, null)
+
+  // Official cwd records its real exhausted meter and pre-blocks itself only.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'x-official', messages: [{ role: 'user', content: [{ type: 'text', text: 'official-1' }] }] })),
+    'codex-official-1',
+  )
+  assert.equal(observedOpenFlags[officialRepo], false)
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'x-official', messages: [{ role: 'user', content: [{ type: 'text', text: 'official-2' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  // Project-proxy cwd still dispatches and does not clear official cwd's cooldown.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'x-proxy', messages: [{ role: 'user', content: [{ type: 'text', text: 'proxy-2' }] }] })),
+    'codex-proxy-2',
+  )
+  assert.equal(
+    (await rt.localAgentsEndpoint('local-agents', {})).detected.find(e => e.route === 'local-codex-cli')?.cooldown?.coolingDown,
+    true,
+  )
+})
+
+test('Codex inverse project config (global custom + trusted project official) keeps official cooldown protection without custom turns wiping it', async (t) => {
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-codex-inv-official-'))
+  const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-codex-inv-custom-'))
+  t.after(() => {
+    rmSync(officialRepo, { recursive: true, force: true })
+    rmSync(customRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+  mkdirSync(join(officialRepo, '.codex'), { recursive: true })
+  writeFresh(join(officialRepo, '.codex', 'config.toml'), OFFICIAL_CODEX_TOML)
+  mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+  const cwdBySession = { 'inv-official': officialRepo, 'inv-custom': customRepo }
+  const calls = []
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(_engine, session, blocks) {
+      const promptText = blocks?.[0]?.text ?? ''
+      calls.push({ text: promptText, customProvider: session.customProvider, cwd: session.quotaCwd })
+      if (promptText.includes('off-429')) {
+        assert.equal(session.customProvider, false)
+        session.push({ type: 'error', error: Object.assign(new Error('429 official limit'), { status: 429 }) })
+        return
+      }
+      assert.equal(session.customProvider, true)
+      session.push({ type: 'text', text: 'custom-ok' })
+      session.push({ type: 'done' })
+    },
+  })
+
+  const userToml = `${CUSTOM_CODEX_TOML}
+[projects.${JSON.stringify(officialRepo)}]
+trust_level = "trusted"
+`
+  const { adapter, rt } = await setupHost(t, {
+    codexConfig: userToml,
+    version: 'codex-cli 0.128.0',
+  })
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+  // Project-official turn hits 429 -> arms official cooldown even though global config is custom.
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'inv-official', messages: [{ role: 'user', content: [{ type: 'text', text: 'off-429' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+
+  // A custom-cwd turn on the same route runs cleanly and must NOT clear the project-official cooldown.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'inv-custom', messages: [{ role: 'user', content: [{ type: 'text', text: 'cust-1' }] }] })),
+    'custom-ok',
+  )
+
+  // Subsequent project-official turn is pre-blocked without dispatching another CLI turn.
+  const callsBefore = calls.length
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'inv-official', messages: [{ role: 'user', content: [{ type: 'text', text: 'off-2' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(calls.length, callsBefore, 'project-official turn must be pre-blocked by its armed official cooldown')
+})
+
+test('Codex >= 0.129.0 ignores denylisted project model_provider in host stream classification', async (t) => {
+  const proxyRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-codex-deny-'))
+  t.after(() => rmSync(proxyRepo, { recursive: true, force: true }))
+  mkdirSync(join(proxyRepo, '.git'), { recursive: true })
+  mkdirSync(join(proxyRepo, '.codex'), { recursive: true })
+  writeFresh(join(proxyRepo, '.codex', 'config.toml'), CUSTOM_CODEX_TOML)
+
+  let calls = 0
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(_engine, session) {
+      calls += 1
+      assert.equal(session.customProvider, false, 'Codex >= 0.129.0 strips project model_provider via denylist')
+      session.push({ type: 'error', error: Object.assign(new Error('429 official'), { status: 429 }) })
+    },
+  })
+
+  const { adapter, rt } = await setupHost(t, {
+    codexConfig: `model_provider = "openai"\n[projects.${JSON.stringify(proxyRepo)}]\ntrust_level = "trusted"\n`,
+    version: 'codex-cli 0.179.0',
+  })
+  rt.sessionFolder = () => proxyRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: proxyRepo } } })
+
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'deny-1', messages: [{ role: 'user', content: [{ type: 'text', text: 'first' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'deny-1', messages: [{ role: 'user', content: [{ type: 'text', text: 'second' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(calls, 1, 'second turn must be pre-blocked because >= 0.129.0 stays on official OpenAI')
+})
+
+test('Claude inverse project config (global custom + project official) retains official cooldown protection', async (t) => {
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-claude-inv-off-'))
+  const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-claude-inv-cust-'))
+  t.after(() => {
+    rmSync(officialRepo, { recursive: true, force: true })
+    rmSync(customRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+  mkdirSync(join(officialRepo, '.claude'), { recursive: true })
+  writeFresh(join(officialRepo, '.claude', 'settings.local.json'), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '' },
+  }))
+  mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+  const cwdBySession = { 'cl-off': officialRepo, 'cl-cust': customRepo }
+  let officialCalls = 0
+  patchPrototypeEngine(t, ClaudeEngine.prototype, {
+    async onPrompt(engine, session, blocks) {
+      const promptText = blocks?.[0]?.text ?? ''
+      if (promptText.includes('off-1')) {
+        officialCalls += 1
+        assert.equal(session.customProvider, false)
+        engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(), { customProvider: false, cwd: officialRepo })
+        session.push({ type: 'text', text: 'claude-off-1' })
+        session.push({ type: 'done' })
+        return
+      }
+      assert.equal(session.customProvider, true)
+      session.push({ type: 'text', text: 'claude-cust-ok' })
+      session.push({ type: 'done' })
+    },
+  })
+
+  const { adapter, rt } = await setupHost(t, {
+    claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+    engineKey: 'local-claude-code',
+  })
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'cl-off', messages: [{ role: 'user', content: [{ type: 'text', text: 'off-1' }] }] })),
+    'claude-off-1',
+  )
+  // Custom-cwd turn runs freely without clearing the official-cwd live exhausted state.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'cl-cust', messages: [{ role: 'user', content: [{ type: 'text', text: 'cust-1' }] }] })),
+    'claude-cust-ok',
+  )
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'cl-off', messages: [{ role: 'user', content: [{ type: 'text', text: 'off-2' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(officialCalls, 1)
+})
+
+test('CodexEngine.onNotice forwards per-thread customProvider and cwd metadata on account/rateLimits/updated', () => {
+  const received = []
+  const engine = new CodexEngine('local-codex-cli', ENGINES['local-codex-cli'], {
+    onQuotaUpdate: (route, payload, meta) => received.push({ route, payload, meta }),
+  })
+  const thread = engine.threadFor('s-meta')
+  thread.threadId = 'thr-1'
+  thread.customProvider = true
+  thread.quotaCwd = '/tmp/proj-proxy'
+  engine.lastCustomProvider = true
+  engine.lastQuotaCwd = '/tmp/proj-proxy'
+
+  const payload = exhaustedCodexPayload()
+  engine.onNotice('account/rateLimits/updated', payload)
+  assert.equal(received.length, 1)
+  assert.deepEqual(received[0], {
+    route: 'local-codex-cli',
+    payload,
+    meta: { customProvider: true, cwd: '/tmp/proj-proxy' },
+  })
+})
+
+test('formatQuotaExhausted ignores official sibling cooldowns for a custom route', async (t) => {
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(engine, session) {
+      engine.onQuotaUpdate?.(engine.route, exhaustedCodexPayload())
+      session.push({ type: 'error', error: Object.assign(new Error('429 official'), { status: 429 }) })
+    },
+  })
+  const { root, adapter, rt } = await setupHost(t, { codexConfig: OFFICIAL_CODEX_TOML })
+  const proxyDir = join(root, 'codex-proxy-fmt')
+  mkdirSync(proxyDir, { recursive: true })
+  writeFresh(join(proxyDir, 'config.toml'), CUSTOM_CODEX_TOML)
+  rt.state.localAgents.profiles.push({ id: 'proxy', baseRoute: 'local-codex-cli', name: 'Proxy', configDir: proxyDir })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Arm a long cooldown on the official route.
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 'fmt-1', messages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  // formatQuotaExhausted called for the custom profile must not leak the official route's reset timer.
+  const msg = adapter.deps.formatQuotaExhausted('local-codex-cli@proxy', {
+    triedRoutes: new Set(['local-codex-cli@proxy']),
+    error: new Error('proxy 429'),
+  })
+  assert.doesNotMatch(msg, /resets in|try again in|retry/i, `custom route message leaked official reset timer: ${msg}`)
+})
+
+test('readRouteQuota re-checks custom provider state after awaiting an in-flight probe', async (t) => {
+  let releaseLiveProbe
+  const liveProbeStarted = new Promise((resolve) => {
+    patchPrototypeEngine(t, CodexEngine.prototype, {
+      async onPrompt(_engine, session) {
+        session.push({ type: 'text', text: 'ok' })
+        session.push({ type: 'done' })
+      },
+      async onReadRateLimits() {
+        resolve()
+        await new Promise((done) => { releaseLiveProbe = done })
+        return exhaustedCodexPayload()
+      },
+    })
+  })
+  const { codexHome, adapter, rt } = await setupHost(t, { codexConfig: OFFICIAL_CODEX_TOML })
+
+  // Seed a warm official driver so readRouteQuota awaits onReadRateLimits(), then flip to custom mid-probe.
+  const warmDriver = adapter.engine('local-codex-cli')
+  assert.ok(warmDriver)
+  const quotaPromise = rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+  await liveProbeStarted
+  writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+  releaseLiveProbe()
+  const afterFlip = await quotaPromise
+  assert.equal(afterFlip.status, 'unsupported')
+  assert.equal(afterFlip.unsupportedReason, 'custom-provider')
 })

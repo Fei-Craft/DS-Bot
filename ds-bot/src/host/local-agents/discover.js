@@ -2,10 +2,10 @@
 // login-shell PATH plus the usual install folders, and an environment that
 // keeps their own sign-in but leaks nothing of ours.
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, posix, win32 } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { StringDecoder } from 'node:string_decoder'
 import { compareSemver, parseSemver } from '../../shared/semver.js'
@@ -932,8 +932,23 @@ function rawEnvValue(env, name, platform) {
 const envValue = (env, name, platform) => rawEnvValue(env, name, platform).trim()
 
 export const CODEX_CONFIG_MAX_BYTES = 256 * 1024
-export const CODEX_BUILTIN_PROVIDERS = new Set(['oss', 'ollama', 'lmstudio'])
-const CONFIG_CACHE_MAX = 16
+// Built-in non-OpenAI Codex model providers that authenticate outside ChatGPT/OpenAI
+// (`built_in_model_providers` in upstream `codex-rs/model-provider-info/src/lib.rs`,
+// plus legacy `oss` from older Codex CLI builds).
+export const CODEX_BUILTIN_PROVIDERS = new Set([
+  'oss',
+  'ollama',
+  'lmstudio',
+  'amazon-bedrock',
+  'amazon-bedrock-runtime',
+  'gcp',
+])
+// Upstream Codex PR #20098 (shipped in rust-v0.129.0) strips provider/profile routing
+// keys (`model_provider`, `model_providers`, `openai_base_url`, `profile`, `profiles`,
+// etc.) from project-local `.codex/config.toml` layers via `PROJECT_LOCAL_CONFIG_DENYLIST`
+// even for trusted projects. Older builds (< 0.129.0) honor those keys in trusted layers.
+export const CODEX_PROJECT_PROVIDER_DENYLIST_MIN = '0.129.0'
+const CONFIG_CACHE_MAX = 32
 const codexConfigCache = new Map()
 const codexDotEnvCache = new Map()
 
@@ -1191,12 +1206,52 @@ function parseTomlInlineScalarAt(text, start) {
   let end = i
   while (end < len) {
     const ch = text[end]
-    if (ch === ',' || ch === '}' || ch === '#' || ch === '\n' || ch === '\r') break
+    if (ch === ',' || ch === '}' || ch === ']' || ch === '#' || ch === '\n' || ch === '\r') break
     end += 1
   }
   const raw = text.slice(i, end).trimEnd()
   if (raw === '' || (!TOML_INLINE_NUMBER.test(raw) && !TOML_INLINE_DATETIME.test(raw))) return undefined
   return { value: undefined, end: i + raw.length }
+}
+
+function parseTomlArrayAt(text, start) {
+  const len = text.length
+  let i = skipTomlInlineTrivia(text, start + 1)
+  if (i === undefined || i >= len) return undefined
+  const strings = []
+  let allStrings = true
+  if (text[i] === ']') return { value: strings, end: i + 1 }
+  while (true) {
+    if (i >= len) return undefined
+    if (text[i] === '"' || text[i] === "'") {
+      const parsed = parseTomlStringAt(text, i)
+      if (parsed === undefined) return undefined
+      if (allStrings) strings.push(parsed.value)
+      i = parsed.end
+    } else if (text[i] === '[') {
+      allStrings = false
+      const nested = parseTomlArrayAt(text, i)
+      if (nested === undefined) return undefined
+      i = nested.end
+    } else if (text[i] === '{') {
+      allStrings = false
+      const nested = parseTomlInlineTableAt(text, i)
+      if (nested === undefined) return undefined
+      i = nested.end
+    } else {
+      allStrings = false
+      const parsed = parseTomlInlineScalarAt(text, i)
+      if (parsed === undefined) return undefined
+      i = parsed.end
+    }
+    i = skipTomlInlineTrivia(text, i)
+    if (i === undefined || i >= len) return undefined
+    if (text[i] === ']') return { value: allStrings ? strings : undefined, end: i + 1 }
+    if (text[i] !== ',') return undefined
+    i = skipTomlInlineTrivia(text, i + 1)
+    if (i === undefined || i >= len) return undefined
+    if (text[i] === ']') return { value: allStrings ? strings : undefined, end: i + 1 }
+  }
 }
 
 function parseTomlInlineTableAt(text, start) {
@@ -1244,6 +1299,11 @@ function parseTomlValue(text, start) {
     const inline = parseTomlInlineTableAt(text, i)
     if (inline === undefined) return undefined
     return { value: undefined, end: inline.end, inlineEntries: inline.entries }
+  }
+  if (text[i] === '[') {
+    const arr = parseTomlArrayAt(text, i)
+    if (arr === undefined) return undefined
+    return { value: arr.value, end: arr.end }
   }
   if (text[i] === '"' || text[i] === "'") {
     const parsed = parseTomlStringAt(text, i)
@@ -1372,11 +1432,6 @@ export function parseTomlDocument(text) {
   return entries
 }
 
-function lookupProviderField(exactMap, lowerMap, provider) {
-  if (exactMap.has(provider)) return exactMap.get(provider)
-  return lowerMap.get(provider.toLowerCase())
-}
-
 function summarizeCodexConfig(entries) {
   let topProvider
   let selectedProfile
@@ -1384,23 +1439,18 @@ function summarizeCodexConfig(entries) {
   const profileProviders = new Map()
   const profileOpenAiBaseUrls = new Map()
   const providerRequiresAuth = new Map()
-  const providerRequiresAuthLower = new Map()
   const providerBaseUrls = new Map()
-  const providerBaseUrlsLower = new Map()
   const providerTables = new Set()
-  const providerTablesLower = new Set()
   for (const entry of entries) {
     if (entry.table !== undefined) {
       if (entry.table[0] === 'model_providers' && entry.table.length >= 2 && typeof entry.table[1] === 'string') {
         providerTables.add(entry.table[1])
-        providerTablesLower.add(entry.table[1].toLowerCase())
       }
       continue
     }
     const path = entry.path
     if (path[0] === 'model_providers' && path.length >= 2 && typeof path[1] === 'string') {
       providerTables.add(path[1])
-      providerTablesLower.add(path[1].toLowerCase())
     }
     if (path.length === 1 && path[0] === 'model_provider' && typeof entry.value === 'string') {
       topProvider = entry.value
@@ -1414,10 +1464,8 @@ function summarizeCodexConfig(entries) {
       profileOpenAiBaseUrls.set(path[1], entry.value)
     } else if (path.length === 3 && path[0] === 'model_providers' && typeof path[1] === 'string' && path[2] === 'requires_openai_auth' && typeof entry.value === 'boolean') {
       providerRequiresAuth.set(path[1], entry.value)
-      providerRequiresAuthLower.set(path[1].toLowerCase(), entry.value)
     } else if (path.length === 3 && path[0] === 'model_providers' && typeof path[1] === 'string' && path[2] === 'base_url' && typeof entry.value === 'string') {
       providerBaseUrls.set(path[1], entry.value)
-      providerBaseUrlsLower.set(path[1].toLowerCase(), entry.value)
     }
   }
 
@@ -1430,10 +1478,11 @@ function summarizeCodexConfig(entries) {
   }
   if (provider === '' && typeof topProvider === 'string' && topProvider.trim() !== '') provider = topProvider.trim()
   if (provider === '') provider = 'openai'
-  const isOpenAiProvider = provider.toLowerCase() === 'openai'
-  const requiresOpenAiAuth = lookupProviderField(providerRequiresAuth, providerRequiresAuthLower, provider)
-  const providerBaseUrl = lookupProviderField(providerBaseUrls, providerBaseUrlsLower, provider)
-  const hasProviderTable = providerTables.has(provider) || providerTablesLower.has(provider.toLowerCase())
+  // Provider IDs are exact, case-sensitive keys in TOML and Codex's HashMap.
+  const isOpenAiProvider = provider === 'openai'
+  const requiresOpenAiAuth = providerRequiresAuth.get(provider)
+  const providerBaseUrl = providerBaseUrls.get(provider)
+  const hasProviderTable = providerTables.has(provider)
   const skipsOpenAiAuth = isOpenAiProvider
     ? requiresOpenAiAuth === false
     : requiresOpenAiAuth === true
@@ -1454,33 +1503,219 @@ function summarizeCodexConfig(entries) {
   }
 }
 
+function extractCodexProjectDiscovery(entries) {
+  let projectRootMarkers
+  let invalidProjectRootMarkers = false
+  const projectsTrust = new Map()
+  for (const entry of entries) {
+    if (entry.table !== undefined) continue
+    const path = entry.path
+    if (path.length === 1 && path[0] === 'project_root_markers') {
+      if (Array.isArray(entry.value)) {
+        projectRootMarkers = entry.value
+        invalidProjectRootMarkers = false
+      } else {
+        invalidProjectRootMarkers = true
+      }
+    } else if (path.length === 3 && path[0] === 'projects' && typeof path[1] === 'string' && path[2] === 'trust_level' && typeof entry.value === 'string') {
+      projectsTrust.set(path[1], entry.value)
+    }
+  }
+  let hasAnyTrusted = false
+  for (const level of projectsTrust.values()) {
+    if (level === 'trusted') {
+      hasAnyTrusted = true
+      break
+    }
+  }
+  return { projectRootMarkers, invalidProjectRootMarkers, projectsTrust, hasAnyTrusted }
+}
+
 // Stat-validated bounded cache for Codex config.toml: a hot edit, deletion, or
 // oversize rewrite invalidates immediately, while repeated quota/view reads avoid
 // re-reading the same file on the event loop.
-function readCodexConfigSummary(file) {
+function readCodexConfigRecord(file) {
   try {
     const info = statSync(file, { bigint: true, throwIfNoEntry: false })
-    if (info === undefined || !info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
+    if (info === undefined) {
       codexConfigCache.delete(file)
-      return { status: 'missing', skipsOpenAiAuth: false }
+      return { status: 'missing', summary: { status: 'missing', skipsOpenAiAuth: false } }
+    }
+    if (!info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
+      codexConfigCache.delete(file)
+      return { status: 'unreadable', summary: { status: 'missing', skipsOpenAiAuth: false } }
     }
     const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
     const cached = codexConfigCache.get(file)
-    if (cached?.stamp === stamp) return cached.summary
+    if (cached?.stamp === stamp) return cached.record
     let text = readFileSync(file, 'utf8')
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1)
     const entries = parseTomlDocument(text)
-    const summary = entries === undefined
-      ? { status: 'malformed', skipsOpenAiAuth: false }
-      : summarizeCodexConfig(entries)
+    const record = entries === undefined
+      ? { status: 'malformed', summary: { status: 'malformed', skipsOpenAiAuth: false } }
+      : {
+          status: 'ok',
+          entries,
+          summary: summarizeCodexConfig(entries),
+          discovery: extractCodexProjectDiscovery(entries),
+        }
     codexConfigCache.delete(file)
-    codexConfigCache.set(file, { stamp, summary })
+    codexConfigCache.set(file, { stamp, record })
     if (codexConfigCache.size > CONFIG_CACHE_MAX) codexConfigCache.delete(codexConfigCache.keys().next().value)
-    return summary
+    return record
   } catch {
     codexConfigCache.delete(file)
-    return { status: 'missing', skipsOpenAiAuth: false }
+    return { status: 'missing', summary: { status: 'missing', skipsOpenAiAuth: false } }
   }
+}
+
+function codexAllowsProjectProviderConfig(version) {
+  if (typeof version !== 'string' || version.trim() === '') return true
+  const match = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/u.exec(version)
+  if (match === null || parseSemver(match[0]) === null) return true
+  return compareSemver(match[0], CODEX_PROJECT_PROVIDER_DENYLIST_MIN) < 0
+}
+
+function stripWindowsUncPrefix(filePath) {
+  if (filePath.startsWith('\\\\?\\UNC\\')) return `\\\\${filePath.slice(8)}`
+  if (filePath.startsWith('\\\\?\\')) return filePath.slice(4)
+  return filePath
+}
+
+const useWin32Path = (filePath, platform) => platform === 'win32'
+  && (process.platform === 'win32' || /^[A-Za-z]:|^\\\\/u.test(filePath))
+
+function resolvePathForCodex(filePath, platform) {
+  return useWin32Path(filePath, platform) ? stripWindowsUncPrefix(win32.resolve(filePath)) : resolve(filePath)
+}
+
+function dirnameForCodex(filePath, platform) {
+  return useWin32Path(filePath, platform) ? win32.dirname(filePath) : dirname(filePath)
+}
+
+function canonicalPathForCodex(filePath, platform) {
+  try {
+    const real = realpathSync(filePath)
+    return platform === 'win32' ? stripWindowsUncPrefix(real) : real
+  } catch {
+    return resolvePathForCodex(filePath, platform)
+  }
+}
+
+function projectTrustLookupKeys(dir, platform) {
+  const resolved = resolvePathForCodex(dir, platform)
+  const canonical = canonicalPathForCodex(resolved, platform)
+  const norm = value => (platform === 'win32' ? value.toLowerCase() : value)
+  const normCanonical = norm(canonical)
+  const normResolved = norm(resolved)
+  return normCanonical === normResolved ? [normCanonical] : [normCanonical, normResolved]
+}
+
+function lookupProjectTrust(projectsTrust, lookupKey, platform) {
+  if (projectsTrust.has(lookupKey)) return projectsTrust.get(lookupKey)
+  if (platform !== 'win32') return undefined
+  let bestKey
+  let bestLevel
+  for (const [candidate, level] of projectsTrust) {
+    if (candidate.toLowerCase() !== lookupKey) continue
+    if (bestKey === undefined || candidate < bestKey) {
+      bestKey = candidate
+      bestLevel = level
+    }
+  }
+  return bestLevel
+}
+
+function decisionForCodexDir(dir, projectRootKeys, repoRootKeys, projectsTrust, platform) {
+  const keys = [
+    ...projectTrustLookupKeys(dir, platform),
+    ...projectRootKeys,
+    ...(repoRootKeys ?? []),
+  ]
+  for (const key of keys) {
+    const level = lookupProjectTrust(projectsTrust, key, platform)
+    if (level !== undefined) return level
+  }
+  return undefined
+}
+
+function resolveGitWorktreeCommonRoot(projectRoot, platform) {
+  try {
+    const dotGit = join(projectRoot, '.git')
+    const info = statSync(dotGit, { throwIfNoEntry: false })
+    if (info === undefined || !info.isFile() || info.size > 4096) return undefined
+    const text = readFileSync(dotGit, 'utf8')
+    const match = /^gitdir:\s*(.+)$/miu.exec(text)
+    if (match === null) return undefined
+    const gitDir = resolve(projectRoot, match[1].trim())
+    const commonFile = join(gitDir, 'commondir')
+    const commonInfo = statSync(commonFile, { throwIfNoEntry: false })
+    if (commonInfo === undefined || !commonInfo.isFile() || commonInfo.size > 4096) return undefined
+    const commonRel = readFileSync(commonFile, 'utf8').trim()
+    if (commonRel === '') return undefined
+    const commonDir = resolve(gitDir, commonRel)
+    const name = basename(commonDir)
+    const isDotGit = platform === 'win32' ? name.toLowerCase() === '.git' : name === '.git'
+    if (!isDotGit) return undefined
+    return dirnameForCodex(commonDir, platform)
+  } catch {
+    return undefined
+  }
+}
+
+function discoverCodexProjectRoot(resolvedCwd, markers, platform) {
+  if (markers.length === 0) return resolvedCwd
+  let cursor = resolvedCwd
+  for (;;) {
+    for (const marker of markers) {
+      if (typeof marker !== 'string' || marker === '') continue
+      if (existsSync(join(cursor, marker))) return cursor
+    }
+    const parent = dirnameForCodex(cursor, platform)
+    if (parent === cursor) break
+    cursor = parent
+  }
+  return resolvedCwd
+}
+
+function collectTrustedCodexProjectConfigFiles(codexHomeDir, cwd, discovery, platform) {
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteFor(cwd, platform)) return []
+  const resolvedCwd = resolvePathForCodex(cwd, platform)
+  const markers = discovery.projectRootMarkers ?? ['.git']
+  const projectRoot = discoverCodexProjectRoot(resolvedCwd, markers, platform)
+  const projectRootKeys = projectTrustLookupKeys(projectRoot, platform)
+  const repoRoot = resolveGitWorktreeCommonRoot(projectRoot, platform)
+  const repoRootKeys = repoRoot === undefined ? undefined : projectTrustLookupKeys(repoRoot, platform)
+  const codexHomeKeys = new Set(projectTrustLookupKeys(codexHomeDir, platform))
+
+  const dirs = []
+  let cursor = resolvedCwd
+  const rootKey = platform === 'win32' ? projectRoot.toLowerCase() : projectRoot
+  for (;;) {
+    dirs.push(cursor)
+    if ((platform === 'win32' ? cursor.toLowerCase() : cursor) === rootKey) break
+    const parent = dirnameForCodex(cursor, platform)
+    if (parent === cursor) break
+    cursor = parent
+  }
+  dirs.reverse()
+
+  const files = []
+  for (const dir of dirs) {
+    const dotCodex = join(dir, '.codex')
+    const dotCodexInfo = statSync(dotCodex, { throwIfNoEntry: false })
+    if (dotCodexInfo === undefined || !dotCodexInfo.isDirectory()) continue
+    const dotCodexKeys = projectTrustLookupKeys(dotCodex, platform)
+    if (dotCodexKeys.some(key => codexHomeKeys.has(key))) continue
+    if (decisionForCodexDir(dir, projectRootKeys, repoRootKeys, discovery.projectsTrust, platform) !== 'trusted') {
+      continue
+    }
+    const configFile = join(dotCodex, 'config.toml')
+    if (statSync(configFile, { throwIfNoEntry: false }) !== undefined) {
+      files.push(configFile)
+    }
+  }
+  return files
 }
 
 function parseDotEnvValue(raw) {
@@ -1556,21 +1791,66 @@ function readCodexDotEnvVar(file, targetKey, platform) {
   }
 }
 
+function resolveCodexHomeDir(home, platform, fileEnv, isolated) {
+  const codexHome = envValue(fileEnv, 'CODEX_HOME', platform)
+  if (codexHome !== '') {
+    if (!isAbsoluteFor(codexHome, platform)) return { status: 'relative-override' }
+    return { status: 'ok', dir: codexHome }
+  }
+  if (isolated === true || typeof home !== 'string' || home === '') return { status: 'missing' }
+  return { status: 'ok', dir: join(home, '.codex') }
+}
+
 /**
- * Single source of truth for Codex CLI `config.toml` and `$CODEX_HOME/.env` provider
+ * Whether `cwd` contains any trusted project `.codex/config.toml` that would affect
+ * provider classification on Codex builds prior to `CODEX_PROJECT_PROVIDER_DENYLIST_MIN`.
+ */
+export function hasCodexTrustedProjectConfig(home, platform, fileEnv, isolated, { cwd } = {}) {
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteFor(cwd, platform)) return false
+  const resolvedHome = resolveCodexHomeDir(home, platform, fileEnv, isolated)
+  if (resolvedHome.status !== 'ok') return false
+  const userRecord = readCodexConfigRecord(join(resolvedHome.dir, 'config.toml'))
+  if (userRecord.status !== 'ok' || !userRecord.discovery.hasAnyTrusted || userRecord.discovery.invalidProjectRootMarkers) {
+    return false
+  }
+  return collectTrustedCodexProjectConfigFiles(resolvedHome.dir, cwd, userRecord.discovery, platform).length > 0
+}
+
+/**
+ * Single source of truth for Codex CLI `config.toml` (plus trusted project
+ * `.codex/config.toml` layers on pre-0.129.0 builds) and `$CODEX_HOME/.env` provider
  * resolution, shared by sign-in probing (#4080) and official ChatGPT quota gating (#3926, #4081).
  */
-export function inspectCodexProviderConfig(home, platform, fileEnv, isolated) {
-  const codexHome = envValue(fileEnv, 'CODEX_HOME', platform)
-  let dir
-  if (codexHome !== '') {
-    if (!isAbsoluteFor(codexHome, platform)) return { status: 'relative-override', skipsOpenAiAuth: false }
-    dir = codexHome
-  } else {
-    if (isolated === true || typeof home !== 'string' || home === '') return { status: 'missing', skipsOpenAiAuth: false }
-    dir = join(home, '.codex')
+export function inspectCodexProviderConfig(home, platform, fileEnv, isolated, { cwd, version } = {}) {
+  const resolvedHome = resolveCodexHomeDir(home, platform, fileEnv, isolated)
+  if (resolvedHome.status !== 'ok') return { status: resolvedHome.status, skipsOpenAiAuth: false }
+  const dir = resolvedHome.dir
+  const userRecord = readCodexConfigRecord(join(dir, 'config.toml'))
+  let summary = userRecord.summary
+  if (
+    userRecord.status === 'ok'
+    && typeof cwd === 'string'
+    && cwd.trim() !== ''
+    && isAbsoluteFor(cwd, platform)
+    && codexAllowsProjectProviderConfig(version)
+  ) {
+    if (userRecord.discovery.invalidProjectRootMarkers) {
+      return { status: 'malformed', skipsOpenAiAuth: false }
+    }
+    if (userRecord.discovery.hasAnyTrusted) {
+      const projectFiles = collectTrustedCodexProjectConfigFiles(dir, cwd, userRecord.discovery, platform)
+      if (projectFiles.length > 0) {
+        const mergedEntries = [...userRecord.entries]
+        for (const projectFile of projectFiles) {
+          const projectRecord = readCodexConfigRecord(projectFile)
+          if (projectRecord.status === 'missing') continue
+          if (projectRecord.status !== 'ok') return { status: 'malformed', skipsOpenAiAuth: false }
+          mergedEntries.push(...projectRecord.entries)
+        }
+        summary = summarizeCodexConfig(mergedEntries)
+      }
+    }
   }
-  const summary = readCodexConfigSummary(join(dir, 'config.toml'))
   const dotEnvOpenAiBaseUrl = readCodexDotEnvVar(join(dir, '.env'), 'OPENAI_BASE_URL', platform)
   return dotEnvOpenAiBaseUrl === undefined ? summary : { ...summary, dotEnvOpenAiBaseUrl }
 }
