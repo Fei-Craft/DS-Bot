@@ -2326,13 +2326,39 @@ export function install(rt) {
 
   // Fail-closed privacy guard for cross-provider auxiliary steward calls: resolve
   // ownership across foreground chats, group sessions, background tasks, archived
-  // segments, room sessions, and subagent parentSession chains. If ownership cannot
-  // be proven non-private, refuse cross-provider auxiliary routing.
+  // segments, room sessions, and subagent parentSession chains. Return true ONLY
+  // when ownership is affirmatively proven to be active, non-private, and absent
+  // from state.privateArchives; any deleted, archived-private, or unknown identity
+  // fails closed.
   function stewardAllowsCrossProvider(agent) {
+    const archivedPrivate = Array.isArray(state.privateArchives) ? state.privateArchives : []
+    const isArchivedPrivateId = id => archivedPrivate.some(entry => entry?.id === id)
+    const isArchivedPrivateSession = sid => archivedPrivate.some(entry =>
+      entry?.id === sid || (Array.isArray(entry?.sessionIds) && entry.sessionIds.includes(sid))
+    )
+    const isProvenNonPrivateBotId = (id) => {
+      if (typeof id !== 'string' || id === '') return false
+      if (isArchivedPrivateId(id)) return false
+      const bot = rt.botOf?.(id)
+      if (bot === undefined) return false
+      return bot.private !== true && rt.isPrivate?.(id) !== true
+    }
+    const isProvenNonPrivateRoom = (roomId) => {
+      if (typeof roomId !== 'string' || roomId === '') return false
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined) return false
+      if (!Array.isArray(room.members) || room.members.length === 0) return false
+      if (!room.members.every(isProvenNonPrivateBotId)) return false
+      if (Object.keys(room.sessions ?? {}).some(isArchivedPrivateId)) return false
+      if (Object.keys(room.segments ?? {}).some(isArchivedPrivateId)) return false
+      if (Array.isArray(room.log) && room.log.some(line => isArchivedPrivateId(line?.botId))) return false
+      return true
+    }
     const seen = new Set()
     let cur = agent?.id
     while (typeof cur === 'string' && cur !== '' && !seen.has(cur) && seen.size < 16) {
       seen.add(cur)
+      if (isArchivedPrivateSession(cur)) return false
       const botId = rt.selfOf?.(cur) ?? rt.taskOwners?.get(cur)?.botId ?? rt.pastOwners?.get(cur)?.botId
       const roomId = rt.groupOwners?.get(cur)?.roomId
         ?? rt.taskOwners?.get(cur)?.roomId
@@ -2340,19 +2366,12 @@ export function install(rt) {
         ?? rt.roomOwners?.get(cur)
         ?? placeOf(cur)?.roomId
       if (botId !== undefined) {
-        if (rt.isPrivate?.(botId) === true) return false
-        if (roomId !== undefined) {
-          const room = rt.roomOf?.(roomId)
-          if (room === undefined) return false
-          if (Array.isArray(room.members) && room.members.some(memberId => rt.isPrivate?.(memberId) === true)) return false
-        }
+        if (!isProvenNonPrivateBotId(botId)) return false
+        if (roomId !== undefined && !isProvenNonPrivateRoom(roomId)) return false
         return true
       }
       if (roomId !== undefined) {
-        const room = rt.roomOf?.(roomId)
-        if (room === undefined) return false
-        if (Array.isArray(room.members) && room.members.some(memberId => rt.isPrivate?.(memberId) === true)) return false
-        return true
+        return isProvenNonPrivateRoom(roomId)
       }
       const nextParent = cur === agent?.id
         ? agent?.session?.header?.parentSession

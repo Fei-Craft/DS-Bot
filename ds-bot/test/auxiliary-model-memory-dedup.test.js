@@ -38,9 +38,9 @@ const ownChat = [
   { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Saved.' }] } } } },
 ]
 
-function start({ replies = [], providers = [{ id: 'deepseek', models: ['v4', 'flash', 'review'] }, { id: 'openai', models: ['gpt-mini'] }], config = {}, rooms = {} } = {}) {
+function start({ replies = [], providers = [{ id: 'deepseek', models: ['v4', 'flash', 'review'] }, { id: 'openai', models: ['gpt-mini'] }], config = {}, rooms = {}, privateArchives = [] } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify({ ...TEAM, rooms }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ ...TEAM, rooms, privateArchives }))
   const ctx = fakeContext()
   const warnings = []
   ctx.logger.warn = (...args) => warnings.push(format(...args))
@@ -678,10 +678,10 @@ test('askSteward enforces fail-closed Private Bot provider isolation across task
   rt.taskOwners.get = id => origTaskOwnersGet(id) ?? syntheticTaskOwners.get(id)
   rt.taskOwners.has = id => origTaskOwnersHas(id) || syntheticTaskOwners.has(id)
 
-  // Allow synthetic taskOwners-only / subagent / orphan sessions to enter the real
-  // agent/status -> checkContext -> decide -> askSteward pipeline while keeping
+  // Allow synthetic taskOwners-only / subagent / orphan / archived-private sessions to enter
+  // the real agent/status -> checkContext -> decide -> askSteward pipeline while keeping
   // rt.selfOf(id) strictly `undefined` for them.
-  const syntheticSessions = new Set(['task-priv-only', 'sub-priv-1', 'orphan-unowned-session', 'task-pub-only'])
+  const syntheticSessions = new Set(['task-priv-only', 'sub-priv-1', 'orphan-unowned-session', 'task-pub-only', 'archived-priv-session'])
   const origIsBotSession = rt.isBotSession
   rt.isBotSession = id => origIsBotSession(id) || syntheticSessions.has(id)
 
@@ -758,6 +758,20 @@ test('askSteward enforces fail-closed Private Bot provider isolation across task
   await runTurnOn(privTaskAgent, 'Private background task same-provider follow-up')
   await waitFor(() => stewardCalls.length >= 6)
   assert.deepEqual(stewardCalls, ['mock/big', 'mock/big', 'mock/big', 'mock/big', 'auxprov/mini', 'mock/mini'], 'Private Bot task session may use same-provider mock/mini')
+
+  // 6) Deleted/archived Private Bot stored only in state.privateArchives (rt.botOf === undefined):
+  // MUST fail closed and NEVER send steward prompt to cross-provider auxprov/mini!
+  rt.state.prefs.auxiliaryModel = 'auxprov/mini'
+  rt.state.privateArchives = [{ id: 'p_deleted', name: 'DeletedVault', sessionIds: ['archived-priv-session'] }]
+  syntheticTaskOwners.set('archived-priv-session', { botId: 'p_deleted', taskId: 't-del' })
+  const { agent: archivedPrivAgent } = await agents.create({
+    sessionId: 'archived-priv-session',
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home },
+  })
+  await runTurnOn(archivedPrivAgent, 'Archived private bot lingering work')
+  await waitFor(() => stewardCalls.length >= 7)
+  assert.deepEqual(stewardCalls, ['mock/big', 'mock/big', 'mock/big', 'mock/big', 'auxprov/mini', 'mock/mini', 'mock/big'], 'Deleted/archived Private Bot must fail closed for cross-provider auxiliaryModel')
 })
 
 test('legacy recall without shownKeys verifies entry text so 4-hex ID collisions across scopes never suppress unseen facts', async (t) => {
@@ -913,6 +927,21 @@ test('mixed-privacy groups block cross-provider auxiliaryModel across group summ
         { who: 'Chief', botId: 'm1', text: 'Got it.', seq: 2 },
       ],
     },
+    r_archived_member: {
+      id: 'r_archived_member',
+      name: 'ArchivedVaultRoom',
+      named: true,
+      members: ['b2'],
+      admin: 'b2',
+      mode: 'everyone',
+      notice: '',
+      sessions: { b2: 'g-arch-b2' },
+      seq: 2,
+      log: [
+        { who: 'User', text: 'Keep archived vault notes strictly on own provider', seq: 1 },
+        { who: 'DeletedVault', botId: 'p_deleted', text: 'Archived private reply still present in room log', seq: 2 },
+      ],
+    },
   }
   const replies = [
     // 1. Mixed-privacy group summary -> blocked from openai/gpt-mini, stays on keeper deepseek/v4
@@ -927,14 +956,22 @@ test('mixed-privacy groups block cross-provider auxiliaryModel across group summ
     JSON.stringify({ reply: 'Public group ask on auxiliary.', changes: [] }),
     // 6. Control: non-private group automatic memory review -> uses cross-provider openai/gpt-mini
     JSON.stringify({ changes: [] }),
-    // 7. Control: mixed-privacy group with same-provider auxiliaryModel (deepseek/flash) -> allowed!
+    // 7. Room with a deleted/archived Private Bot member (state.privateArchives) -> blocked from openai/gpt-mini!
+    JSON.stringify({ reply: 'Archived-member group ask on own provider.', changes: [] }),
+    // 8. Control: mixed-privacy group with same-provider auxiliaryModel (deepseek/flash) -> allowed!
     JSON.stringify({ reply: 'Mixed group ask on same-provider flash.', changes: [] }),
   ]
-  const { ctx, call, tool, requests, stop } = start({ replies, rooms, config: { memoryReviewDelayMs: 0 } })
+  const { ctx, call, tool, requests, stop } = start({
+    replies,
+    rooms,
+    privateArchives: [{ id: 'p_deleted', name: 'DeletedVault', sessionIds: ['p_deleted'] }],
+    config: { memoryReviewDelayMs: 0 },
+  })
   t.after(() => stop())
 
   await tool('bot_remember', { text: 'Mixed group protocol note', scope: 'group' }, 'g-mixed-b2')
   await tool('bot_remember', { text: 'Public launch note', scope: 'group' }, 'g-pub-m1')
+  await tool('bot_remember', { text: 'Archived vault room note', scope: 'group' }, 'g-arch-b2')
   assert.equal((await call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
 
   // 1. Mixed-privacy group summary
@@ -965,7 +1002,12 @@ test('mixed-privacy groups block cross-provider auxiliaryModel across group summ
   ctx.emit('agent/status', { agent: { id: 'g-pub-m1' }, status: 'idle' })
   await waitFor(() => requests.length >= 6)
 
-  // 7. Control: same-provider auxiliaryModel (deepseek/flash) IS allowed for mixed-privacy group
+  // 7. Group with deleted/archived Private Bot member must fail closed and stay on keeper deepseek/v4
+  const archAsk = await call('memory-ask', { roomId: 'r_archived_member', text: 'Any vault notes?' })
+  assert.equal(archAsk.ok, true)
+  assert.equal(archAsk.value.reply, 'Archived-member group ask on own provider.')
+
+  // 8. Control: same-provider auxiliaryModel (deepseek/flash) IS allowed for mixed-privacy group
   assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
   const mixedSameProv = await call('memory-ask', { roomId: 'r_mixed', text: 'Same provider check?' })
   assert.equal(mixedSameProv.ok, true)
@@ -980,6 +1022,7 @@ test('mixed-privacy groups block cross-provider auxiliaryModel across group summ
       'openai/gpt-mini',
       'openai/gpt-mini',
       'openai/gpt-mini',
+      'deepseek/v4',
       'deepseek/flash',
     ],
   )

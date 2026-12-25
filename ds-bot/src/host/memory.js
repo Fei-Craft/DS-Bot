@@ -3368,12 +3368,27 @@ export function install(rt) {
   }
 
   const isPrivacyRestrictedAuxiliary = (bot, roomId) => {
-    if (bot !== undefined && rt.isPrivate?.(bot.id) === true) return true
+    const archivedPrivate = Array.isArray(state.privateArchives) ? state.privateArchives : []
+    const isArchivedPrivateId = id => archivedPrivate.some(entry => entry?.id === id)
+    const isProvenNonPrivateBotId = (id) => {
+      if (typeof id !== 'string' || id === '') return false
+      if (isArchivedPrivateId(id)) return false
+      const liveBot = rt.botOf?.(id)
+      if (liveBot === undefined) return false
+      return liveBot.private !== true && rt.isPrivate?.(id) !== true
+    }
+    // Fail closed when ownership cannot be affirmatively proven active and non-private
+    // (including deleted/archived Private Bots in state.privateArchives or unknown room members).
+    if (bot === undefined && roomId === undefined) return true
+    if (bot !== undefined && !isProvenNonPrivateBotId(bot.id)) return true
     if (roomId !== undefined) {
       const room = rt.roomOf?.(roomId)
-      // Fail closed when a group room cannot be resolved or includes any Private Bot member.
       if (room === undefined) return true
-      if (Array.isArray(room.members) && room.members.some(memberId => rt.isPrivate?.(memberId) === true)) return true
+      if (!Array.isArray(room.members) || room.members.length === 0) return true
+      if (!room.members.every(isProvenNonPrivateBotId)) return true
+      if (Object.keys(room.sessions ?? {}).some(isArchivedPrivateId)) return true
+      if (Object.keys(room.segments ?? {}).some(isArchivedPrivateId)) return true
+      if (Array.isArray(room.log) && room.log.some(line => isArchivedPrivateId(line?.botId))) return true
     }
     return false
   }
