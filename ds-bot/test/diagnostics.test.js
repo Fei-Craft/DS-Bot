@@ -746,30 +746,52 @@ test('top-level catalog gateway providers stay hidden while public CLI upstreams
   }
 
   // Non-gateway catalog providers (e.g. github-copilot, cerebras) stay hidden at
-  // the top level without polluting sibling built-in CLI diagnostics.
-  for (const [provider, leaf] of [['cerebras', 'custom-finetune'], ['github-copilot', 'gpt-5']]) {
+  // the top level — including in free-text logs, cut-off turn warnings, and
+  // report markdown — without polluting sibling built-in CLI diagnostics.
+  for (const [provider, leaf] of [['cerebras', 'acme-internal-llm'], ['github-copilot', 'gpt-5']]) {
     const ref = `${provider}/${leaf}`
     rt.state.bots = {
       a: { id: 'a', name: 'TopDirBot', model: ref, blocked: { provider } },
       b: { id: 'b', name: 'CodexBot', model: 'local-codex-cli/gpt-5' },
       c: { id: 'c', name: 'OpenCodeBot', model: 'local-opencode/github-copilot/gpt-5' },
     }
-    rt.noteFailure({ bot: 'TopDirBot', provider, model: ref, modelRef: ref, text: `Top-level ${ref} failed` })
+    rt.noteFailure({ bot: 'TopDirBot', provider, model: ref, modelRef: ref, text: `Top-level ${ref} (${leaf}) failed` })
+    rt.noteFailure({
+      level: 'warn',
+      source: 'turn',
+      code: 'MAX_TOKENS',
+      bot: 'TopDirBot',
+      text: `the turn was cut off at the output limit (${ref}, 120 tokens in)`,
+    })
     rt.noteFailure({ bot: 'CodexBot', provider: 'local-codex-cli', model: 'gpt-5', text: 'Codex CLI did not switch to the model gpt-5' })
-    rt.noteFailure({ bot: 'OpenCodeBot', provider: 'local-opencode', model: 'local-opencode/github-copilot/gpt-5', modelRef: 'github-copilot/gpt-5', text: 'Switch failed for local-opencode/github-copilot/gpt-5' })
+    rt.noteFailure({
+      bot: 'OpenCodeBot',
+      provider: 'local-opencode',
+      model: 'local-opencode/github-copilot/gpt-5',
+      modelRef: 'github-copilot/gpt-5',
+      text: 'Switch failed for local-opencode/github-copilot/gpt-5 (local-opencode%2Fgithub-copilot%2Fgpt-5)',
+    })
     const report = await rt.diagnostics.report()
     assert.equal(report.facts.models, 'custom/[hidden], local-codex-cli/gpt-5, local-opencode/github-copilot/gpt-5')
-    const topEntry = report.entries.find(entry => entry.bot === 'TopDirBot')
+    const topEntries = report.entries.filter(entry => entry.bot === 'TopDirBot')
+    const topEntry = topEntries.find(entry => entry.code !== 'MAX_TOKENS')
+    const cutOffEntry = topEntries.find(entry => entry.code === 'MAX_TOKENS')
     const codexEntry = report.entries.find(entry => entry.bot === 'CodexBot')
     const openCodeEntry = report.entries.find(entry => entry.bot === 'OpenCodeBot')
     assert.equal(topEntry.provider, 'custom/[hidden]')
     assert.equal(topEntry.model, 'custom/[hidden]')
     assert.equal(topEntry.modelRef, 'custom/[hidden]')
+    assert.equal(topEntry.text, 'Top-level custom/[hidden] (custom/[hidden]) failed')
+    assert.equal(cutOffEntry.text, 'the turn was cut off at the output limit (custom/[hidden], 120 tokens in)')
+    assert.doesNotMatch(report.markdown, new RegExp(`(?<!/)${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    if (provider === 'cerebras') {
+      assert.doesNotMatch(report.markdown, /cerebras|acme-internal-llm/)
+    }
     assert.equal(codexEntry.model, 'gpt-5')
     assert.equal(codexEntry.text, 'Codex CLI did not switch to the model gpt-5')
     assert.equal(openCodeEntry.model, 'local-opencode/github-copilot/gpt-5')
     assert.equal(openCodeEntry.modelRef, 'github-copilot/gpt-5')
-    assert.equal(openCodeEntry.text, 'Switch failed for local-opencode/github-copilot/gpt-5')
+    assert.equal(openCodeEntry.text, 'Switch failed for local-opencode/github-copilot/gpt-5 (local-opencode%2Fgithub-copilot%2Fgpt-5)')
   }
   rt.state.bots = { a: { id: 'a', name: 'Chief', model: 'deepseek-official/deepseek-chat' } }
 
