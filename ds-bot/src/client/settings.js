@@ -868,7 +868,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
           h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
-            dsh && shown === 'general' ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
+            typeof dsh?.renderSlot === 'function' && shown === 'general' ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {
               type: 'button',
               className: 'bt-icon-btn bt-tour-trigger',
