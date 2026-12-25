@@ -2671,6 +2671,37 @@ var init_zh = __esm({
       "Official": "官方",
       "Show more ({count})": "显示更多（剩余 {count} 个）",
       "Official registry": "官方收录仓库",
+      "Preview local plugin": "预览本地插件",
+      "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
+      "Updating a changed plugin clears its existing grants.": "更新已变更的插件会清除其现有授权。",
+      "Confirm installation": "确认安装",
+      "Managed plugins": "受管插件",
+      "Access to this plugin has been terminated.": "此插件的访问权限已终止。",
+      "Plugin saved. Cleanup is still pending.": "插件已保存，清理尚未完成。",
+      "A plugin change is pending.": "插件变更正在等待处理。",
+      "Name conflict. Another component already uses this name.": "名称冲突。其他组件已使用此名称。",
+      "Local plugin previews are unavailable in read-only mode.": "只读模式下无法预览本地插件。",
+      "Not authorized": "未授权",
+      "Access granted": "已授权",
+      "Disable package": "停用插件包",
+      "Secret reference ID (optional)": "密钥引用 ID（可选）",
+      "Secret field": "密钥字段",
+      "Secret purpose": "密钥用途",
+      "Extra operations (one per line)": "附加操作（每行一项）",
+      "Allow connection and tool discovery": "允许连接并发现工具",
+      "Confirm grant": "确认授权",
+      "Review access": "核对权限",
+      "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
+      "Schema version": "架构版本",
+      "Fingerprint": "指纹",
+      "Skipped unsupported hooks.json": "已跳过暂不支持的 hooks.json",
+      "No usable components": "没有可用组件",
+      "Missing plugin.json": "缺少 plugin.json",
+      "Missing or invalid plugin.json": "plugin.json 缺失或无效",
+      "Unsupported plugin.json schema": "不支持此 plugin.json 架构",
+      "Skipped invalid mcp.json": "已跳过无效的 mcp.json",
+      "Skipped mismatched mcp.json schema": "已跳过架构不匹配的 mcp.json",
+      "Invalid skills directory": "技能目录无效",
       "Registry name": "仓库名称",
       "Add source": "添加来源",
       "Copied command": "已复制命令",
@@ -3530,6 +3561,10 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "已忽略 plugin.json 中的未知字段$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效技能$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效的 MCP 服务$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过不受支持的 SSE 服务$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -4323,6 +4358,11 @@ var init_zh_tw = __esm({
     DICT_OVERRIDES = {
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
+      "Access to this plugin has been terminated.": "此外掛程式的存取權已終止。",
+      "Plugin saved. Cleanup is still pending.": "外掛程式已儲存，清理尚未完成。",
+      "A plugin change is pending.": "外掛程式變更正在等候處理。",
+      "Name conflict. Another component already uses this name.": "名稱衝突。其他元件已使用此名稱。",
+      "Local plugin previews are unavailable in read-only mode.": "唯讀模式下無法預覽本機外掛程式。",
       "Preview after": "預覽門檻",
       "View quota": "查看額度",
       "Hide quota": "收合額度",
@@ -7165,6 +7205,37 @@ var init_ja = __esm({
       "Official": "公式",
       "Show more ({count})": "さらに表示（残り {count} 件）",
       "Official registry": "公式レジストリ",
+      "Preview local plugin": "ローカルプラグインをプレビュー",
+      "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
+      "Updating a changed plugin clears its existing grants.": "変更されたプラグインを更新すると、既存の権限が取り消されます。",
+      "Confirm installation": "インストールを確定",
+      "Managed plugins": "管理対象のプラグイン",
+      "Access to this plugin has been terminated.": "このプラグインへのアクセスは終了しました。",
+      "Plugin saved. Cleanup is still pending.": "プラグインを保存しました。クリーンアップは未完了です。",
+      "A plugin change is pending.": "プラグインの変更は保留中です。",
+      "Name conflict. Another component already uses this name.": "名前が競合しています。別のコンポーネントがこの名前を使用しています。",
+      "Local plugin previews are unavailable in read-only mode.": "読み取り専用モードではローカルプラグインをプレビューできません。",
+      "Not authorized": "未承認",
+      "Access granted": "許可済み",
+      "Disable package": "パッケージを無効化",
+      "Secret reference ID (optional)": "シークレット参照 ID（任意）",
+      "Secret field": "シークレットのフィールド",
+      "Secret purpose": "シークレットの用途",
+      "Extra operations (one per line)": "追加の操作（1 行に 1 件）",
+      "Allow connection and tool discovery": "接続とツールの検出を許可",
+      "Confirm grant": "許可を確定",
+      "Review access": "権限を確認",
+      "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
+      "Schema version": "スキーマのバージョン",
+      "Fingerprint": "フィンガープリント",
+      "Skipped unsupported hooks.json": "未対応の hooks.json をスキップしました",
+      "No usable components": "使用可能なコンポーネントがありません",
+      "Missing plugin.json": "plugin.json がありません",
+      "Missing or invalid plugin.json": "plugin.json がないか無効です",
+      "Unsupported plugin.json schema": "未対応の plugin.json スキーマです",
+      "Skipped invalid mcp.json": "無効な mcp.json をスキップしました",
+      "Skipped mismatched mcp.json schema": "スキーマが一致しない mcp.json をスキップしました",
+      "Invalid skills directory": "スキルディレクトリが無効です",
       "Registry name": "レジストリ名",
       "Add source": "ソースを追加",
       "Copied command": "コマンドをコピーしました",
@@ -8333,6 +8404,10 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json の不明なフィールドを無視しました$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "無効なスキルをスキップしました$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "無効な MCP サーバーをスキップしました$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "未対応の SSE サーバーをスキップしました$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -11930,6 +12005,37 @@ var init_ko = __esm({
       "Official": "공식",
       "Show more ({count})": "더 보기 ({count}개 남음)",
       "Official registry": "공식 레지스트리",
+      "Preview local plugin": "로컬 플러그인 미리보기",
+      "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
+      "Updating a changed plugin clears its existing grants.": "변경된 플러그인을 업데이트하면 기존 권한이 취소됩니다.",
+      "Confirm installation": "설치 확인",
+      "Managed plugins": "관리형 플러그인",
+      "Access to this plugin has been terminated.": "이 플러그인에 대한 접근 권한이 종료되었습니다.",
+      "Plugin saved. Cleanup is still pending.": "플러그인이 저장되었습니다. 정리가 아직 완료되지 않았습니다.",
+      "A plugin change is pending.": "플러그인 변경 사항이 처리 대기 중입니다.",
+      "Name conflict. Another component already uses this name.": "이름이 충돌합니다. 다른 구성 요소가 이미 이 이름을 사용하고 있습니다.",
+      "Local plugin previews are unavailable in read-only mode.": "읽기 전용 모드에서는 로컬 플러그인을 미리 볼 수 없습니다.",
+      "Not authorized": "권한 미부여",
+      "Access granted": "승인됨",
+      "Disable package": "패키지 비활성화",
+      "Secret reference ID (optional)": "비밀 참조 ID(선택 사항)",
+      "Secret field": "비밀 필드",
+      "Secret purpose": "비밀 사용 목적",
+      "Extra operations (one per line)": "추가 작업(한 줄에 하나씩)",
+      "Allow connection and tool discovery": "연결 및 도구 검색 허용",
+      "Confirm grant": "승인 확인",
+      "Review access": "권한 검토",
+      "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
+      "Schema version": "스키마 버전",
+      "Fingerprint": "지문",
+      "Skipped unsupported hooks.json": "지원하지 않는 hooks.json을 건너뛰었습니다",
+      "No usable components": "사용 가능한 구성 요소가 없습니다",
+      "Missing plugin.json": "plugin.json이 없습니다",
+      "Missing or invalid plugin.json": "plugin.json이 없거나 잘못되었습니다",
+      "Unsupported plugin.json schema": "지원하지 않는 plugin.json 스키마입니다",
+      "Skipped invalid mcp.json": "잘못된 mcp.json을 건너뛰었습니다",
+      "Skipped mismatched mcp.json schema": "스키마가 일치하지 않는 mcp.json을 건너뛰었습니다",
+      "Invalid skills directory": "스킬 디렉터리가 잘못되었습니다",
       "Registry name": "레지스트리 이름",
       "Add source": "소스 추가",
       "Copied command": "명령이 복사되었습니다",
@@ -13098,6 +13204,10 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json의 알 수 없는 필드를 무시했습니다$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 스킬을 건너뛰었습니다$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "지원되지 않는 SSE 서버를 건너뛰었습니다$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -16696,6 +16806,37 @@ var init_es = __esm({
       "Official": "Oficial",
       "Show more ({count})": "Mostrar más ({count})",
       "Official registry": "Registro oficial",
+      "Preview local plugin": "Vista previa del plugin local",
+      "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
+      "Updating a changed plugin clears its existing grants.": "Al actualizar un complemento modificado, se revocan sus permisos existentes.",
+      "Confirm installation": "Confirmar instalación",
+      "Managed plugins": "Plugins administrados",
+      "Access to this plugin has been terminated.": "Se ha cancelado el acceso a este complemento.",
+      "Plugin saved. Cleanup is still pending.": "Complemento guardado. La limpieza sigue pendiente.",
+      "A plugin change is pending.": "Hay un cambio pendiente en el complemento.",
+      "Name conflict. Another component already uses this name.": "Conflicto de nombres. Otro componente ya usa este nombre.",
+      "Local plugin previews are unavailable in read-only mode.": "La vista previa de complementos locales no está disponible en modo de solo lectura.",
+      "Not authorized": "Sin autorización",
+      "Access granted": "Acceso concedido",
+      "Disable package": "Desactivar paquete",
+      "Secret reference ID (optional)": "ID de referencia del secreto (opcional)",
+      "Secret field": "Campo del secreto",
+      "Secret purpose": "Uso del secreto",
+      "Extra operations (one per line)": "Operaciones adicionales (una por línea)",
+      "Allow connection and tool discovery": "Permitir conexión y detección de herramientas",
+      "Confirm grant": "Confirmar acceso",
+      "Review access": "Revisar acceso",
+      "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
+      "Schema version": "Versión del esquema",
+      "Fingerprint": "Huella digital",
+      "Skipped unsupported hooks.json": "Se omitió hooks.json porque no es compatible",
+      "No usable components": "No hay componentes utilizables",
+      "Missing plugin.json": "Falta plugin.json",
+      "Missing or invalid plugin.json": "Falta plugin.json o no es válido",
+      "Unsupported plugin.json schema": "Esquema de plugin.json no compatible",
+      "Skipped invalid mcp.json": "Se omitió el archivo mcp.json no válido",
+      "Skipped mismatched mcp.json schema": "Se omitió mcp.json por discrepancia de esquema",
+      "Invalid skills directory": "Directorio de habilidades no válido",
       "Registry name": "Nombre del registro",
       "Add source": "Añadir origen",
       "Copied command": "Comando copiado",
@@ -17864,6 +18005,10 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Se ignoró un campo desconocido de plugin.json$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió una habilidad no válida$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP no válido$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor SSE no compatible$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -21418,6 +21563,37 @@ var init_fr = __esm({
       "Official": "Officiel",
       "Show more ({count})": "Afficher plus ({count})",
       "Official registry": "Registre officiel",
+      "Preview local plugin": "Aperçu du plugin local",
+      "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
+      "Updating a changed plugin clears its existing grants.": "La mise à jour d’un plugin modifié révoque ses autorisations existantes.",
+      "Confirm installation": "Confirmer l’installation",
+      "Managed plugins": "Plugins gérés",
+      "Access to this plugin has been terminated.": "L’accès à cette extension a été révoqué.",
+      "Plugin saved. Cleanup is still pending.": "Extension enregistrée. Le nettoyage reste à terminer.",
+      "A plugin change is pending.": "Une modification de l’extension est en attente.",
+      "Name conflict. Another component already uses this name.": "Conflit de noms. Un autre composant utilise déjà ce nom.",
+      "Local plugin previews are unavailable in read-only mode.": "L’aperçu des extensions locales est indisponible en mode lecture seule.",
+      "Not authorized": "Non autorisé",
+      "Access granted": "Accès accordé",
+      "Disable package": "Désactiver le paquet",
+      "Secret reference ID (optional)": "ID de référence du secret (facultatif)",
+      "Secret field": "Champ du secret",
+      "Secret purpose": "Usage du secret",
+      "Extra operations (one per line)": "Opérations supplémentaires (une par ligne)",
+      "Allow connection and tool discovery": "Autoriser la connexion et la découverte des outils",
+      "Confirm grant": "Confirmer l’accès",
+      "Review access": "Vérifier les accès",
+      "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
+      "Schema version": "Version du schéma",
+      "Fingerprint": "Empreinte",
+      "Skipped unsupported hooks.json": "Fichier hooks.json ignoré car non pris en charge",
+      "No usable components": "Aucun composant utilisable",
+      "Missing plugin.json": "Fichier plugin.json manquant",
+      "Missing or invalid plugin.json": "Fichier plugin.json manquant ou invalide",
+      "Unsupported plugin.json schema": "Schéma de plugin.json non pris en charge",
+      "Skipped invalid mcp.json": "Fichier mcp.json invalide ignoré",
+      "Skipped mismatched mcp.json schema": "Fichier mcp.json ignoré car le schéma ne correspond pas",
+      "Invalid skills directory": "Dossier de compétences invalide",
       "Registry name": "Nom du registre",
       "Add source": "Ajouter une source",
       "Copied command": "Commande copiée",
@@ -22586,6 +22762,10 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Champ inconnu de plugin.json ignoré$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Compétence invalide ignorée$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP invalide ignoré$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur SSE non pris en charge ignoré$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -26183,6 +26363,37 @@ var init_de = __esm({
       "Official": "Offiziell",
       "Show more ({count})": "Mehr anzeigen ({count})",
       "Official registry": "Offizielles Register",
+      "Preview local plugin": "Lokales Plugin anzeigen",
+      "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
+      "Updating a changed plugin clears its existing grants.": "Beim Aktualisieren eines geänderten Plugins werden seine bisherigen Berechtigungen aufgehoben.",
+      "Confirm installation": "Installation bestätigen",
+      "Managed plugins": "Verwaltete Plugins",
+      "Access to this plugin has been terminated.": "Der Zugriff auf dieses Plugin wurde beendet.",
+      "Plugin saved. Cleanup is still pending.": "Plugin gespeichert. Die Bereinigung steht noch aus.",
+      "A plugin change is pending.": "Eine Plugin-Änderung steht noch aus.",
+      "Name conflict. Another component already uses this name.": "Namenskonflikt. Eine andere Komponente verwendet diesen Namen bereits.",
+      "Local plugin previews are unavailable in read-only mode.": "Im schreibgeschützten Modus ist die Vorschau lokaler Plugins nicht verfügbar.",
+      "Not authorized": "Nicht autorisiert",
+      "Access granted": "Zugriff gewährt",
+      "Disable package": "Paket deaktivieren",
+      "Secret reference ID (optional)": "Secret-Referenz-ID (optional)",
+      "Secret field": "Secret-Feld",
+      "Secret purpose": "Verwendungszweck des Secrets",
+      "Extra operations (one per line)": "Weitere Aktionen (eine pro Zeile)",
+      "Allow connection and tool discovery": "Verbindung und Tool-Erkennung erlauben",
+      "Confirm grant": "Zugriff bestätigen",
+      "Review access": "Zugriff prüfen",
+      "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
+      "Schema version": "Schemaversion",
+      "Fingerprint": "Fingerabdruck",
+      "Skipped unsupported hooks.json": "Nicht unterstützte hooks.json übersprungen",
+      "No usable components": "Keine nutzbaren Komponenten",
+      "Missing plugin.json": "plugin.json fehlt",
+      "Missing or invalid plugin.json": "plugin.json fehlt oder ist ungültig",
+      "Unsupported plugin.json schema": "Nicht unterstütztes plugin.json-Schema",
+      "Skipped invalid mcp.json": "Ungültige mcp.json übersprungen",
+      "Skipped mismatched mcp.json schema": "mcp.json wegen abweichendem Schema übersprungen",
+      "Invalid skills directory": "Ungültiges Skills-Verzeichnis",
       "Registry name": "Registername",
       "Add source": "Quelle hinzufügen",
       "Copied command": "Befehl kopiert",
@@ -27351,6 +27562,10 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Unbekanntes plugin.json-Feld ignoriert$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen Skill übersprungen$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen MCP-Server übersprungen$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Nicht unterstützten SSE-Server übersprungen$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],
@@ -41478,6 +41693,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
+    pluginsPreview: (path2) => call2("plugins-preview", { path: path2 }),
+    pluginsInstallManaged: (body) => after(call2("plugins-install-managed", body)),
+    pluginsDescribeManaged: (body) => call2("plugins-describe-managed", body),
+    pluginsGrantManaged: (body) => after(call2("plugins-grant-managed", body)),
+    pluginsRevokeManaged: (body) => after(call2("plugins-revoke-managed", body)),
+    pluginsDisableManaged: (body) => after(call2("plugins-disable-managed", body)),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),
@@ -54509,16 +54730,6 @@ function isEditableElement(node) {
   }
   return false;
 }
-function isInteractiveElement(node) {
-  if (!node || typeof node !== "object") return false;
-  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
-  if (tag === "BUTTON" || tag === "SUMMARY") return true;
-  if (tag === "A" && typeof node.getAttribute === "function" && node.getAttribute("href") !== null) return true;
-  if (typeof node.closest === "function") {
-    return Boolean(node.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]'));
-  }
-  return false;
-}
 function hasOpenModalInDom(doc) {
   if (!doc || typeof doc.querySelector !== "function") return false;
   return Boolean(doc.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
@@ -54540,7 +54751,7 @@ function matchApprovalShortcut(event, {
   if (isEditableElement(event.target) || isEditableElement(active)) return null;
   if (event.key === "Escape") return "reject";
   if (event.key === "Enter") {
-    if (isInteractiveElement(event.target) || isInteractiveElement(active)) return null;
+    if (active !== container || event.target !== container) return null;
     return "allow";
   }
   return null;
@@ -54650,7 +54861,7 @@ function ToolApprovalCard({
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
-    code ? (0, import_react29.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
+    code ? (0, import_react29.createElement)(DeepViewCode, { label: approval.tool === "plugin_manager" ? "JSON" : null, text: code, copyable: false }) : null,
     reason ? (0, import_react29.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
     reviewNote ? (0, import_react29.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
     scopeText ? (0, import_react29.createElement)("p", { className: "bt-approval-scope" }, scopeText) : null
@@ -73375,6 +73586,7 @@ function FolderMenu({
   extraDirs = [],
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
+  pickerLabel = "",
   team = false,
   multiple = false,
   actions,
@@ -73472,7 +73684,7 @@ function FolderMenu({
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
-  const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
+  const fallback = pickerLabel || (group ? t("Each Bot's own folder") : t("Team workspace"));
   const menuUsingDefault = !menuSel.workDir;
   const defaultChecked = multi ? menuUsingDefault || Boolean(teamPath) && menuSel.extraDirs.includes(teamPath) : menuUsingDefault;
   const menuExtraCount = menuSel.extraDirs.length;
@@ -73993,7 +74205,7 @@ function FolderMenu({
         "data-wide": wide || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
-        "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
+        "aria-label": pickerLabel || (team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName })),
         title: triggerTitle,
         onClick: toggle,
         disabled
@@ -74008,7 +74220,7 @@ function FolderMenu({
     ),
     shownPlace ? (0, import_react_dom10.createPortal)((0, import_react52.createElement)(
       "div",
-      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
+      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": pickerLabel || (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react52.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
     ), portalRef?.current ?? document.body) : null
@@ -74988,7 +75200,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
       setError(failure?.message ?? String(failure));
     }
   };
-  const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind));
+  const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind) && (!item.managed?.unavailable || draft.items.includes(item.name)));
   return (0, import_react54.createElement)(
     "form",
     { className: "bt-set-card bt-task-form", onSubmit: submit },
@@ -75058,7 +75270,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
 function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled = false }) {
   const detail = item.kind === "pack" ? `${t("Pack")}: ${(item.items ?? []).join(", ") || t("No items")}` : item.kind === "mcp" ? item.transport === "stdio" ? t("Local command") : t("HTTP server") : t("Skill");
   const badge = item.kind === "mcp" ? "MCP" : item.kind === "skill" ? t("Skill") : t("Pack");
-  const secondary = item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
+  const secondary = item.managed?.unavailable ? t("Unavailable") : item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
   return (0, import_react54.createElement)(
     "div",
     { className: "bt-connector" },
@@ -75080,8 +75292,8 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
         "span",
         { className: "bt-connector-actions" },
         item.kind === "mcp" && item.transport === "stdio" && !item.approved ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onApprove }, t("Allow")) : null,
-        item.builtin ? null : (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
-        item.builtin ? null : (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
+        item.builtin || item.managed ? null : (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
+        item.builtin || item.managed ? null : (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
       )
     )
   );
@@ -75192,9 +75404,11 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
     items.map((item) => {
       const saved = savedMode(item.name);
       const mode = modeOf2(item.name);
+      const unavailable = item.catalogUnavailable === true || item.managed?.unavailable === true;
+      if (unavailable && saved === "off") return null;
       const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
-      const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
+      const hint = unavailable ? t("Unavailable") : mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
       const options = [["catalog", "In catalog"], ["off", "Off"]];
       if (!catalogOnly) options.unshift(["always", "Always on"]);
@@ -75218,7 +75432,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
           key: value,
           type: "button",
           "aria-pressed": mode === value,
-          disabled,
+          disabled: disabled || unavailable && value !== "off",
           onClick: () => choose(item.name, saved, value)
         }, t(label))))
       );
@@ -98093,6 +98307,16 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   );
 }
 
+// src/shared/managed-operation.js
+function isManagedToolName(name) {
+  return typeof name === "string" && /^[a-zA-Z0-9_-]+$/.test(name);
+}
+function isManagedMcpOperation(op) {
+  if (typeof op !== "string") return false;
+  if (op.startsWith("tools/call:")) return isManagedToolName(op.slice("tools/call:".length));
+  return op === "resources/list" || /^resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+$/u.test(op);
+}
+
 // src/client/plugin-marks.js
 var import_react96 = require("react");
 var svg2 = (...kids) => (0, import_react96.createElement)("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
@@ -98919,7 +99143,159 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
     ) : null
   );
 }
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, onInstall, updating, busy, Section: Section2, Row: Row4 }) {
+  const { preview, error } = result;
+  const field = (label, value) => (0, import_react98.createElement)(Row4, { label }, (0, import_react98.createElement)("code", { className: "bt-plg-code" }, value));
+  return (0, import_react98.createElement)(
+    Subview3,
+    {
+      title: t("Preview local plugin"),
+      onBack,
+      end: (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onBack }, t("Cancel"))
+    },
+    error ? (0, import_react98.createElement)(StatusAlert, { error }) : !preview ? (0, import_react98.createElement)("p", { role: "status" }, t("Loading…")) : [
+      (0, import_react98.createElement)(
+        Section2,
+        { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
+        field(t("Source"), preview.sourceCandidate),
+        field(t("Plugin name"), preview.name),
+        field(t("Schema version"), preview.schemaVersion),
+        field(t("Fingerprint"), preview.fingerprint)
+      ),
+      ...preview.components.map((component) => (0, import_react98.createElement)(
+        Section2,
+        {
+          key: component.type + ":" + component.id,
+          title: component.type === "skill" ? t("Skill") : t("MCP server")
+        },
+        field(t("Name"), component.id),
+        component.transport ? field(t("Transport"), component.transport) : null,
+        component.program ? field(t("Command"), component.program) : null,
+        component.target ? field(t("URL"), component.target) : null,
+        field(t("Dependencies"), component.dependencies.join(", ") || t("None"))
+      )),
+      (0, import_react98.createElement)(
+        Section2,
+        { key: "diagnostics", title: t("Diagnostics") },
+        (0, import_react98.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
+      ),
+      onInstall && preview.components.length > 0 && (0, import_react98.createElement)(DeepViewActions, {
+        key: "install",
+        start: updating ? t("Updating a changed plugin clears its existing grants.") : t("Installation grants no permissions and runs no code."),
+        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : updating ? t("Update") : t("Confirm installation") }]
+      })
+    ]
+  );
+}
+function managedComponentReason({ reason, conflict }) {
+  if (reason === "terminated") return t("Access to this plugin has been terminated.");
+  if (reason === "pending") return t("A plugin change is pending.");
+  if (reason === "conflict" || conflict) return t("Name conflict. Another component already uses this name.");
+  return reason && pluginErrorText(reason);
+}
+function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update, onUpdate }) {
+  const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation };
+  const granted = pkg.components.some((component) => component.grants?.length);
+  const status = granted ? t("Access granted") : t("Not authorized");
+  return (0, import_react98.createElement)(
+    Row4,
+    { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(" · "), hint: pkg.sourceId },
+    pkg.components.map((component) => (0, import_react98.createElement)(
+      "div",
+      { key: component.key ?? component.type + ":" + component.id },
+      [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
+      (component.reason || component.conflict) && (0, import_react98.createElement)(StatusAlert, { error: managedComponentReason(component) }),
+      component.key && bots.map((bot) => (0, import_react98.createElement)(ManagedAccess, {
+        key: bot.id,
+        bot,
+        component,
+        source,
+        actions,
+        busy,
+        update,
+        readOnly,
+        disabled: Boolean(component.reason || component.conflict)
+      }))
+    )),
+    !readOnly && (0, import_react98.createElement)(DeepViewActions, { actions: [
+      onUpdate && { label: t("Update"), disabled: busy, onClick: onUpdate },
+      granted && actions.pluginsDisableManaged && { label: t("Disable package"), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) }
+    ] })
+  );
+}
+function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
+  const [draft, setDraft] = (0, import_react98.useState)(null);
+  const [review, setReview] = (0, import_react98.useState)(null);
+  const [error, setError] = (0, import_react98.useState)("");
+  const grant = component.grants?.find((item) => item.botId === bot.id);
+  const scope = { ...source, component: component.key, botId: bot.id };
+  const mcp = component.type === "mcp";
+  const start = [bot.name || bot.id, grant ? grant.operations.join(", ") : t("Not authorized")].join(" · ");
+  if (readOnly) return (0, import_react98.createElement)("div", null, start);
+  if (!draft || disabled || grant) return (0, import_react98.createElement)(DeepViewActions, { start, actions: [
+    grant && { label: t("Revoke"), disabled: busy, onClick: () => update(actions.pluginsRevokeManaged(scope)) },
+    !disabled && !grant && actions.pluginsDescribeManaged && { label: t("Grant"), disabled: busy, onClick: () => setDraft({}) }
+  ] });
+  const field = (key, label, extra) => ({ key, label, value: draft[key] ?? "", onChange: (value) => setDraft({ ...draft, [key]: value }), ...extra });
+  const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim();
+  const binding = id || name || purpose ? { kind: "secret", id, field: name, purpose } : null;
+  const operations = (draft.operations ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const invalid = Boolean(binding && !(id && name && purpose)) || !operations.every(isManagedMcpOperation);
+  const describe = async () => {
+    const body = { ...scope, ...binding && { binding }, ...operations.length && { operations } };
+    setError("");
+    setReview({ pending: true });
+    try {
+      const description = await actions.pluginsDescribeManaged(body);
+      setReview({ body: { ...body, target: description.target }, purpose: description.purpose });
+    } catch (failure) {
+      setError(pluginErrorText(failure.message));
+      setReview(null);
+    }
+  };
+  const close = () => {
+    setReview(null);
+    setDraft(null);
+    setError("");
+  };
+  return (0, import_react98.createElement)(
+    "div",
+    null,
+    (0, import_react98.createElement)("strong", null, bot.name, " · ", bot.id),
+    mcp && !review && (0, import_react98.createElement)(DeepViewFields, { dense: true, busy, fields: [
+      field("id", t("Secret reference ID (optional)")),
+      field("field", t("Secret field")),
+      field("purpose", t("Secret purpose")),
+      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:lookup\nresources/list\nresources/read:notes://one" })
+    ] }),
+    error && (0, import_react98.createElement)(StatusAlert, { error }),
+    review?.body && (0, import_react98.createElement)(
+      "div",
+      null,
+      (0, import_react98.createElement)("div", null, review.body.target, " · ", review.purpose),
+      (0, import_react98.createElement)(
+        "div",
+        null,
+        mcp ? t("Allow connection and tool discovery") : t("Skill"),
+        " · ",
+        (mcp ? ["connect", "tools/list", ...operations] : ["skill.read"]).join(", ")
+      )
+    ),
+    (0, import_react98.createElement)(DeepViewActions, { actions: [
+      { label: t("Cancel"), disabled: busy || review?.pending, onClick: close },
+      review?.body ? {
+        label: t("Confirm grant"),
+        variant: "primary",
+        disabled: busy || !review.body.target,
+        onClick: () => {
+          close();
+          return update(actions.pluginsGrantManaged(review.body));
+        }
+      } : { label: t("Review access"), disabled: busy || invalid || review?.pending, onClick: describe }
+    ] })
+  );
+}
+function AddCustomSection({ actions, view, busy, readOnly, managedSource, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react98.useState)("dsh");
   const [showAdvanced, setShowAdvanced] = (0, import_react98.useState)(false);
   const [name, setName] = (0, import_react98.useState)("");
@@ -98936,6 +99312,42 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = (0, import_react98.useState)("");
   const [localError, setLocalError] = (0, import_react98.useState)("");
   const disabled = readOnly || busy || !view;
+  const pickerActions = (0, import_react98.useMemo)(() => ({
+    folders: actions.folders,
+    folderList: actions.folderList,
+    folderPick: actions.folderPick
+  }), [actions.folders, actions.folderList, actions.folderPick]);
+  const [result, setResult] = (0, import_react98.useState)(null);
+  const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
+  const previewFolder = async (path2) => {
+    if (disabled) return;
+    const pending = { path: path2 };
+    setResult(pending);
+    try {
+      const response = await actions.pluginsPreview(path2);
+      setResult((current2) => current2 === pending ? response : current2);
+    } catch (error) {
+      setResult((current2) => current2 === pending ? showError(error) : current2);
+    }
+  };
+  if (result) return (0, import_react98.createElement)(LocalPluginPreview, {
+    result,
+    busy,
+    Section: Section2,
+    Row: Row4,
+    updating: Boolean(managedSource || result.update),
+    onBack: () => setResult(null),
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+      if (disabled) return;
+      const { sourceCandidate, fingerprint } = result.preview;
+      try {
+        const update = managedSource ? { ...managedSource, confirmMigration: true } : result.update;
+        await onInstallManaged({ path: sourceCandidate, fingerprint, ...update });
+      } catch (error) {
+        setResult((current2) => current2 === result ? showError(error) : current2);
+      }
+    } : null
+  });
   const submitCustom = async (event) => {
     event.preventDefault();
     if (disabled) return;
@@ -99008,6 +99420,15 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
     }
   };
   const customSources = view?.sources ?? [];
+  if (managedSource) return (0, import_react98.createElement)(
+    Subview3,
+    { title: t("Update"), onBack },
+    (0, import_react98.createElement)(Section2, { title: t("Preview local plugin") }, (0, import_react98.createElement)(
+      Row4,
+      { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+      (0, import_react98.createElement)(FolderMenu, { actions: pickerActions, disabled, team: true, pickerLabel: t("Choose a folder…"), onPick: previewFolder })
+    ))
+  );
   return (0, import_react98.createElement)(
     Subview3,
     { title: t("Custom plugin"), onBack },
@@ -99016,6 +99437,22 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react98.createElement)("span", null, pluginErrorText(localError))
     ) : null,
+    actions.pluginsPreview && (0, import_react98.createElement)(
+      Section2,
+      { title: t("Preview local plugin") },
+      (0, import_react98.createElement)(
+        Row4,
+        { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+        (0, import_react98.createElement)(FolderMenu, {
+          actions: pickerActions,
+          disabled,
+          team: true,
+          pickerLabel: t("Choose a folder…"),
+          onPick: previewFolder,
+          run: (task) => task.catch((error) => setResult(showError(error)))
+        })
+      )
+    ),
     (0, import_react98.createElement)(
       Section2,
       { title: t("Package or repository") },
@@ -99469,7 +99906,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     readOnly ? (0, import_react98.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
-      (0, import_react98.createElement)("span", null, hostText(roster.readOnly))
+      (0, import_react98.createElement)("span", null, hostText(roster.readOnly)),
+      actions.pluginsPreview && !detailPlugin && (0, import_react98.createElement)("span", null, t("Local plugin previews are unavailable in read-only mode."))
     ) : null,
     error ? (0, import_react98.createElement)(
       "div",
@@ -99532,19 +99970,28 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       })
     );
   }
-  if (subview === "add") {
+  if (subview === "add" || subview?.managedSource) {
     return (0, import_react98.createElement)(
       "div",
       { className: "bt-plugins-page" },
       banners,
       (0, import_react98.createElement)(AddCustomSection, {
-        key: "add-custom",
+        key: subview?.managedSource?.sourceId ?? "add-custom",
+        actions,
         view,
         busy: busyId !== null,
         readOnly,
-        onBack: () => setSubview(null),
+        managedSource: subview?.managedSource,
+        onBack: () => setSubview(subview?.managedSource ? "installed" : null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body) => runInstall(body, "custom"),
+        onInstallManaged: async (body) => {
+          const receipt = await exec("managed", actions.pluginsInstallManaged(body).then(({ managed, cleanupPending }) => ({ ...view, managed, cleanupPending })), {
+            onError: () => true
+          });
+          if (receipt?.cleanupPending) setError(t("Plugin saved. Cleanup is still pending."));
+          setSubview("installed");
+        },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -99563,6 +100010,24 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react98.createElement)(
         Subview3,
         { title: t("Installed"), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? (0, import_react98.createElement)(
+          Section2,
+          { title: t("Managed plugins") },
+          view.managed.map((pkg) => (0, import_react98.createElement)(ManagedPackage, {
+            key: JSON.stringify([pkg.sourceId, pkg.generation]),
+            pkg,
+            bots,
+            Row: Row4,
+            actions,
+            readOnly,
+            busy: busyId !== null,
+            onUpdate: actions.pluginsInstallManaged && actions.pluginsPreview ? () => setSubview({
+              managedSource: { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
+            }) : null,
+            update: (promise) => exec("managed", promise.then((result) => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {
+            })
+          }))
+        ) : null,
         installedBrowser.length > 0 ? (0, import_react98.createElement)(
           "section",
           { className: "bt-plg-section" },
@@ -99665,7 +100130,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         { className: "bt-plg-bar-end" },
         (0, import_react98.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview("installed")
         }),
         (0, import_react98.createElement)("button", {
@@ -99848,7 +100313,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }, t("Show more ({count})", { count: remainingCommunity }))
         ) : null
       ) : null,
-      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 ? (0, import_react98.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
+      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 && !(category === "all" && view?.managed?.length) ? (0, import_react98.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
     ],
     openEnginePlugins || actions.pluginsList ? (0, import_react98.createElement)(
       "div",

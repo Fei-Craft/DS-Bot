@@ -25,6 +25,10 @@ import {
   validateRegistryUrl,
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
+import { BUILTIN_CAPABILITIES } from '../catalog-skills.js'
+import { createManagedGrants } from './managed-grants.js'
+import { createManagedInstallStore } from './managed-install.js'
+import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -537,6 +541,35 @@ export function install(rt) {
     return state.plugins
   }
 
+  function occupiedNames(mode) {
+    const names = []
+    for (const [owner, items] of [['builtin', BUILTIN_CAPABILITIES], ['manual', state.capabilities?.items]]) {
+      for (const [id, item] of Object.entries(items ?? {})) names.push({ type: item?.kind, id, owner })
+    }
+    const store = pluginStore()
+    const sources = mode === 'runtime' ? [store.custom, store.snapshots] : [store.custom, store.snapshots, peekCatalog().entries]
+    for (const entries of sources) {
+      for (const entry of Object.values(entries ?? {})) {
+        if (!entry || typeof entry !== 'object') continue
+        if (entry.install?.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
+      }
+    }
+    return names
+  }
+
+  function managedStore(lease) {
+    return createManagedInstallStore({
+      root: join(rt.home, 'managed-plugins'),
+      assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
+      occupied: occupiedNames,
+    })
+  }
+
+  async function managedView() {
+    await managed.refresh()
+    return grants.view()
+  }
+
   const catalogManager = createCatalogManager({
     cachePath: join(rt.home, 'plugin-catalog-cache.json'),
     fetchImpl: rt.config.pluginFetch ?? globalThis.fetch,
@@ -561,6 +594,9 @@ export function install(rt) {
     writable: () => rt.readOnly?.() === undefined,
   })
 
+  const grants = createManagedGrants(rt, managedStore, killListStore, () => occupiedNames('runtime'))
+  const { managed } = grants
+
   // Apply kill lists carried by one catalog snapshot. Returns true when genuinely new
   // or changed kill state landed, so callers can re-run reconciliation — fresh kills
   // must stop already-running plugins, not only future activations. Updates are
@@ -577,7 +613,10 @@ export function install(rt) {
         if (result.applied && result.changed) changed = true
       } catch { /* a malformed embedded list is inert, the catalog entry flow continues */ }
     }
-    if (changed) killListGeneration += 1
+    if (changed) {
+      killListGeneration += 1
+      await Promise.all(managed.records().map(record => grants.notify(record.sourceId)))
+    }
     return changed
   }
 
@@ -4820,7 +4859,7 @@ function oversizedConsentMessage(hashError) {
         await unmountAll()
         return
       }
-      const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load()])
+      const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load(), managed.refresh().catch(() => {})])
       if (stopped) return
       // Kill state lands before any activation gate evaluates, inside the same pass —
       // record both the kill-list generation and the installed catalog-inputs signature
@@ -5598,6 +5637,10 @@ function oversizedConsentMessage(hashError) {
         offline: catalogSnapshot.offline,
         errors: catalogSnapshot.errors,
       },
+      managed: await managedView().catch(() => {
+        rt.warn?.('ds-bot: could not read the managed plugin registry')
+        return []
+      }),
       sources: store.sources.map(s => ({ ...s })),
       slots: {
         browser: {
@@ -7403,15 +7446,26 @@ function oversizedConsentMessage(hashError) {
         baseSlug = `custom-${randomUUID().slice(0, 8)}`
       }
       await hydrateCatalog()
+      const readiness = managed.ready?.()
+      if (readiness) await readiness
+      const managedShortNames = new Set()
+      for (const record of managed.records()) {
+        for (const item of [...record.components, ...record.tombstones]) {
+          managedShortNames.add(item.shortName.toLowerCase())
+        }
+      }
       const catalogEntries = peekCatalog().entries
       const isTaken = candidate => own(store.custom, candidate) !== undefined
         || own(store.snapshots, candidate) !== undefined
         || catalogEntries.some(e => e.id === candidate)
+        || managedShortNames.has(mcpServerNameOf(candidate).toLowerCase())
       let id = `mcp:${baseSlug}`
       if (!explicitEdit && isTaken(id)) {
         do {
           id = `mcp:${baseSlug}-${randomUUID().slice(0, 6)}`
         } while (isTaken(id))
+      } else if (explicitEdit && own(store.custom, id) === undefined && managedShortNames.has(mcpServerNameOf(id).toLowerCase())) {
+        throw Object.assign(new Error('Plugin identifier conflicts with an installed managed plugin.'), { code: 'bot/refused' })
       }
       const mcp = validateMcpConfig(body.mcp ?? body)
       entry = {
@@ -7858,6 +7912,30 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'describe-managed':
+      case 'grant-managed':
+      case 'revoke-managed':
+      case 'disable-managed':
+        ensureWritable()
+        return grants.endpoint(action, body)
+      case 'install-managed': {
+        await rt.load()
+        ensureWritable()
+        const store = managedStore(rt.teamWriteLease())
+        const { path, fingerprint, sourceId, expectedGeneration, confirmMigration } = body
+        if (sourceId === undefined
+          ? expectedGeneration !== undefined || confirmMigration !== undefined
+          : typeof sourceId !== 'string' || !sourceId || !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1 ||
+            (confirmMigration !== undefined && typeof confirmMigration !== 'boolean')) throw new Error('Invalid managed plugin update')
+        await killListStore.load()
+        const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration }, signal, grants.installed)
+        return { managed: grants.view(), ...(installed.cleanupPending && { cleanupPending: true }) }
+      }
+      case 'preview': {
+        const preview = await previewPluginDirectory(body.path, signal)
+        const previous = await managedStore().sourceFor(preview.sourceCandidate).catch(() => undefined)
+        return { preview, ...(previous && { update: { sourceId: previous.sourceId, expectedGeneration: previous.generation } }) }
+      }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })
@@ -8044,6 +8122,7 @@ function oversizedConsentMessage(hashError) {
 
   ctx.effect(() => async () => {
     stopped = true
+    grants.dispose()
     pmChangedDirty = false
     if (pmChangedTimer !== null) {
       clearTimeout(pmChangedTimer)
@@ -9294,6 +9373,7 @@ function oversizedConsentMessage(hashError) {
   }
 
   rt.plugins = {
+    managed,
     registerBuiltin: registerBuiltinPlugin,
     registerNative: registerNativePlugin,
     unregisterNative: unregisterNativePlugin,
