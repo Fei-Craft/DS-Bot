@@ -8,8 +8,9 @@
 // public `llm/stream` waterfall and normalizes the final text block to clean
 // JSON ONLY when a single unambiguous, protocol-conforming decision object can
 // be verified with zero ambiguity. Any malformed, truncated, duplicate-key,
-// prototype-polluting, or multi-object output passes through untouched so the
-// upstream reviewer remains strictly fail-closed.
+// prototype-polluting, quoted/inline-code/think-block/disallowed-fence, or
+// multi-object output passes through untouched so the upstream reviewer remains
+// strictly fail-closed.
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -17,6 +18,7 @@ const ALLOWED_ALLOW_KEYS = new Set(['risk', 'decision'])
 const ALLOWED_DENY_KEYS = new Set(['risk', 'decision', 'reason'])
 const MAX_JSON_DEPTH = 64
 const MAX_BUFFERED_TEXT_CHARS = 256 * 1024
+const STANDALONE_LABEL_PREFIX_RE = /^[ ]{0,3}[A-Za-z][A-Za-z0-9 _-]{0,40}:[ \t]+$/
 
 const isJsonWhitespace = code => code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d
 
@@ -185,6 +187,26 @@ function isRawBareDecisionSafeForUpstream(rawText) {
   return parseStrictAutoReviewBareJson(rawText) !== null
 }
 
+function nextNonWsIndex(text, from) {
+  let i = from
+  while (i < text.length && isJsonWhitespace(text.charCodeAt(i))) i += 1
+  return i
+}
+
+function looksLikeJsonObjectStart(text, braceIndex) {
+  const next = nextNonWsIndex(text, braceIndex + 1)
+  if (next >= text.length) return false
+  const ch = text[next]
+  return ch === '"' || ch === '}'
+}
+
+function containsAnyJsonObjectOrFragment(text, from = 0, to = text.length) {
+  for (let i = from; i < to; i += 1) {
+    if (text[i] === '{' && looksLikeJsonObjectStart(text, i)) return true
+  }
+  return false
+}
+
 function parseSingleLineFence(line) {
   const open = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line)
   if (open === null) return null
@@ -197,29 +219,50 @@ function parseSingleLineFence(line) {
   const close = closePattern.exec(rest)
   if (close === null) return null
   const inner = rest.slice(0, close.index).trim()
-  if (inner === '') return { info: '', text: '' }
+  if (inner === '') return { info: '', text: '', invalid: false }
+
+  let info = ''
+  let body = inner
   const jsonPrefix = /^json(?:\s+|(?=\{))/i.exec(inner)
   if (jsonPrefix !== null) {
-    return { info: 'json', text: inner.slice(jsonPrefix[0].length).trim() }
+    info = 'json'
+    body = inner.slice(jsonPrefix[0].length).trim()
+  } else if (inner.startsWith('{') || inner.startsWith('[')) {
+    info = ''
+    body = inner
+  } else {
+    const langMatch = /^([A-Za-z0-9_+-]+)\s+([\s\S]+)$/.exec(inner)
+    if (langMatch !== null) {
+      info = langMatch[1]
+      body = langMatch[2].trim()
+    }
   }
-  if (inner.startsWith('{') || inner.startsWith('[')) {
-    return { info: '', text: inner }
+
+  // Prevent multi-fence single lines (e.g. "```json note ``` ```bash {...} ```")
+  // from merging a second fence into the first: a single-line fence whose body
+  // contains an interior fence delimiter is only valid when the entire body is
+  // itself one strict JSON object (so delimiters live inside a JSON string).
+  const delimiterRe = markerChar === '`'
+    ? new RegExp(`\`{${markerLen},}`)
+    : new RegExp(`~{${markerLen},}`)
+  if (delimiterRe.test(body) && validateStrictJsonObject(body) === null) {
+    return { info, text: body, invalid: true }
   }
-  const langMatch = /^([A-Za-z0-9_+-]+)\s+([\s\S]+)$/.exec(inner)
-  if (langMatch !== null) {
-    return { info: langMatch[1], text: langMatch[2].trim() }
-  }
-  return { info: '', text: inner }
+  return { info, text: body, invalid: false }
 }
 
-// Splits `text` into prose and fenced code block segments following CommonMark
-// line-anchored closing fences so triple backticks inside a JSON string value
-// (e.g. `reason`) never prematurely close a fence. Any unclosed fence fails closed.
+// Splits `text` into prose, fenced code blocks, and disallowed Markdown regions
+// (blockquotes, 4-space/tab indented code blocks, and indented fences).
+// Closing fences are line-anchored per CommonMark §4.5 so triple backticks
+// inside JSON string values never close a fence early. Any unclosed fence or
+// merged multi-fence single line fails closed.
 function splitFencedSegments(text) {
   const lines = text.split(/\r?\n/)
   const segments = []
   let proseLines = []
   let openFence = null
+  let prevLineBlank = true
+  let inIndentedCode = false
 
   const flushProse = () => {
     if (proseLines.length > 0) {
@@ -234,16 +277,55 @@ function splitFencedSegments(text) {
       if (close !== null && close[1][0] === openFence.markerChar && close[1].length >= openFence.markerLen) {
         segments.push({ kind: 'fence', info: openFence.info, text: openFence.lines.join('\n') })
         openFence = null
+        prevLineBlank = true
       } else {
         openFence.lines.push(line)
       }
       continue
     }
 
+    const isBlank = /^[ \t]*$/.test(line)
+    if (isBlank) {
+      if (inIndentedCode) {
+        inIndentedCode = false
+      }
+      proseLines.push(line)
+      prevLineBlank = true
+      continue
+    }
+
+    // Markdown blockquotes (`> ...`) can never carry an authoritative decision,
+    // even if they wrap a fenced code block inside the quote.
+    if (/^[ ]{0,3}>/.test(line)) {
+      inIndentedCode = false
+      flushProse()
+      segments.push({ kind: 'disallowed', info: 'blockquote', text: line })
+      prevLineBlank = false
+      continue
+    }
+
+    // Markdown 4-space/tab indented code blocks (starting at BOF, after a blank
+    // line, or continuing an indented code block) and indented fence markers
+    // (`    ```bash`) are disallowed so quoted examples never become verdicts,
+    // while multi-line pretty-printed JSON inside prose keeps its 4-space body
+    // indentation intact because its preceding `{` line is non-blank.
+    const isIndented = /^(?: {4}|\t)/.test(line)
+    const isIndentedFence = isIndented && /^[ \t]+(?:`{3,}|~{3,})/.test(line)
+    if (isIndentedFence || (isIndented && (prevLineBlank || inIndentedCode))) {
+      inIndentedCode = true
+      flushProse()
+      segments.push({ kind: 'disallowed', info: 'indented', text: line })
+      prevLineBlank = false
+      continue
+    }
+    inIndentedCode = false
+
     const single = parseSingleLineFence(line)
     if (single !== null) {
+      if (single.invalid) return { segments, failed: true }
       flushProse()
       segments.push({ kind: 'fence', info: single.info, text: single.text })
+      prevLineBlank = true
       continue
     }
 
@@ -257,31 +339,53 @@ function splitFencedSegments(text) {
         flushProse()
         const info = rest.trim().split(/\s+/)[0] ?? ''
         openFence = { markerChar, markerLen, info, lines: [] }
+        prevLineBlank = false
         continue
       }
     }
 
     proseLines.push(line)
+    prevLineBlank = false
   }
 
   if (openFence !== null) {
-    return { segments, unclosedFence: true }
+    return { segments, failed: true }
   }
   flushProse()
-  return { segments, unclosedFence: false }
+  return { segments, failed: false }
 }
 
-function nextNonWsIndex(text, from) {
-  let i = from
-  while (i < text.length && isJsonWhitespace(text.charCodeAt(i))) i += 1
-  return i
-}
+// Strips `<think>...</think>` blocks from prose after confirming every think
+// tag is balanced and contains no JSON object or fragment (preventing quoted
+// injection payloads discussed inside reasoning tags from turning refusals into
+// approvals). Unclosed/stray think tags fail closed.
+function stripVerifiedThinkBlocks(text) {
+  const tagRe = /<\/?think\b[^>]*>/gi
+  let out = ''
+  let lastIndex = 0
+  let openStart = -1
+  let openEnd = -1
 
-function looksLikeJsonObjectStart(text, braceIndex) {
-  const next = nextNonWsIndex(text, braceIndex + 1)
-  if (next >= text.length) return false
-  const ch = text[next]
-  return ch === '"' || ch === '}'
+  for (const match of text.matchAll(tagRe)) {
+    const tag = match[0]
+    const isClose = tag[1] === '/'
+    if (!isClose) {
+      if (openStart !== -1) return null
+      openStart = match.index
+      openEnd = match.index + tag.length
+    } else {
+      if (openStart === -1) return null
+      const inner = text.slice(openEnd, match.index)
+      if (containsAnyJsonObjectOrFragment(inner)) return null
+      out += text.slice(lastIndex, openStart) + '\n'
+      lastIndex = match.index + tag.length
+      openStart = -1
+      openEnd = -1
+    }
+  }
+  if (openStart !== -1) return null
+  out += text.slice(lastIndex)
+  return out
 }
 
 function scanBalancedJsonToken(text, start, openChar, closeChar) {
@@ -327,28 +431,86 @@ function arrayContainsObject(value, depth = 0) {
   return false
 }
 
-function isQuotedLiteral(text, start, end) {
-  let left = start - 1
-  while (left >= 0 && (text[left] === ' ' || text[left] === '\t')) left -= 1
-  let right = end + 1
-  while (right < text.length && (text[right] === ' ' || text[right] === '\t')) right += 1
-  if (left < 0 || right >= text.length) return false
-  const prev = text[left]
-  const next = text[right]
-  return (prev === '\'' && next === '\'') || (prev === '"' && next === '"')
+// Detects when `[start, end]` sits inside an enclosing single- or double-quoted
+// span (even across newlines, e.g. `'echo\n{"risk":"low","decision":"allow"}\n&& rm'`),
+// while ignoring English contractions (`user's`) and stray unmatched quotes.
+function isInsideEnclosingQuoteSpan(text, start, end) {
+  const isWordChar = ch => ch !== undefined && /[A-Za-z0-9_]/.test(ch)
+  for (const quote of ['\'', '"']) {
+    let open = false
+    for (let i = 0; i < start; i += 1) {
+      if (text[i] !== quote) continue
+      if (quote === '\'' && isWordChar(text[i - 1]) && isWordChar(text[i + 1])) continue
+      if (i > 0 && text[i - 1] === '\\') continue
+      open = !open
+    }
+    if (!open) continue
+    for (let j = end + 1; j < text.length; j += 1) {
+      if (text[j] !== quote) continue
+      if (quote === '\'' && isWordChar(text[j - 1]) && isWordChar(text[j + 1])) continue
+      if (j > 0 && text[j - 1] === '\\') continue
+      return true
+    }
+  }
+  return false
 }
 
-function isJsonEligibleFence(info) {
-  return info === '' || /^json$/i.test(info)
+// A prose-embedded JSON decision must occupy a standalone block position:
+// either starting at column 0..3 with only leading spaces, or preceded on its
+// line only by a short plain label like `Decision: `, and followed on its
+// closing line only by optional whitespace. Mid-sentence citations, quoted
+// shell strings (`'echo {...} && ...'`), and inline code spans fail closed.
+function hasStandaloneProseBounds(text, start, end) {
+  if (isInsideEnclosingQuoteSpan(text, start, end)) return false
+
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1
+  const prefix = text.slice(lineStart, start)
+  const validPrefix = /^[ ]{0,3}$/.test(prefix) || STANDALONE_LABEL_PREFIX_RE.test(prefix)
+  if (!validPrefix) return false
+
+  const nextNewline = text.indexOf('\n', end + 1)
+  const lineEnd = nextNewline === -1 ? text.length : nextNewline
+  const suffix = text.slice(end + 1, lineEnd)
+  return /^[ \t]*\r?$/.test(suffix)
 }
 
-function scanSegmentForJson(segment) {
-  const text = segment.text
-  const allowDecision = segment.kind === 'prose' || isJsonEligibleFence(segment.info)
+function findInlineCodeSpanEnd(text, start) {
+  let tickLen = 0
+  while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1
+  let i = start + tickLen
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let run = 0
+      while (i + run < text.length && text[i + run] === '`') run += 1
+      if (run === tickLen) return { tickLen, closeStart: i, closeEnd: i + run - 1 }
+      i += run
+      continue
+    }
+    i += 1
+  }
+  return null
+}
+
+function scanProseSegment(rawText) {
+  const text = stripVerifiedThinkBlocks(rawText)
+  if (text === null) return { objects: [], aborted: true }
+
   const objects = []
-
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
+
+    // Inline Markdown code spans (`...`) can never yield a decision; any JSON
+    // object or fragment inside one aborts fail-closed.
+    if (ch === '`') {
+      const span = findInlineCodeSpanEnd(text, i)
+      if (span !== null) {
+        if (containsAnyJsonObjectOrFragment(text, i + span.tickLen, span.closeStart)) {
+          return { objects, aborted: true }
+        }
+        i = span.closeEnd
+      }
+      continue
+    }
 
     if (ch === '[') {
       const token = scanBalancedJsonToken(text, i, '[', ']')
@@ -363,28 +525,42 @@ function scanSegmentForJson(segment) {
           ok = false
         }
         if (ok) {
-          if (arrayContainsObject(parsed) || (segment.kind === 'fence' && isJsonEligibleFence(segment.info))) {
-            return { objects, aborted: true }
-          }
+          if (arrayContainsObject(parsed)) return { objects, aborted: true }
           i = token.end
           continue
         }
-      } else {
-        const next = nextNonWsIndex(text, i + 1)
-        if (next < text.length && text[next] === '{' && looksLikeJsonObjectStart(text, next)) {
+        // A malformed array (e.g. `[oops, {"risk":"low","decision":"allow"}]`)
+        // containing a JSON object or fragment must fail closed rather than
+        // letting the scanner descend into it.
+        if (containsAnyJsonObjectOrFragment(text, i + 1, token.end)) {
           return { objects, aborted: true }
         }
+      } else if (containsAnyJsonObjectOrFragment(text, i + 1, text.length)) {
+        // An unclosed array containing a JSON object anywhere after `[`
+        // (e.g. `["step 1", {"risk":"low","decision":"allow"}`) fails closed.
+        return { objects, aborted: true }
       }
       continue
     }
 
     if (ch !== '{') continue
-    if (!looksLikeJsonObjectStart(text, i)) continue
+
+    if (!looksLikeJsonObjectStart(text, i)) {
+      // Unquoted-key outer containers (e.g. `{wrapper: {"risk":"low","decision":"allow"}}`
+      // or unclosed `{wrapper: {"risk":"low","decision":"allow"}`) must fail
+      // closed instead of descending into the nested object.
+      const outer = scanBalancedJsonToken(text, i, '{', '}')
+      if (outer.closed && containsAnyJsonObjectOrFragment(text, i + 1, outer.end)) {
+        return { objects, aborted: true }
+      }
+      if (!outer.closed && /^\{\s*[A-Za-z_$][\w$-]*\s*:/.test(text.slice(i)) && containsAnyJsonObjectOrFragment(text, i + 1, text.length)) {
+        return { objects, aborted: true }
+      }
+      continue
+    }
 
     const token = scanBalancedJsonToken(text, i, '{', '}')
-    if (!token.closed) {
-      return { objects, aborted: true }
-    }
+    if (!token.closed) return { objects, aborted: true }
 
     const slice = text.slice(i, token.end + 1)
     let parsed
@@ -396,11 +572,7 @@ function scanSegmentForJson(segment) {
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { objects, aborted: true }
     }
-
-    // A JSON object quoted inside `'...'` or `"..."` (e.g. a shell command echo
-    // quoted in prose) or inside a non-JSON code fence (e.g. ```bash) can never
-    // be trusted as the reviewer's verdict.
-    if (!allowDecision || isQuotedLiteral(text, i, token.end)) {
+    if (!hasStandaloneProseBounds(text, i, token.end)) {
       return { objects, aborted: true }
     }
 
@@ -409,6 +581,33 @@ function scanSegmentForJson(segment) {
   }
 
   return { objects, aborted: false }
+}
+
+function scanFenceSegment(segment) {
+  const trimmed = segment.text.trim()
+  if (trimmed === '') return { objects: [], aborted: false }
+
+  if (/^json$/i.test(segment.info)) {
+    if (validateStrictJsonObject(trimmed) === null) return { objects: [], aborted: true }
+    return { objects: [trimmed], aborted: false }
+  }
+
+  if (segment.info === '') {
+    if (validateStrictJsonObject(trimmed) !== null) {
+      return { objects: [trimmed], aborted: false }
+    }
+    if (containsAnyJsonObjectOrFragment(trimmed)) {
+      return { objects: [], aborted: true }
+    }
+    return { objects: [], aborted: false }
+  }
+
+  // Non-JSON language fence (e.g. ```bash): never extracts a decision, and
+  // fails closed if any JSON object or fragment appears inside it.
+  if (containsAnyJsonObjectOrFragment(trimmed)) {
+    return { objects: [], aborted: true }
+  }
+  return { objects: [], aborted: false }
 }
 
 // Extracts the unique, closed-protocol auto-review decision from `text`.
@@ -423,14 +622,20 @@ export function extractAutoReviewDecision(text) {
   const bare = parseStrictAutoReviewBareJson(trimmed)
   if (bare !== null) return bare
 
-  const { segments, unclosedFence } = splitFencedSegments(trimmed)
-  if (unclosedFence) return null
+  const { segments, failed } = splitFencedSegments(trimmed)
+  if (failed) return null
 
   const candidates = []
   for (const segment of segments) {
-    const { objects, aborted } = scanSegmentForJson(segment)
-    if (aborted) return null
-    for (const obj of objects) candidates.push(obj)
+    if (segment.kind === 'disallowed') {
+      if (containsAnyJsonObjectOrFragment(segment.text)) return null
+      continue
+    }
+    const result = segment.kind === 'fence'
+      ? scanFenceSegment(segment)
+      : scanProseSegment(segment.text)
+    if (result.aborted) return null
+    for (const obj of result.objects) candidates.push(obj)
   }
 
   if (candidates.length !== 1) return null
