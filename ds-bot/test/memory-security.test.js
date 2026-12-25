@@ -2017,3 +2017,145 @@ test('wake-mode external Watch and tainted group delegations propagate trust on 
   assert.ok(!roomBPrompt.includes('CROSS_GROUP_LEAK_TO_ROOM_B'), 'RoomB memory review must exclude cross-group post from wake-tainted Bot A')
   assert.ok(!roomBPrompt.includes('PEER_BOT_B_TAINTED_POST'), 'RoomB memory review must exclude cross-group post from tainted peer Bot B')
 })
+
+test('delegated specialist Bot with clean role=room trigger avoids permanent false-positive taint across >4100 events or ancient Watch turns while still catching pre-turn idle Watch', async (t) => {
+  const room = {
+    ...TEAM.rooms.r1,
+    members: ['b2', 'b3'],
+    admin: 'b3',
+    sessions: { b2: 'g2', b3: 'g3' },
+    seq: 1,
+    log: [
+      { who: 'User', text: 'Owner task: run specialist review', seq: 1 },
+    ],
+  }
+  const replies = [
+    JSON.stringify({ changes: [] }),
+    JSON.stringify({ changes: [] }),
+  ]
+  const { ctx, rt, call, requests, stop } = start({
+    replies,
+    rooms: { r1: room },
+    config: { memoryReviewDelayMs: 0 },
+  })
+  t.after(() => stop())
+
+  const emitSessionEvent = (session, event) => {
+    for (const listener of ctx.listeners.get('session/event') ?? []) {
+      listener(session, event)
+    }
+  }
+  ctx.sessions.flush = async () => {}
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    const resolved = await origResolve(sessionId)
+    return {
+      ...resolved,
+      agent: {
+        ...resolved.agent,
+        id: sessionId,
+        inbox: { nextStep: [], nextTurn: [] },
+        followup(msg) {
+          emitSessionEvent({ id: sessionId }, {
+            type: 'user/message',
+            data: { source: msg.source, content: msg.content },
+          })
+        },
+      },
+    }
+  }
+  let relaySeq = 0
+  const drainRelay = async (roomId, expectedText) => {
+    relaySeq += 1
+    const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+    await relayTool.execute({ roundId: `spec-round-${relaySeq}` }, {
+      agent: { id: roomId, session: { id: roomId }, inbox: { nextStep: [], nextTurn: [] } },
+      callId: `spec-call-${relaySeq}`,
+      concludeTurn() {},
+    })
+    for (let i = 0; i < 100 && (rt.roomProgress.size > 0 || rt.roomActive(roomId) || (expectedText && !rt.roomOf(roomId).log.some(line => line.text?.includes(expectedText)))); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  let specialistSnapshot = []
+  const origGet = ctx.get
+  ctx.get = name => (name === 'agents'
+    ? new Map([['g2', { id: 'g2', session: { id: 'g2', snapshotEvents: () => specialistSnapshot } }]])
+    : origGet(name))
+
+  await call('state', {})
+  rt.ledger.open('group-r1')
+  rt.ledger.append('group-r1', { event: 'anchor', from: 1 })
+  await rt.ledger.written?.('group-r1')
+
+  // (a) Delegated Specialist Bot S (`b2` / `g2`, `userOriginated: false`, clean `role: 'room'` trigger)
+  //     with >4,100 clean historical session events (zero Watch events) MUST NOT fail closed or be falsely tainted.
+  const hugeCleanHistory = []
+  let seq = 1
+  for (let turn = 1; turn <= 120; turn += 1) {
+    hugeCleanHistory.push({ seq: seq++, type: 'turn/start', data: { turn } })
+    hugeCleanHistory.push({ seq: seq++, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'room', askedBy: 'b3' }, content: [{ type: 'text', text: `Delegated task ${turn}` }] } })
+    for (let k = 0; k < 34; k += 1) {
+      hugeCleanHistory.push({ seq: seq++, type: k % 2 === 0 ? 'tool/call' : 'tool/result', data: { name: 'read_file', callId: `c-${turn}-${k}` } })
+    }
+    hugeCleanHistory.push({ seq: seq++, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `Result ${turn}` }] } } })
+    hugeCleanHistory.push({ seq: seq++, type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  }
+  assert.ok(hugeCleanHistory.length > 4100, 'specialist snapshot has >4100 clean events')
+  specialistSnapshot = hugeCleanHistory
+  await rt.lateRoomReply('g2', { roomId: 'r1' }, 'SPECIALIST_CLEAN_HUGE_SESSION_REPLY', { turn: 120 })
+  await drainRelay('r1', 'SPECIALIST_CLEAN_HUGE_SESSION_REPLY')
+  const cleanHugeLine = rt.roomOf('r1').log.find(line => line.text?.includes('SPECIALIST_CLEAN_HUGE_SESSION_REPLY'))
+  assert.ok(cleanHugeLine)
+  assert.equal(cleanHugeLine.trust, undefined, 'specialist Bot with >4100 clean delegated events must not be falsely tainted')
+
+  await idleReview(ctx, call, 'g3')
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].messages[0].content[0].text, /SPECIALIST_CLEAN_HUGE_SESSION_REPLY/, 'clean specialist reply enters group memory review')
+
+  // (b) Specialist Bot S saw an untrusted Watch in Turn 1, Turn 1 ended, then Owner/Admin starts a fresh clean round
+  //     waking S in Turn 2 with a clean `role: 'room'` delegation -> Turn 2 MUST NOT stay permanently tainted by Turn 1!
+  specialistSnapshot = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted', silent: true, contextId: 'ctx-spec-old-1' }, content: [{ type: 'text', text: 'OLD_TURN1_WATCH' }] } },
+    { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Old tainted reply' }] } } },
+    { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 5, type: 'turn/start', data: { turn: 2 } },
+    { seq: 6, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'room', askedBy: 'b3' }, content: [{ type: 'text', text: 'Clean delegated subtask in fresh round' }] } },
+    { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'SPECIALIST_CLEAN_TURN2_AFTER_OLD_WATCH' }] } } },
+    { seq: 8, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+  ]
+  const liveRoom = rt.roomOf('r1')
+  liveRoom.seq += 1
+  const ownerTurn2 = { who: 'User', text: 'Owner fresh round: summarize findings', seq: liveRoom.seq, time: Date.now() }
+  rt.ledger.append('group-r1', ownerTurn2)
+  liveRoom.log.push(ownerTurn2)
+  await rt.lateRoomReply('g2', { roomId: 'r1' }, 'SPECIALIST_CLEAN_TURN2_AFTER_OLD_WATCH', { turn: 2 })
+  await drainRelay('r1', 'SPECIALIST_CLEAN_TURN2_AFTER_OLD_WATCH')
+  const cleanTurn2Line = rt.roomOf('r1').log.find(line => line.text?.includes('SPECIALIST_CLEAN_TURN2_AFTER_OLD_WATCH'))
+  assert.ok(cleanTurn2Line)
+  assert.equal(cleanTurn2Line.trust, undefined, 'clean delegated Turn 2 after completed Watch Turn 1 must not be permanently tainted')
+
+  await idleReview(ctx, call, 'g3')
+  assert.equal(requests.length, 2)
+  assert.match(requests[1].messages[0].content[0].text, /SPECIALIST_CLEAN_TURN2_AFTER_OLD_WATCH/)
+
+  // (c) Specialist Bot S receives an idle silent external Watch in `pre-turn` right BEFORE a clean `role: 'room'`
+  //     trigger in Turn 3 -> Turn 3 MUST STILL be tainted (`trust: 'external_untrusted'`)!
+  specialistSnapshot = [
+    { seq: 1, type: 'turn/start', data: { turn: 2 } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'room', askedBy: 'b3' }, content: [{ type: 'text', text: 'Clean Turn 2' }] } },
+    { seq: 3, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    { seq: 4, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted', silent: true, contextId: 'ctx-spec-preturn-3' }, content: [{ type: 'text', text: 'SPEC_PRETURN_IDLE_WATCH_3' }] } },
+    { seq: 5, type: 'turn/start', data: { turn: 3 } },
+    { seq: 6, type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'room', askedBy: 'b3' }, content: [{ type: 'text', text: 'Clean delegated subtask for Turn 3' }] } },
+    { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'SPECIALIST_PRETURN_WATCH_TAINTED_TURN3' }] } } },
+    { seq: 8, type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } },
+  ]
+  await rt.lateRoomReply('g2', { roomId: 'r1' }, 'SPECIALIST_PRETURN_WATCH_TAINTED_TURN3', { turn: 3 })
+  await drainRelay('r1', 'SPECIALIST_PRETURN_WATCH_TAINTED_TURN3')
+  const taintedTurn3Line = rt.roomOf('r1').log.find(line => line.text?.includes('SPECIALIST_PRETURN_WATCH_TAINTED_TURN3'))
+  assert.ok(taintedTurn3Line)
+  assert.equal(taintedTurn3Line.trust, 'external_untrusted', 'pre-turn idle silent external Watch before clean delegated trigger must still taint Turn 3')
+})

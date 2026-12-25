@@ -1182,14 +1182,13 @@ test('shutdown drains enforce bounded safety timeout and tolerate rejecting drai
   }
   const rt = {
     ctx,
-    config: { shutdownDrainTimeoutMs: 60 },
     home,
     statePath,
     autoRoomName: () => 'Room',
     retitleRoom: async () => {},
     warn: (...args) => warnings.push(args),
   }
-  install(rt)
+  install(rt, { shutdownDrainTimeoutMs: 60 })
   installCoordDb(rt)
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 

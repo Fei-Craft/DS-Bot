@@ -72,7 +72,7 @@ async function eachLimited(items, limit, work) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
 }
 
-export function install(rt) {
+export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } = {}) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
@@ -1742,8 +1742,8 @@ export function install(rt) {
   }
 
   const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000
-  const shutdownDrainTimeoutMs = Number.isFinite(rt.config?.shutdownDrainTimeoutMs) && rt.config.shutdownDrainTimeoutMs > 0
-    ? rt.config.shutdownDrainTimeoutMs
+  const shutdownDrainTimeoutMs = Number.isFinite(explicitDrainTimeoutMs) && explicitDrainTimeoutMs > 0
+    ? explicitDrainTimeoutMs
     : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
   /** @type {Set<() => unknown>} */
   const shutdownDrains = new Set()

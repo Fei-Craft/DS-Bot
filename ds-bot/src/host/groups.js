@@ -875,6 +875,16 @@ export function install(rt) {
     if (source.kind === SOURCE_KIND && source.role === 'room' && source.userOriginated === true) return true
     return false
   }
+  // A clean turn trigger for snapshot boundary checks: either a verified owner message OR a
+  // clean `role: 'room'` delegation/invite/result delivery (because untrusted Watch wakes,
+  // tainted peer delegations/results, and IM/API user posts always carry `trust`/`via`/`imOrigin`).
+  const isCleanTurnTrigger = (source) => {
+    if (isTrustedOwnerSessionMessage(source)) return true
+    if (!source || typeof source !== 'object') return false
+    if (isUntrustedEventSource(source)) return false
+    if (source.via !== undefined || source.imOrigin !== undefined) return false
+    return source.kind === SOURCE_KIND && source.role === 'room'
+  }
   const recordTaintedSessionTurn = (sessionId, turn) => {
     if (typeof sessionId !== 'string' || sessionId === '' || !Number.isInteger(turn)) return
     let turns = taintedSessionTurns.get(sessionId)
@@ -893,7 +903,8 @@ export function install(rt) {
     // must never be cleared by the triggering owner post in `room.log` before that consuming
     // turn completes (`turn/end`).
     if (pending.consumed !== true || pending.consumingTurn !== undefined) return true
-    const targetRoom = room ?? (pending.roomId ? rt.roomOf?.(pending.roomId) : undefined)
+    const ownerRoom = pending.roomId ? rt.roomOf?.(pending.roomId) : undefined
+    const targetRoom = ownerRoom ?? (room && pending.roomId === room.id ? room : undefined)
     if (targetRoom && pending.roomId === targetRoom.id) {
       const resetByOwner = (targetRoom.log ?? []).some(line => (
         Number.isInteger(line.seq)
@@ -931,24 +942,27 @@ export function install(rt) {
     // - `in-turn`: inside the target turn `turn` (or the latest turn when `!explicitTurn`).
     // - `pre-turn`: inter-turn window between the preceding `turn/end` and `turn/start`;
     //   an unconsumed idle Watch `user/message` here enters the turn's LLM prompt even when
-    //   the turn was woken by a trusted owner message.
-    // - `earlier`: inside earlier turns (< `turn`) when the target turn had no trusted owner.
-    // A trusted owner message (`sawTrustedOwner`) terminates cleanly ONLY once we cross a
-    // preceding `turn/end` (or a second `turn/start` while already in `pre-turn`), ensuring we
-    // always inspect both the full turn body and its pre-turn unconsumed inbox.
+    //   the turn was woken by a clean owner or delegated `role: 'room'` message.
+    // - `earlier`: inside earlier turns (< `turn`) when the target turn had no clean trigger.
+    // A clean trigger (`sawCleanTrigger`, including clean delegated `role: 'room'` messages on
+    // specialist Bots) terminates cleanly ONLY once we cross a preceding `turn/end` (or a second
+    // `turn/start` while already in `pre-turn`), ensuring we always inspect both the full turn
+    // body and its pre-turn unconsumed inbox. Truncation at `SNAPSHOT_TAINT_SCAN_MAX` fails
+    // closed ONLY while `!clearedTargetTurn` (still inspecting target turn / its pre-turn inbox).
     let phase = explicitTurn ? 'seeking' : 'in-turn'
+    let clearedTargetTurn = false
     let sawAnyTurnEnd = false
-    let sawTrustedOwner = false
+    let sawCleanTrigger = false
     let seenUntrustedInUnclosedTail = false
-    let seenTrustedInUnclosedTail = false
+    let seenCleanInUnclosedTail = false
     let scanned = 0
     let truncated = false
     for (let i = len - 1; i >= 0; i -= 1) {
       if (scanned >= SNAPSHOT_TAINT_SCAN_MAX) {
-        // Fail closed if the scan cap is exhausted before reaching a trusted owner
-        // boundary or the beginning of the session history: an untrusted silent Watch
-        // injection could sit earlier in the same long turn.
-        truncated = true
+        // Fail closed ONLY if the scan cap is exhausted before clearing the target turn and
+        // its immediate pre-turn inbox: an untrusted silent Watch could sit earlier in the
+        // same long turn. Once `clearedTargetTurn` is true, ancient history must not fail closed.
+        if (!clearedTargetTurn) truncated = true
         break
       }
       const ev = getAt(i)
@@ -957,17 +971,19 @@ export function install(rt) {
       if (ev.type === 'turn/end' && Number.isInteger(ev.data?.turn)) {
         sawAnyTurnEnd = true
         seenUntrustedInUnclosedTail = false
-        seenTrustedInUnclosedTail = false
+        seenCleanInUnclosedTail = false
         if (phase === 'seeking') {
           if (ev.data.turn === turn) {
             phase = 'in-turn'
           } else if (ev.data.turn < turn) {
-            if (sawTrustedOwner) break
+            if (sawCleanTrigger) break
+            clearedTargetTurn = true
             phase = 'earlier'
           }
           continue
         }
-        if (sawTrustedOwner) break
+        if (sawCleanTrigger) break
+        clearedTargetTurn = true
         phase = 'earlier'
         continue
       }
@@ -975,14 +991,15 @@ export function install(rt) {
         if (phase === 'seeking') {
           if (!sawAnyTurnEnd && ev.data.turn === turn) {
             if (seenUntrustedInUnclosedTail) return true
-            if (seenTrustedInUnclosedTail) sawTrustedOwner = true
+            if (seenCleanInUnclosedTail) sawCleanTrigger = true
             phase = 'pre-turn'
           } else if (ev.data.turn < turn) {
-            if (sawTrustedOwner) break
+            if (sawCleanTrigger) break
+            clearedTargetTurn = true
             phase = 'earlier'
           }
           seenUntrustedInUnclosedTail = false
-          seenTrustedInUnclosedTail = false
+          seenCleanInUnclosedTail = false
           continue
         }
         if (phase === 'in-turn' || phase === 'earlier') {
@@ -992,7 +1009,8 @@ export function install(rt) {
           continue
         }
         // Already in `pre-turn` and hit an older `turn/start` with no intervening `turn/end`.
-        if (sawTrustedOwner) break
+        if (sawCleanTrigger) break
+        clearedTargetTurn = true
         phase = 'earlier'
         continue
       }
@@ -1001,11 +1019,11 @@ export function install(rt) {
         if (isUntrustedEventSource(src)) {
           if (phase !== 'seeking' || ev.data?.turn === turn) return true
           if (!sawAnyTurnEnd) seenUntrustedInUnclosedTail = true
-        } else if (isTrustedOwnerSessionMessage(src)) {
+        } else if (isCleanTurnTrigger(src)) {
           if (phase !== 'seeking' || ev.data?.turn === turn) {
-            sawTrustedOwner = true
+            sawCleanTrigger = true
           } else if (!sawAnyTurnEnd) {
-            seenTrustedInUnclosedTail = true
+            seenCleanInUnclosedTail = true
           }
         }
       }
