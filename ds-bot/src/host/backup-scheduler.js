@@ -173,6 +173,8 @@ export function createBackupScheduler({
   let config = loadConfigSync()
   let timer = null
   let running = null
+  let restoringCount = 0
+  let opQueue = Promise.resolve()
   let pendingScheduledReschedule = false
   let consecutiveFailures = 0
   let deferredCount = 0
@@ -218,7 +220,7 @@ export function createBackupScheduler({
 
   function scheduleTimer(delayMs) {
     clearTimer()
-    if (disposed || config.schedule.enabled !== true) return
+    if (disposed || restoringCount > 0 || config.schedule.enabled !== true) return
     const clamped = Math.min(MAX_TIMER_MS, Math.max(1, Math.trunc(delayMs)))
     nextRunAt = nowFn() + clamped
     timer = setTimeout(() => {
@@ -231,7 +233,7 @@ export function createBackupScheduler({
   }
 
   function reconcileSchedule() {
-    if (disposed || config.schedule.enabled !== true) {
+    if (disposed || restoringCount > 0 || config.schedule.enabled !== true) {
       clearTimer()
       return
     }
@@ -334,7 +336,7 @@ export function createBackupScheduler({
       if (trigger === 'scheduled') pendingScheduledReschedule = true
       return running
     }
-    const job = (async () => {
+    const job = opQueue.catch(() => {}).then(async () => {
       const effectiveConfig = overrideTarget ? normalizeConfig({ ...config, target: overrideTarget }, home) : config
       const nowDate = new Date(nowFn())
 
@@ -435,7 +437,7 @@ export function createBackupScheduler({
         ...(combinedWarning ? { warning: combinedWarning } : {}),
         pruned,
       }
-    })().catch((error) => {
+    }).catch((error) => {
       consecutiveFailures += 1
       if (trigger === 'scheduled' && config.schedule.enabled) {
         const retryIdx = Math.min(consecutiveFailures - 1, retryDelaysMs.length - 1)
@@ -451,22 +453,30 @@ export function createBackupScheduler({
       if (running === job) running = null
       if (pendingScheduledReschedule) {
         pendingScheduledReschedule = false
-        if (!disposed && config.schedule.enabled && timer === null) {
+        if (!disposed && restoringCount === 0 && config.schedule.enabled && timer === null) {
           reconcileSchedule()
         }
       }
     })
 
+    opQueue = job.catch(() => {})
     running = job
     return job
   }
 
-  let restoreQueue = Promise.resolve()
-
   async function restore(opts = {}) {
-    const run = restoreQueue.catch(() => {}).then(() => restoreUnlocked(opts))
-    restoreQueue = run.catch(() => {})
-    return run
+    restoringCount += 1
+    clearTimer()
+    const run = opQueue.catch(() => {}).then(() => restoreUnlocked(opts))
+    opQueue = run.catch(() => {})
+    try {
+      return await run
+    } finally {
+      restoringCount -= 1
+      if (restoringCount === 0 && !disposed) {
+        reconcileSchedule()
+      }
+    }
   }
 
   async function restoreUnlocked({
@@ -481,9 +491,6 @@ export function createBackupScheduler({
       throw Object.assign(new Error('Cannot restore a backup in read-only mode'), { code: 'bot/read-only' })
     }
     assertWriteLease?.('backup-restore')
-    while (running !== null) {
-      await running.catch(() => {})
-    }
     let archiveBuffer = null
     let validatedArchivePath = ''
     if (typeof archiveBase64 === 'string' && archiveBase64.trim() !== '') {
@@ -511,10 +518,6 @@ export function createBackupScheduler({
       throw new Error('Provide an archive file, archivePath, or recent backup filename to restore')
     }
 
-    while (running !== null) {
-      await running.catch(() => {})
-    }
-
     const res = await restoreBackupArchive({
       ...(validatedArchivePath ? { archivePath: validatedArchivePath } : { archiveBuffer }),
       home,
@@ -528,7 +531,6 @@ export function createBackupScheduler({
     // Reload backup-config.json from disk in case the restored archive updated backup settings.
     config = loadConfigSync()
     consecutiveFailures = 0
-    reconcileSchedule()
     return res
   }
 

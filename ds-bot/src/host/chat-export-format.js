@@ -38,6 +38,160 @@ export function formatTimestamp(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString()
 }
 
+/**
+ * Pure helper to extract normalized attachment descriptors from a host display/group item.
+ */
+export function extractItemAttachments(item) {
+  const attachments = []
+  if (Array.isArray(item?.imageRefs) && item.imageRefs.length > 0) {
+    for (const ref of item.imageRefs) {
+      attachments.push({
+        kind: 'image',
+        ...(ref?.name ? { name: String(ref.name) } : {}),
+        ...(ref?.mime ? { mime: String(ref.mime) } : {}),
+        ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+      })
+    }
+  } else if (Array.isArray(item?.images) && item.images.length > 0) {
+    for (const ref of item.images) {
+      if (!ref || typeof ref !== 'object') continue
+      attachments.push({
+        kind: 'image',
+        ...(ref.name ? { name: String(ref.name) } : {}),
+        ...(ref.mime || ref.mimeType ? { mime: String(ref.mime || ref.mimeType) } : {}),
+        ...(ref.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+      })
+    }
+  } else if (Number.isInteger(item?.images) && item.images > 0) {
+    for (let i = 0; i < item.images; i += 1) {
+      attachments.push({ kind: 'image', name: `image-${i + 1}` })
+    }
+  }
+  if (Array.isArray(item?.fileRefs)) {
+    for (const ref of item.fileRefs) {
+      attachments.push({
+        kind: 'file',
+        ...(ref?.name ? { name: String(ref.name) } : {}),
+        ...(ref?.path ? { path: String(ref.path) } : {}),
+        ...(Number.isFinite(ref?.bytes) ? { bytes: ref.bytes } : {}),
+        ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
+      })
+    }
+  }
+  if (item?.file && typeof item.file === 'object') {
+    attachments.push({
+      kind: 'file',
+      ...(item.file.name ? { name: String(item.file.name) } : {}),
+      ...(item.file.path ? { path: String(item.file.path) } : {}),
+      ...(Number.isFinite(item.file.bytes) ? { bytes: item.file.bytes } : {}),
+      ...(item.file.attachmentId ? { attachmentId: String(item.file.attachmentId) } : {}),
+    })
+  }
+  const deliverableList = [
+    ...(Array.isArray(item?.files) ? item.files : []),
+    ...(Array.isArray(item?.presented) ? item.presented : []),
+  ]
+  for (const file of deliverableList) {
+    if (!file || typeof file !== 'object') continue
+    attachments.push({
+      kind: item?.kind === 'deliverables' || Array.isArray(item?.presented) ? 'deliverable' : 'file',
+      ...(file.name ? { name: String(file.name) } : {}),
+      ...(file.path ? { path: String(file.path) } : {}),
+      ...(Number.isFinite(file.bytes) ? { bytes: file.bytes } : {}),
+      ...(file.mime ? { mime: String(file.mime) } : {}),
+    })
+  }
+  return attachments
+}
+
+/**
+ * Pure helper to extract normalized attachment descriptors from a DSH session message content array.
+ */
+export function extractContentAttachments(content) {
+  if (!Array.isArray(content)) return []
+  const attachments = []
+  for (const block of content) {
+    if (block?.type === 'image') {
+      const att = block.attachment ?? {}
+      attachments.push({
+        kind: 'image',
+        ...(att.name ? { name: String(att.name) } : {}),
+        ...(att.mediaType || att.mime ? { mime: String(att.mediaType ?? att.mime) } : {}),
+        ...(att.attachmentId ? { attachmentId: String(att.attachmentId) } : {}),
+      })
+    } else if (block?.type === 'file') {
+      const att = block.attachment ?? {}
+      attachments.push({
+        kind: 'file',
+        ...(att.name ? { name: String(att.name) } : {}),
+        ...(att.path ? { path: String(att.path) } : {}),
+        ...(Number.isFinite(att.bytes) ? { bytes: att.bytes } : {}),
+        ...(att.attachmentId ? { attachmentId: String(att.attachmentId) } : {}),
+      })
+    }
+  }
+  return attachments
+}
+
+/**
+ * Pure helper to filter and normalize a single raw group ledger or legacy `room.log` row.
+ * Skips lifecycle records (`event`), superseded rows, `session: true` mirrors,
+ * `eventSource: true` system rows, and non-user `kind` records.
+ */
+export function normalizeGroupLedgerRow(row, botsById = {}, supersededSeqs = null) {
+  if (!row || typeof row.text !== 'string') return null
+  if (row.event !== undefined) return null
+  if (supersededSeqs && Number.isInteger(row.seq) && supersededSeqs.has(row.seq)) return null
+  if (row.session === true) return null
+  if (row.eventSource === true) return null
+  if (row.kind !== undefined && row.kind !== 'user') return null
+
+  const whoRaw = row.who ?? row.from ?? row.botId
+  const isUser = row.kind === 'user'
+    || whoRaw === undefined
+    || whoRaw === null
+    || whoRaw === ''
+    || whoRaw === 'User'
+    || whoRaw === 'user'
+  const attachments = extractItemAttachments(row)
+  if (isUser) {
+    return {
+      role: 'user',
+      speaker: 'User',
+      timestamp: formatTimestamp(row.time ?? row.at ?? row.ts),
+      text: row.text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    }
+  }
+  const bot = (row.botId && botsById?.[row.botId]) || (whoRaw && botsById?.[whoRaw])
+  return {
+    role: 'assistant',
+    speaker: String(row.name || bot?.name || whoRaw || 'Bot'),
+    timestamp: formatTimestamp(row.time ?? row.at ?? row.ts),
+    text: row.text,
+    ...(attachments.length > 0 ? { attachments } : {}),
+  }
+}
+
+/**
+ * Pure helper to filter and normalize a list of raw group ledger or legacy `room.log` rows.
+ */
+export function normalizeGroupLedgerRows(rawRows, botsById = {}) {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) return []
+  const supersededSeqs = new Set()
+  for (const row of rawRows) {
+    if (row?.event === 'supersede' && Number.isInteger(row.targetSeq)) {
+      supersededSeqs.add(row.targetSeq)
+    }
+  }
+  const messages = []
+  for (const row of rawRows) {
+    const normalized = normalizeGroupLedgerRow(row, botsById, supersededSeqs)
+    if (normalized) messages.push(normalized)
+  }
+  return messages
+}
+
 export function formatConversationMarkdown(transcript) {
   const title = String(transcript?.title ?? 'Conversation')
   const exportedAt = String(transcript?.exportedAt ?? new Date().toISOString())

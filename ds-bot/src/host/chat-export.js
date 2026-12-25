@@ -4,9 +4,11 @@
 import { createZipBuffer } from './zip.js'
 import {
   EXPORT_MIME,
+  extractItemAttachments,
   formatConversationExport,
   formatTimestamp,
   normalizeExportFormat,
+  normalizeGroupLedgerRow,
   sanitizeExportSlug,
 } from './chat-export-format.js'
 
@@ -23,69 +25,6 @@ function extractText(item) {
       .join('\n')
   }
   return ''
-}
-
-function extractAttachments(item) {
-  const attachments = []
-  if (Array.isArray(item?.imageRefs) && item.imageRefs.length > 0) {
-    for (const ref of item.imageRefs) {
-      attachments.push({
-        kind: 'image',
-        ...(ref?.name ? { name: String(ref.name) } : {}),
-        ...(ref?.mime ? { mime: String(ref.mime) } : {}),
-        ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
-      })
-    }
-  } else if (Array.isArray(item?.images) && item.images.length > 0) {
-    for (const ref of item.images) {
-      if (!ref || typeof ref !== 'object') continue
-      attachments.push({
-        kind: 'image',
-        ...(ref.name ? { name: String(ref.name) } : {}),
-        ...(ref.mime || ref.mimeType ? { mime: String(ref.mime || ref.mimeType) } : {}),
-        ...(ref.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
-      })
-    }
-  } else if (Number.isInteger(item?.images) && item.images > 0) {
-    for (let i = 0; i < item.images; i += 1) {
-      attachments.push({ kind: 'image', name: `image-${i + 1}` })
-    }
-  }
-  if (Array.isArray(item?.fileRefs)) {
-    for (const ref of item.fileRefs) {
-      attachments.push({
-        kind: 'file',
-        ...(ref?.name ? { name: String(ref.name) } : {}),
-        ...(ref?.path ? { path: String(ref.path) } : {}),
-        ...(Number.isFinite(ref?.bytes) ? { bytes: ref.bytes } : {}),
-        ...(ref?.attachmentId ? { attachmentId: String(ref.attachmentId) } : {}),
-      })
-    }
-  }
-  if (item?.file && typeof item.file === 'object') {
-    attachments.push({
-      kind: 'file',
-      ...(item.file.name ? { name: String(item.file.name) } : {}),
-      ...(item.file.path ? { path: String(item.file.path) } : {}),
-      ...(Number.isFinite(item.file.bytes) ? { bytes: item.file.bytes } : {}),
-      ...(item.file.attachmentId ? { attachmentId: String(item.file.attachmentId) } : {}),
-    })
-  }
-  const deliverableList = [
-    ...(Array.isArray(item?.files) ? item.files : []),
-    ...(Array.isArray(item?.presented) ? item.presented : []),
-  ]
-  for (const file of deliverableList) {
-    if (!file || typeof file !== 'object') continue
-    attachments.push({
-      kind: item?.kind === 'deliverables' || Array.isArray(item?.presented) ? 'deliverable' : 'file',
-      ...(file.name ? { name: String(file.name) } : {}),
-      ...(file.path ? { path: String(file.path) } : {}),
-      ...(Number.isFinite(file.bytes) ? { bytes: file.bytes } : {}),
-      ...(file.mime ? { mime: String(file.mime) } : {}),
-    })
-  }
-  return attachments
 }
 
 function extractAnswerText(item) {
@@ -111,7 +50,7 @@ function normalizeBotItem(item, botName) {
     return null
   }
   if (kind === 'deliverables') {
-    const attachments = extractAttachments(item)
+    const attachments = extractItemAttachments(item)
     if (attachments.length === 0) return null
     return {
       role: 'assistant',
@@ -123,7 +62,7 @@ function normalizeBotItem(item, botName) {
   }
   if (kind === 'user') {
     const text = extractText(item)
-    const attachments = extractAttachments(item)
+    const attachments = extractItemAttachments(item)
     return {
       role: 'user',
       speaker: 'User',
@@ -144,7 +83,7 @@ function normalizeBotItem(item, botName) {
   }
   if (kind === 'bot' || kind === 'post') {
     const text = extractText(item)
-    const attachments = extractAttachments(item)
+    const attachments = extractItemAttachments(item)
     return {
       role: 'assistant',
       speaker: item.name || item.speaker || botName || 'Bot',
@@ -160,7 +99,7 @@ function normalizeGroupItem(item, botsById) {
   if (!item || typeof item !== 'object') return null
   if (item.kind === 'event' || item.kind === 'divider' || item.kind === 'relay') return null
   if (item.kind === 'deliverables') {
-    const attachments = extractAttachments(item)
+    const attachments = extractItemAttachments(item)
     if (attachments.length === 0) return null
     const bot = item.botId ? botsById?.[item.botId] : undefined
     return {
@@ -173,7 +112,7 @@ function normalizeGroupItem(item, botsById) {
   }
   if (item.kind === 'user') {
     const text = extractText(item)
-    const attachments = extractAttachments(item)
+    const attachments = extractItemAttachments(item)
     return {
       role: 'user',
       speaker: 'User',
@@ -186,7 +125,7 @@ function normalizeGroupItem(item, botsById) {
     const bot = item.botId ? botsById?.[item.botId] : undefined
     const speaker = item.name || bot?.name || item.botId || 'Bot'
     const text = extractText(item)
-    const attachments = extractAttachments(item)
+    const attachments = extractItemAttachments(item)
     return {
       role: 'assistant',
       speaker: String(speaker),
@@ -195,29 +134,9 @@ function normalizeGroupItem(item, botsById) {
       ...(attachments.length > 0 ? { attachments } : {}),
     }
   }
-  // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined`:
-  // rows without `botId`/`who`/`from` (or explicitly from User) are user messages (see groups.js).
-  if (item.kind === undefined && typeof item.text === 'string') {
-    if (item.eventSource === true || item.event !== undefined || item.session === true) return null
-    const whoRaw = item.who ?? item.from ?? item.botId
-    const attachments = extractAttachments(item)
-    if (whoRaw === undefined || whoRaw === null || whoRaw === '' || whoRaw === 'User' || whoRaw === 'user') {
-      return {
-        role: 'user',
-        speaker: 'User',
-        timestamp: formatTimestamp(item.time ?? item.at ?? item.ts),
-        text: item.text,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      }
-    }
-    const bot = (item.botId && botsById?.[item.botId]) || (whoRaw && botsById?.[whoRaw])
-    return {
-      role: 'assistant',
-      speaker: String(item.name || bot?.name || whoRaw || 'Bot'),
-      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts),
-      text: item.text,
-      ...(attachments.length > 0 ? { attachments } : {}),
-    }
+  // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined`.
+  if (item.kind === undefined) {
+    return normalizeGroupLedgerRow(item, botsById)
   }
   return null
 }

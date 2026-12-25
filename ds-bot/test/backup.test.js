@@ -2029,6 +2029,89 @@ test('scheduler.restore waits for in-flight backup and host expands ~ in local.d
   }
 })
 
+test('backup scheduler serializes runBackup after in-flight restore and pauses schedule timer during restore', async () => {
+  const home = makeTempHome()
+  const dshHome = mkdtempSync(join(tmpdir(), 'ds-bot-dsh-restore-mutex-'))
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    const seedArchive = await createBackupArchive({ home, dshHome, skipDeferralCheck: true })
+    assert.equal(seedArchive.deferred, false)
+    const archiveBase64 = seedArchive.buffer.toString('base64')
+
+    const timeline = []
+    let markReloadEntered
+    let releaseReload
+    const reloadEntered = new Promise((resolveStart) => {
+      markReloadEntered = resolveStart
+    })
+    const reloadGate = new Promise((resolveGate) => {
+      releaseReload = resolveGate
+    })
+
+    const scheduler = createBackupScheduler({
+      home,
+      dshHome,
+      fetchImpl: async (_url, init = {}) => {
+        if (init.method === 'PUT') {
+          timeline.push('backup-upload-started')
+          return new Response('', { status: 201 })
+        }
+        if (init.method === 'PROPFIND') {
+          return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>', { status: 207 })
+        }
+        return new Response('', { status: 200 })
+      },
+      readSecrets: () => ({ webdavPassword: 'pw', s3AccessKey: '', s3SecretKey: '' }),
+      reloadHost: async () => {
+        timeline.push('restore-reload-entered')
+        markReloadEntered()
+        await reloadGate
+        timeline.push('restore-reload-finished')
+      },
+    })
+
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav.example.com/root', username: 'u' },
+      schedule: { enabled: true, interval: 'daily', retention: 5 },
+    })
+    assert.equal(scheduler.status().scheduler.active, true, 'timer armed before restore')
+
+    const restorePromise = scheduler.restore({ archiveBase64, mode: 'merge' })
+    await reloadEntered
+    // While restore is running, scheduled timer must be paused.
+    assert.equal(scheduler.status().scheduler.active, false, 'timer must be paused during restore')
+
+    // Trigger manual backup while restore is still inside reloadHost.
+    const backupPromise = scheduler.runBackup({ trigger: 'manual', overrideTarget: 'webdav' })
+    await new Promise(r => setTimeout(r, 25))
+    assert.deepEqual(timeline, ['restore-reload-entered'], 'backup must not run while restore is in progress')
+
+    releaseReload()
+    const [restoreRes, backupRes] = await Promise.all([restorePromise, backupPromise])
+    assert.equal(restoreRes.ok, true)
+    assert.equal(backupRes.ok, true)
+    assert.deepEqual(timeline, [
+      'restore-reload-entered',
+      'restore-reload-finished',
+      'backup-upload-started',
+    ])
+
+    // Verify failed restore also re-arms an enabled schedule in finally.
+    await scheduler.saveConfig({
+      target: 'local',
+      schedule: { enabled: true, interval: 'daily', retention: 5 },
+    })
+    assert.equal(scheduler.status().scheduler.active, true)
+    await assert.rejects(() => scheduler.restore({ archiveBase64: Buffer.from('not-a-zip').toString('base64') }))
+    assert.equal(scheduler.status().scheduler.active, true, 'timer must be re-armed after failed restore')
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
 
 
 

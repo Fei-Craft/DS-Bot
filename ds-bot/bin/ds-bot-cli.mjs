@@ -626,7 +626,14 @@ export async function main(argv) {
       if (command === 'export') {
         const [
           { readdirSync },
-          { formatConversationExport, formatTimestamp, normalizeExportFormat },
+          {
+            extractContentAttachments,
+            extractItemAttachments,
+            formatConversationExport,
+            formatTimestamp,
+            normalizeExportFormat,
+            normalizeGroupLedgerRows,
+          },
           { createZipBuffer },
           { bookFile, parseBook },
           { parseSessionLogBuffer },
@@ -660,33 +667,7 @@ export async function main(argv) {
         const buildGroupTranscript = (room) => {
           const ledgerRows = readGroupLedger(room.id)
           const rawRows = ledgerRows.length > 0 ? ledgerRows : (Array.isArray(room.log) ? room.log : [])
-          const supersededSeqs = new Set()
-          for (const row of rawRows) {
-            if (row?.event === 'supersede' && Number.isInteger(row.targetSeq)) {
-              supersededSeqs.add(row.targetSeq)
-            }
-          }
-          const messages = []
-          for (const row of rawRows) {
-            if (!row || typeof row.text !== 'string') continue
-            // Skip lifecycle records (`round`, `anchor`, `dispatched`, `supersede`),
-            // superseded rows, `session: true` mirror rows, and `eventSource: true` system rows.
-            if (row.event !== undefined) continue
-            if (Number.isInteger(row.seq) && supersededSeqs.has(row.seq)) continue
-            if (row.session === true) continue
-            if (row.eventSource === true) continue
-            // Skip round system events (`kind` present and not `'user'`).
-            if (row.kind !== undefined && row.kind !== 'user') continue
-            const whoRaw = row.who ?? row.from ?? row.botId
-            const isUser = row.kind === 'user' || whoRaw === undefined || whoRaw === null || whoRaw === '' || whoRaw === 'User' || whoRaw === 'user'
-            const bot = (row.botId && bots[row.botId]) || (row.who && bots[row.who])
-            messages.push({
-              role: isUser ? 'user' : 'assistant',
-              speaker: isUser ? 'User' : String(row.name || bot?.name || row.botId || row.who || 'Bot'),
-              timestamp: formatTimestamp(row.time ?? row.at ?? row.ts),
-              text: row.text,
-            })
-          }
+          const messages = normalizeGroupLedgerRows(rawRows, bots)
           return {
             title: room.name || room.id,
             exportedAt: new Date().toISOString(),
@@ -703,32 +684,6 @@ export async function main(argv) {
             .map(block => block.text)
             .join('\n')
             .trim()
-        }
-
-        const extractContentAttachments = (content) => {
-          if (!Array.isArray(content)) return []
-          const attachments = []
-          for (const block of content) {
-            if (block?.type === 'image') {
-              const att = block.attachment ?? {}
-              attachments.push({
-                kind: 'image',
-                ...(att.name ? { name: String(att.name) } : {}),
-                ...(att.mediaType || att.mime ? { mime: String(att.mediaType ?? att.mime) } : {}),
-                ...(att.attachmentId ? { attachmentId: String(att.attachmentId) } : {}),
-              })
-            } else if (block?.type === 'file') {
-              const att = block.attachment ?? {}
-              attachments.push({
-                kind: 'file',
-                ...(att.name ? { name: String(att.name) } : {}),
-                ...(att.path ? { path: String(att.path) } : {}),
-                ...(Number.isFinite(att.bytes) ? { bytes: att.bytes } : {}),
-                ...(att.attachmentId ? { attachmentId: String(att.attachmentId) } : {}),
-              })
-            }
-          }
-          return attachments
         }
 
         const isV4SessionLog = fname => (
@@ -873,15 +828,9 @@ export async function main(argv) {
               } else if (ev?.type === 'deliverables/presented') {
                 const deliveryTurn = ev.data?.turn ?? currentTurn
                 if (hiddenTurns.has(deliveryTurn)) continue
-                const files = Array.isArray(ev.data?.files) ? ev.data.files : []
-                const attachments = files
+                const files = (Array.isArray(ev.data?.files) ? ev.data.files : [])
                   .filter(f => typeof f?.path === 'string' && f.path.trim() !== '')
-                  .map(f => ({
-                    kind: 'deliverable',
-                    ...(f.name ? { name: String(f.name) } : {}),
-                    path: String(f.path),
-                    ...(Number.isFinite(f.bytes) ? { bytes: f.bytes } : {}),
-                  }))
+                const attachments = extractItemAttachments({ kind: 'deliverables', files })
                 if (attachments.length > 0) {
                   messages.push({
                     role: 'assistant',

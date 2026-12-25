@@ -6,9 +6,12 @@ import { join } from 'node:path'
 import { readZipBuffer } from '../src/host/zip.js'
 import { buildConversationDocx } from '../src/host/docx.js'
 import {
+  extractContentAttachments,
+  extractItemAttachments,
   formatConversationMarkdown,
   formatConversationJson,
   formatConversationExport,
+  normalizeGroupLedgerRows,
 } from '../src/host/chat-export-format.js'
 import { collectGroupTranscript, exportConversation } from '../src/host/chat-export.js'
 
@@ -393,6 +396,41 @@ test('collectGroupTranscript room.log fallback skips eventSource, lifecycle even
       { role: 'user', speaker: 'User', text: 'User opener' },
       { role: 'assistant', speaker: 'Alice', text: 'Alice reply' },
     ],
+  )
+})
+
+test('shared pure helpers normalize group ledger rows and attachments consistently', () => {
+  const bots = { 'bot-a': { id: 'bot-a', name: 'Alice' } }
+  const rows = [
+    { seq: 1, text: 'Draft user prompt', time: 1736935100000 },
+    { seq: 2, event: 'supersede', targetSeq: 1 },
+    { seq: 3, text: 'Final user prompt', fileRefs: [{ name: 'spec.md', bytes: 120 }], time: 1736935101000 },
+    { seq: 4, eventSource: true, text: 'Cron trigger', time: 1736935102000 },
+    { seq: 5, session: true, botId: 'bot-a', text: 'Session mirror', time: 1736935103000 },
+    { seq: 6, botId: 'bot-a', text: 'Alice answer', imageRefs: [{ name: 'chart.png', mime: 'image/png' }], time: 1736935104000 },
+  ]
+  const normalized = normalizeGroupLedgerRows(rows, bots)
+  assert.equal(normalized.length, 2)
+  assert.equal(normalized[0].role, 'user')
+  assert.equal(normalized[0].text, 'Final user prompt')
+  assert.deepEqual(normalized[0].attachments, [{ kind: 'file', name: 'spec.md', bytes: 120 }])
+  assert.equal(normalized[1].role, 'assistant')
+  assert.equal(normalized[1].speaker, 'Alice')
+  assert.deepEqual(normalized[1].attachments, [{ kind: 'image', name: 'chart.png', mime: 'image/png' }])
+
+  assert.deepEqual(
+    extractContentAttachments([
+      { type: 'image', attachment: { name: 'photo.jpg', mediaType: 'image/jpeg', attachmentId: 'img-1' } },
+      { type: 'file', attachment: { name: 'notes.txt', path: '/tmp/notes.txt', bytes: 42 } },
+    ]),
+    [
+      { kind: 'image', name: 'photo.jpg', mime: 'image/jpeg', attachmentId: 'img-1' },
+      { kind: 'file', name: 'notes.txt', path: '/tmp/notes.txt', bytes: 42 },
+    ],
+  )
+  assert.deepEqual(
+    extractItemAttachments({ kind: 'deliverables', files: [{ name: 'out.pdf', path: '/tmp/out.pdf', bytes: 99 }] }),
+    [{ kind: 'deliverable', name: 'out.pdf', path: '/tmp/out.pdf', bytes: 99 }],
   )
 })
 
