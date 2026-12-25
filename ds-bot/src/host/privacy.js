@@ -2835,12 +2835,12 @@ function parseShellFlow(text) {
       continue
     }
     if (ch === '(') {
-      if (frames.length > 0 && frames[frames.length - 1].kind === 'paren') {
-        frames[frames.length - 1].parenDepth += 1
-      } else if (braceStack.length > 0) {
-        // Keep open brace state across word-internal `(...)` constructs such as bash extglob.
+      if (braceStack.length > 0) {
+        // Check open brace state before parenDepth so word-internal `(...)` inside `$(...)` keeps its brace frames.
         const outerBrace = saveBraceForSubst()
         frames.push({ kind: 'paren', outerQuote: null, parenDepth: 0, outerBrace })
+      } else if (frames.length > 0 && frames[frames.length - 1].kind === 'paren') {
+        frames[frames.length - 1].parenDepth += 1
       }
       flushSegment('(')
       events.push({ kind: 'push' })

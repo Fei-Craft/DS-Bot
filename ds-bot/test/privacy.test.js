@@ -4616,6 +4616,12 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     ['bash', 'cat {mcp,+(other|x)}.json', /API token/],
     ['bash', 'cat {mcp,!(other)}.json', /API token/],
     ['bash', 'cat {mcp,@(a|@(b|c))}.json', /API token/],
+    ['bash', 'cat $(echo {mcp,@(other|x)}.json)', /API token/],
+    ['bash', 'cat $(echo {mcp,+(other|x)}.json)', /API token/],
+    ['bash', 'cat $(echo {mcp,!(other)}.json)', /API token/],
+    ['bash', 'cat $(echo {@(other|x),mcp}.json)', /API token/],
+    ['bash', 'cat $(echo {mcp,@(a|(b))}.json)', /API token/],
+    ['bash', 'cat {mcp,$(echo {a,@(b|c)})}.json', /API token/],
   ]) {
     const res = await run(toolName, { command }, 'b', agent)
     assert.equal(res.ran, false, `expected blocked at rt.home: ${toolName} ${command}`)
@@ -4644,6 +4650,11 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     ['bash', 'cat {>(echo other),mcp}.json'],
     ['bash', 'cat {mcp,@(other|x)}.json'],
     ['bash', 'cat {@(other|x),mcp}.json'],
+    ['bash', 'cat $(echo {mcp,@(other|x)}.json)'],
+    ['bash', 'cat $(echo {mcp,+(other|x)}.json)'],
+    ['bash', 'cat $(echo {mcp,!(other)}.json)'],
+    ['bash', 'cat $(echo {@(other|x),mcp}.json)'],
+    ['bash', 'cat $(echo {mcp,@(a|(b))}.json)'],
     ['pwsh', "bash -c 'cat {mcp,other}.json'"],
   ]) {
     const res = await run(toolName, { command, workdir: team }, 'b', agent)
