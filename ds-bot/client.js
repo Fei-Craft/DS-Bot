@@ -114966,10 +114966,26 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         };
       }, "ds-bot: code work view row");
     }),
-    ctx.inject(["remote", resolveServiceKey(ctx, "remote", "settings"), "configForms"], (scope) => {
-      if (!scope.remote.$host?.isLoopback) return;
-      scope.effect(() => {
-        const doc = documentSource(scope.configForms.describe(), () => scope.remote.settings.openSettingsDocument());
+    (() => {
+      const bindings = /* @__PURE__ */ new Map();
+      let activeBinding = null;
+      let cleanupAction = null;
+      let disposed = false;
+      const releaseAction = () => {
+        const off = cleanupAction;
+        cleanupAction = null;
+        activeBinding = null;
+        off?.();
+      };
+      const rebind = () => {
+        if (disposed) return;
+        const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
+        if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
+        releaseAction();
+        if (!nextBinding) return;
+        activeBinding = nextBinding;
+        const { configForms, settings } = nextBinding;
+        const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
         const off = slots.inject("settings.action", () => slots.register({
           name: "settings.action",
           id: "open-document",
@@ -114980,12 +114996,34 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
             void doc.load();
           } })
         }, OpenDocumentAction));
-        return () => {
+        cleanupAction = () => {
           off();
           doc.dispose();
         };
-      }, "ds-bot: settings file action");
-    })
+      };
+      const subFibers = resolveServiceInjectKeys(ctx, "remote", "settings").map((key) => ctx.inject(["remote", key, "configForms"], (scope) => {
+        if (!scope.remote.$host?.isLoopback) return;
+        scope.effect(() => {
+          if (disposed) return () => {
+          };
+          const settings = scope[key] ?? readServiceMember(scope, "remote", "settings");
+          if (!settings || typeof settings.openSettingsDocument !== "function") return () => {
+          };
+          bindings.set(key, { configForms: scope.configForms, settings });
+          rebind();
+          return () => {
+            bindings.delete(key);
+            rebind();
+          };
+        }, `ds-bot: settings file action (${key})`);
+      }));
+      return () => {
+        disposed = true;
+        bindings.clear();
+        releaseAction();
+        for (const fiber of subFibers) fiber?.dispose?.();
+      };
+    })()
   ];
   return {
     openOnboarding,
