@@ -10,8 +10,11 @@ const PI_AI_PLUGIN_NAMES = new Set(['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai'])
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
 
+const nonEmptyString = value => (typeof value === 'string' && value !== '' ? value : undefined)
+
 function resolvePiAiNamespaces(ctx) {
   const namespaces = new Set([PI_AI_SETTINGS_NS])
+  let cacheable = true
   const collectEntries = entries => {
     if (!entries || typeof entries[Symbol.iterator] !== 'function') return
     for (const entry of entries) {
@@ -26,12 +29,12 @@ function resolvePiAiNamespaces(ctx) {
   try {
     const editor = serviceOf(ctx, 'configEditor')
     if (typeof editor?.entries === 'function') collectEntries(editor.entries())
-  } catch { /* ignore unavailable configEditor */ }
+  } catch { cacheable = false }
   try {
     const loader = serviceOf(ctx, 'loader')
     if (typeof loader?.entries === 'function') collectEntries(loader.entries())
-  } catch { /* ignore unavailable loader */ }
-  return namespaces
+  } catch { cacheable = false }
+  return { namespaces, cacheable }
 }
 
 function computePiAiProvidersForContext(ctx) {
@@ -40,7 +43,8 @@ function computePiAiProvidersForContext(ctx) {
   let entries
   try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
   if (!Array.isArray(entries) || entries.length === 0) return { providers: new Set(), cacheable: true }
-  const namespaces = resolvePiAiNamespaces(ctx)
+  const { namespaces, cacheable: namespacesCacheable } = resolvePiAiNamespaces(ctx)
+  let cacheable = namespacesCacheable
   const candidatesByNs = new Map()
   for (const entry of entries) {
     if (typeof entry?.provider !== 'string' || entry.provider === '') continue
@@ -53,10 +57,9 @@ function computePiAiProvidersForContext(ctx) {
     }
     list.push(entry)
   }
-  if (candidatesByNs.size === 0) return { providers: new Set(), cacheable: true }
+  if (candidatesByNs.size === 0) return { providers: new Set(), cacheable }
   const settings = serviceOf(ctx, 'settings')
   let described
-  let cacheable = true
   if (typeof settings?.describe === 'function') {
     try { described = settings.describe({ redactSecrets: true }) }
     catch {
@@ -78,7 +81,7 @@ function computePiAiProvidersForContext(ctx) {
         registeredProviders = new Map()
         for (const item of listed) {
           if (typeof item?.id === 'string') {
-            registeredProviders.set(item.id, typeof item.name === 'string' && item.name !== '' ? item.name : undefined)
+            registeredProviders.set(item.id, nonEmptyString(item.name))
           }
         }
       }
@@ -94,8 +97,9 @@ function computePiAiProvidersForContext(ctx) {
       // `value.providers` is the exact set of routes `dsh-llm-pi-ai` actively
       // registers; dormant catalog entries stay excluded so a third-party
       // adapter claiming a catalog name is never rewritten. When `listProviders`
-      // exposes a live display name that contradicts `profile.displayName ?? provider`,
-      // another adapter won a duplicate-provider race and owns the route.
+      // exposes a live display name that contradicts
+      // `profile.displayName ?? entry.displayName ?? entry.provider`, another
+      // adapter won a duplicate-provider race and owns the route.
       const providersMap = sec.value?.providers
       if (providersMap !== null && typeof providersMap === 'object') {
         for (const entry of list) {
@@ -105,9 +109,9 @@ function computePiAiProvidersForContext(ctx) {
           if (registeredProviders !== undefined) {
             if (!registeredProviders.has(entry.provider)) continue
             const registeredName = registeredProviders.get(entry.provider)
-            const expectedName = typeof profile.displayName === 'string' && profile.displayName !== ''
-              ? profile.displayName
-              : entry.provider
+            const expectedName = nonEmptyString(profile.displayName)
+              ?? nonEmptyString(entry.displayName)
+              ?? entry.provider
             if (registeredName !== undefined && registeredName !== expectedName) continue
           }
           active.add(entry.provider)

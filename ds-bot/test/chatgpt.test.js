@@ -737,6 +737,42 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
   assert.equal(rt.isPiAiProvider('custom-openai'), true, 'custom plugin id for dsh-llm-pi-ai is recognized')
   assert.equal(rt.isPiAiProvider('third-party'), false, 'third-party plugin namespace stays excluded')
 
+  // Transient configEditor/loader errors during namespace discovery must not
+  // poison piAiProvidersCache for custom-id dsh-llm-pi-ai mounts.
+  let editorThrowOnce = true
+  const transientCtx = {
+    on() {},
+    get: name => {
+      if (name === 'configEditor') {
+        return {
+          entries: () => {
+            if (editorThrowOnce) { editorThrowOnce = false; throw new Error('transient configEditor') }
+            return configEntries
+          },
+        }
+      }
+      if (name === 'settings') {
+        return {
+          describe: () => [{
+            ns: 'llm-custom',
+            value: { providers: { 'custom-openai': { api: 'openai-responses' } } },
+          }],
+        }
+      }
+      return undefined
+    },
+    llm: {
+      listProviders: () => [{ id: 'custom-openai', name: 'custom-openai' }],
+      listConfigurableProviders: () => [
+        { provider: 'custom-openai', displayName: 'custom-openai', settingsNs: 'llm-custom', settingsPath: ['providers', 'custom-openai'], declared: true },
+      ],
+    },
+  }
+  const transientRt = { ctx: transientCtx, isLocalAgentRoute: () => false }
+  installChatGPT(transientRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(transientRt.isPiAiProvider('custom-openai'), false, 'transient configEditor throw fails closed')
+  assert.equal(transientRt.isPiAiProvider('custom-openai'), true, 'recovers on next call without stale cache poisoning')
+
   // Fail-closed when listConfigurableProviders is missing, throws, or empty;
   // transient throws must not poison the cache once discovery recovers.
   let throwOnce = true
@@ -838,6 +874,205 @@ test('isPiAiProvider stays fail-closed for dormant catalog entries without setti
   const conflictRt = { ctx: conflictCtx, isLocalAgentRoute: () => false }
   installChatGPT(conflictRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
   assert.equal(conflictRt.isPiAiProvider('openai'), false, 'conflicting third-party adapter displayName must not be classified as llm-pi-ai')
+
+  // Built-in catalog route without explicit profile.displayName: entry.displayName
+  // carries the effective catalog display name ("OpenAI") exposed by listProviders().
+  const catalogDefaultDelivered = []
+  const catalogListeners = new Map()
+  const catalogDefaultCtx = {
+    on(name, listener) {
+      if (!catalogListeners.has(name)) catalogListeners.set(name, [])
+      catalogListeners.get(name).push(listener)
+    },
+    get: name => (name === 'settings'
+      ? { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: { api: 'openai-responses' } } } }] }
+      : undefined),
+    llm: {
+      listProviders: () => [{ id: 'openai', name: 'OpenAI' }],
+      listConfigurableProviders: () => [
+        { provider: 'openai', displayName: 'OpenAI', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+      ],
+      stream(options) {
+        const chain = catalogListeners.get('llm/stream') ?? []
+        const run = index => (index >= chain.length
+          ? (catalogDefaultDelivered.push(options), (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })())
+          : chain[index](options, () => run(index + 1)))
+        return run(0)
+      },
+    },
+  }
+  const catalogDefaultRt = {
+    ctx: catalogDefaultCtx,
+    cacheAffinityOf: id => (id === 'sess-catalog-fork' ? 'sess-catalog-root' : undefined),
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installChatGPT(catalogDefaultRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(catalogDefaultRt.isPiAiProvider('openai'), true, 'catalog provider without explicit profile.displayName must match entry.displayName')
+  assert.equal(isPiAiProviderForContext(catalogDefaultCtx, 'openai'), true)
+  const rawMain = Object.freeze({ provider: 'openai', model: 'gpt-5', sessionId: 'sess-catalog-root', messages: [] })
+  const rawFork = Object.freeze({ provider: 'openai', model: 'gpt-5', sessionId: 'sess-catalog-fork', messages: [] })
+  catalogDefaultCtx.llm.stream(rawMain)
+  catalogDefaultCtx.llm.stream(rawFork)
+  assert.equal(catalogDefaultDelivered.length, 2)
+  assert.equal(catalogDefaultDelivered[0].sessionId, stableCacheKey('session', 'sess-catalog-root'))
+  assert.equal(catalogDefaultDelivered[1].sessionId, stableCacheKey('session', 'sess-catalog-root'))
+
+  // Same omitted profile.displayName when a conflicting third-party adapter owns `openai`:
+  // registeredName ("ThirdParty OpenAI") still contradicts entry.displayName ("OpenAI").
+  const catalogConflictCtx = {
+    on() {},
+    get: name => (name === 'settings'
+      ? { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: { api: 'openai-responses' } } } }] }
+      : undefined),
+    llm: {
+      listProviders: () => [{ id: 'openai', name: 'ThirdParty OpenAI' }],
+      listConfigurableProviders: () => [
+        { provider: 'openai', displayName: 'OpenAI', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+      ],
+    },
+  }
+  const catalogConflictRt = { ctx: catalogConflictCtx, isLocalAgentRoute: () => false }
+  installChatGPT(catalogConflictRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(catalogConflictRt.isPiAiProvider('openai'), false, 'omitted profile.displayName must stay fail-closed when third-party adapter name contradicts entry.displayName')
+})
+
+test('real dsh-llm-pi-ai built-in catalog provider without explicit displayName hashes wire sessionId and folds forks while rejecting duplicate conflicts', async t => {
+  const requests = []
+  const upstream = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    requests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const messageItem = {
+      type: 'message', id: 'msg_cat_1', status: 'completed', role: 'assistant',
+      content: [{ type: 'output_text', text: 'ok', annotations: [] }],
+    }
+    res.end([
+      `data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_cat_1', status: 'in_progress', role: 'assistant', content: [] } })}`,
+      `data: ${JSON.stringify({ type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } })}`,
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'ok' })}`,
+      `data: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: messageItem })}`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_cat_1', status: 'completed', output: [messageItem], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } })}`,
+      '',
+    ].join('\n\n'))
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
+
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.plugin(dshLlm.LlmRuntime)
+
+  // Configure built-in catalog provider `openai` without any explicit `displayName` or `models`.
+  const routes = {
+    openai: {
+      api: 'openai-responses',
+      baseURL: `http://127.0.0.1:${upstream.address().port}/v1`,
+      apiKeyEnv: 'OPENAI_API_KEY',
+    },
+  }
+  const keys = { OPENAI_API_KEY: 'synthetic-openai-key' }
+  let volatileProviders = dshPiAi.Config({ providers: structuredClone(routes) }).providers.get()
+  ctx.plugin(
+    { name: dshPiAi.name, inject: dshPiAi.inject, apply: dshPiAi.apply },
+    { providers: { get: () => volatileProviders } },
+  )
+  ctx.provide('credentials', {
+    resolve: async ref => (ref in keys ? { value: keys[ref] } : undefined),
+  })
+  ctx.provide('settings', {
+    configure: () => () => {},
+    describe: () => [{
+      ns: 'llm-pi-ai',
+      revision: 1,
+      value: { providers: structuredClone(routes) },
+      user: { providers: structuredClone(routes) },
+    }],
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const thirdPartyDelivered = []
+  class ThirdPartyCatalogAdapter extends dshLlm.LlmAdapter {
+    providerInfo(provider) {
+      return { id: provider, name: 'ThirdParty Anthropic' }
+    }
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      thirdPartyDelivered.push({ provider: options.provider, sessionId: options.sessionId })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.llm.registerAdapter(['anthropic'], new ThirdPartyCatalogAdapter())
+
+  const RAW_ROOT_SESSION = 'session-catalog-deadbeef-1234'
+  const RAW_FORK_SESSION = 'session-catalog-fork-5678'
+  const rt = {
+    ctx,
+    cacheAffinityOf: id => (id === RAW_FORK_SESSION ? RAW_ROOT_SESSION : undefined),
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+
+  assert.equal(rt.isPiAiProvider('openai'), true, 'real dsh-llm-pi-ai catalog provider without displayName is recognized')
+  assert.equal(isPiAiProviderForContext(ctx, 'openai'), true)
+  assert.equal(rt.isPiAiProvider('anthropic'), false, 'dormant catalog provider owned by third-party adapter stays excluded')
+
+  const sendOpenAI = async sessionId => {
+    const req = Object.freeze({
+      provider: 'openai',
+      model: 'gpt-4o',
+      sessionId,
+      messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    })
+    let finished = false
+    for await (const chunk of ctx.llm.stream(req)) {
+      if (chunk.type === 'finish') {
+        finished = true
+        assert.equal(chunk.reason.kind, 'stop')
+      }
+    }
+    assert.equal(finished, true)
+  }
+
+  await sendOpenAI(RAW_ROOT_SESSION)
+  await sendOpenAI(RAW_FORK_SESSION)
+  assert.equal(requests.length, 2)
+  const expectedKey = stableCacheKey('session', RAW_ROOT_SESSION)
+  for (const captured of requests) {
+    assert.equal(captured.body.prompt_cache_key, expectedKey)
+    assert.equal(captured.headers['x-session-affinity'], expectedKey)
+    assert.equal(captured.headers['x-session-id'], expectedKey)
+    assert.ok(!JSON.stringify(captured).includes(RAW_ROOT_SESSION), 'raw root DSH sessionId must never leak on wire')
+    assert.ok(!JSON.stringify(captured).includes(RAW_FORK_SESSION), 'raw fork DSH sessionId must never leak on wire')
+  }
+
+  // Conflicting duplicate registration: adding `anthropic` (without displayName) to
+  // llm-pi-ai settings fails DUPLICATE_ADAPTER inside dsh-llm-pi-ai while settings
+  // retains the entry; the third-party adapter still owns `anthropic` and must keep
+  // receiving the genuine DSH sessionId.
+  routes.anthropic = {
+    api: 'anthropic-messages',
+    baseURL: 'http://127.0.0.1:1/v1',
+    apiKeyEnv: 'ANTHROPIC_API_KEY',
+  }
+  volatileProviders = dshPiAi.Config({ providers: structuredClone(routes) }).providers.get()
+  ctx.emit('loader/volatile-update', [['providers']])
+  ctx.emit('settings/document-updated', 'llm-pi-ai', 2)
+  assert.equal(rt.isPiAiProvider('openai'), true, 'existing active pi-ai catalog route remains classified after conflicting update')
+  assert.equal(rt.isPiAiProvider('anthropic'), false, 'failed duplicate pi-ai registration must not hijack third-party adapter')
+  for await (const chunk of ctx.llm.stream(Object.freeze({
+    provider: 'anthropic',
+    model: 'claude-sonnet',
+    sessionId: RAW_ROOT_SESSION,
+    messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+  }))) {
+    if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+  }
+  assert.deepEqual(thirdPartyDelivered, [{ provider: 'anthropic', sessionId: RAW_ROOT_SESSION }])
 })
 
 test('full host llm/stream middleware chain preserves real sessionId and auxiliary tagging on non-pi-ai adapters', async t => {
