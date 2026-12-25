@@ -119,7 +119,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Character color': '颜色',
   'Instructions': '指令',
   'What this Bot does': '这个 Bot 做什么',
-  'What this Bot is responsible for…': '这个 Bot 负责什么…',
+  'What this Bot is for…': '这个 Bot 是做什么的…',
   'Privacy': '隐私',
   'Private': '私有',
   'Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.': '其他 Bot 看不到它的文件夹、记忆和聊天，它分享出去的内容都要经过你批准。',
@@ -571,6 +571,7 @@ export function clockLabel(time: number, now = Date.now()): string {
   const days = daysBefore(time, now)
   if (days === 0) return t('Today {time}', { time: clock(time) })
   if (days === 1) return t('Yesterday {time}', { time: clock(time) })
+  if (days === -1) return t('Tomorrow {time}', { time: clock(time) })
   const d = new Date(time)
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
   return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`

@@ -284,6 +284,7 @@ export function clockLabel(time, now = Date.now()) {
   const stamp = clock(time)
   if (days === 0) return t('Today {time}', { time: stamp })
   if (days === 1) return t('Yesterday {time}', { time: stamp })
+  if (days === -1) return t('Tomorrow {time}', { time: stamp })
   const sameYear = date.getFullYear() === new Date(now).getFullYear()
   const day = sameYear
     ? formatDateCached(date, 'wmd', { weekday: 'short', month: 'short', day: 'numeric' })

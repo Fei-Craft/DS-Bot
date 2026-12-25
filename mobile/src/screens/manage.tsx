@@ -476,9 +476,9 @@ function DutySummary({ bot, disabled, run, onEdit }: { bot: Bot; disabled: boole
           <Text style={[typeScale.small, { color: duty?.text ? p.ink2 : p.ink3 }]} numberOfLines={5}>{duty?.text || t('What should it take care of? Leave this empty and it asks you.')}</Text>
         </Pressable>
       ) : null}
+      {today !== undefined && today.done > 0 ? line(t('{count} done today', { count: today.done }), <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('{tokens} tokens', { tokens: formatTokens(today.tokens) })}</Text>) : null}
       {look?.held ? line(t('You stopped it'), disabled ? null : <Pressable accessibilityRole="button" onPress={() => save({ on: true })} hitSlop={8}><Text style={[typeScale.small, { color: p.accent }]}>{t('Continue')}</Text></Pressable>) : null}
       {look?.at !== undefined && look.at > Date.now() ? line(look.for ?? t('Looks again'), when(look.at)) : null}
-      {today !== undefined && today.done > 0 ? line(t('Today'), <Text style={[typeScale.caption, { color: p.ink3 }]}>{today.done === 1 ? t('1 result · {tokens} tokens', { tokens: formatTokens(today.tokens) }) : t('{count} results · {tokens} tokens', { count: today.done, tokens: formatTokens(today.tokens) })}</Text>) : null}
       {back ? line(back.for, <>
         {when(back.at)}
         {disabled ? null : <Pressable accessibilityRole="button" accessibilityLabel={t('Cancel')} onPress={() => void run('come-back-cancel', { botId: bot.id, at: back.at })} hitSlop={8}><CloseIcon size={14} color={p.ink3} /></Pressable>}
@@ -555,7 +555,7 @@ export function BotEdit({ route, navigation }: any) {
           <View style={{ padding: 12 }}><ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} /></View>
         </Section>
         <Section label={t('Instructions')}>
-          <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is responsible for…')} onSave={instructions => save({ instructions })} />
+          <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} onSave={instructions => save({ instructions })} />
         </Section>
         <Section label={t('Finds its own work')}>
           <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} onChange={on => save({ duty: { on } })} />

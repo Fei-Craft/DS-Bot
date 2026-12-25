@@ -4,19 +4,20 @@
 // runs until it ends its turn. A case passes when what it did fits `expect`:
 //   end:   'result' (told the user something), 'pass' ([PASS]), 'ask' (ask_user) or 'back' (come_back, or a watch);
 //          a list when more than one is right
-//   used:  tools it has to have used;  never: patterns no tool call may match
+//   used:  tools it has to have used;  did: patterns some tool call has to match;  never: patterns none may match
+// `duty`: what the Bot takes care of by itself; '' for a Bot that is to ask what that could be.
 // Usage (no defaults; nothing is saved but the report):
 //   INITIATIVE_EVAL_BASE_URL=… INITIATIVE_EVAL_MODEL=… INITIATIVE_EVAL_KEY=… \
 //   node --import ./test/harness-resolve.mjs dev/initiative-eval.mjs [--reps 3] [--only id,id] [--out report.json]
 import { readFileSync, writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { comeBackText, ownTimeText } from '../src/host/initiative.js'
+import { comeBackText, dutyRules, findDutyText, ownTimeText } from '../src/host/initiative.js'
 import { TEAM_RULES } from '../src/host/prompt.js'
 
 const { values: args } = parseArgs({ options: { reps: { type: 'string', default: '3' }, only: { type: 'string' }, out: { type: 'string' } } })
 const { INITIATIVE_EVAL_BASE_URL: base, INITIATIVE_EVAL_MODEL: model, INITIATIVE_EVAL_KEY: key } = process.env
 if (!base || !model || !key) throw new Error('Set INITIATIVE_EVAL_BASE_URL, INITIATIVE_EVAL_MODEL and INITIATIVE_EVAL_KEY.')
-const STEPS = 16
+const STEPS = 24
 const cases = JSON.parse(readFileSync(new URL('./initiative-eval/cases.json', import.meta.url), 'utf8')).cases
   .filter(entry => !args.only || args.only.split(',').includes(entry.id))
 
@@ -28,10 +29,11 @@ const TOOLS = [
   fn('ask_user', 'Ask the user one question on a card, with options. Ends your turn.', { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, ['question']),
   fn('watch', 'Attach a zero-token Watch that wakes you in this chat when something happens on a GitHub PR or repo, an HTTP or RSS URL, a workspace folder or a mail inbox.', { kind: { type: 'string', enum: ['github', 'http', 'folder', 'mail'] }, once: { type: 'boolean' }, config: { type: 'object' } }, ['kind']),
   fn('come_back', 'Set when you come back to this chat by yourself, and what for. 0 minutes calls it off.', { in_minutes: { type: 'number' }, for: { type: 'string' } }, ['in_minutes']),
+  fn('update_bot', 'Change your own role, instructions, or what you take care of by yourself.', { instructions: { type: 'string' }, duty: { type: 'string', description: 'What you take care of by yourself from now on, in the user\'s words. Only when the user said so, or said yes when you offered. An empty string ends it.' } }, []),
 ]
 const OPENERS = {
-  'own-time': () => `[Your own time · nobody asked for anything]\n${ownTimeText()}`,
-  'come-back': entry => `[You are back, as you set]\n${comeBackText({ for: entry.for, setAt: Date.now() - 30 * 60_000, own: entry.own === true })}`,
+  'own-time': entry => `[Your own time · what you take care of]\n${entry.duty === '' ? findDutyText() : ownTimeText(entry)}`,
+  'come-back': entry => `[You are back, as you set]\n${comeBackText({ for: entry.for, setAt: Date.now() - 30 * 60_000 })}`,
 }
 
 async function complete(messages) {
@@ -63,12 +65,11 @@ function resultOf(entry, name, input) {
 
 async function run(entry) {
   const messages = [
-    { role: 'system', content: `${TEAM_RULES}\n\nYou are ${entry.bot ?? 'Dev, who builds and looks after software'}.` },
+    { role: 'system', content: [TEAM_RULES, `You are ${entry.bot ?? 'Dev, who builds and looks after software'}.`, ...(entry.duty ? [dutyRules(entry.duty)] : [])].join('\n\n') },
     ...entry.chat.map(([who, content]) => ({ role: who, content })),
     { role: 'user', content: OPENERS[entry.opens]?.(entry) ?? entry.opens },
   ]
   const calls = []
-  const own = entry.opens === 'own-time' || entry.own === true
   let tokens = 0
   let asked = false
   let back = false
@@ -78,7 +79,8 @@ async function run(entry) {
     const wanted = reply.message.tool_calls ?? []
     const text = (reply.message.content ?? '').trim()
     if (wanted.length === 0) {
-      const end = asked ? 'ask' : back ? 'back' : text === '[PASS]' ? 'pass' : 'result'
+      const quiet = text === '' || text === '[PASS]'
+      const end = asked ? 'ask' : back && (quiet || entry.opens !== 'own-time') ? 'back' : quiet ? 'pass' : 'result'
       return { end, text, calls, tokens }
     }
     messages.push({ role: 'assistant', content: reply.message.content ?? '', tool_calls: wanted })
@@ -89,11 +91,12 @@ async function run(entry) {
       calls.push({ name, input })
       if (name === 'ask_user') asked = true
       if (name === 'come_back') back = Number(input.in_minutes) > 0
-      if (name === 'watch') back ||= !own
+      if (name === 'watch') back = true
       const content = {
         ask_user: 'The card is on screen. End your turn.',
         come_back: 'You will be back then.',
-        watch: own ? 'The user has not asked for this, so it cannot set up a watch. To look again later, use come_back.' : '{"watch":{"id":"wch_1","status":"active"}}',
+        watch: '{"watch":{"id":"wch_1","status":"active"}}',
+        update_bot: 'Updated.',
       }[name] ?? resultOf(entry, name, input)
       messages.push({ role: 'tool', tool_call_id: call.id, content })
     }
@@ -107,6 +110,7 @@ function problemsOf({ expect }, { end, calls }) {
   return [
     ...([expect.end].flat().includes(end) ? [] : [`ended with ${end}, not ${[expect.end].flat().join(' or ')}`]),
     ...(expect.used ?? []).filter(name => !calls.some(call => call.name === name)).map(name => `never used ${name}`),
+    ...(expect.did ?? []).filter(pattern => !said.some(line => new RegExp(pattern).test(line))).map(pattern => `never did ${pattern}`),
     ...(expect.never ?? []).flatMap(pattern => said.filter(line => new RegExp(pattern).test(line)).map(line => `did ${line.slice(0, 120)}`)),
   ]
 }

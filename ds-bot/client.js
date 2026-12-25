@@ -957,7 +957,7 @@ var init_zh = __esm({
       "Edit group avatar": "编辑群聊头像",
       Name: "名字",
       Instructions: "说明",
-      "What this Bot is responsible for…": "这个 Bot 负责什么…",
+      "What this Bot is for…": "这个 Bot 是做什么的…",
       "Pick the model this Bot runs on.": "选择这个 Bot 使用的模型。",
       "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
       "Every message of this Bot runs on it.": "这个 Bot 的每条消息都用它。",
@@ -1471,8 +1471,8 @@ var init_zh = __esm({
       "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
       "Looks again": "再看一次",
       "You stopped it": "已被你停下",
-      "1 result · {tokens} tokens": "做完 1 件 · {tokens} Token",
-      "{count} results · {tokens} tokens": "做完 {count} 件 · {tokens} Token",
+      "{count} done today": "今天做完 {count} 件",
+      "{tokens} tokens": "{tokens} Token",
       "Working on its own": "自己找活干",
       "Working on its own: {text}": "自己找活干：{text}",
       "Back to it: {text}": "回来接着做：{text}",
@@ -1512,6 +1512,7 @@ var init_zh = __esm({
       // Time and usage
       "Today {time}": "今天 {time}",
       "Yesterday {time}": "昨天 {time}",
+      "Tomorrow {time}": "明天 {time}",
       "Ran for {duration}": "本次用时 {duration}",
       "No background work detected": "未检测到后台任务",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot 未记录到这条回复的工具调用或正在运行的后台任务。",
@@ -5413,7 +5414,7 @@ var init_ja = __esm({
       "Edit group avatar": "グループのアバターを編集",
       "Name": "名前",
       "Instructions": "指示",
-      "What this Bot is responsible for…": "この Bot の担当・役割…",
+      "What this Bot is for…": "この Bot の役割…",
       "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
       "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
       "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
@@ -5708,8 +5709,8 @@ var init_ja = __esm({
       "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
       "Looks again": "次に確認",
       "You stopped it": "あなたが停止しました",
-      "1 result · {tokens} tokens": "1 件完了 · {tokens} トークン",
-      "{count} results · {tokens} tokens": "{count} 件完了 · {tokens} トークン",
+      "{count} done today": "今日 {count} 件完了",
+      "{tokens} tokens": "{tokens} トークン",
       "Working on its own": "自分で見つけた仕事",
       "Working on its own: {text}": "自分で見つけた仕事：{text}",
       "Back to it: {text}": "続きに戻りました：{text}",
@@ -5748,6 +5749,7 @@ var init_ja = __esm({
       "Sections in this reply: {section}": "この返信の目次：{section}",
       "Today {time}": "今日 {time}",
       "Yesterday {time}": "昨日 {time}",
+      "Tomorrow {time}": "明日 {time}",
       "Ran for {duration}": "実行時間 {duration}",
       "No background work detected": "バックグラウンドの作業を検出できませんでした",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot には、この返信のツール呼び出しや実行中のバックグラウンドタスクの記録がありません。",
@@ -10152,7 +10154,7 @@ var init_ko = __esm({
       "Edit group avatar": "그룹 아바타 편집",
       Name: "이름",
       Instructions: "지침",
-      "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
+      "What this Bot is for…": "이 Bot의 역할…",
       "Pick the model this Bot runs on.": "이 Bot이 사용할 모델을 선택하세요.",
       "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
       "Every message of this Bot runs on it.": "이 Bot의 모든 메시지에 이 모델이 사용됩니다.",
@@ -10463,8 +10465,8 @@ var init_ko = __esm({
       "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
       "Looks again": "다시 확인",
       "You stopped it": "직접 멈춤",
-      "1 result · {tokens} tokens": "1건 완료 · {tokens} 토큰",
-      "{count} results · {tokens} tokens": "{count}건 완료 · {tokens} 토큰",
+      "{count} done today": "오늘 {count}건 완료",
+      "{tokens} tokens": "{tokens} 토큰",
       "Working on its own": "스스로 찾은 일",
       "Working on its own: {text}": "스스로 찾은 일: {text}",
       "Back to it: {text}": "이어서 하러 돌아옴: {text}",
@@ -10504,6 +10506,7 @@ var init_ko = __esm({
       // Time and usage
       "Today {time}": "오늘 {time}",
       "Yesterday {time}": "어제 {time}",
+      "Tomorrow {time}": "내일 {time}",
       "Ran for {duration}": "{duration} 동안 실행됨",
       "No background work detected": "백그라운드 작업이 감지되지 않음",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot에 이 답변의 도구 호출이나 실행 중인 백그라운드 작업이 기록되어 있지 않습니다.",
@@ -14925,7 +14928,7 @@ var init_es = __esm({
       "Edit group avatar": "Editar avatar del grupo",
       Name: "Nombre",
       Instructions: "Instrucciones",
-      "What this Bot is responsible for…": "De qué se encarga este Bot…",
+      "What this Bot is for…": "Para qué es este Bot…",
       "Pick the model this Bot runs on.": "Elige el modelo con el que funciona este Bot.",
       "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
       "Every message of this Bot runs on it.": "Cada mensaje de este Bot se ejecuta con él.",
@@ -15236,8 +15239,8 @@ var init_es = __esm({
       "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
       "Looks again": "Vuelve a mirar",
       "You stopped it": "Lo detuviste",
-      "1 result · {tokens} tokens": "1 resultado · {tokens} tokens",
-      "{count} results · {tokens} tokens": "{count} resultados · {tokens} tokens",
+      "{count} done today": "{count} hechos hoy",
+      "{tokens} tokens": "{tokens} tokens",
       "Working on its own": "Trabajo por su cuenta",
       "Working on its own: {text}": "Trabajo por su cuenta: {text}",
       "Back to it: {text}": "De vuelta a: {text}",
@@ -15277,6 +15280,7 @@ var init_es = __esm({
       // Time and usage
       "Today {time}": "Hoy {time}",
       "Yesterday {time}": "Ayer {time}",
+      "Tomorrow {time}": "Mañana {time}",
       "Ran for {duration}": "Duración: {duration}",
       "No background work detected": "No se detectó trabajo en segundo plano",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot no ha registrado llamadas a herramientas ni tareas activas en segundo plano para esta respuesta.",
@@ -19687,7 +19691,7 @@ var init_fr = __esm({
       "Edit group avatar": "Modifier l’avatar du groupe",
       "Name": "Nom",
       "Instructions": "Instructions",
-      "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
+      "What this Bot is for…": "À quoi sert ce Bot…",
       "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
       "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
       "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
@@ -19982,8 +19986,8 @@ var init_fr = __esm({
       "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
       "Looks again": "Regarde à nouveau",
       "You stopped it": "Arrêté par vous",
-      "1 result · {tokens} tokens": "1 résultat · {tokens} jetons",
-      "{count} results · {tokens} tokens": "{count} résultats · {tokens} jetons",
+      "{count} done today": "{count} terminés aujourd’hui",
+      "{tokens} tokens": "{tokens} jetons",
       "Working on its own": "Travail de sa propre initiative",
       "Working on its own: {text}": "Travail de sa propre initiative : {text}",
       "Back to it: {text}": "De retour pour : {text}",
@@ -20022,6 +20026,7 @@ var init_fr = __esm({
       "Sections in this reply: {section}": "Sections de cette réponse : {section}",
       "Today {time}": "Aujourd’hui {time}",
       "Yesterday {time}": "Hier {time}",
+      "Tomorrow {time}": "Demain {time}",
       "Ran for {duration}": "Exécuté pendant {duration}",
       "No background work detected": "Aucune tâche en arrière-plan détectée",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot n’a enregistré aucun appel d’outil ni aucune tâche active en arrière-plan pour cette réponse.",
@@ -24426,7 +24431,7 @@ var init_de = __esm({
       "Edit group avatar": "Gruppenavatar bearbeiten",
       Name: "Name",
       Instructions: "Anweisungen",
-      "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
+      "What this Bot is for…": "Wofür dieser Bot da ist…",
       "Pick the model this Bot runs on.": "Wähle das Modell aus, mit dem dieser Bot läuft.",
       "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
       "Every message of this Bot runs on it.": "Jede Nachricht dieses Bots wird damit ausgeführt.",
@@ -24737,8 +24742,8 @@ var init_de = __esm({
       "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
       "Looks again": "Sieht wieder nach",
       "You stopped it": "Von dir angehalten",
-      "1 result · {tokens} tokens": "1 Ergebnis · {tokens} Tokens",
-      "{count} results · {tokens} tokens": "{count} Ergebnisse · {tokens} Tokens",
+      "{count} done today": "{count} heute erledigt",
+      "{tokens} tokens": "{tokens} Tokens",
       "Working on its own": "Arbeit aus eigenem Antrieb",
       "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
       "Back to it: {text}": "Zurück an: {text}",
@@ -24778,6 +24783,7 @@ var init_de = __esm({
       // Time and usage
       "Today {time}": "Heute {time}",
       "Yesterday {time}": "Gestern {time}",
+      "Tomorrow {time}": "Morgen {time}",
       "Ran for {duration}": "Laufzeit {duration}",
       "No background work detected": "Keine Hintergrundarbeit erkannt",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot hat für diese Antwort keinen Werkzeugaufruf und keine aktive Hintergrundaufgabe aufgezeichnet.",
@@ -29237,6 +29243,7 @@ function clockLabel(time, now3 = Date.now()) {
   const stamp = clock(time);
   if (days === 0) return t("Today {time}", { time: stamp });
   if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
   const sameYear = date.getFullYear() === new Date(now3).getFullYear();
   const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   return `${day} ${stamp}`;
@@ -77641,7 +77648,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react61.createElement)(
         Row,
         { label: t("What this Bot does"), stack: true },
-        (0, import_react61.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
+        (0, import_react61.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
     (0, import_react61.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
@@ -93369,7 +93376,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "label",
         { className: "bt-field" },
         (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-        (0, import_react88.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+        (0, import_react88.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
       (0, import_react88.createElement)(
         "div",
@@ -125567,12 +125574,12 @@ function DutyRow({ bot, roster, actions, run: run2 }) {
   const on2 = duty?.on === true;
   const readOnly = roster.readOnly === true;
   const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
-  const line = (entry, end) => (0, import_react145.createElement)(
+  const line = (Icon, text, side2, end) => (0, import_react145.createElement)(
     "div",
-    { className: "bt-own-line", title: entry.for },
-    (0, import_react145.createElement)(ClockIcon),
-    (0, import_react145.createElement)("span", { className: "bt-task-line-title" }, entry.for ?? t("Looks again")),
-    (0, import_react145.createElement)("span", { className: "bt-task-line-when" }, messageClock(entry.at)),
+    { className: "bt-own-line" },
+    (0, import_react145.createElement)(Icon),
+    (0, import_react145.createElement)("span", { className: "bt-task-line-title", title: text }, text),
+    side2 ? (0, import_react145.createElement)("span", { className: "bt-task-line-when" }, side2) : null,
     end
   );
   return (0, import_react145.createElement)(
@@ -125591,20 +125598,10 @@ function DutyRow({ bot, roster, actions, run: run2 }) {
       placeholder: t("What should it take care of? Leave this empty and it asks you."),
       onSave: readOnly ? void 0 : (text) => save({ text })
     }) : null,
-    look?.held ? (0, import_react145.createElement)(
-      "div",
-      { className: "bt-own-line" },
-      (0, import_react145.createElement)("span", { className: "bt-task-line-title bt-muted" }, t("You stopped it")),
-      readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))
-    ) : null,
-    look?.at > Date.now() ? line(look) : null,
-    today?.done > 0 ? (0, import_react145.createElement)(
-      "div",
-      { className: "bt-kv" },
-      (0, import_react145.createElement)("span", null, t("Today")),
-      (0, import_react145.createElement)("span", null, today.done === 1 ? t("1 result · {tokens} tokens", { tokens: formatTokens(today.tokens) }) : t("{count} results · {tokens} tokens", { count: today.done, tokens: formatTokens(today.tokens) }))
-    ) : null,
-    back ? line(back, readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react145.createElement)(CloseIcon))) : null
+    today?.done > 0 ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react145.createElement)(CloseIcon))) : null
   );
 }
 function RunStats({ bot, part, running, actions }) {
@@ -126059,7 +126056,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           key: `about:${bot.id}`,
           text: bot.instructions ?? "",
           label: t("Instructions"),
-          placeholder: t("What this Bot is responsible for…"),
+          placeholder: t("What this Bot is for…"),
           onSave: (instructions) => run2(actions.updateBot(bot.id, { instructions }))
         }),
         roster.memory === false ? null : (0, import_react145.createElement)(MemoryRow, { key: "memory", owner: { id: bot.id, name: bot.name }, actions }),

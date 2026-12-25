@@ -10,13 +10,16 @@ Scheduling depends on DSH's optional schedule service. Use the schedule tools on
 
 Before scheduling, establish the prompt, timing and time zone. Explain whether it repeats. Do not create duplicate reminders because a response is slow. If scheduling is unavailable, say so rather than claiming a reminder was saved.
 
-## Work a Bot takes up by itself
+## Work a Bot finds by itself
 
-After the user worked with a Bot in its own chat and then left the chat quiet, the Bot gets one turn of its own. It may finish something worth finishing and report it, or do nothing, which leaves no trace in the chat. The switch is **Finds its own work** in the Bot's details and settings; **Settings → General → Bots find their own work** is the default for the team. Only the user changes it.
+A Bot can take care of something by itself, such as "the quality of the project: no open bug, green checks". It then looks at how things stand, does the one thing that matters most, reports it in its chat, and looks for the next, until nothing is worth doing. A Bot that takes care of nothing never starts by itself.
 
-A Bot with Full access works under Review for me during such a turn, and has Full access again once the user writes or the turn ends.
+- To set it: tell the Bot ("from now on, take care of …"), say yes when it offers, or switch on **Finds its own work** in its details or settings and write what it is. Switched on with no text, the Bot looks for something and asks. Only the user decides; the Bot saves it with `update_bot` (`duty`), and an empty text ends it.
+- It works within the Bot's permission. Merging, releasing, publishing, sending, paying and deleting still need a yes, unless the text says so.
+- It rests longer each time it finds nothing (1 hour, doubling up to a day). A `watch` it sets for this wakes it when something happens, stops when the switch is off, and goes when the text is cleared.
+- The details show when it looks next and what today came to, in results and tokens. Stopping such a turn stops all of it until the user writes, presses **Continue**, or changes the text.
 
-`come_back` sets one return to the Bot's own chat, for a step that has to wait. The details show it, and the user can cancel it there. For work at fixed times, use a scheduled task; to be woken when something happens (a GitHub PR, a page, a folder, mail), use `watch`. In a turn nobody asked for, a Bot can set a return, but no schedule and no watch.
+`come_back` sets one return to the Bot's own chat, for a step that has to wait. The details show it, and the user can cancel it there. For work at fixed times, use a scheduled task; to be woken when something happens (a GitHub PR, a page, a folder, mail), use `watch`.
 
 ## Parallel work and slow commands
 

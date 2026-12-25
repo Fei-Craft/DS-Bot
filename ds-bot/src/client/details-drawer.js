@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExter
 import { isMainOf } from './sources.js'
 import { formatTokens, runStatsOf, usageOf } from './bot-figures.js'
 import { currentPart, messageClock } from './text.js'
-import { PlusIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
+import { PlusIcon, CheckIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotMark, BotAvatar } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-menu.js'
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
@@ -49,10 +49,10 @@ function DutyRow({ bot, roster, actions, run }) {
   const on = duty?.on === true
   const readOnly = roster.readOnly === true
   const save = patch => run(actions.updateBot(bot.id, { duty: patch }))
-  const line = (entry, end) => h('div', { className: 'bt-own-line', title: entry.for },
-    h(ClockIcon),
-    h('span', { className: 'bt-task-line-title' }, entry.for ?? t('Looks again')),
-    h('span', { className: 'bt-task-line-when' }, messageClock(entry.at)),
+  const line = (Icon, text, side, end) => h('div', { className: 'bt-own-line' },
+    h(Icon),
+    h('span', { className: 'bt-task-line-title', title: text }, text),
+    side ? h('span', { className: 'bt-task-line-when' }, side) : null,
     end)
   return h('div', { className: 'bt-own' },
     h('div', { className: 'bt-own-head' },
@@ -63,14 +63,10 @@ function DutyRow({ bot, roster, actions, run }) {
       placeholder: t('What should it take care of? Leave this empty and it asks you.'),
       onSave: readOnly ? undefined : text => save({ text }),
     }) : null,
-    look?.held ? h('div', { className: 'bt-own-line' },
-      h('span', { className: 'bt-task-line-title bt-muted' }, t('You stopped it')),
-      readOnly ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => save({ on: true }) }, t('Continue'))) : null,
-    look?.at > Date.now() ? line(look) : null,
-    today?.done > 0 ? h('div', { className: 'bt-kv' },
-      h('span', null, t('Today')),
-      h('span', null, today.done === 1 ? t('1 result · {tokens} tokens', { tokens: formatTokens(today.tokens) }) : t('{count} results · {tokens} tokens', { count: today.done, tokens: formatTokens(today.tokens) }))) : null,
-    back ? line(back, readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
+    today?.done > 0 ? line(CheckIcon, t('{count} done today', { count: today.done }), t('{tokens} tokens', { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t('Looks again'), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t('You stopped it'), null, readOnly ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => save({ on: true }) }, t('Continue'))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
 }
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
@@ -427,7 +423,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
         roster.readOnly
           ? (bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions }) : null)
           : h(About, {
-              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is responsible for…'),
+              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is for…'),
               onSave: instructions => run(actions.updateBot(bot.id, { instructions })),
             }),
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),

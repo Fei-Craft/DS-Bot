@@ -136,7 +136,7 @@ test('the details show what a Bot takes care of, when it looks next and what tod
   assert.equal(toggle(on).on, true)
   assert.equal(about(on).props.text, 'The mail')
   about(on).props.onSave('The inbox')
-  assert.ok(says(on, 'Read the answer') && says(on, '3 results · 12.3K tokens'))
+  assert.ok(says(on, 'Read the answer') && says(on, '3 done today') && says(on, '12.3K tokens'))
   assert.deepEqual(calls.splice(0), [['a', { duty: { on: true } }], ['a', { duty: { text: 'The inbox' } }]])
   // A look that is due now shows no time that has passed.
   assert.equal(find(rowOf({ duty: { text: 'x', on: true }, nextLook: { at: Date.now() - 1 } }), node => node.props?.className === 'bt-own-line'), undefined)
@@ -354,7 +354,7 @@ test('a Bot without instructions gets a field in the drawer, not a way into Sett
   const field = fieldOf(aboutOf(tree))
   assert.equal(field.props.multiline, true)
   assert.equal(field.props.label, 'Instructions')
-  assert.equal(field.props.placeholder, 'What this Bot is responsible for…')
+  assert.equal(field.props.placeholder, 'What this Bot is for…')
   assert.equal(field.props.autoFocus, false)
   assert.equal(field.props.value, '')
   await field.props.onSave('Drafts notes.')
