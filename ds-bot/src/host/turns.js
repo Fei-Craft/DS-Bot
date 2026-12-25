@@ -809,20 +809,11 @@ export function install(rt) {
   }
 
   const armDispatchedTimeout = (record, explicitDelayMs) => {
-    if (record.timer) {
-      clearTimeout(record.timer)
-      record.timer = null
-    }
     const nowMs = Date.now()
     // Combine an inactivity timeout with a hard wall-clock ceiling (4x timeoutMs) so
     // continuously active children persist renewals across restarts yet stay strictly bounded.
     const maxDeadlineAt = (Number.isFinite(record.since) ? record.since : nowMs) + Math.max(40, dispatchedSessionTimeoutMs * 4)
-    const desiredDeadline = Number.isFinite(explicitDelayMs)
-      ? (nowMs + Math.max(10, Math.trunc(explicitDelayMs)))
-      : Math.min(nowMs + Math.max(10, dispatchedSessionTimeoutMs), maxDeadlineAt)
-    const timeout = Math.max(10, desiredDeadline - nowMs)
-    record.deadlineAt = nowMs + timeout
-    record.timer = setTimeout(() => {
+    const fireTimeout = () => {
       record.timer = null
       const removed = removeDispatchedRecord(record.parentSessionId, record.childKey)
       if (removed === undefined) return
@@ -834,7 +825,32 @@ export function install(rt) {
         outcome: 'timeout',
         label: removed.label,
       })
-    }, timeout)
+    }
+    if (!Number.isFinite(explicitDelayMs) && nowMs >= maxDeadlineAt) {
+      if (record.timer) {
+        clearTimeout(record.timer)
+        record.timer = null
+      }
+      fireTimeout()
+      return
+    }
+    const desiredDeadline = Number.isFinite(explicitDelayMs)
+      ? (nowMs + Math.max(10, Math.trunc(explicitDelayMs)))
+      : Math.min(nowMs + Math.max(10, dispatchedSessionTimeoutMs), maxDeadlineAt)
+    // Once pinned to the hard ceiling, keep the existing timer intact so rapid <10ms
+    // child event bursts cannot continually push back firing by 10ms.
+    if (!Number.isFinite(explicitDelayMs) && record.timer !== null && record.deadlineAt === maxDeadlineAt && desiredDeadline === maxDeadlineAt) {
+      return
+    }
+    if (record.timer) {
+      clearTimeout(record.timer)
+      record.timer = null
+    }
+    const timeout = desiredDeadline === maxDeadlineAt
+      ? Math.max(1, desiredDeadline - nowMs)
+      : Math.max(10, desiredDeadline - nowMs)
+    record.deadlineAt = desiredDeadline === maxDeadlineAt ? maxDeadlineAt : (nowMs + timeout)
+    record.timer = setTimeout(fireTimeout, timeout)
     record.timer.unref?.()
   }
 
@@ -1199,6 +1215,7 @@ export function install(rt) {
     const map = dispatchedSessionsByParent.get(parentSessionId)
     if (map === undefined || map.size === 0) return undefined
     if (ownerComposer === true || !source || typeof source !== 'object') return undefined
+    if (source.progress === true || source.interim === true || source.final === false) return undefined
     const kind = source.kind
     if (typeof kind !== 'string' || DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(kind)) return undefined
     const senderSid = extractReceiptSenderId(source)
@@ -2459,10 +2476,32 @@ export function install(rt) {
     } catch (error) {
       errors.push(error)
     }
+    const dispatchedWorkIds = new Set()
+    for (const record of dispatchedSessionsByParent.get(sessionId)?.values() ?? []) {
+      if (typeof record.workId === 'string' && record.workId !== '' && !record.workId.startsWith('fg:')) {
+        dispatchedWorkIds.add(record.workId)
+      }
+    }
     try {
-      await stopDispatchedSessions(sessionId, { notify: true, outcome: 'aborted', reason: 'user-stop' })
+      await stopDispatchedSessions(sessionId, { notify: false, outcome: 'aborted', reason: 'user-stop' })
     } catch (error) {
       errors.push(error)
+    }
+    if (dispatchedWorkIds.size > 0) {
+      const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      for (const workId of dispatchedWorkIds) {
+        const work = existingDb && !existingDb.isClosed?.() ? existingDb.getWork?.(workId) : undefined
+        if (!work || work.kind === 'foreground' || ['done', 'failed', 'stopped'].includes(work.status)) continue
+        // Stop waiting/idle/queued works whose dispatched sessions were stopped by user Stop,
+        // so `sweepStarvedWaitingWorks` never resurrects them as `(continue work)`.
+        if (parentTarget === undefined || work.status !== 'running') {
+          try {
+            await rt.abortWorkExecution?.(workId, { reason: 'Stopped by user', by: 'user', cascadeChildren: true })
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+      }
     }
     try {
       await stoppedReplay
@@ -4068,6 +4107,8 @@ export function install(rt) {
         entry.info = undefined
         entry.dispatchedWorkId = entry.pendingDispatchedWorkId
         entry.pendingDispatchedWorkId = undefined
+        entry.dispatchedAdopted = entry.pendingDispatchedAdopted
+        entry.pendingDispatchedAdopted = undefined
         entry.toolCount = 0
         entry.toolNames = []
         entry.localSideEffectTools = 0
@@ -4201,6 +4242,11 @@ export function install(rt) {
         const matchedDispatched = matchDispatchedReceipt(id, source, event.data?.content, ownerComposer)
         let dispatchedReceiptAdopted = false
         if (matchedDispatched === undefined && ownerComposer !== true && !DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(source?.kind)) {
+          if (source?.progress === true || source?.interim === true || source?.final === false) {
+            const progressSender = extractReceiptSenderId(source)
+            const progressRecord = progressSender !== undefined ? dispatchedSessionsByParent.get(id)?.get(progressSender) : undefined
+            if (progressRecord !== undefined) renewDispatchedActivity(id, progressRecord, event.time)
+          }
           const stoppedSender = extractReceiptSenderId(source)
           if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
             const canSuppressTurn = entry.turn === undefined
@@ -4246,13 +4292,24 @@ export function install(rt) {
                   coordDeliveryKey: adopted.deliveryKey,
                   idempotencyKey: adopted.deliveryKey,
                   work: adopted.workId,
+                  dispatchedAdopted: true,
+                }
+                const adoptedReceipt = {
+                  workId: settledRecord.workId,
+                  claimToken: adopted.claimToken,
+                  childSessionId: settledRecord.childSessionId,
+                  childKey: settledRecord.childKey,
+                  label: settledRecord.label,
+                  receiptText: receiptBody,
                 }
                 if (entry.turn === undefined) {
                   entry.pending = adoptedInfo
+                  entry.pendingDispatchedAdopted = adoptedReceipt
                 } else {
                   entry.opened = true
                   entry.answers = true
                   entry.hadUserMessage = true
+                  entry.dispatchedAdopted = adoptedReceipt
                   claimTrigger(id, entry, adoptedInfo)
                   if (activity[id] === undefined) setActivity(id, 'thinking')
                 }
@@ -4540,8 +4597,25 @@ export function install(rt) {
             // Input in the gap before this session's turn starts is claimed at
             // turn/start (`pendingUserInput`); input inside a live turn unmarks it
             // right away so a human line can never sit in a hidden turn.
-            if (entry.turn === undefined) entry.pendingUserInput = true
-            else entry.userInput = true
+            if (entry.turn === undefined) {
+              entry.pendingUserInput = true
+              if (source.kind === 'user' && entry.pending?.dispatchedAdopted === true) {
+                const released = entry.pendingDispatchedAdopted
+                entry.pending = undefined
+                entry.pendingDispatchedWorkId = undefined
+                entry.pendingDispatchedAdopted = undefined
+                if (released !== undefined) rt.releaseAdoptedDispatchedContinuation?.(id, released)
+              }
+            } else {
+              entry.userInput = true
+              if (source.kind === 'user' && entry.info?.dispatchedAdopted === true) {
+                const released = entry.dispatchedAdopted
+                entry.info = undefined
+                entry.dispatchedWorkId = undefined
+                entry.dispatchedAdopted = undefined
+                if (released !== undefined) rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+              }
+            }
             if (Number.isInteger(entry.turn)) unmarkExchangeTurn(id, entry.turn)
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
@@ -4674,6 +4748,7 @@ export function install(rt) {
         entry.turn = undefined
         entry.info = undefined
         entry.dispatchedWorkId = undefined
+        entry.dispatchedAdopted = undefined
         entry.texts = []
         entry.shown = 0
         entry.local = false

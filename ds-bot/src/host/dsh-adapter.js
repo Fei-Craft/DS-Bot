@@ -3577,6 +3577,18 @@ export function install(rt) {
     }
   }
 
+  const hasBlockingRequiredWaitsForDispatched = (coordDb, work, sessionId) => {
+    if (hasUnownedOrOwnSessionCard(coordDb, work, [sessionId])) return true
+    return coordDb.listWaits({ workId: work.workId, status: 'open' }).some((w) => {
+      if (w.required === false) return false
+      if (w.kind !== 'call') return true
+      if (!w.targetWorkId) return false
+      const target = coordDb.getWork(w.targetWorkId)
+      return target !== undefined
+        && !['done', 'failed', 'stopped', 'paused', 'needs_verification', 'stopping'].includes(target.status)
+    })
+  }
+
   const adoptDispatchedSessionContinuation = (sessionId, { workId, childSessionId, turn } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return undefined
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
@@ -3584,6 +3596,7 @@ export function install(rt) {
     const work = coordDb.getWork(workId)
     if (!work || (work.status !== 'waiting' && work.status !== 'queued') || work.kind === 'foreground') return undefined
     if (rt.startupDispatchHoldReason?.(work) !== undefined) return undefined
+    if (hasBlockingRequiredWaitsForDispatched(coordDb, work, sessionId)) return undefined
     const existingForWork = activeWorkClaims.get(workId)
     if (existingForWork !== undefined && pruneStaleActiveClaim(existingForWork) !== undefined) return undefined
     if (pruneStaleActiveClaim(sessionId) !== undefined) return undefined
@@ -3633,18 +3646,18 @@ export function install(rt) {
     return claimRecord
   }
 
-  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label, onlyWhenWaiting = false, receiptText, reason } = {}) => {
+  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label, onlyWhenWaiting = false, receiptText, reason, kick = true } = {}) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || coordDb.readonly) return
     if (typeof workId !== 'string' || workId === '') {
-      void kickScheduler()
+      if (kick) void kickScheduler()
       return
     }
     const siblingsActive = rt.hasDispatchedSessions?.(sessionId, workId) === true
     const work = coordDb.getWork(workId)
     if (!work || work.kind === 'foreground') {
-      if (!siblingsActive) void kickScheduler({ workId })
+      if (!siblingsActive && kick) void kickScheduler({ workId })
       return
     }
     const isPausedHold = work.status === 'paused' || work.status === 'needs_verification'
@@ -3652,10 +3665,11 @@ export function install(rt) {
       ? (work.status === 'waiting' || work.status === 'queued' || isPausedHold)
       : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued' || isPausedHold)
     if (!eligibleStatus) {
-      if (!siblingsActive) void kickScheduler({ workId })
+      if (!siblingsActive && kick) void kickScheduler({ workId })
       return
     }
-    const shouldWake = !siblingsActive && !isPausedHold
+    const hasBlockingWait = hasBlockingRequiredWaitsForDispatched(coordDb, work, sessionId)
+    const shouldWake = !siblingsActive && !isPausedHold && !hasBlockingWait
     const idLabel = childSessionId ?? childKey ?? 'dispatched session'
     const tag = label ? `${idLabel} (${label})` : idLabel
     const cleanReceipt = typeof receiptText === 'string' && receiptText.trim() !== ''
@@ -3678,9 +3692,9 @@ export function install(rt) {
       ? `[${outcomeText}]\nContinue and finish this work.`
       : `[${outcomeText} Check its result if needed, or finish and report on this work.]`
     try {
-      // Even while sibling dispatched sessions remain active, persist this child's terminal
-      // outcome or concurrent receipt into SQLite inbox (`wake: false`) so it is never
-      // silently swallowed and blocks premature `done` settlement once the final sibling ends.
+      // Even while sibling dispatched sessions or blocking required waits/cards remain
+      // active, persist this child's terminal outcome or concurrent receipt into SQLite
+      // inbox (`wake: false`) so it is never swallowed and never bypasses blocking waits.
       coordDb.receiveMessage({
         workId,
         kind: 'revise',
@@ -3697,7 +3711,38 @@ export function install(rt) {
     } catch (error) {
       warnPersistenceError(rt, `waking work ${workId} after dispatched session ${idLabel} ended`, error, { disposed })
     }
-    if (shouldWake) void kickScheduler({ workId })
+    if (shouldWake && kick) void kickScheduler({ workId })
+  }
+
+  const releaseAdoptedDispatchedContinuation = (sessionId, { workId, claimToken, childSessionId, childKey, label, receiptText, kick = true } = {}) => {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return false
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb) || coordDb.readonly) return false
+    const active = activeClaims.get(sessionId)
+    if (active !== undefined && active.workId === workId && (!claimToken || active.claimToken === claimToken)) {
+      releaseClaimRecord(sessionId, active)
+      try {
+        coordDb.yieldWork({
+          workId,
+          claimToken: active.claimToken,
+          nextStatus: 'waiting',
+          expectedRevision: active.claimedRevision,
+          expectedInboxSeq: active.claimedInboxSeq,
+        })
+      } catch (error) {
+        warnPersistenceError(rt, `releasing adopted dispatched continuation for work ${workId}`, error, { disposed })
+      }
+    }
+    onDispatchedSessionEnded(sessionId, {
+      workId,
+      childSessionId,
+      childKey,
+      outcome: 'receipt',
+      label,
+      receiptText,
+      kick,
+    })
+    return true
   }
 
   const clearPendingContinuationRetryTimer = () => {
@@ -7899,6 +7944,7 @@ export function install(rt) {
     adoptDirectContinuation,
     adoptDispatchedSessionContinuation,
     onDispatchedSessionEnded,
+    releaseAdoptedDispatchedContinuation,
     rotateCoordRetryDelivery,
     sendDirectContinuation,
     scanPendingDirectContinuations,

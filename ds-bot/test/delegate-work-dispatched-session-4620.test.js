@@ -644,7 +644,12 @@ test('#4620-R2: early child error before parent turn ends prevents false done se
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
   await settled(() => (agents.get('a')?.calls.length ?? 0) >= 1)
-  assert.match(textOf(agents.get('a').calls[0][1].content), /Caught fast-crash error and completed recovery/)
+  const aMsg1 = agents.get('a').calls[0][1]
+  assert.match(textOf(aMsg1.content), /Caught fast-crash error and completed recovery/)
+  emit('a', 'turn/start', { turn: 1 })
+  emit('a', 'user/message', { content: aMsg1.content, source: aMsg1.source })
+  emit('a', 'assistant/message', assistantText('Got W1 recovery result.'))
+  emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
   // F8: stopChat when parent Bot is idle with only a running dispatched session must stop it and return true.
   await tool('delegate_work', { to: 'Writer', goal: 'Stop while idle', deliver_to: 'me' }, 'a')
@@ -660,13 +665,18 @@ test('#4620-R2: early child error before parent turn ends prevents false done se
   agentOf('child-idle-stop').status = 'running'
   assert.equal(rt.hasDispatchedSessions('b', w2Id), true)
 
+  const callsBeforeStop = agents.get('b').calls.length
   const stopped = await rt.stopChat('b')
   assert.equal(stopped, true, 'stopChat must return true when stopping idle dispatched sessions')
   assert.equal(rt.hasDispatchedSessions('b', w2Id), false)
   assert.ok(agentOf('child-idle-stop').calls.some(([kind]) => kind === 'cancel'), 'running dispatched child must be cancelled')
-  // P2-2: waiting work receives explicit user-stop explanation instead of silently unblocking.
-  await settled(() => agents.get('b').calls.length >= 4)
-  assert.match(textOf(agents.get('b').calls[3][1].content), /child-idle-stop.*stopped by the user/i)
+  // Stopping an idle Bot waiting on create_session must transition the owning work to `stopped`
+  // rather than waking a fresh turn or letting sweepStarvedWaitingWorks resurrect it later.
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'stopped')
+  rt.coordDb.sweepStarvedWaitingWorks?.()
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'stopped', 'stopped work must not be resurrected by starvation sweep')
+  assert.equal(agents.get('b').calls.length, callsBeforeStop, 'stopChat must not wake a new turn on the stopped Bot')
+  await settled(() => (agents.get('a')?.calls.length ?? 0) >= 2)
 })
 
 test('#4620-R2: dispatched session wait persists across host restart and recovers both live and expired waits', async (t) => {
@@ -869,7 +879,7 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
 
-  // 2) R3-P1-2: stopChat stopping two sibling dispatched sessions persists BOTH notices even after S1 flips work to queued.
+  // 2) R3-P1-2: stopping two sibling dispatched sessions with notify=true persists BOTH notices even after S1 flips work to queued.
   await tool('delegate_work', { to: 'Writer', goal: 'Two siblings stopped together', deliver_to: 'me' }, 'a')
   await settled(() => followupsOf('b').length >= 2)
   const w2Msg = followupsOf('b')[1]
@@ -884,10 +894,11 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
   assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
 
-  await rt.stopChat('b')
+  await rt.stopDispatchedSessions('b', { notify: true, outcome: 'aborted', reason: 'user-stop' })
   const inboxText = rt.coordDb.listInbox(w2Id).map(m => m.bodyPreview ?? m.payload?.renderedText ?? '').join('\n')
   assert.match(inboxText, /sib-1.*stopped by the user/i)
   assert.match(inboxText, /sib-2.*stopped by the user/i)
+  await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
 
   // 3) R3-P1-4: activity renewal persists updated deadlineAt to SQLite and caps it at since + 4 * timeoutMs.
   rt.configureDispatchedSessions({ timeoutMs: 120, settleGraceMs: 25 })
@@ -1504,4 +1515,113 @@ test('#4620-R14: MCP content JSON error/terminal unwrapping, synthetic placehold
   emit('b', 'assistant/message', assistantText('All clean after failed/closed dispatches.'))
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+})
+
+test('#4620-R15: required wait/card guard, mixed human-after-adoption turn isolation, interim progress, and hard timeout ceiling', async (t) => {
+  const { rt, agents, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // 1) Open required wait (`user_question`) / card must NOT be bypassed by `onDispatchedSessionEnded`.
+  await tool('delegate_work', { to: 'Writer', goal: 'Wait on card and dispatched child', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-req', name: 'create_session', arguments: '{"title":"req-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-req', content: [{ type: 'text', text: '{"session_id":"req-child-1"}' }] } })
+  rt.coordDb.addWait({ waitId: 'wait-uq-1', workId: w1Id, kind: 'user_question', targetId: 'q-1', required: true })
+  emit('b', 'assistant/message', assistantText('Asked user a question and spawned req-child-1.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  const callsBeforeChildErr = followupsOf('b').length
+  emit('req-child-1', 'turn/start', { turn: 1 })
+  emit('req-child-1', 'turn/end', { turn: 1, reason: { kind: 'error', message: 'boom' } })
+  await delay(30)
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting', 'dispatched child ending must NOT bypass open required wait')
+  assert.equal(followupsOf('b').length, callsBeforeChildErr, 'must NOT dispatch work while required wait is open')
+  const w1Inbox = rt.coordDb.listInbox(w1Id).map(m => m.bodyPreview ?? '').join('\n')
+  assert.match(w1Inbox, /req-child-1.*error/i, 'dispatched child error notice must still be persisted in inbox')
+  await tool('cancel_work', { target: 'W1', reason: 'cleanup' }, 'a')
+
+  // 2) Mixed turn: dispatched receipt adopts #W2, then a human `user` message arrives in the SAME turn ->
+  //    human turn must detach adoptedInfo, NOT settle #W2 with human reply, and #W2 runs in its own hidden turn.
+  await tool('delegate_work', { to: 'Writer', goal: 'Mixed human turn after adoption', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 2)
+  const w2Msg = followupsOf('b')[1]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-mix', name: 'create_session', arguments: '{"title":"mix-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-mix', content: [{ type: 'text', text: '{"session_id":"mix-child-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on mix-child-1.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  // Interim progress message must NOT settle the wait.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Progress 50%' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'mix-child-1', progress: true },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), true, 'progress-tagged agent-message must keep dispatched wait active')
+  emit('b', 'assistant/message', assistantText('Noted progress.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  // Now final receipt arrives and adopts #W2 in Turn 4, followed by a human `user` message in the SAME turn.
+  const callsBeforeMix = followupsOf('b').length
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Real mix-child-1 audit result.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'mix-child-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'running')
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'What is for dinner?' }],
+    source: { kind: 'user', rpcId: 'human-mix-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'queued', 'human message must release adopted #W2 back to queued')
+  emit('b', 'assistant/message', assistantText('How about noodles tonight?'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+
+  // Turn 4 MUST NOT settle #W2 with "How about noodles tonight?" — instead scheduler dispatches #W2 in Turn 5.
+  assert.notEqual(rt.coordDb.getWork(w2Id).status, 'done', 'human reply must NEVER settle #W2')
+  await settled(() => followupsOf('b').length > callsBeforeMix)
+  const w2ResumeMsg = followupsOf('b').at(-1)
+  assert.equal(w2ResumeMsg.source.coordWorkId, w2Id)
+  assert.match(textOf(w2ResumeMsg.content), /Real mix-child-1 audit result/)
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', { content: w2ResumeMsg.content, source: w2ResumeMsg.source })
+  emit('b', 'assistant/message', assistantText('Verified final audit report for W2.'))
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
+  assert.equal(rt.coordDb.getWork(w2Id).resultSummary, 'Verified final audit report for W2.')
+
+  // 3) R15 P2: hard wall-clock ceiling (4x timeoutMs) must fire even under rapid <10ms child event bursts.
+  rt.configureDispatchedSessions({ timeoutMs: 20, settleGraceMs: 10 })
+  await tool('delegate_work', { to: 'Writer', goal: 'Hard ceiling burst test', deliver_to: 'me' }, 'a')
+  const w3CallsBefore = followupsOf('b').length
+  await settled(() => followupsOf('b').length >= w3CallsBefore && followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id && m.source.coordWorkId !== w2Id))
+  const w3Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id && m.source.coordWorkId !== w2Id)
+  const w3Id = w3Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 6 })
+  emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  emit('b', 'tool/call', { callId: 'c-burst', name: 'create_session', arguments: '{"title":"burst-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-burst', content: [{ type: 'text', text: '{"session_id":"burst-child-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on burst-child-1.'))
+  emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  assert.equal(rt.hasDispatchedSessions('b', w3Id), true)
+
+  const burstInterval = setInterval(() => {
+    emit('burst-child-1', 'tool/call', { callId: `t-${Date.now()}`, name: 'read_file', arguments: '{}' })
+  }, 4)
+  try {
+    await settled(() => !rt.hasDispatchedSessions('b', w3Id), 600)
+  } finally {
+    clearInterval(burstInterval)
+  }
+  assert.equal(rt.hasDispatchedSessions('b', w3Id), false, 'hard wall-clock ceiling must fire despite sub-10ms event bursts')
 })
