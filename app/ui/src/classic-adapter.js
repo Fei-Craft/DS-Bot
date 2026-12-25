@@ -433,6 +433,11 @@ export function createClassicAdapter({
       ...(Array.isArray(itemIds) && itemIds.length > 0 ? { itemIds } : {}),
       action: { kind: 'steer-all' },
     })),
+    sendSessionQueue: (sessionId, itemIds) => after(call('session-queue-update', {
+      sessionId,
+      ...(Array.isArray(itemIds) && itemIds.length > 0 ? { itemIds } : {}),
+      action: { kind: 'send-all' },
+    })),
   }
 
   const agent = {

@@ -5,7 +5,7 @@ import { createChunkLoader } from '../retryable-lazy.js'
 
 const loadCodeHighlightChunk = createChunkLoader(
   () => import('../code-highlight.js'),
-  /\/code-highlight(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'code-highlight',
 )
 
 let cachedMod = null

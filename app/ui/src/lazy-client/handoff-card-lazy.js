@@ -8,7 +8,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/handoff-card.js'),
-  /\/handoff-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'handoff-card',
 )
 
 const LazyHandoffCall = createRetryableLazy(loadMod, m => m.HandoffCall)

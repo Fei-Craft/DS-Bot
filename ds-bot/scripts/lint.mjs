@@ -20,6 +20,56 @@ if (!bin) {
   console.error('lint: no oxlint found; run npm run harness, or set DSH_HARNESS to a deepseek-harness checkout')
   process.exit(2)
 }
-const result = spawnSync(process.execPath, [bin, '-c', '.oxlintrc.json', ...process.argv.slice(2), 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'src', 'dev', 'scripts', 'test'], { cwd: plugin, stdio: 'inherit' })
-if (result.error) console.error(`lint: ${result.error.message}`)
-process.exit(result.status ?? 1)
+const rawArgs = process.argv.slice(2)
+const appOnly = rawArgs.includes('--app-only')
+const extraArgs = rawArgs.filter(arg => arg !== '--app-only')
+
+const VALUE_FLAGS = new Set([
+  '-c', '--config', '-f', '--format', '--max-warnings', '--tsconfig',
+  '--ignore-path', '--ignore-pattern', '--threads',
+  '-A', '--allow', '-W', '--warn', '-D', '--deny',
+])
+let hasPositionalTarget = false
+const appForwardArgs = []
+for (let i = 0; i < extraArgs.length; i += 1) {
+  const arg = extraArgs[i]
+  if (arg === '--') {
+    if (i + 1 < extraArgs.length) hasPositionalTarget = true
+    break
+  }
+  if (arg.startsWith('-')) {
+    const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
+    const takesValue = VALUE_FLAGS.has(flagName) && !arg.includes('=')
+    const isConfigFlag = flagName === '-c' || flagName === '--config'
+    if (!isConfigFlag) {
+      appForwardArgs.push(arg)
+      if (takesValue && i + 1 < extraArgs.length) appForwardArgs.push(extraArgs[i + 1])
+    }
+    if (takesValue) i += 1
+  } else {
+    hasPositionalTarget = true
+  }
+}
+
+if (!appOnly) {
+  const result = spawnSync(
+    process.execPath,
+    [bin, '-c', '.oxlintrc.json', ...extraArgs, 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'code-mode.js', 'bin', 'src', 'dev', 'scripts', 'test'],
+    { cwd: plugin, stdio: 'inherit' },
+  )
+  if (result.error) console.error(`lint: ${result.error.message}`)
+  if ((result.status ?? 1) !== 0) process.exit(result.status ?? 1)
+}
+
+// Enforce react/rules-of-hooks on desktop React components (`app/ui/src/`) as well as `ds-bot/src/client/`.
+const appUiSrc = join(plugin, '..', 'app', 'ui', 'src')
+if (existsSync(appUiSrc) && (appOnly || !hasPositionalTarget)) {
+  const appHooks = spawnSync(
+    process.execPath,
+    [bin, '-A', 'all', '--react-plugin', '-D', 'react/rules-of-hooks', ...appForwardArgs, appUiSrc],
+    { cwd: plugin, stdio: 'inherit' },
+  )
+  if (appHooks.error) console.error(`lint(app/ui): ${appHooks.error.message}`)
+  if ((appHooks.status ?? 1) !== 0) process.exit(appHooks.status ?? 1)
+}
+process.exit(0)

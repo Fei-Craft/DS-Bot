@@ -684,10 +684,14 @@ test('P0 #1: note_bot on a running Bot stores silently in SQLite inbox without w
   assert.equal(decision.messages[0].source.role, 'note')
   assert.equal(decision.messages[0].source.silent, true)
   assert.match(textOf(decision.messages[0].content), /宿主机备份已清空/)
-  // Still unread until user/message commits.
+  // Still unread until user/message commits and flushes.
   assert.equal(rt.coordDb.listInbox('fg:b', { unreadOnly: true }).filter(m => m.kind === 'note').length, 1)
   emit('b', 'user/message', { content: decision.messages[0].content, source: decision.messages[0].source })
-  assert.equal(rt.coordDb.listInbox('fg:b', { unreadOnly: true }).filter(m => m.kind === 'note').length, 0)
+  await settled(
+    () => rt.coordDb.listInbox('fg:b', { unreadOnly: true }).filter(m => m.kind === 'note').length === 0,
+    2000,
+    'SQLite note must be acknowledged after user/message flush checkpoint',
+  )
 })
 
 test('P0 #2: delegated work stays need_input on ask_back and receives answer_work cleanly without spawning a background task', async (t) => {
@@ -1580,6 +1584,13 @@ test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; b
     { type: 'assistant/message', seq: 9404, time: 9404, data: { turn: 17, step: 2, message: { content: textBlock('[PASS]') } } },
   ])
   assert.deepEqual(contItems.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
+
+  emit('a', 'turn/start', { turn: 18 })
+  emit('a', 'user/message', { content: textBlock('[Work completed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'x18' } })
+  emit('a', 'tool/call', { name: 'present', callId: 'present-18', arguments: '{"files":[{"path":"/work/report.pdf"}]}' })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 18, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'a Bot-triggered presentation turn stays visible')
 
   // A files-only `[PASS]` turn still surfaces delivered files in mobile chat history (`displayItems`).
   const filesOnly = rt.displayItems('a', [

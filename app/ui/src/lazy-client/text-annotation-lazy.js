@@ -28,7 +28,7 @@ export function quotePreviewText(text, maxChars = 72) {
 let loadFailed = false
 const baseLoadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/text-annotation.js'),
-  /\/text-annotation(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'text-annotation',
 )
 const loadMod = (attempt = 0) => Promise.resolve()
   .then(() => baseLoadMod(attempt))

@@ -11,8 +11,6 @@ export const MAX_TIMER_DELAY_MS = 86_400_000
 export const MAX_TIMERS = 256
 export const IMAGE_DATA_PLACEHOLDER = '[image data omitted; pass this image block to image() to view it]'
 
-const hasOwn = Object.prototype.hasOwnProperty
-
 function isPlainImageBlock(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && value.type === 'image'
 }
@@ -168,7 +166,7 @@ export function restoreStringSlots(skeleton, slots, buffers) {
       if (cursor === null || typeof cursor !== 'object') {
         throw new TypeError(`Invalid slot path at segment ${j}: parent is not an object`)
       }
-      if (!Array.isArray(cursor) && !hasOwn.call(cursor, seg)) {
+      if (!Array.isArray(cursor) && !Object.hasOwn(cursor, seg)) {
         throw new TypeError(`Invalid slot path: missing own property "${String(seg)}"`)
       }
       cursor = cursor[seg]
@@ -231,9 +229,9 @@ function validateSlots(rawSlots, maxSlotsBytes) {
 
 function resolveSlotTarget(header) {
   if (typeof header.slotTarget === 'string' && header.slotTarget.length > 0) return header.slotTarget
-  if (hasOwn.call(header, 'payload')) return 'payload'
-  if (hasOwn.call(header, 'value')) return 'value'
-  if (hasOwn.call(header, 'content')) return 'content'
+  if (Object.hasOwn(header, 'payload')) return 'payload'
+  if (Object.hasOwn(header, 'value')) return 'value'
+  if (Object.hasOwn(header, 'content')) return 'content'
   return null
 }
 

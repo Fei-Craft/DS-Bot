@@ -10,10 +10,11 @@ const loadMod = createChunkLoader(
     impl.ensureDeepViewWorkspaceImageReader()
     return mod
   },
-  /\/widget-cell(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'widget-cell',
 )
 
 export const WidgetCell = createLazyPass(loadMod, 'WidgetCell')
 export const ClosedView = createLazyPass(loadMod, 'ClosedView')
+export const TranscriptView = createLazyPass(loadMod, 'TranscriptView')
 export const AnsweredReply = createLazyPass(loadMod, 'AnsweredReply')
 export const ViewTail = createLazyGate(loadMod, 'ViewTail', ({ ctx }) => ctx.use.roster(v => probeView(v, ctx.sessionId)))

@@ -279,7 +279,7 @@ function pageLabelsFromContent(content) {
 /**
  * Tool card for DSH's `office_render`, `office_convert`, and `office_recalculate`.
  */
-export function OfficeToolView({ toolName, block, cwd, phase, useDisclosure, openFile, loadImage }) {
+export function OfficeToolView({ toolName, block, cwd, phase, useDisclosure, openFile, loadImage, sessionId }) {
   const imageBlocks = useMemo(
     () => (Array.isArray(block?.content) ? block.content.filter(item => item?.type === 'image' && item.attachment) : []),
     [block?.content],
@@ -375,6 +375,7 @@ export function OfficeToolView({ toolName, block, cwd, phase, useDisclosure, ope
       key: item.attachment.attachmentId ?? index,
       attachment: item.attachment,
       loadImage,
+      sessionId,
       alt: `${displayPath || t('Document')} · ${pageLabels[index] || t('Page {n}', { n: index + 1 })}`,
       label: pageLabels[index] || t('Page {n}', { n: index + 1 }),
       compact: true,

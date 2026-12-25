@@ -542,6 +542,8 @@ test('L3: LoopbackMcp advertises tools.listChanged, streams notifications/tools/
     presetFor: () => 'workspace-write',
     cwdFor: async () => tmpdir(),
     toolsFor: () => [{ name: 'list_bots', description: 'List bots', parameters: { type: 'object', properties: {} } }],
+    // Give 3 concurrent loopback HTTP POSTs enough coalescing headroom under loaded CI runners.
+    callBatchWindowMs: 80,
   })
   t.after(() => adapter.dispose())
 

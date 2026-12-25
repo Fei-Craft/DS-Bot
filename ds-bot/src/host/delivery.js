@@ -6,7 +6,20 @@
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
+import {
+  DELIVERY_SLOW_LOG_MS,
+  DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS,
+  DISPATCH_ACTIVATION_TIMEOUT_MS,
+  DISPATCH_FLUSH_TIMEOUT_MS,
+  HISTORY_TIMEOUT_MS,
+  LONG_HEAD,
+  MESSAGE_INLINE_MAX,
+  READ_LINE_MAX,
+  SOURCE_KIND,
+  TEXT_KEPT,
+  TEXT_SHOW_MAX,
+} from './constants.js'
+import { boundedDispatchStage, formatDispatchTimings, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
 import { headOf, textOf } from './text.js'
 import { parseLogicalAddress, roomMemberAddress, sameConversation } from './threads.js'
 import { visibleCharCount } from '../shared/text-count.js'
@@ -14,9 +27,11 @@ import { visibleCharCount } from '../shared/text-count.js'
 export function install(rt) {
   const { ctx, state } = rt
 
-  const resolveAgent = async (sessionId) => {
+  const resolveAgent = async (sessionId, options) => {
     try {
-      const agent = await rt.resolveAgent(sessionId)
+      const agent = options === undefined
+        ? await rt.resolveAgent(sessionId)
+        : await rt.resolveAgent(sessionId, options)
       rt.clearCorruptSession?.(sessionId)
       return agent
     } catch (error) {
@@ -26,6 +41,15 @@ export function install(rt) {
       throw error
     }
   }
+
+  const activationTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationTimeoutMs, DISPATCH_ACTIVATION_TIMEOUT_MS)
+  const activationCancelTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationCancelTimeoutMs, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
+  const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
+  const slowLogMs = () => positiveTimeoutMs(rt.deliverySlowLogMs, DELIVERY_SLOW_LOG_MS)
+  let disposed = false
+  ctx.effect?.(() => () => {
+    disposed = true
+  }, 'ds-bot: delivery')
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
     const label = note ?? 'new message'
@@ -63,12 +87,12 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
 
-  const markLedgerDelivered = (ledger, overrideSessionId) => {
-    if (ledger?.book === undefined) return Promise.resolve()
+  const appendLedgerDelivered = (ledger, overrideSessionId) => {
     rt.ledger.append(ledger.book, {
       event: 'delivered',
       id: ledger.id,
@@ -78,6 +102,30 @@ export function install(rt) {
       ...(typeof ledger.work === 'string' && ledger.work !== '' ? { work: ledger.work } : {}),
     })
     return rt.ledger.written(ledger.book).catch(() => {})
+  }
+
+  const markLedgerDelivered = (ledger, overrideSessionId, { shouldWrite } = {}) => {
+    if (ledger?.book === undefined) return Promise.resolve()
+    if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
+    if (typeof shouldWrite === 'function' && !shouldWrite()) return Promise.resolve()
+    if (typeof rt.ledger?.openAsync !== 'function' || rt.ledger.isCached?.(ledger.book) === true) {
+      try {
+        return appendLedgerDelivered(ledger, overrideSessionId)
+      } catch (error) {
+        rt.warn?.('ds-bot: failed to mark ledger delivered book=%s error=%s', ledger.book, safeDispatchErrorCode(error))
+        return Promise.resolve()
+      }
+    }
+    return (async () => {
+      try {
+        await rt.ledger.openAsync(ledger.book)
+        if (disposed || rt.readOnly?.() !== undefined) return
+        if (typeof shouldWrite === 'function' && !shouldWrite()) return
+        await appendLedgerDelivered(ledger, overrideSessionId)
+      } catch (error) {
+        rt.warn?.('ds-bot: failed to mark ledger delivered book=%s error=%s', ledger.book, safeDispatchErrorCode(error))
+      }
+    })()
   }
 
   // Roles recorded as team exchanges.
@@ -244,6 +292,19 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
+      if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
+        await rt.ledger.openAsync(pairBook(fromId, toId))
+      } else {
+        const candidates = Object.keys(state.bots ?? {})
+          .filter(otherId => otherId !== fromId)
+          .map(otherId => pairBook(fromId, otherId))
+        if (candidates.length > 0) {
+          if (typeof rt.ledger.preload === 'function') await rt.ledger.preload(candidates)
+          else await Promise.all(candidates.map(b => rt.ledger.openAsync(b)))
+        }
+      }
+    }
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
     const book = pairBook(record.from, record.to)
@@ -343,6 +404,8 @@ export function install(rt) {
     exchangeId = randomUUID(),
     transferId,
     idempotencyKey,
+    callId,
+    rootCallId,
     steer = false,
     wake = true,
     deferred = false,
@@ -379,6 +442,8 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    eventMeta,
+    onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
@@ -441,6 +506,8 @@ export function install(rt) {
       exchangeId,
       ...(resolvedTransferId ? { transferId: resolvedTransferId } : {}),
       idempotencyKey: idemKey,
+      ...(typeof callId === 'string' && callId !== '' ? { callId } : {}),
+      ...(typeof rootCallId === 'string' && rootCallId !== '' ? { rootCallId } : {}),
       senderName: fromName,
       ...(wake === false ? { silent: true } : {}),
       ...(work ? { work } : {}),
@@ -471,6 +538,26 @@ export function install(rt) {
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
       ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
       ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
+      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
+        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
+        ...(typeof eventMeta.watchId === 'string' ? { watchId: eventMeta.watchId } : {}),
+        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
+        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
+        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
+        ...(typeof eventMeta.actor === 'string' && eventMeta.actor !== '' ? { actor: eventMeta.actor } : {}),
+        ...(typeof eventMeta.actorTrusted === 'boolean' ? { actorTrusted: eventMeta.actorTrusted } : {}),
+        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
+        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
+        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
+        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
+        ...(typeof eventMeta.title === 'string' && eventMeta.title !== '' ? { title: eventMeta.title } : {}),
+        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
+        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
+        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
+        ...(eventMeta.speculative === true ? { speculative: true } : {}),
+        ...(typeof eventMeta.deliveryKey === 'string' && eventMeta.deliveryKey !== '' ? { deliveryKey: eventMeta.deliveryKey } : {}),
+        ...(eventMeta.causalChain && typeof eventMeta.causalChain === 'object' ? { causalChain: eventMeta.causalChain } : {}),
+      } : {}),
     }
     const bookPeer = fromId !== undefined && from !== undefined
       ? fromId
@@ -485,7 +572,8 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
+    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
+    const renderedText = header === '' ? text : `${header}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
@@ -496,7 +584,21 @@ export function install(rt) {
     })
 
     let enqueued = false
+    const safeRole = typeof role === 'string' && role !== '' ? role : 'message'
+    const elapsedSince = startedAt => Math.max(0, Math.round(performance.now() - startedAt))
+    const timings = {
+      leaseMs: undefined,
+      capabilitiesMs: undefined,
+      resolveAgentMs: undefined,
+      injectMs: undefined,
+      flushMs: undefined,
+    }
+    const timedOutStages = []
+    let dispatchStartedAt
     try {
+      if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
+        await rt.ledger.openAsync(book)
+      }
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
           id: exchangeId,
@@ -515,52 +617,234 @@ export function install(rt) {
         await rt.ledger.written(book)
       }
 
-      if (wake === false) {
-        if (typeof rt.dispatchNote === 'function') {
-          const noteRes = await rt.dispatchNote(effectiveLogicalAddress ?? targetSessionId, message, {
+      dispatchStartedAt = performance.now()
+      if (wake === false && typeof rt.dispatchNote === 'function') {
+        timings.leaseMs = 0
+        timings.capabilitiesMs = 0
+        const actTimeoutMs = activationTimeoutMs()
+        const flTimeoutMs = flushTimeoutMs()
+        const noteBaseBudgetMs = actTimeoutMs + flTimeoutMs
+        const noteHeadroomMs = Math.min(5_000, Math.max(50, Math.round(noteBaseBudgetMs * 0.25)))
+        const noteTimeoutMs = noteBaseBudgetMs + noteHeadroomMs
+        const noteRes = await boundedDispatchStage(
+          () => rt.dispatchNote(effectiveLogicalAddress ?? targetSessionId, message, {
             idempotencyKey: idemKey,
             dedupKey: idemKey,
             sessionId: targetSessionId,
             senderBotId: fromId,
             bodyPreview: renderedText.slice(0, 400),
             payload: { renderedText, role, exchangeId },
-          })
-          enqueued = noteRes === undefined
-            ? true
-            : (noteRes === true || noteRes?.delivered === true || noteRes?.queuedInDb === true)
-        } else {
+          }),
+          'dispatch note',
+          targetSessionId,
+          noteTimeoutMs,
+          {
+            onTimeout: ({ elapsedMs, timeoutMs }) => {
+              timedOutStages.push('dispatch note')
+              timings.injectMs = elapsedMs
+              rt.warn?.(
+                'ds-bot: delivery stage timed out stage=%s sessionId=%s messageId=%s role=%s wake=%s elapsedMs=%d budgetMs=%d',
+                'dispatch note',
+                targetSessionId,
+                exchangeId,
+                safeRole,
+                false,
+                elapsedMs,
+                Math.round(timeoutMs),
+              )
+            },
+            onLateRejection: (lateError, { elapsedMs }) => {
+              rt.warn?.(
+                'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                'dispatch note',
+                targetSessionId,
+                exchangeId,
+                elapsedMs,
+                safeDispatchErrorCode(lateError),
+              )
+            },
+            onComplete: ({ elapsedMs }) => {
+              if (timings.injectMs === undefined) timings.injectMs = elapsedMs
+            },
+          },
+        )
+        enqueued = noteRes === undefined
+          ? true
+          : (noteRes === true || noteRes?.delivered === true || noteRes?.queuedInDb === true)
+      } else {
+        const leaseStartedAt = performance.now()
+        const actTimeoutMs = activationTimeoutMs()
+        const actCancelTimeoutMs = activationCancelTimeoutMs()
+        const activationOpts = { activationTimeoutMs: actTimeoutMs, activationCancelTimeoutMs: actCancelTimeoutMs }
+        const flTimeoutMs = flushTimeoutMs()
+        try {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
-            await rt.ensureCapabilities?.(targetSessionId)
-            const agent = await resolveAgent(targetSessionId)
-            if (shouldEnqueue?.(agent) === false) return exchangeId
-            if (typeof agent.appendNote === 'function') {
-              agent.appendNote(message, { idempotencyKey: idemKey })
+            timings.leaseMs = elapsedSince(leaseStartedAt)
+            // Activate/resolve the target Agent BEFORE ensuring capabilities so cold
+            // session activation uses its own `activationTimeoutMs` budget and timing
+            // attribution. Register visibility before activation so cold `agent/created`
+            // capability mounts surface "Preparing tools" while silent wakes stay quiet.
+            const endVisible = wake !== false ? rt.beginVisibleCapabilities?.(targetSessionId) : undefined
+            let agent
+            try {
+              agent = await boundedDispatchStage(
+                () => resolveAgent(targetSessionId, activationOpts),
+                'session activation',
+                targetSessionId,
+                actTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session activation')
+                    timings.resolveAgentMs = elapsedMs
+                  },
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session activation',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.resolveAgentMs === undefined) timings.resolveAgentMs = elapsedMs
+                  },
+                },
+              )
+
+              // Delegate single-flight coalescing, config/secret keying, per-MCP timeout
+              // isolation, and visible preparation status directly to `capabilities.js` —
+              // never silently skip healthy MCP startup with a short outer timeout, and
+              // never flash preparation status for Bots without capabilities.
+              const ensureFn = typeof rt.ensureCapabilities === 'function' ? rt.ensureCapabilities : undefined
+              if (ensureFn !== undefined) {
+                const capStartedAt = performance.now()
+                const ensureOpts = wake !== false ? { ...activationOpts, visible: true } : activationOpts
+                try {
+                  await ensureFn.call(rt, targetSessionId, ensureOpts)
+                } finally {
+                  timings.capabilitiesMs = elapsedSince(capStartedAt)
+                }
+              } else {
+                timings.capabilitiesMs = 0
+              }
+            } finally {
+              endVisible?.()
+            }
+
+            const injectStartedAt = performance.now()
+            if (shouldEnqueue?.(agent) === false) {
+              timings.injectMs = elapsedSince(injectStartedAt)
+              timings.flushMs = 0
+              return exchangeId
+            }
+            if (wake === false) {
+              if (typeof agent.appendNote === 'function') {
+                agent.appendNote(message, { idempotencyKey: idemKey })
+                enqueued = true
+              }
+            } else {
+              if (steer) agent.steer(message, { idempotencyKey: idemKey })
+              else agent.followup(message, { idempotencyKey: idemKey })
               enqueued = true
-              await ctx.sessions.flush(agent.session)
+              rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
+            }
+            timings.injectMs = elapsedSince(injectStartedAt)
+
+            if (enqueued && typeof ctx.sessions?.flush === 'function') {
+              await boundedDispatchStage(
+                () => ctx.sessions.flush(agent.session),
+                'session flush',
+                targetSessionId,
+                flTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session flush')
+                    timings.flushMs = elapsedMs
+                  },
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session flush',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onLateSettle: ({ rejected, value }) => {
+                    if (disposed) return
+                    const ok = !rejected && value !== false
+                    const canMarkLedger = () => (
+                      !disposed
+                      && rt.readOnly?.() === undefined
+                      && rt.botOf?.(toId) !== undefined
+                      && (from === undefined || rt.botOf?.(fromId) !== undefined)
+                      && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+                    )
+                    if (ok && ledgerMeta !== undefined && canMarkLedger()) {
+                      void markLedgerDelivered(ledgerMeta, targetSessionId, { shouldWrite: canMarkLedger }).catch(() => {})
+                    }
+                    if (typeof onFlushSettled === 'function') {
+                      try {
+                        const res = onFlushSettled({ ok, rejected })
+                        if (typeof res?.catch === 'function') res.catch(() => {})
+                      } catch {}
+                    }
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.flushMs === undefined) timings.flushMs = elapsedMs
+                  },
+                },
+              )
+            } else {
+              timings.flushMs = 0
             }
           })
+        } finally {
+          if (timings.leaseMs === undefined) timings.leaseMs = elapsedSince(leaseStartedAt)
         }
-      } else {
-        await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
-          await rt.ensureCapabilities?.(targetSessionId)
-          const agent = await resolveAgent(targetSessionId)
-          if (shouldEnqueue?.(agent) === false) return exchangeId
-          if (steer) agent.steer(message, { idempotencyKey: idemKey })
-          else agent.followup(message, { idempotencyKey: idemKey })
-          enqueued = true
-          rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
-          await ctx.sessions.flush(agent.session)
-        })
       }
     } catch (error) {
+      if (error?.code === 'session/activation-timeout' && !timedOutStages.includes('session activation')) {
+        timedOutStages.push('session activation')
+      }
       if (error !== null && typeof error === 'object' && error.delivered === undefined) {
         error.delivered = enqueued
       }
       throw error
+    } finally {
+      if (dispatchStartedAt !== undefined) {
+        const totalMs = elapsedSince(dispatchStartedAt)
+        if (timedOutStages.length > 0 || totalMs >= slowLogMs()) {
+          const summary = [
+            `sessionId=${targetSessionId}`,
+            `messageId=${exchangeId}`,
+            ...(idemKey !== exchangeId ? [`idempotencyKey=${idemKey}`] : []),
+            ...(typeof roomId === 'string' && roomId !== '' ? [`roomId=${roomId}`] : []),
+            `role=${safeRole}`,
+            `wake=${wake !== false}`,
+            `enqueued=${enqueued}`,
+            `totalMs=${totalMs}`,
+            formatDispatchTimings(timings),
+            ...(timedOutStages.length > 0 ? [`timedOut=${timedOutStages.join(',')}`] : []),
+          ].join(' ')
+          rt.warn?.('ds-bot: delivery dispatch stages %s', summary)
+        }
+      }
     }
 
     if (enqueued && ledgerMeta !== undefined) {
-      await markLedgerDelivered(ledgerMeta, targetSessionId)
+      await markLedgerDelivered(ledgerMeta, targetSessionId, {
+        shouldWrite: () => (
+          !disposed
+          && rt.readOnly?.() === undefined
+          && rt.botOf?.(toId) !== undefined
+          && (from === undefined || rt.botOf?.(fromId) !== undefined)
+          && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+        ),
+      })
     }
     return exchangeId
   }
