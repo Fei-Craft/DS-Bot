@@ -826,12 +826,17 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       }
       const commitAt = Date.now()
       lock.assertHeld()
-      await writeTextAtomic(
-        answerCommitPath(jobId),
-        `${JSON.stringify({ jobId, mode: requestedMode, sha256: sha256hex(body), bytes, at: commitAt }, null, 2)}\n`,
-      )
+      const commitBody = `${JSON.stringify({ jobId, mode: requestedMode, sha256: sha256hex(body), bytes, at: commitAt }, null, 2)}\n`
+      let commitCreated = await writeTextExclusive(answerCommitPath(jobId), commitBody)
+      if (!commitCreated && !existsSync(answerPath(jobId))) {
+        // Orphaned sidecar from a writer that crashed before creating the answer body:
+        // safe to retire under the verified lock because no answer references it yet.
+        try { await unlink(answerCommitPath(jobId)) } catch { /* raced with another writer */ }
+        lock.assertHeld()
+        commitCreated = await writeTextExclusive(answerCommitPath(jobId), commitBody)
+      }
       lock.assertHeld()
-      const answerCreated = await writeTextExclusive(answerPath(jobId), body)
+      const answerCreated = commitCreated ? await writeTextExclusive(answerPath(jobId), body) : false
       if (!answerCreated) {
         const canonical = (await readJobRaw(jobId)) ?? job
         if (canonical && !canonical.corrupt && ANSWERABLE_STATUSES.has(canonical.status)) {
