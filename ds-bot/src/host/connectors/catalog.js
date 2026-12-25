@@ -92,6 +92,17 @@ export const CATALOG = [
 
 export const CATEGORIES = ['dev', 'docs', 'work', 'design', 'data', 'commerce', 'search', 'mail']
 
+// Retired catalog OAuth connectors that older releases could connect via a
+// manual client. Existing installations with saved state/credentials migrate
+// in-place to Custom OAuth rows preserving their ID, tool prefix, and secrets.
+export const RETIRED_OAUTH_CATALOG = Object.freeze({
+  asana: Object.freeze({ name: 'Asana', url: 'https://mcp.asana.com/v2/mcp' }),
+  box: Object.freeze({ name: 'Box', url: 'https://mcp.box.com' }),
+  hubspot: Object.freeze({ name: 'HubSpot', url: 'https://mcp.hubspot.com/' }),
+  slack: Object.freeze({ name: 'Slack', url: 'https://mcp.slack.com/mcp' }),
+})
+export const RETIRED_UNCONNECTABLE_IDS = new Set(['figma'])
+
 export const entryOf = id => CATALOG.find(entry => entry.id === id)
 
 // The secret names a connector's credentials live under. GitHub keeps its

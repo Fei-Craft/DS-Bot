@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
+import { CATALOG, RETIRED_OAUTH_CATALOG, RETIRED_UNCONNECTABLE_IDS, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import * as oauth from './oauth.js'
 import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
@@ -73,10 +73,27 @@ export function install(rt) {
     if (custom.oauth !== true || custom.url === undefined) return added
     return { ...added, auth: { kind: 'oauth' }, remote: { url: custom.url } }
   }
+  const legacyCustomFor = (id, saved) => {
+    if (saved === undefined || saved === null || saved.custom !== undefined || entryOf(id) !== undefined) return undefined
+    if (!Object.hasOwn(RETIRED_OAUTH_CATALOG, id)) return undefined
+    const hasSavedConnection = saved.connectedAt !== undefined
+      || saved.oauth !== undefined
+      || saved.client !== undefined
+      || rt.secretValue(tokenSecretOf(id)) !== undefined
+      || rt.secretValue(refreshSecretOf(id)) !== undefined
+      || rt.secretValue(clientSecretOf(id)) !== undefined
+    if (!hasSavedConnection) return undefined
+    const spec = RETIRED_OAUTH_CATALOG[id]
+    return { name: spec.name, url: spec.url, headers: {}, oauth: true }
+  }
   const entries = () => {
     const list = [...CATALOG.filter(entry => entry.id !== 'github' || options !== null)]
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
-      if (saved?.custom) list.push(customEntry(id, saved.custom))
+      const custom = saved?.custom ?? legacyCustomFor(id, saved)
+      if (custom !== undefined) {
+        CONNECTOR_IDS.add(id)
+        list.push(customEntry(id, custom))
+      }
     }
     return list
   }
@@ -87,8 +104,12 @@ export function install(rt) {
       return { ...catalog, remote: { url: options.url } }
     }
     if (catalog !== undefined) return catalog
-    const custom = state.connectors?.[id]?.custom
-    if (custom !== undefined) return customEntry(id, custom)
+    const saved = state.connectors?.[id]
+    const custom = saved?.custom ?? legacyCustomFor(id, saved)
+    if (custom !== undefined) {
+      CONNECTOR_IDS.add(id)
+      return customEntry(id, custom)
+    }
     return undefined
   }
   const known = (id) => {
@@ -359,7 +380,45 @@ export function install(rt) {
     }
   }
 
+  // Migrates legacy state left by retired catalog entries before mounting so
+  // users with active Slack/Asana/Box/HubSpot connections keep working under
+  // the same ID and tool prefix, while orphaned shells and unconnectable Figma
+  // leftovers are cleaned up without blocking future Custom IDs.
+  async function migrateRetiredCatalog() {
+    if (stopped || rt.readOnly?.() !== undefined) return
+    const savedMap = state.connectors
+    if (!savedMap || typeof savedMap !== 'object') return
+    const pending = Object.entries(savedMap).filter(([id, saved]) =>
+      entryOf(id) === undefined
+      && saved?.custom === undefined
+      && (Object.hasOwn(RETIRED_OAUTH_CATALOG, id) || RETIRED_UNCONNECTABLE_IDS.has(id)),
+    )
+    if (pending.length === 0) return
+    await rt.loadSecrets()
+    if (stopped || rt.readOnly?.() !== undefined) return
+    let changed = false
+    for (const [id, saved] of pending) {
+      if (state.connectors?.[id] !== saved || saved?.custom !== undefined) continue
+      if (Object.hasOwn(RETIRED_OAUTH_CATALOG, id)) {
+        const migrated = legacyCustomFor(id, saved)
+        if (migrated !== undefined) {
+          savedMap[id] = { ...saved, custom: migrated }
+          CONNECTOR_IDS.add(id)
+        } else {
+          delete savedMap[id]
+        }
+        changed = true
+      } else if (RETIRED_UNCONNECTABLE_IDS.has(id)) {
+        await dropSecrets(id)
+        delete savedMap[id]
+        changed = true
+      }
+    }
+    if (changed) await rt.save()
+  }
+
   async function reconcile(force = false) {
+    await migrateRetiredCatalog()
     await resolveConnectorSecrets()
     for (const id of mounts.keys()) {
       const missing = !hasCredential(id)
@@ -1588,6 +1647,7 @@ export function install(rt) {
         for (const arg of body.args ?? []) rejectSecretRefText(String(arg))
         for (const val of Object.values(body.env ?? {})) rejectSecretRefText(String(val))
       }
+      await migrateRetiredCatalog()
       const taken = new Set(Object.keys(state.connectors ?? {}))
       const id = customId(name, taken)
       const custom = url !== undefined
@@ -1608,13 +1668,15 @@ export function install(rt) {
       return importScan()
     },
     async 'connector-import'(body) {
+      await migrateRetiredCatalog()
       const picked = await importPick(body.items)
       const created = []
       // Other apps keep arbitrary addresses in their settings; one that is neither
       // https nor loopback is skipped and reported instead of being connected to.
       const skipped = []
       for (const { name, spec } of picked) {
-        const taken = new Set(Object.keys(state.connectors ?? {}))
+        await migrateRetiredCatalog()
+      const taken = new Set(Object.keys(state.connectors ?? {}))
         const id = customId(name, taken)
         const custom = { name }
         const address = importUrl(spec)

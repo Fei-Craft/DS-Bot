@@ -3634,22 +3634,14 @@ test('list_connectors inspects peer Bot connector availability and enforces priv
   assert.match(String(await listConnectors.execute({ bot: 'Nobody' }, { agent: { id: 'm1' } })), /No Bot named Nobody\. Team:/)
 })
 
-test('catalog only ships one-click connectors: manual-only OAuth apps are removed, Tier-1 additions are wired, and legacy state is ignored safely', async (t) => {
+test('catalog only ships one-click connectors: manual-only OAuth apps are removed, Tier-1 additions are wired, and legacy connections migrate cleanly', async (t) => {
   const removed = ['figma', 'asana', 'box', 'hubspot', 'slack']
   const added = ['feishu', 'gitlab', 'posthog', 'prisma', 'gamma', 'calcom', 'granola', 'readwise', 'aws-knowledge', 'tavily', 'firecrawl', 'jina']
-  const home = teamHome({
-    connectors: {
-      figma: { connectedAt: 1, oauth: { authorizationServerUrl: 'https://api.figma.com' } },
-      slack: { connectedAt: 1, oauth: { authorizationServerUrl: 'https://mcp.slack.com' } },
-    },
-  })
+  const home = teamHome()
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
-  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'stale-figma-token', scope: [] })
-  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'stale-slack-token', scope: [] })
-  await rt.loadSecrets()
 
   const view = rt.connectorsView()
   const ids = new Set(view.connectors.map(c => c.id))
@@ -3682,6 +3674,76 @@ test('catalog only ships one-click connectors: manual-only OAuth apps are remove
   const asked = String(await requestConnector.execute({ id: 'figma', purpose: 'inspect mockups' }, { agent: { id: 'm1' } }))
   assert.match(asked, /No connector named figma/i)
   assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'removed connector must not create a request card')
+})
+
+test('retired catalog OAuth connections migrate in-place to Custom OAuth while orphaned shells and Figma leftovers clean up', async (t) => {
+  const home = teamHome()
+  // Seed legacy secrets on disk first (simulating an existing v0.4.x install before upgrade).
+  const seedCtx = fakeContext()
+  const seedRt = createRuntime(seedCtx, { home, github: false })
+  await seedRt.load()
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'xoxp-legacy-slack', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_REFRESH', value: 'xoxe-legacy-slack', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_CLIENT_SECRET', value: 'secret-legacy-slack', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'stale-figma-token', scope: [] })
+  await seedCtx.dispose()
+
+  // Write legacy v0.4.x connector state (no `.custom`) before starting the upgraded runtime.
+  const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  seededState.connectors = {
+    slack: {
+      connectedAt: 100,
+      account: 'alice@acme.test',
+      readOnly: true,
+      offFor: ['m1'],
+      oauth: { authorizationServerUrl: 'https://mcp.slack.com', issuer: 'https://mcp.slack.com', tokenEndpointOrigin: 'https://slack.com' },
+      client: { via: 'manual', clientId: 'cid-slack' },
+    },
+    asana: { offFor: [] },
+    figma: { connectedAt: 50, oauth: { authorizationServerUrl: 'https://api.figma.com' } },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
+
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  await rt.loadSecrets()
+
+  // Before disk migration settles, connected Slack is immediately projected as Custom OAuth.
+  const preView = rt.connectorsView()
+  const preSlack = preView.connectors.find(c => c.id === 'slack')
+  assert.equal(preSlack?.custom, true)
+  assert.equal(preSlack?.auth?.kind, 'oauth')
+  assert.equal(preSlack?.readOnly, true)
+  assert.deepEqual(preSlack?.offFor, ['m1'])
+  assert.deepEqual(rt.connectorsInternals.upstreamOf('slack'), {
+    url: 'https://mcp.slack.com/mcp',
+    headers: { Authorization: 'Bearer xoxp-legacy-slack' },
+  })
+
+  // Trigger startup/reconcile migration via connector-retry (runs sync -> reconcile -> migrateRetiredCatalog).
+  await rt.connectorEndpoint('connector-retry', { id: 'slack' })
+  assert.deepEqual(rt.state.connectors.slack?.custom, {
+    name: 'Slack',
+    url: 'https://mcp.slack.com/mcp',
+    headers: {},
+    oauth: true,
+  })
+  assert.equal(rt.state.connectors.asana, undefined, 'unconnected retired shell is removed to free its ID')
+  assert.equal(rt.state.connectors.figma, undefined, 'unconnectable retired Figma leftover is cleaned up')
+  assert.equal(rt.secretValue('CONNECTOR_FIGMA_TOKEN'), undefined, 'orphaned Figma secret is removed')
+
+  // Freed IDs can be claimed cleanly when adding a new Custom server.
+  const added = await rt.connectorEndpoint('connector-add', { name: 'Figma', url: 'http://127.0.0.1:3845/mcp' })
+  assert.ok(added.connectors.some(c => c.id === 'figma' && c.custom === true), 'custom Figma reclaims clean figma ID')
+
+  // Migrated Slack can be disconnected and removed cleanly along with all its secrets.
+  await rt.connectorEndpoint('connector-remove', { id: 'slack' })
+  assert.equal(rt.state.connectors.slack, undefined)
+  assert.equal(rt.secretValue('CONNECTOR_SLACK_TOKEN'), undefined)
+  assert.equal(rt.secretValue('CONNECTOR_SLACK_REFRESH'), undefined)
+  assert.equal(rt.secretValue('CONNECTOR_SLACK_CLIENT_SECRET'), undefined)
 })
 
 test('concurrent connector-set { botId, enabled } toggles merge atomically without losing earlier Bot disables', async (t) => {
