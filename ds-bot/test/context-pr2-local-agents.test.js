@@ -613,7 +613,7 @@ test('a new input after an aborted turn still uses the hard-line pre-step guard'
     lastEnd: { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } },
   })
   const payload = { agent: parts.agent, step: 1, messages: [], signal: AbortSignal.timeout(1000) }
-  const handler = parts.ctx.listeners.get('agent/pre-step')[0]
+  const handler = parts.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
   const result = await handler(payload, () => assert.fail('hard-line guard let the oversized step run'))
   assert.equal(result.kind, 'enter')
   assert.deepEqual(result.messages, [])
@@ -786,7 +786,7 @@ test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or 
     const sends = attachInboxSendSpy(parts.agent)
     let isBot = false
     parts.rt.isBotSession = id => isBot && ['s1', 's2'].includes(id)
-    const preStep = parts.ctx.listeners.get('agent/pre-step')[0]
+    const preStep = parts.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
     const msg = user('m-classic', 'classic abort')
     await preStep({ agent: parts.agent, step: 1, messages: [msg], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
     isBot = true
@@ -801,7 +801,7 @@ test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or 
   for (const transition of ['pre-step', 'running']) {
     const parts = makePartsHarness({ local: false, lastEnd: steerCutEnd })
     const sends = attachInboxSendSpy(parts.agent)
-    const preStep = parts.ctx.listeners.get('agent/pre-step')[0]
+    const preStep = parts.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
     const msg = user('m-pre', 'steered')
     await preStep({ agent: parts.agent, step: 1, messages: [msg], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
     if (transition === 'pre-step') {
@@ -820,7 +820,7 @@ test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or 
   {
     const skipped = makePartsHarness({ local: false, lastEnd: steerCutEnd })
     const skippedSends = attachInboxSendSpy(skipped.agent)
-    const preStep = skipped.ctx.listeners.get('agent/pre-step')[0]
+    const preStep = skipped.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
     const restored = user('m-restored', 'restored only')
     await preStep({ agent: skipped.agent, step: 1, messages: [restored], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
     skipped.agent.inbox.nextTurn.splice(0, skipped.agent.inbox.nextTurn.length, restored)
@@ -830,7 +830,7 @@ test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or 
 
     const woken = makePartsHarness({ local: false, lastEnd: steerCutEnd })
     const wokenSends = attachInboxSendSpy(woken.agent)
-    const wokenPreStep = woken.ctx.listeners.get('agent/pre-step')[0]
+    const wokenPreStep = woken.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
     const first = user('m-restored', 'restored')
     const extra = user('m-extra', 'new wakeup')
     await wokenPreStep({ agent: woken.agent, step: 1, messages: [first], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
@@ -854,7 +854,7 @@ test('Stop before commit archives the unused fresh session and keeps claimed and
   parts.ctx.workspaceRegistry.archiveSession = async id => archived.push(id)
   const moving = parts.rt.recoverNewPart('b1', 's1', { manual: true, clean: true }).catch(error => error)
   await creating.promise
-  const handler = parts.ctx.listeners.get('agent/pre-step')[0]
+  const handler = parts.ctx.listeners.get('agent/pre-step').find(fn => fn.name !== 'compactSkillCatalogUpdates')
   const step = await handler({ agent: parts.agent, step: 1, messages: [claimed] }, () => assert.fail('the switching part took a model step'))
   assert.deepEqual(step.messages, [])
   assert.equal(parts.rt.cancelPartSwitch?.('s1'), true)
