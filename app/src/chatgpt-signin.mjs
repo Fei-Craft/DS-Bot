@@ -381,12 +381,20 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         return status()
       } catch (error) {
         if (combined.aborted) {
-          applyState(connectionState())
-          throw fail(connectionState(), 'sign-in-cancelled')
+          const fallback = connectionState()
+          applyState(fallback)
+          if (fallback === 'connected') syncEffortsFromRecord()
+          throw fail(fallback, 'sign-in-cancelled')
         }
-        if (error instanceof ChatGPTSignInError) { applyState(error.state); throw error }
-        applyState(connectionState())
-        throw fail(connectionState(), 'sign-in-failed')
+        if (error instanceof ChatGPTSignInError) {
+          applyState(error.state)
+          if (error.state === 'connected') syncEffortsFromRecord()
+          throw error
+        }
+        const fallback = connectionState()
+        applyState(fallback)
+        if (fallback === 'connected') syncEffortsFromRecord()
+        throw fail(fallback, 'sign-in-failed')
       } finally {
         removeAbort()
         if (server) { server.close(); server.closeAllConnections() }

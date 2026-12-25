@@ -933,7 +933,7 @@ test('a stored record without learned efforts still loads and offers every suppo
   assert.equal((await restarted.listModels())[0].reasoningEfforts.off, 'none')
 })
 
-test('a stored record with malformed learned efforts fails closed', async t => {
+test('a stored record with malformed learned efforts drops the field and keeps valid credentials', async t => {
   const f = await fixture(t, { models: astraModels })
   await f.login()
   const stored = await f.stored()
@@ -946,9 +946,50 @@ test('a stored record with malformed learned efforts fails closed', async t => {
     Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`m${i}`, ['none']])),
   ]) {
     await write({ ...stored, unsupportedEfforts: malformed })
-    const broken = await createChatGPTSignIn(f.clientOptions)
-    assert.deepEqual(broken.status(), { state: 'temporarily-unavailable' }, 'a malformed learned-effort record must fail closed')
+    const recovered = await createChatGPTSignIn(f.clientOptions)
+    assert.equal(recovered.status().state, 'connected', 'malformed unsupportedEfforts must not lock out valid credentials')
+    assert.equal(recovered.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+    assert.equal((await recovered.listModels())[0].reasoningEfforts.off, 'none')
   }
+  // Core credential fields remain fail-closed.
+  await write({ ...stored, hostId: 'not-a-uuid' })
+  const broken = await createChatGPTSignIn(f.clientOptions)
+  assert.deepEqual(broken.status(), { state: 'temporarily-unavailable' }, 'corrupt hostId must still fail closed')
+})
+
+test('cancelling or failing a re-auth while connected restores persisted unsupportedEfforts', async t => {
+  const f = await fixture(t, { models: astraModels })
+  await f.login()
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+  const until = Date.now() + 3_000
+  while (!((await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'] ?? []).includes('none') && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual((await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'], ['none'])
+
+  // Cancel an in-progress re-auth while staying connected.
+  const ac = new AbortController()
+  await assert.rejects(() => f.client.signIn({
+    signal: ac.signal,
+    openExternal: async () => { ac.abort() },
+  }), typed('connected', 'sign-in-cancelled'))
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), true,
+    'cancelled re-auth must restore in-memory unsupportedEfforts from record')
+
+  // Fail a re-auth (browser open throws) while staying connected.
+  await assert.rejects(() => f.client.signIn({
+    openExternal: async () => { throw new Error('browser unavailable') },
+  }), typed('connected', 'browser-failed'))
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), true,
+    'failed re-auth must restore in-memory unsupportedEfforts from record')
+
+  // Recording another level must preserve the persisted 'none' instead of overwriting it.
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'minimal'), true)
+  const waitMinimal = Date.now() + 3_000
+  while (!((await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'] ?? []).includes('minimal') && Date.now() < waitMinimal) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual((await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'].sort(), ['minimal', 'none'])
 })
 
 test('recordUnsupportedEffort rejects slugs over 128 chars, guards queued store writes by authEpoch, and flags unsupportedOff on listModels', async t => {
@@ -973,26 +1014,35 @@ test('recordUnsupportedEffort rejects slugs over 128 chars, guards queued store 
   // Ensure a queued write from before authEpoch changed cannot resurrect learned efforts after sign-out.
   let releaseWrite
   const holdWrite = new Promise(resolve => { releaseWrite = resolve })
-  let delayOnce = true
+  let armDelay = false
+  let delayed = false
+  let markDelayed
+  const delayedPromise = new Promise(resolve => { markDelayed = resolve })
   const origWrite = fs.rename
   const f2 = await fixture(t, {
     models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }],
-    fs: {
-      ...fs,
-      async rename(a, b) {
-        if (delayOnce && String(b).endsWith('chatgpt-signin.enc')) {
-          delayOnce = false
-          await holdWrite
-        }
-        return origWrite(a, b)
+    client: {
+      fs: {
+        ...fs,
+        async rename(a, b) {
+          if (armDelay && String(b).endsWith('chatgpt-signin.enc')) {
+            armDelay = false
+            delayed = true
+            markDelayed()
+            await holdWrite
+          }
+          return origWrite(a, b)
+        },
       },
     },
   })
   await f2.login()
+  armDelay = true
   assert.equal(f2.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+  await delayedPromise
   const outPromise = f2.client.signOut()
-  await new Promise(resolve => setTimeout(resolve, 20))
   releaseWrite()
   await outPromise
+  assert.equal(delayed, true, 'custom fs rename hook must intercept the queued effort write')
   assert.equal('unsupportedEfforts' in await f2.stored(), false, 'sign-out must not retain unsupportedEfforts from an earlier write')
 })

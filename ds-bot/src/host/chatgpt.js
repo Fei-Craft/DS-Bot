@@ -43,37 +43,88 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     return result
   }
   const droppedOffModels = new Set()
+  const learnedOffSlugs = new Set()
+  const resetEffortsPending = new Set()
   let accountEpoch = 0
   let lastAccountKey
-  const clearDroppedOff = () => {
+  const rememberBoundedSlug = (set, slug) => {
+    if (!slug || set.has(slug)) return false
+    if (set.size >= MAX_DROPPED_OFF_MODELS) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+    set.add(slug)
+    return true
+  }
+  const clearDroppedOff = ({ resetStored = false } = {}) => {
     accountEpoch += 1
+    if (resetStored) {
+      for (const slug of droppedOffModels) rememberBoundedSlug(resetEffortsPending, slug)
+      for (const slug of learnedOffSlugs) rememberBoundedSlug(resetEffortsPending, slug)
+      learnedOffSlugs.clear()
+    }
     droppedOffModels.clear()
   }
+  const stripResetEffortsFromModels = (models, slugs) => {
+    if (!Array.isArray(models) || models.length === 0 || slugs.size === 0) return { models, changed: false }
+    let changed = false
+    const next = models.map((entry) => {
+      const item = typeof entry === 'string' ? { id: entry } : entry
+      const slug = typeof item?.id === 'string' ? item.id.trim().toLowerCase() : ''
+      if (!slug || !slugs.has(slug) || !Object.prototype.hasOwnProperty.call(item, 'reasoningEfforts')) return item
+      changed = true
+      const { reasoningEfforts: _reasoningEfforts, ...rest } = item
+      return rest
+    })
+    return { models: changed ? next : models, changed }
+  }
+  const clearStoredLearnedEfforts = () => withWrites(async () => {
+    if (resetEffortsPending.size === 0) return
+    const slugs = new Set(resetEffortsPending)
+    const settings = serviceOf(rt.ctx, 'settings')
+    if (!settings) return
+    const latestSection = section(settings)
+    const stored = latestSection?.user?.providers?.[CHATGPT_PROVIDER]
+    const currentModels = latestSection?.value?.providers?.[CHATGPT_PROVIDER]?.models
+    if (!stored || typeof stored !== 'object' || !Array.isArray(currentModels) || currentModels.length === 0) {
+      for (const slug of slugs) resetEffortsPending.delete(slug)
+      return
+    }
+    const { models: nextModels, changed } = stripResetEffortsFromModels(currentModels, slugs)
+    if (changed) {
+      const profile = { ...stored, models: nextModels }
+      await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], latestSection?.revision)
+      rt.dropCatalog()
+    }
+    for (const slug of slugs) resetEffortsPending.delete(slug)
+  })
   const accountKeyOf = (status) => {
     const email = typeof status?.account?.email === 'string' ? status.account.email.trim().toLowerCase() : ''
     const name = typeof status?.account?.name === 'string' ? status.account.name.trim().toLowerCase() : ''
     return email || name ? `${email}\0${name}` : undefined
   }
   const trackAccount = (status) => {
-    if (!status || typeof status !== 'object') return
+    if (!status || typeof status !== 'object') return false
     const nextKey = accountKeyOf(status)
-    if (status.state === 'signed-out' || status.state === 'needs-sign-in' || status.state === 'signing-in') {
-      clearDroppedOff()
+    let resetStored = false
+    if (status.state === 'signed-out' || status.state === 'needs-sign-in') {
+      resetStored = true
+      clearDroppedOff({ resetStored: true })
       if (status.state === 'signed-out') lastAccountKey = undefined
+    } else if (status.state === 'signing-in') {
+      clearDroppedOff({ resetStored: false })
     } else if (lastAccountKey !== undefined && nextKey !== undefined && nextKey !== lastAccountKey) {
-      clearDroppedOff()
+      resetStored = true
+      clearDroppedOff({ resetStored: true })
     }
     if (nextKey !== undefined) lastAccountKey = nextKey
+    return resetStored
   }
   const recordDroppedOff = (model) => {
     const slug = typeof model === 'string' ? model.trim().toLowerCase() : ''
-    if (!slug || droppedOffModels.has(slug)) return false
-    if (droppedOffModels.size >= MAX_DROPPED_OFF_MODELS) {
-      const oldest = droppedOffModels.values().next().value
-      if (oldest !== undefined) droppedOffModels.delete(oldest)
-    }
-    droppedOffModels.add(slug)
-    return true
+    if (!slug) return false
+    rememberBoundedSlug(learnedOffSlugs, slug)
+    return rememberBoundedSlug(droppedOffModels, slug)
   }
   const stripDroppedOffFromModels = (models, savedList = []) => {
     if (droppedOffModels.size === 0 || !Array.isArray(models) || models.length === 0) return models
@@ -123,6 +174,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
         return { ...item, reasoningEfforts: rest }
       })
       if (changed) {
+        rememberBoundedSlug(learnedOffSlugs, modelSlug)
         await rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: nextModels })
       } else {
         rt.dropCatalog()
@@ -148,6 +200,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       const current = section(settings)
       const previous = current?.value?.providers?.[CHATGPT_PROVIDER]
       if (status.state === 'signed-out' && !status.account) {
+        resetEffortsPending.clear()
         if (current?.user?.providers?.[CHATGPT_PROVIDER]) {
           await withWrites(async () => {
             const latest = section(settings)
@@ -172,26 +225,34 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
         const latestStored = Array.isArray(latestSection?.value?.providers?.[CHATGPT_PROVIDER]?.models)
           ? latestSection.value.providers[CHATGPT_PROVIDER].models
           : []
+        const resetSlugs = resetEffortsPending.size > 0 ? new Set(resetEffortsPending) : undefined
+        const baseStored = resetSlugs !== undefined
+          ? stripResetEffortsFromModels(latestStored, resetSlugs).models
+          : latestStored
         const latestModels = list !== undefined
-          ? stripDroppedOffFromModels(list, latestStored)
-          : stripDroppedOffFromModels(latestStored)
+          ? stripDroppedOffFromModels(list, baseStored)
+          : stripDroppedOffFromModels(baseStored)
         const profile = { ...kept, displayName: 'ChatGPT Plan', api: 'openai-responses', baseURL: route.baseURL,
           apiKeyEnv: KEY_REF, models: latestModels, compat: { supportsDeveloperRole: true },
         }
         await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], latestSection?.revision)
+        if (resetSlugs !== undefined) {
+          for (const slug of resetSlugs) resetEffortsPending.delete(slug)
+        }
         rt.dropCatalog()
       })
       if (previous) await write(undefined)
-      if (refreshModels || status.state === 'connected') models = await call('chatgpt:models')
+      const shouldFetchModels = refreshModels || status.state === 'connected'
+      if (shouldFetchModels) models = await call('chatgpt:models')
       let hydratedAny = false
-      if (Array.isArray(models) && syncEpoch === accountEpoch) {
+      if (shouldFetchModels && Array.isArray(models) && syncEpoch === accountEpoch) {
         for (const item of models) {
           if (item?.unsupportedOff === true && typeof item?.id === 'string') {
             if (recordDroppedOff(item.id)) hydratedAny = true
           }
         }
       }
-      const cleanModels = Array.isArray(models)
+      const cleanModels = shouldFetchModels && Array.isArray(models)
         ? models.map((item) => {
           if (!item || typeof item !== 'object' || !Object.prototype.hasOwnProperty.call(item, 'unsupportedOff')) return item
           const { unsupportedOff: _unsupportedOff, ...rest } = item
@@ -203,7 +264,11 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       if (!previous && cleanModels.length) {
         await write(cleanModels.map(({ id, name }) => ({ id, ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}) })))
       }
-      if (cleanModels.length) {
+      // Only persist fetched model catalogs here: when chatgpt:models was skipped
+      // (non-connected sync without refreshModels), write(undefined) already re-read
+      // and persisted the live models under withWrites, so saving the pre-lock snapshot
+      // could restore a stale `off` entry stripped by a concurrent dropOffLocally.
+      if (shouldFetchModels && cleanModels.length) {
         let strippedOff = false
         await withWrites(() => {
           const latestModels = section(settings)?.value?.providers?.[CHATGPT_PROVIDER]?.models
@@ -268,12 +333,19 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   const wrapChatGPTStream = (options, stream, originalEffort = options?.reasoningEffort) => {
     if (!enabled || options?.provider !== CHATGPT_PROVIDER || !stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
     const modelSlug = typeof options?.model === 'string' ? options.model.trim().toLowerCase() : ''
-    const maySendNone = originalEffort === undefined || originalEffort === 'off'
+    const initialPending = modelSlug ? effortPendingByModel.get(modelSlug) : undefined
     return (async function* () {
       try {
         yield* stream
       } finally {
-        if (maySendNone) await waitEffortPending(modelSlug, options.signal)
+        if (originalEffort === 'off') {
+          await waitEffortPending(modelSlug, options.signal)
+        } else if (originalEffort === undefined) {
+          const currentPending = modelSlug ? effortPendingByModel.get(modelSlug) : undefined
+          if (currentPending !== undefined && currentPending !== initialPending) {
+            await waitEffortPending(modelSlug, options.signal)
+          }
+        }
       }
     })()
   }
@@ -349,7 +421,9 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     const changed = message => {
       if (message?.type !== 'chatgpt:changed') return
       const status = message.status
-      trackAccount(status)
+      if (trackAccount(status) && resetEffortsPending.size > 0) {
+        void clearStoredLearnedEfforts().catch(() => rt.warn?.('ds-bot: ChatGPT models could not be refreshed.'))
+      }
       if (status && typeof status === 'object' && ('unsupportedEffort' in status || 'modelsChanged' in status)) {
         const { unsupportedEffort, modelsChanged, ...publicStatus } = status
         rt.chatgptStatus = publicStatus

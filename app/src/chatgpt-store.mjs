@@ -57,8 +57,12 @@ export function createChatGPTStore({ userData, safeStorage, fs = filesystem, pla
             || typeof record.tokens.accessToken !== 'string' || !record.tokens.accessToken
             || typeof record.tokens.refreshToken !== 'string' || !record.tokens.refreshToken
             || !Number.isFinite(record.tokens.expiresAt) || !Array.isArray(record.tokens.scopes)
-            || !record.tokens.scopes.every(scope => typeof scope === 'string'))
-          || (record.unsupportedEfforts !== undefined && !validUnsupportedEfforts(record.unsupportedEfforts)))) throw new ChatGPTStoreError()
+            || !record.tokens.scopes.every(scope => typeof scope === 'string')))) throw new ChatGPTStoreError()
+        // Learned unsupported efforts are non-secret capability data: discard only that
+        // field when malformed instead of locking out otherwise valid credentials.
+        if (record.unsupportedEfforts !== undefined && !validUnsupportedEfforts(record.unsupportedEfforts)) {
+          delete record.unsupportedEfforts
+        }
         return record
       } catch {
         throw new ChatGPTStoreError()

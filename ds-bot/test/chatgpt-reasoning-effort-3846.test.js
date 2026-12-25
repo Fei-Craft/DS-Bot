@@ -250,6 +250,8 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
       if (holdModels?.next !== undefined) await holdModels.next
       return signIn.listModels()
     }
+    if (method === 'chatgpt:sign-in') return signIn.signIn()
+    if (method === 'chatgpt:sign-out') return signIn.signOut()
     throw new Error(`Unexpected ChatGPT IPC method: ${method}`)
   }
   installChatGPT(rt, { env: { DS_BOT_APP: '1' }, ipc, request })
@@ -1042,6 +1044,149 @@ test('PR #3861 R3-4: concurrent ChatGPT stream on another model is not blocked b
   assert.notEqual(turnBOutcome, 'timeout', 'concurrent stream on gpt-5.4 must not wait for gpt-6.3-astra convergence')
   assert.equal(turnBOutcome.finish.reason.kind, 'stop')
   assert.equal(turnAFinished, false, 'affected gpt-6.3-astra stream must still wait for its own convergence')
+
+  releaseSync()
+  const turnAOutcome = await turnA
+  assert.equal(turnAOutcome.finish.reason.kind, 'stop')
+})
+
+test('PR #3861 R4-1: non-connected sync without chatgpt:models fetch must not overwrite dropped off via stale snapshot', async (t) => {
+  let routeEntered
+  const routeEnteredPromise = new Promise(resolve => { routeEntered = resolve })
+  let releaseRoute
+  const holdRoute = { next: undefined }
+  const stack = await createChatGPTStack(t, {
+    catalogModels: astraCatalog,
+    holdRoute,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_r4_1')
+    },
+  })
+  // Seed initial models containing off: 'none' before pausing chatgpt:route.
+  await stack.rt.chatgptModels()
+  assert.equal(stack.routes['openai-chatgpt'].models[0].reasoningEfforts.off, 'none')
+
+  // Trigger a non-connected synchronize (refreshModels=false, status.state='plan-usage-off')
+  // while leaving live tokens intact so the concurrent 400 still hits the relay.
+  const origSignIn = stack.signIn.signIn
+  stack.signIn.signIn = async () => ({
+    state: 'plan-usage-off',
+    account: { email: 'person@example.test', name: 'Test Person' },
+    planUsage: false,
+  })
+  holdRoute.next = new Promise((resolve) => {
+    releaseRoute = resolve
+  })
+  // Wait for synchronize to reach chatgpt:route by wrapping the promise via request order.
+  const origRoute = stack.relay.route
+  stack.relay.route = (...args) => {
+    routeEntered()
+    return origRoute(...args)
+  }
+  let saveProviderModelsCalls = 0
+  const origSaveProviderModels = stack.rt.saveProviderModels
+  stack.rt.saveProviderModels = (...args) => {
+    saveProviderModelsCalls += 1
+    return origSaveProviderModels(...args)
+  }
+  const syncPromise = stack.rt.chatgptSignIn({ consent: false })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  stack.signIn.signIn = origSignIn
+
+  // While synchronize is paused inside chatgpt:route with a stale previous.models snapshot
+  // containing off: 'none', a concurrent 400 strips off from settings.
+  await stack.runTurn('gpt-6.3-astra', 'off')
+  assert.equal(stack.routes['openai-chatgpt'].models[0].reasoningEfforts?.off, undefined, 'concurrent 400 must strip off')
+  const savesAfter400 = saveProviderModelsCalls
+
+  // Releasing chatgpt:route completes synchronize with refreshModels=false & state='plan-usage-off'
+  // (chatgpt:models is skipped). It must NOT call saveProviderModels with the pre-lock snapshot.
+  holdRoute.next = undefined
+  releaseRoute()
+  await syncPromise
+  await routeEnteredPromise
+  assert.equal(saveProviderModelsCalls, savesAfter400,
+    'non-connected sync without chatgpt:models fetch must not invoke saveProviderModels with stale pre-lock snapshot')
+  assert.equal(stack.routes['openai-chatgpt'].models[0].reasoningEfforts?.off, undefined,
+    'non-connected sync without chatgpt:models fetch must not restore stale off from pre-lock snapshot')
+})
+
+test('PR #3861 R4-3: signing out or switching account clears learned reasoningEfforts in shared provider settings', async (t) => {
+  const stack = await createChatGPTStack(t, {
+    catalogModels: astraCatalog,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_r4_3')
+    },
+  })
+  await stack.rt.chatgptModels()
+  await stack.runTurn('gpt-6.3-astra', 'off')
+  assert.equal(stack.routes['openai-chatgpt'].models[0].reasoningEfforts?.off, undefined)
+  assert.equal(stack.routes['openai-chatgpt'].models[0].reasoningEfforts?.low, 'low')
+
+  // Simulate signing out while keeping account metadata (or switching to another account):
+  // shared llm-pi-ai settings must not keep the previous account's learned stripped reasoningEfforts.
+  stack.ipc.emit('message', {
+    type: 'chatgpt:changed',
+    status: { state: 'signed-out', account: { email: 'person@example.test', name: 'Test Person' } },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(stack.routes['openai-chatgpt'].models[0].reasoningEfforts, undefined,
+    'signing out must clear learned reasoningEfforts from shared provider settings')
+})
+
+test('PR #3861 R4-4: concurrent Default stream on same model is not blocked by an already-running 400 syncModels', async (t) => {
+  let releaseSync
+  let syncStarted
+  const syncStartedPromise = new Promise(resolve => { syncStarted = resolve })
+  const holdSync = new Promise(resolve => { releaseSync = resolve })
+  let holdOnce = true
+  const stack = await createChatGPTStack(t, {
+    catalogModels: astraCatalog,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_r4_4')
+    },
+  })
+  await stack.rt.chatgptModels()
+  const origSyncModels = stack.rt.syncModels
+  stack.rt.syncModels = async () => {
+    if (holdOnce) {
+      holdOnce = false
+      syncStarted()
+      await holdSync
+    }
+    return origSyncModels?.()
+  }
+
+  let turnAFinished = false
+  const turnA = stack.runTurn('gpt-6.3-astra', 'off').then((res) => {
+    turnAFinished = true
+    return res
+  })
+  await syncStartedPromise
+
+  // While Bot A's 400-triggered syncModels is stalled, Bot B starts a Default stream on the SAME model.
+  const turnBOutcome = await Promise.race([
+    stack.runTurn('gpt-6.3-astra', undefined),
+    new Promise(resolve => setTimeout(() => resolve('timeout'), 1_000)),
+  ])
+  assert.notEqual(turnBOutcome, 'timeout', 'Default stream on same model must not wait for an already-running 400 syncModels')
+  assert.equal(turnBOutcome.finish.reason.kind, 'stop')
+  assert.equal(turnAFinished, false, 'affected off stream must still wait for its own convergence')
 
   releaseSync()
   const turnAOutcome = await turnA
