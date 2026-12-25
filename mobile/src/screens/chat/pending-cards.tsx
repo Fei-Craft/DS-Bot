@@ -417,9 +417,10 @@ export function LearningBody({ proposal, call, p }: { proposal: LearningProposal
     }
   }
   const agents = proposal.kind === 'agents'
+  const retire = proposal.action === 'retire'
   const rows = agents
     ? (proposal.edits ?? []).flatMap(agentEditRows)
-    : lineDiff(proposal.action === 'update' ? proposal.previous?.content ?? '' : '', proposal.content ?? '')
+    : lineDiff(proposal.action === 'update' || retire ? proposal.previous?.content ?? '' : '', retire ? '' : proposal.content ?? '')
   const folds = rows.length > LEARNING_COLLAPSE_ROWS
   const visibleRows = folds && !showAll ? rows.slice(0, LEARNING_COLLAPSE_ROWS) : rows
   return (
@@ -449,7 +450,9 @@ export function LearningBody({ proposal, call, p }: { proposal: LearningProposal
 }
 
 export function learningTitle(proposal: LearningProposal): string {
-  return proposal.kind === 'agents' ? t('AGENTS.md update') : `${t(proposal.action === 'update' ? 'Skill update' : 'New skill')} · ${proposal.name}`
+  if (proposal.kind === 'agents') return t('AGENTS.md update')
+  const kind = proposal.action === 'retire' ? 'Retire skill' : proposal.action === 'update' ? 'Skill update' : 'New skill'
+  return `${t(kind)} · ${proposal.name}`
 }
 
 // ---------------------------------------------------------------------------
