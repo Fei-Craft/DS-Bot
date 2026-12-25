@@ -1367,7 +1367,7 @@ export function install(rt) {
   // through to the user's profile default model or races with Cordis HMR writes (#606).
   // Returns `undefined` when the host does not expose `agent.model.select` / `resolveCallConfig`,
   // letting `selectSessionModel` fall back to `sessionController.selectModel`.
-  async function selectOnAgent(sessionId, route, beforeSelect) {
+  async function selectOnAgent(sessionId, route, beforeSelect, onSelect) {
     const service = llm()
     if (typeof service?.resolveCallConfig !== 'function') return undefined
     advanceWriteGeneration(sessionId)
@@ -1402,6 +1402,9 @@ export function install(rt) {
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
       beforeSelect?.()
       advanceWriteGeneration(sessionId)
+      // Report the mutation boundary itself: everything before `agent.model.select`
+      // leaves the live Session untouched, while a flush or later check may fail after it.
+      onSelect?.()
       agent.model.select(selected)
       const sessions = serviceOf(ctx, 'sessions')
       if (agent.session !== undefined && typeof sessions?.flush === 'function') {
@@ -1412,7 +1415,7 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, beforeSelect, persist = true } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, beforeSelect, persist = true, onSelect } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
       if (llm() === undefined || readOnly()) return
@@ -1445,17 +1448,21 @@ export function install(rt) {
         try {
           beforeSelect?.()
           advanceWriteGeneration(sessionId)
-          const applied = await selectOnAgent(sessionId, route, beforeSelect)
+          const applied = await selectOnAgent(sessionId, route, beforeSelect, onSelect)
           if (applied !== undefined) {
             direct = true
             return applied
           }
           if (llm() === undefined || readOnly()) return { selected: route }
           beforeSelect?.()
-          return await ctx.sessionController.selectModel({
+          const result = await ctx.sessionController.selectModel({
             sessionId, provider, model,
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
           })
+          // selectModel resolves only after it recorded the selection on the live Session;
+          // a rejection is a validation refusal that leaves the Session untouched.
+          onSelect?.()
+          return result
         } catch (error) {
           if (rt.isCorruptSessionError?.(error)) {
             throw await rt.decorateCorruptSessionError(sessionId, error)
@@ -1750,7 +1757,7 @@ export function install(rt) {
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     return { route, modelScope }
   }
-  async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true, onProbe } = {}) {
+  async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true, onSelect } = {}) {
     beforeSelect?.()
     if (readOnly()) return
     if (missingRoomSessions.has(sessionId)) {
@@ -1769,15 +1776,14 @@ export function install(rt) {
         // room.model, then immediately apply the image-capable route so group image uploads
         // keep working.
         const { route: pickedRoute, modelScope: pickedScope } = await roomSelectionRoute(sessionId, room, room.model, explicitEffort)
-        await selectSessionModel(sessionId, pickedRoute, { force: true, modelScope: pickedScope, beforeSelect, persist: false })
-        onProbe?.()
+        await selectSessionModel(sessionId, pickedRoute, { force: true, modelScope: pickedScope, beforeSelect, persist: false, onSelect })
         beforeSelect()
       }
       // The level the user picked for the group, while the model it runs on serves it.
       const { route, modelScope } = await roomSelectionRoute(sessionId, room, ref, ref === room?.model ? explicitEffort : undefined)
       const applied = sessionSelections.get(sessionId)
       if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
-      const result = await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect, persist })
+      const result = await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect, persist, onSelect })
       beforeSelect?.()
       if (llm() === undefined || readOnly()) return
       roomRetry.delete(sessionId)
@@ -1850,7 +1856,7 @@ export function install(rt) {
     try {
       const selection = await applyRoomSelection(sessionId, candidate, {
         force: true, beforeSelect: live, explicitEffort: level, persist: false,
-        onProbe: () => { sessionTouched = true },
+        onSelect: () => { sessionTouched = true },
       })
       sessionTouched = true
       await rt.save({
