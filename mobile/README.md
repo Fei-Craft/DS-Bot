@@ -17,6 +17,7 @@ Requires Node `24`. iOS requires Xcode on macOS; Android requires the Android SD
 ```sh
 npm ci --prefix ../link && npm ci
 npm run typecheck    # TypeScript check
+npm run lint         # React hook lint (oxlint)
 npm test             # Node unit tests & UI architecture guard
 npm run ios          # build and open in the iOS Simulator
 npm run android      # build and open in the Android emulator
@@ -37,4 +38,4 @@ npx expo run:android --device <emulator>   # rebuild native project when native 
 
 - **Android**: `.github/workflows/release.yml` builds and signs the APK (when `mobile/` changed or `force_android` is selected).
 - **iOS**: account setup, archive/upload commands, and troubleshooting live in [docs/plans/2026-11-13-ios-release.md](../docs/plans/2026-11-13-ios-release.md). With Apple signing env vars set, `npm run ios:archive` exports `ios/build/export/DSBot.ipa` and `sh scripts/ios-archive.sh --upload` uploads to TestFlight.
-- **CI**: `test.yml` runs `typecheck` and `npm test` on PRs touching `mobile/` or `link/`. Unsigned iOS simulator builds (`mobile-ios`) live in `.github/workflows/package.yml` (`Package & Native`: daily `dev` Nightly, release/hotfix PRs to `main`, packaging workflow edits, manual dispatch, or opt-in `ci/full-package` PRs).
+- **CI**: `test.yml` runs `typecheck`, `lint`, `export:web`, and `npm test` on PRs touching `mobile/` or `link/`. Unsigned iOS simulator builds (`mobile-ios`) live in `.github/workflows/package.yml` (`Package & Native`: daily `dev` Nightly, release/hotfix PRs to `main`, packaging workflow edits, manual dispatch, or opt-in `ci/full-package` PRs).

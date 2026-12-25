@@ -36,6 +36,28 @@ export const VALUE_FLAGS = new Set([
   '--env-file-if-exists',
 ])
 
+export const BOOLEAN_FLAGS = new Set([
+  '--test-only',
+  '--test-force-exit',
+  '--test-update-snapshots',
+  '--experimental-test-coverage',
+  '--experimental-test-module-mocks',
+  '--experimental-test-snapshots',
+  '--watch',
+  '-w',
+  '--watch-preserve-output',
+  '--trace-warnings',
+  '--trace-deprecation',
+  '--throw-deprecation',
+  '--pending-deprecation',
+  '--trace-uncaught',
+  '--enable-source-maps',
+  '--expose-gc',
+  '--inspect',
+  '--inspect-brk',
+  '--inspect-wait',
+])
+
 function collectTests(dir, rootDir, out) {
   if (!existsSync(dir)) return
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -56,11 +78,24 @@ export function hasPositionalTarget(extraArgs) {
     if (arg.startsWith('-')) {
       const eq = arg.indexOf('=')
       const flagName = eq === -1 ? arg : arg.slice(0, eq)
-      if (eq === -1 && VALUE_FLAGS.has(flagName)) {
-        if (i + 1 >= extraArgs.length) {
-          throw new Error(`run-tests: missing value for option ${flagName}`)
+      if (eq === -1) {
+        if (VALUE_FLAGS.has(flagName)) {
+          if (i + 1 >= extraArgs.length) {
+            throw new Error(`run-tests: missing value for option ${flagName}`)
+          }
+          i += 1
+        } else if (
+          !BOOLEAN_FLAGS.has(flagName) &&
+          !flagName.startsWith('--no-') &&
+          i + 1 < extraArgs.length &&
+          !extraArgs[i + 1].startsWith('-') &&
+          !TEST_FILE_RE.test(extraArgs[i + 1])
+        ) {
+          // Conservatively treat unlisted Node CLI flags (e.g. --title, --input-type,
+          // --watch-path, --disable-warning) as value-taking when followed by a non-test-file
+          // argument so their value is not mistaken for a positional test target.
+          i += 1
         }
-        i += 1
       }
     } else {
       return true
