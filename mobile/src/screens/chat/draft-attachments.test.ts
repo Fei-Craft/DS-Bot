@@ -1,18 +1,26 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { LEGACY_SINGLE_MAX_BYTES, uploadAttachment, type PickedAttachment, type UploadOptions, type UploadedStage } from '../../team/upload.ts'
 import { MAX_DOCUMENTS } from './documents.ts'
 import {
   HOST_STAGED_DISK_QUOTA_BYTES,
   HOST_STAGED_MEMORY_QUOTA_BYTES,
+  HOST_STAGED_TTL_MS,
+  abortOutboxAttachments,
   clearAllDraftAttachments,
   clearHostDraftAttachments,
+  clearPendingHostAborts,
   draftAttachmentsOf,
   enqueueDraftAttachments,
+  flushPendingHostAborts,
   hostAttachmentBytes,
   hostAttachmentCount,
   hostOutboxAttachmentCount,
+  hostTeardownGeneration,
   onClearAllDraftAttachments,
+  pendingHostAbortCount,
+  pruneExpiredOutbox,
   releaseOutboxAttachments,
   removeDraftAttachment,
   retryDraftAttachment,
@@ -974,3 +982,172 @@ test('uploadAttachment aborts late-resolving stage-upload-start for both 1-RTT a
   await flush()
   assert.deepEqual(chunkAborted, [{ uploadId: 'orphan-upload-id' }])
 })
+
+test('hostTeardownGeneration increments per-host on clearHostDraftAttachments and globally on clearAllDraftAttachments', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const genA0 = hostTeardownGeneration('host-a')
+  const genB0 = hostTeardownGeneration('host-b')
+
+  await clearHostDraftAttachments('host-a')
+  assert.equal(hostTeardownGeneration('host-a'), genA0 + 1)
+  assert.equal(hostTeardownGeneration('host-b'), genB0)
+
+  await clearAllDraftAttachments()
+  assert.equal(hostTeardownGeneration('host-a'), genA0 + 2)
+  assert.equal(hostTeardownGeneration('host-b'), genB0 + 1)
+})
+
+test('trackOutboxAttachments rejects when non-evictable occupancy exceeds count or byte quota without evicting inactive drafts', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const { uploads, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatInactive = `${hostA}:bot:inactive`
+  const chatActive = `${hostA}:bot:active`
+
+  // Inactive chat has a 20 MiB draft that must NOT be evicted if admission fails.
+  const inactiveItem = makeItem('inactive-1', { kind: 'file', size: 20 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatInactive, [inactiveItem], { ...baseOptions, maxFileBytes: 128 * 1024 * 1024 }).error, null)
+  await flush()
+  uploads[0].resolve({ id: 'staged-inactive', kind: 'file', size: 20 * 1024 * 1024 })
+  await flush()
+
+  // Active chat holds 100 MiB disk draft (non-evictable).
+  const activeItem = makeItem('active-1', { kind: 'file', size: 100 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatActive, [activeItem], { ...baseOptions, maxFileBytes: 128 * 1024 * 1024 }).error, null)
+  await flush()
+  uploads[1].resolve({ id: 'staged-active', kind: 'file', size: 100 * 1024 * 1024 })
+  await flush()
+
+  // Retrying an outbox attachment of 40 MiB on chatActive: active (100) + incoming (40) > 128 MiB -> must reject.
+  const outboxAtt = {
+    item: makeItem('outbox-over', { kind: 'file', size: 40 * 1024 * 1024 }),
+    status: 'uploading' as const,
+    progress: 0,
+    handle: {},
+  }
+  const rejected = trackOutboxAttachments(chatActive, [outboxAtt], { call: baseOptions.call, canChunkUpload: true })
+  assert.equal(rejected.ok, false)
+  assert.ok(rejected.error !== null)
+  assert.equal(draftAttachmentsOf(chatInactive).length, 1, 'rejected trackOutboxAttachments must not evict inactive drafts')
+  assert.equal(hostOutboxAttachmentCount(hostA), 0)
+
+  // Legacy oversized uncommitted outbox attachment is also rejected.
+  const legacyRes = trackOutboxAttachments(chatActive, [outboxAtt], { call: baseOptions.call, canChunkUpload: false })
+  assert.equal(legacyRes.ok, false)
+  assert.match(String(legacyRes.error), /2\.8 MB/)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('failed or offline stage-upload-abort is queued per host and flushed on reconnect', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+
+  // Stage an attachment with a default transport call that rejects when offline.
+  let online = true
+  const sentAborts: Array<Record<string, unknown>> = []
+  const call: AttachmentCall = async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') {
+      if (!online) throw new Error('offline')
+      sentAborts.push(payload as Record<string, unknown>)
+      return {}
+    }
+    return {}
+  }
+
+  const item = makeItem('offline-abort', { kind: 'file', size: 1024 })
+  const res = enqueueDraftAttachments(chatA, [item], {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-offline-1', kind: 'file', size: 1024 }),
+  })
+  assert.equal(res.error, null)
+  await flush()
+
+  // Go offline before clearing host: abort fails and must be queued for reconnect.
+  online = false
+  await clearHostDraftAttachments(hostA, call)
+  assert.equal(sentAborts.length, 0)
+  assert.equal(pendingHostAbortCount(hostA), 1)
+
+  // Flush while still offline: stays queued.
+  await flushPendingHostAborts(hostA, call)
+  assert.equal(pendingHostAbortCount(hostA), 1)
+
+  // Reconnect and flush: abort succeeds and queue empties.
+  online = true
+  await flushPendingHostAborts(hostA, call)
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.deepEqual(sentAborts, [{ uploadId: undefined, id: 'staged-offline-1' }])
+
+  clearPendingHostAborts()
+})
+
+test('pruneExpiredOutbox releases entries past 30-min TTL and abortOutboxAttachments frees quota while keeping local files', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const { uploads, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+
+  const item1 = makeItem('ttl-1', { kind: 'file', size: 2 * 1024 * 1024 })
+  enqueueDraftAttachments(chatA, [item1], baseOptions)
+  await flush()
+  uploads[0].resolve({ id: 'staged-ttl-1', kind: 'file', size: 2 * 1024 * 1024 })
+  await flush()
+
+  const taken1 = takeDraftAttachments(chatA)
+  assert.equal(hostOutboxAttachmentCount(hostA), 1)
+  assert.equal(taken1[0]?.stagedId, 'staged-ttl-1')
+
+  // Before 30 minutes, still tracked.
+  pruneExpiredOutbox(Date.now() + HOST_STAGED_TTL_MS - 1000)
+  assert.equal(hostOutboxAttachmentCount(hostA), 1)
+
+  // Past 30 minutes, pruned and stale stagedId cleared.
+  pruneExpiredOutbox(Date.now() + HOST_STAGED_TTL_MS + 1000)
+  assert.equal(hostOutboxAttachmentCount(hostA), 0)
+  assert.equal(taken1[0]?.stagedId, undefined)
+  assert.equal(item1.cleaned, false)
+
+  // abortOutboxAttachments with cleanupLocal=false releases quota, aborts host, and preserves local file.
+  const item2 = makeItem('fail-2', { kind: 'file', size: 2 * 1024 * 1024 })
+  enqueueDraftAttachments(chatA, [item2], baseOptions)
+  await flush()
+  uploads[1].resolve({ id: 'staged-fail-2', kind: 'file', size: 2 * 1024 * 1024 })
+  await flush()
+  const taken2 = takeDraftAttachments(chatA)
+  assert.equal(hostOutboxAttachmentCount(hostA), 1)
+
+  const abortedOnCall: Array<Record<string, unknown>> = []
+  await abortOutboxAttachments(hostA, taken2, async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') abortedOnCall.push(payload as Record<string, unknown>)
+    return {}
+  }, false)
+  assert.equal(hostOutboxAttachmentCount(hostA), 0)
+  assert.equal(taken2[0]?.stagedId, undefined)
+  assert.equal(item2.cleaned, false, 'non-discard send failure must keep local cached file for retry')
+  assert.deepEqual(abortedOnCall, [{ uploadId: undefined, id: 'staged-fail-2' }])
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failure abort, and post-readChat outbox presence', () => {
+  const src = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
+  assert.match(src, /const startGen = hostTeardownGeneration\(hostId\)/)
+  assert.match(src, /if \(inflightAbort\?\.signal\.aborted \|\| tornDown\(\)\)/)
+  assert.match(src, /const tracked = trackOutboxAttachments\([\s\S]*?if \(!tracked\.ok\)/)
+  assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
+  assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
+})
+

@@ -6,7 +6,7 @@ import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
-import { clearAllDraftAttachments, clearHostDraftAttachments } from '../screens/chat/draft-attachments.ts'
+import { clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts } from '../screens/chat/draft-attachments.ts'
 import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { registerHostPushEndpoint, setForegroundLinkDialing, setForegroundLinkOnline, syncBackgroundConnectionSubtitle, syncPushEndpointWithHost, unregisterHostPushEndpoint } from './notification-bridge.ts'
@@ -62,6 +62,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(computer.hostDeviceId, true)
       void syncBackgroundConnectionSubtitle(true, computer.name)
       void syncPushEndpointWithHost(computer.hostDeviceId, rawCall, hello.capabilities)
+      void flushPendingHostAborts(computer.hostDeviceId, rawCall)
     },
     onDisconnected: () => {
       setForegroundLinkOnline(computer.hostDeviceId, false)
