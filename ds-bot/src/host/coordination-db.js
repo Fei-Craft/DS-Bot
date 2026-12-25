@@ -1651,6 +1651,12 @@ export function openCoordinationDb({
   // active live turns/approvals are gated at session dispatch by `dsh-adapter.js` (#2808);
   // other non-group works exclude held/dead call children so a paused or needs_verification
   // wait never starves sibling results.
+  const hasActiveDispatchedSessions = workRow => {
+    if (!workRow || workRow.kind === 'foreground') return false
+    const list = fromJson(workRow.meta_json)?.dispatchedSessions
+    return Array.isArray(list) && list.length > 0
+  }
+
   const blockingRequiredWaitsFor = workRow => {
     if (isGroupRelayWork(workRow)) return stmt.countOpenRequiredWaits.get(workRow.work_id).n
     if (workRow?.kind === 'foreground') return 0
@@ -2519,8 +2525,9 @@ export function openCoordinationDb({
 
       const workRow = stmt.getWork.get(waitRow.work_id)
       const afterBlocking = workRow ? blockingRequiredWaitsFor(workRow) : 0
+      const hasDispatched = hasActiveDispatchedSessions(workRow)
       let workWoken = false
-      const allRequiredCleared = beforeRequired > 0 && afterRequired === 0
+      const allRequiredCleared = beforeRequired > 0 && afterRequired === 0 && !hasDispatched
       const allBlockingCleared = beforeBlocking > 0 && afterBlocking === 0
       const canWakeNullClaimRunning = workRow?.status === 'running'
         && workRow.claim_token === null
@@ -3068,7 +3075,7 @@ export function openCoordinationDb({
       const remainingWaking = db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND read_at IS NULL AND kind != 'note'")
         .get(workId).n
       if (remainingWaking === 0 && work.status === 'queued') {
-        const nextStatus = stmt.countOpenRequiredWaits.get(workId).n > 0 ? 'waiting' : 'idle'
+        const nextStatus = (stmt.countOpenRequiredWaits.get(workId).n > 0 || hasActiveDispatchedSessions(work)) ? 'waiting' : 'idle'
         db.prepare('UPDATE works SET status = ?, last_consumed_seq = MAX(last_consumed_seq, ?), updated_at = ? WHERE work_id = ?')
           .run(nextStatus, contiguous, ts, workId)
         stmt.deleteReady.run(workId)

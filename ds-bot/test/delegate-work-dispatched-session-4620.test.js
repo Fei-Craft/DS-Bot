@@ -2228,4 +2228,51 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   await settled(() => host2.rt.coordDb.getWork(wAId).status === 'done')
   assert.equal(host2.rt.coordDb.getWork(wAId).status, 'done')
   assert.ok(host2.rt.coordDb.listInbox(wBId).some(m => /wB-child-1 receipt/.test(m.payload?.renderedText ?? m.bodyPreview ?? '')))
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wBId).workRef, reason: 'cleanup' }, 'a')
+
+  // 5) R22-P1 + P2: resolveWait (wake: true / wake: false) and dropUnreadInboxSeq respect active
+  //    meta.dispatchedSessions (staying `waiting`), and hydrateDispatchedSessions prefers live logicalAddress over stale sessionId.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'resolveWait + dropUnreadInboxSeq + stale sessionId hydration', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId].includes(m.source.coordWorkId)))
+  const wCMsg = h2Followups().findLast(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId].includes(m.source.coordWorkId))
+  const wCId = wCMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 8 })
+  host2.emit('b', 'user/message', { content: wCMsg.content, source: wCMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wC', name: 'create_session', arguments: '{"title":"wC-child"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wC', content: [{ type: 'text', text: '{"session_id":"wC-child-1"}' }] } })
+  host2.rt.coordDb.addWait({ waitId: 'wait-c-1', workId: wCId, kind: 'user_question', targetId: 'qc-1', required: true })
+  host2.rt.coordDb.addWait({ waitId: 'wait-c-2', workId: wCId, kind: 'user_question', targetId: 'qc-2', required: true })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on questions and wC-child-1.'))
+  host2.emit('b', 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+  assert.equal(host2.rt.coordDb.getWork(wCId).status, 'waiting')
+
+  // Closing first required wait (wake: true) and last required wait (wake: false) while wC-child-1 is active must keep `waiting`.
+  host2.rt.coordDb.resolveWait({ waitId: 'wait-c-1', wake: true })
+  assert.equal(host2.rt.coordDb.getWork(wCId).status, 'waiting', 'resolveWait(wake:true) must NOT wake while dispatchedSessions active')
+  host2.rt.coordDb.resolveWait({ waitId: 'wait-c-2', wake: false })
+  assert.equal(host2.rt.coordDb.getWork(wCId).status, 'waiting', 'resolveWait(wake:false) must NOT drop to idle while dispatchedSessions active')
+
+  // Queue a temporary revise then drop it via dropUnreadInboxSeq -> must park back in `waiting` (not `idle`).
+  const tmpRev = host2.rt.coordDb.receiveMessage({ workId: wCId, kind: 'revise', bodyPreview: 'temp', payload: { text: 'temp' }, wake: true })
+  assert.equal(host2.rt.coordDb.getWork(wCId).status, 'queued')
+  assert.equal(host2.rt.coordDb.dropUnreadInboxSeq(wCId, tmpRev.message.seq), true)
+  assert.equal(host2.rt.coordDb.getWork(wCId).status, 'waiting', 'dropUnreadInboxSeq must park in waiting while dispatchedSessions active')
+
+  // Stale work.sessionId pointing to an archived part while logicalAddress resolves to live 'b' -> hydration binds to 'b'.
+  host2.rt.state.bots.b.segments = [{ sessionId: 'archived-old-part-b' }]
+  host2.rt.coordDb.rebindSession(wCId, 'archived-old-part-b')
+  await host2.rt.stopDispatchedSessions('b', { workId: wCId })
+  host2.rt.coordDb.updateWorkMeta(wCId, meta => ({
+    ...meta,
+    dispatchedSessions: [{
+      childKey: 'wC-child-2',
+      childSessionId: 'wC-child-2',
+      parentSessionId: 'archived-old-part-b',
+      since: Date.now(),
+      deadlineAt: Date.now() + 60_000,
+    }],
+  }))
+  host2.rt.hydrateDispatchedSessions()
+  assert.equal(host2.rt.hasDispatchedSessions('b', wCId), true, 'hydrateDispatchedSessions must prefer live logicalAddress over stale archived work.sessionId')
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wCId).workRef, reason: 'cleanup' }, 'a')
 })

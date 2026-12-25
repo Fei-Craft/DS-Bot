@@ -1100,8 +1100,8 @@ export function install(rt) {
         const surviving = []
         for (const item of list) {
           if (!item || typeof item !== 'object') continue
-          const parentSid = work.sessionId
-            ?? (work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined)
+          const parentSid = (work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined)
+            ?? work.sessionId
             ?? (typeof item.parentSessionId === 'string' && item.parentSessionId !== '' ? item.parentSessionId : undefined)
           const childKey = typeof item.childKey === 'string' && item.childKey !== ''
             ? item.childKey

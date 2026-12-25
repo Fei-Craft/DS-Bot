@@ -3666,8 +3666,8 @@ export function install(rt) {
     }
     const isPausedHold = work.status === 'paused' || work.status === 'needs_verification'
     const eligibleStatus = onlyWhenWaiting
-      ? (work.status === 'waiting' || work.status === 'queued' || isPausedHold)
-      : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued' || isPausedHold)
+      ? (work.status === 'waiting' || work.status === 'queued' || work.status === 'idle' || isPausedHold)
+      : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued' || work.status === 'idle' || isPausedHold)
     if (!eligibleStatus) {
       if (!siblingsActive && kick) void kickScheduler({ workId })
       return
