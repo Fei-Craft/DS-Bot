@@ -39567,6 +39567,12 @@ function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.loc
 // src/client/team-core/feed.js
 init_text();
 var DEFAULT_RECONNECT_NOTICE_MS = 2e3;
+function isWindowWatching() {
+  if (typeof document === "undefined") return true;
+  if (document.hidden === true || document.visibilityState === "hidden") return false;
+  if (typeof document.hasFocus === "function" && document.hasFocus() === false) return false;
+  return true;
+}
 function createFeedController({
   store,
   sessionStore,
@@ -39620,7 +39626,7 @@ function createFeedController({
       if (!isReplay && !coveredByFacts) {
         if (item.kind === "bot") {
           if (streamingReply.delete(sessionId)) onNoteLive?.(sessionId, "reply", null);
-          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())) setStatus(sessionId, { completionUnread: true });
+          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot()) || !isWindowWatching()) setStatus(sessionId, { completionUnread: true });
         }
         let effectiveTurn = null;
         editRow(sessionId, (row) => {
@@ -39658,7 +39664,7 @@ function createFeedController({
       const prevSeq = hasSeq ? lastGroupNoticeSeq.get(roomSession) ?? -1 : -1;
       const isReplay = hasSeq && data.seq <= prevSeq;
       if (hasSeq && !isReplay) lastGroupNoticeSeq.set(roomSession, data.seq);
-      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()))) setStatus(roomSession, { completionUnread: true });
+      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()) || !isWindowWatching())) setStatus(roomSession, { completionUnread: true });
       if (data.text && !isReplay) {
         editRow(roomSession, (row) => {
           const next = appendTurnOutline(row, {
@@ -110680,7 +110686,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   }, []);
   (0, import_react114.useEffect)(() => {
     const prefs = current;
-    const open = document.hasFocus?.() !== false && document.visibilityState !== "hidden";
+    const open = document.hasFocus?.() !== false && document.hidden !== true && document.visibilityState !== "hidden";
     const rows2 = notificationRows({ statuses, roster });
     const next = /* @__PURE__ */ new Map();
     for (const row of rows2) {

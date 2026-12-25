@@ -7,6 +7,14 @@ import { appendTurnOutline } from './sessions.js'
 
 const DEFAULT_RECONNECT_NOTICE_MS = 2_000
 
+// Matches NotificationWatcher's view of whether the user is actively looking at the window.
+export function isWindowWatching() {
+  if (typeof document === 'undefined') return true
+  if (document.hidden === true || document.visibilityState === 'hidden') return false
+  if (typeof document.hasFocus === 'function' && document.hasFocus() === false) return false
+  return true
+}
+
 export function createFeedController({
   store,
   sessionStore,
@@ -69,7 +77,7 @@ export function createFeedController({
           if (streamingReply.delete(sessionId)) onNoteLive?.(sessionId, 'reply', null)
           // Set completionUnread BEFORE updating turnOutline so watchBotCompletions sees the
           // unread flag on the first turnOutline snapshot for a background Bot.
-          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())) setStatus(sessionId, { completionUnread: true })
+          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot()) || !isWindowWatching()) setStatus(sessionId, { completionUnread: true })
         }
         let effectiveTurn = null
         editRow(sessionId, (row) => {
@@ -109,7 +117,7 @@ export function createFeedController({
       const prevSeq = hasSeq ? (lastGroupNoticeSeq.get(roomSession) ?? -1) : -1
       const isReplay = hasSeq && data.seq <= prevSeq
       if (hasSeq && !isReplay) lastGroupNoticeSeq.set(roomSession, data.seq)
-      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()))) setStatus(roomSession, { completionUnread: true })
+      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()) || !isWindowWatching())) setStatus(roomSession, { completionUnread: true })
       if (data.text && !isReplay) {
         editRow(roomSession, (row) => {
           const next = appendTurnOutline(row, {

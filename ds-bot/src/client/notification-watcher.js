@@ -92,7 +92,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
 
   useEffect(() => {
     const prefs = current
-    const open = document.hasFocus?.() !== false && document.visibilityState !== 'hidden'
+    const open = document.hasFocus?.() !== false && document.hidden !== true && document.visibilityState !== 'hidden'
     const rows = notificationRows({ statuses, roster })
     const next = new Map()
     for (const row of rows) {

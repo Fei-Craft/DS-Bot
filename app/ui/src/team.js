@@ -23,6 +23,7 @@ import {
   createBrowserController,
   createDraftFiles,
   createFeedController,
+  isWindowWatching,
   createNavigationActions,
   createSessionStore,
   createSource,
@@ -1236,13 +1237,15 @@ export function createTeam({ onPluginsChange } = {}) {
   surface.subscribe(syncHistory)
   roster.subscribe(syncHistory)
   const isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true
+  const clearActiveUnreadIfWatching = () => {
+    if (isCovered(ui.getSnapshot()) || !isWindowWatching()) return
+    const active = shown.getSnapshot()
+    if (active) setStatus(active, { completionUnread: false })
+  }
   let wasCovered = isCovered(ui.getSnapshot())
   ui.subscribe(() => {
     const covered = isCovered(ui.getSnapshot())
-    if (wasCovered && !covered) {
-      const active = shown.getSnapshot()
-      if (active) setStatus(active, { completionUnread: false })
-    }
+    if (wasCovered && !covered) clearActiveUnreadIfWatching()
     wasCovered = covered
   })
 
@@ -1298,9 +1301,14 @@ export function createTeam({ onPluginsChange } = {}) {
       if (stopped) return
       if (document.hidden) stopTimer()
       else {
+        clearActiveUnreadIfWatching()
         read()
         startTimer()
       }
+    }
+    const onFocus = () => {
+      if (stopped) return
+      clearActiveUnreadIfWatching()
     }
     const stopPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     read()
@@ -1387,6 +1395,7 @@ export function createTeam({ onPluginsChange } = {}) {
     ]
     if (typeof document === 'undefined' || !document.hidden) startTimer()
     if (typeof document?.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
+    if (typeof globalThis.window?.addEventListener === 'function') globalThis.window.addEventListener('focus', onFocus)
     return () => {
       stopped = true
       stopPluginSurface()
@@ -1403,6 +1412,7 @@ export function createTeam({ onPluginsChange } = {}) {
       for (const cleanup of cleanups) cleanup()
       stopTimer()
       if (typeof document?.removeEventListener === 'function') document.removeEventListener('visibilitychange', onVisibility)
+      if (typeof globalThis.window?.removeEventListener === 'function') globalThis.window.removeEventListener('focus', onFocus)
     }
   }
 

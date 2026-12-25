@@ -14,7 +14,7 @@ export {
 export { createTeamStore, readSavedPrefs, persistPrefs } from './store.js'
 export { createTeamPull, diffLiveRosterFields, collectRemovedChatIds, LIVE_ROSTER_FIELDS } from './pull.js'
 export { createSessionStore, createBus, appendTurnOutline, EMPTY_PENDING } from './sessions.js'
-export { createFeedController } from './feed.js'
+export { createFeedController, isWindowWatching } from './feed.js'
 export {
   pendingFailedByChat,
   heldFailedUrls,

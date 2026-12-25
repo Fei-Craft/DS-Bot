@@ -302,7 +302,9 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   let intervalsStarted = 0
   let intervalsCleared = 0
   const docListeners = new Map()
+  const winListeners = new Map()
   let isHidden = false
+  let isFocused = true
   let rosterValue = {
     revision: 1,
     modelsKey: 'm1',
@@ -375,12 +377,14 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
     navigator: { language: 'en' },
     document: {
       get hidden() { return isHidden },
+      get visibilityState() { return isHidden ? 'hidden' : 'visible' },
+      hasFocus() { return isFocused },
       addEventListener(type, fn) { docListeners.set(type, fn) },
       removeEventListener(type) { docListeners.delete(type) },
     },
     window: {
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type, fn) { winListeners.set(type, fn) },
+      removeEventListener(type) { winListeners.delete(type) },
       localStorage,
     },
     setInterval(fn) { intervalsStarted += 1; intervalCb = fn; return intervalsStarted },
@@ -471,6 +475,32 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false, 'dismissing New chat reveals r1 and clears its unread flag')
   team.actions.openSession('b1')
   assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false)
+
+  // 4b. Issue #4569: minimized/unfocused replies mark the active chat unread, and clearing waits until visible + focused + uncovered.
+  isHidden = true
+  isFocused = false
+  docListeners.get('visibilitychange')()
+  sandbox.__feedCb('message', { botId: 'b1', sessionId: 'b1', item: { kind: 'bot', text: 'while minimized', time: 113, seq: 17 } })
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'active chat reply marks unread while hidden')
+  // Restoring behind another window (visible, still unfocused) keeps unread set.
+  isHidden = false
+  docListeners.get('visibilitychange')()
+  await tick()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'restoring without focus keeps unread set')
+  // Focusing while uncovered clears unread on the active chat.
+  isFocused = true
+  winListeners.get('focus')()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false, 'focusing restored uncovered chat clears unread')
+  // Closing Inbox while unfocused must not clear unread before focus returns.
+  isFocused = false
+  team.actions.openInbox()
+  sandbox.__feedCb('message', { botId: 'b1', sessionId: 'b1', item: { kind: 'bot', text: 'while unfocused and covered', time: 114, seq: 18 } })
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true)
+  team.actions.closeInbox()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'uncovering while unfocused keeps unread set')
+  isFocused = true
+  winListeners.get('focus')()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false, 'regaining focus after uncovering clears unread')
 
   // 5. Deleting a bot in a roster update prunes its sessionId from sessions, status, sent, and sessionHooks.
   team.actions.noteSent('b2')
