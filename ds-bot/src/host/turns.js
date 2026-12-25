@@ -4185,6 +4185,65 @@ export function install(rt) {
     rt.touchRoomTurn?.(id)
   })
 
+  const trackPtcDispatchStartWork = (id, entry, data, time) => {
+    const subCallId = data?.subCallId
+    if (subCallId === undefined) return
+    const name = String(data?.name ?? '')
+    const parentCallId = data?.parentCallId
+    const rootCallId = data?.rootCallId
+    const ptcOwner = lookupPtcCallWorkOwner(id, parentCallId, rootCallId)
+    if (PROGRAM_TOOLS.has(name)) {
+      rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? {
+        workId: resolveActiveWorkId(id, entry),
+        parentTurn: entry?.turn,
+      })
+    } else if (isCreateSessionTool(name)) {
+      let map = pendingCreateSessionCalls.get(id)
+      if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
+      map.set(subCallId, {
+        name,
+        args: safeParseJsonObject(data?.arguments ?? '{}'),
+        workId: ptcOwner !== undefined ? ptcOwner.workId : resolveActiveWorkId(id, entry),
+        ownerKnown: ptcOwner !== undefined,
+        parentTurn: ptcOwner?.parentTurn ?? entry?.turn,
+        since: time ?? Date.now(),
+      })
+    } else if (isCloseSessionTool(name)) {
+      let map = pendingCloseSessionCalls.get(id)
+      if (map === undefined) pendingCloseSessionCalls.set(id, map = new Map())
+      map.set(subCallId, { name, args: safeParseJsonObject(data?.arguments ?? '{}') })
+    }
+  }
+
+  const trackPtcDispatchEndWork = (id, entry, data, metaName) => {
+    const subCallId = data?.subCallId
+    const ptcToolName = metaName
+      ?? (typeof data?.name === 'string' ? data.name : undefined)
+      ?? pendingCreateSessionCalls.get(id)?.get(subCallId)?.name
+      ?? pendingCloseSessionCalls.get(id)?.get(subCallId)?.name
+    if (ptcToolName === undefined) return
+    const ptcIsError = data?.isError === true || data?.ok === false || data?.error !== undefined
+    if (isCreateSessionTool(ptcToolName)) {
+      recordCreateSessionResult(id, entry, {
+        callId: subCallId,
+        name: ptcToolName,
+        args: data?.arguments === undefined ? undefined : safeParseJsonObject(data.arguments),
+        content: data?.content,
+        isError: ptcIsError,
+        parentCallId: data?.parentCallId,
+        rootCallId: data?.rootCallId,
+      })
+    } else if (isCloseSessionTool(ptcToolName)) {
+      recordCloseSessionResult(id, {
+        callId: subCallId,
+        name: ptcToolName,
+        args: data?.arguments === undefined ? undefined : safeParseJsonObject(data.arguments),
+        content: data?.content,
+        isError: ptcIsError,
+      })
+    }
+  }
+
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
@@ -4289,28 +4348,7 @@ export function install(rt) {
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (subCallId !== undefined) {
           guardOf(id).pendingArgs.set(subCallId, { name, sig: callSignatureOf(name, rawArgs) })
-          const ptcOwner = lookupPtcCallWorkOwner(id, parentCallId, rootCallId)
-          if (PROGRAM_TOOLS.has(name)) {
-            rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? {
-              workId: resolveActiveWorkId(id, entry),
-              parentTurn: entry.turn,
-            })
-          } else if (isCreateSessionTool(name)) {
-            let map = pendingCreateSessionCalls.get(id)
-            if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
-            map.set(subCallId, {
-              name,
-              args: safeParseJsonObject(event.data?.arguments ?? rawArgs),
-              workId: ptcOwner !== undefined ? ptcOwner.workId : resolveActiveWorkId(id, entry),
-              ownerKnown: ptcOwner !== undefined,
-              parentTurn: ptcOwner?.parentTurn ?? entry.turn,
-              since: event.time ?? Date.now(),
-            })
-          } else if (isCloseSessionTool(name)) {
-            let map = pendingCloseSessionCalls.get(id)
-            if (map === undefined) pendingCloseSessionCalls.set(id, map = new Map())
-            map.set(subCallId, { name, args: safeParseJsonObject(event.data?.arguments ?? rawArgs) })
-          }
+          trackPtcDispatchStartWork(id, entry, event.data, event.time)
         }
         if (isWorkTool(name) && rt.groupOwners.has(id)) rt.touchRoomWorkGrace?.(id, name)
         break
@@ -4364,30 +4402,7 @@ export function install(rt) {
             if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
           }
         }
-        const ptcToolName = meta?.name
-          ?? (typeof event.data?.name === 'string' ? event.data.name : undefined)
-          ?? pendingCreateSessionCalls.get(id)?.get(subCallId)?.name
-          ?? pendingCloseSessionCalls.get(id)?.get(subCallId)?.name
-        if (ptcToolName !== undefined) {
-          const ptcIsError = event.data?.isError === true || event.data?.ok === false || event.data?.error !== undefined
-          if (isCreateSessionTool(ptcToolName)) {
-            recordCreateSessionResult(id, entry, {
-              callId: subCallId,
-              name: ptcToolName,
-              content: event.data?.content,
-              isError: ptcIsError,
-              parentCallId: event.data?.parentCallId,
-              rootCallId: event.data?.rootCallId,
-            })
-          } else if (isCloseSessionTool(ptcToolName)) {
-            recordCloseSessionResult(id, {
-              callId: subCallId,
-              name: ptcToolName,
-              content: event.data?.content,
-              isError: ptcIsError,
-            })
-          }
-        }
+        trackPtcDispatchEndWork(id, entry, event.data, meta?.name)
         break
       }
       case 'tool/result': {
@@ -5930,6 +5945,30 @@ export function install(rt) {
     }
   })
 
+  // Observe non-persisted in-process PTC dispatches from background `run_code` scripts
+  // whose originating turn/step already closed, so `#W` work ownership of `create_session`
+  // and `close_session` is preserved without writing out-of-turn events to the v4 log.
+  ctx.on('ds-bot/ptc-dispatch', (payload) => {
+    if (!payload || typeof payload !== 'object') return
+    const id = payload.sessionId
+    if (typeof id !== 'string' || id === '' || (!rt.isBotSession(id) && !rt.roomOf(id))) return
+    const data = payload.data
+    if (!data || typeof data !== 'object') return
+    const entry = live.get(id)
+    if (payload.type === 'tool/ptc-dispatch-start') {
+      trackPtcDispatchStartWork(id, entry, data, payload.time)
+      return
+    }
+    if (payload.type === 'tool/ptc-dispatch') {
+      const subCallId = data.subCallId
+      if (entry !== undefined && subCallId !== undefined) endCall(id, entry, subCallId)
+      const guard = runawayGuards.get(id)
+      const meta = subCallId !== undefined ? guard?.pendingArgs.get(subCallId) : undefined
+      if (meta !== undefined) guard.pendingArgs.delete(subCallId)
+      trackPtcDispatchEndWork(id, entry, data, meta?.name)
+    }
+  })
+
   ctx.on('subagent/start', function (info) {
     const id = carrierKeyOf(this)?.session?.id
     const entry = id === undefined ? undefined : live.get(id)
@@ -5952,6 +5991,8 @@ export function install(rt) {
         rawResultValue: result?.value,
         content: result?.content,
         isError: result?.isError === true,
+        parentCallId: exec?.parent,
+        rootCallId: exec?.rootCallId,
       })
       return
     }

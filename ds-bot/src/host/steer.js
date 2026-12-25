@@ -822,46 +822,8 @@ export function install(rt) {
     if ((agent?.inbox?.nextStep ?? []).some(message => message?.source?.kind === 'user')) scheduleCut(id)
   })
 
-  ctx.on('session/event', (session, event) => {
-    const id = session?.id
-    if (id === undefined || !cuttableOf(id)) return
-    const track = stateOf(id)
+  const handleJobToolEvent = (track, event) => {
     switch (event.type) {
-      case 'step/start':
-        track.phase = 'prepare'
-        break
-      case 'assistant/message':
-        track.phase = 'tools'
-        break
-      case 'step/end':
-        track.phase = 'boundary'
-        break
-      case 'turn/start':
-      case 'turn/end':
-        track.phase = 'boundary'
-        track.cutting = false
-        track.cutAnchorId = undefined
-        break
-      case 'job/registered': {
-        const callId = event.data?.toolCall?.callId
-        if (callId !== undefined) {
-          track.jobsByCall.set(callId, event.data.jobId)
-          const set = track.jobWaiters.get(callId)
-          if (set !== undefined) { track.jobWaiters.delete(callId); wake(set, event.data.jobId) }
-        }
-        break
-      }
-      case 'job/settled':
-        if (event.data?.toolCall?.callId !== undefined) track.jobsByCall.delete(event.data.toolCall.callId)
-        if (event.data?.jobId !== undefined) {
-          if (track.detachedJobs.has(event.data.jobId)) {
-            track.settledJobs.add(event.data.jobId)
-            if (event.data.status === 'killed') track.settledKilledJobs.add(event.data.jobId)
-          } else {
-            track.killedJobs.delete(event.data.jobId)
-          }
-        }
-        break
       case 'tool/call':
       case 'tool/ptc-dispatch-start': {
         if (event.data?.name === 'job_kill' || event.data?.name === 'job_output') {
@@ -919,6 +881,55 @@ export function install(rt) {
         }
         break
       }
+    }
+  }
+
+  ctx.on('session/event', (session, event) => {
+    const id = session?.id
+    if (id === undefined || !cuttableOf(id)) return
+    const track = stateOf(id)
+    switch (event.type) {
+      case 'step/start':
+        track.phase = 'prepare'
+        break
+      case 'assistant/message':
+        track.phase = 'tools'
+        break
+      case 'step/end':
+        track.phase = 'boundary'
+        break
+      case 'turn/start':
+      case 'turn/end':
+        track.phase = 'boundary'
+        track.cutting = false
+        track.cutAnchorId = undefined
+        break
+      case 'job/registered': {
+        const callId = event.data?.toolCall?.callId
+        if (callId !== undefined) {
+          track.jobsByCall.set(callId, event.data.jobId)
+          const set = track.jobWaiters.get(callId)
+          if (set !== undefined) { track.jobWaiters.delete(callId); wake(set, event.data.jobId) }
+        }
+        break
+      }
+      case 'job/settled':
+        if (event.data?.toolCall?.callId !== undefined) track.jobsByCall.delete(event.data.toolCall.callId)
+        if (event.data?.jobId !== undefined) {
+          if (track.detachedJobs.has(event.data.jobId)) {
+            track.settledJobs.add(event.data.jobId)
+            if (event.data.status === 'killed') track.settledKilledJobs.add(event.data.jobId)
+          } else {
+            track.killedJobs.delete(event.data.jobId)
+          }
+        }
+        break
+      case 'tool/call':
+      case 'tool/ptc-dispatch-start':
+      case 'tool/result':
+      case 'tool/ptc-dispatch':
+        handleJobToolEvent(track, event)
+        break
       case 'agent/inbox/spliced':
         if (isUserSteer(event)) {
           const ownerBotId = rt.chatOwners.get(id)
@@ -932,5 +943,15 @@ export function install(rt) {
         }
         break
     }
+  })
+
+  // Observe non-persisted in-process PTC dispatches from background `run_code` scripts
+  // whose originating turn/step already closed so `job_kill`/`job_output` stay tracked.
+  ctx.on('ds-bot/ptc-dispatch', (payload) => {
+    const id = payload?.sessionId
+    if (typeof id !== 'string' || id === '' || !cuttableOf(id)) return
+    if (payload.type !== 'tool/ptc-dispatch-start' && payload.type !== 'tool/ptc-dispatch') return
+    if (!payload.data || typeof payload.data !== 'object') return
+    handleJobToolEvent(stateOf(id), { type: payload.type, data: payload.data })
   })
 }

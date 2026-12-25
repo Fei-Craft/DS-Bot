@@ -930,20 +930,40 @@ export class CodeModeExecutor {
           // `tool/ptc-dispatch` from its matching `tool/ptc-dispatch-start` payload.
           const dispatchArgs = cloneToolArgs(toolArgs)
           const nestedArgs = cloneToolArgs(toolArgs)
+          const emitInProcessDispatch = (type, data) => {
+            try {
+              self.ctx.emit?.('ds-bot/ptc-dispatch', {
+                sessionId,
+                type,
+                time: Date.now(),
+                ...(originTurn === undefined ? {} : { originTurn }),
+                data,
+              })
+            } catch (err) {
+              self.ctx.logger?.warn?.('ds-bot: in-process %s notification failed: %s', type, err)
+            }
+          }
+          const startData = {
+            rootCallId,
+            parentCallId: exec.callId,
+            subCallId,
+            name: toolName,
+            arguments: cloneToolArgs(dispatchArgs),
+          }
           let startAppended = false
           if (agent?.session?.append && self.canAppendToolEvent(agent, originLog)) {
             try {
-              agent.session.append('tool/ptc-dispatch-start', {
-                rootCallId,
-                parentCallId: exec.callId,
-                subCallId,
-                name: toolName,
-                arguments: cloneToolArgs(dispatchArgs),
-              })
+              agent.session.append('tool/ptc-dispatch-start', startData)
               startAppended = true
             } catch (err) {
               self.ctx.logger?.warn?.('ds-bot: ptc-dispatch-start log failed: %s', err)
             }
+          }
+          if (!startAppended) {
+            emitInProcessDispatch('tool/ptc-dispatch-start', {
+              ...startData,
+              arguments: cloneToolArgs(dispatchArgs),
+            })
           }
           const nestedExec = {
             callId: subCallId,
@@ -983,35 +1003,47 @@ export class CodeModeExecutor {
           for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
           if (result.concludesTurn) exec.concludeTurn?.()
 
-          if (startAppended && agent?.session?.append) {
-            const task = (async () => {
-              try {
-                const logged = await shapeDispatchLog(self.ctx, {
-                  exec,
-                  agent,
-                  subCallId,
-                  name: toolName,
-                  isError: result.isError,
-                  content: result.content,
-                })
-                if (!self.canAppendToolEvent(agent, originLog)) return
-                agent.session.append('tool/ptc-dispatch', {
-                  rootCallId,
-                  parentCallId: exec.callId,
-                  subCallId,
-                  name: toolName,
-                  arguments: cloneToolArgs(dispatchArgs),
-                  isError: result.isError,
-                  ...(result.error?.info === undefined ? {} : { error: result.error.info }),
-                  content: logged,
-                  ...(result.meta === undefined ? {} : { meta: result.meta }),
-                })
-              } catch (err) {
-                self.ctx.logger?.warn?.('ds-bot: ptc-dispatch log failed: %s', err)
+          const task = (async () => {
+            try {
+              const logged = await shapeDispatchLog(self.ctx, {
+                exec,
+                agent,
+                subCallId,
+                name: toolName,
+                isError: result.isError,
+                content: result.content,
+              })
+              const endData = {
+                rootCallId,
+                parentCallId: exec.callId,
+                subCallId,
+                name: toolName,
+                arguments: cloneToolArgs(dispatchArgs),
+                isError: result.isError,
+                ...(result.error?.info === undefined ? {} : { error: result.error.info }),
+                content: logged,
+                ...(result.meta === undefined ? {} : { meta: result.meta }),
               }
-            })().finally(() => { logWork.delete(task) })
-            logWork.add(task)
-          }
+              let endAppended = false
+              if (startAppended && agent?.session?.append && self.canAppendToolEvent(agent, originLog)) {
+                try {
+                  agent.session.append('tool/ptc-dispatch', endData)
+                  endAppended = true
+                } catch (err) {
+                  self.ctx.logger?.warn?.('ds-bot: ptc-dispatch log failed: %s', err)
+                }
+              }
+              if (!endAppended) {
+                emitInProcessDispatch('tool/ptc-dispatch', {
+                  ...endData,
+                  arguments: cloneToolArgs(dispatchArgs),
+                })
+              }
+            } catch (err) {
+              self.ctx.logger?.warn?.('ds-bot: ptc-dispatch log failed: %s', err)
+            }
+          })().finally(() => { logWork.delete(task) })
+          logWork.add(task)
           return result
         }
 

@@ -27,7 +27,7 @@ import { buildReplayPack, extractToolTrail } from '../src/host/context-pack.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviderGate } from '../src/host/provider-gate.js'
-import { diagnoseV4Log, parseSessionLogBuffer, planSessionLogRepair } from '../src/host/session-log-repair.js'
+import { diagnoseV4Log, parseSessionLogBuffer, planSessionLogRepair, serializeSessionLogBuffer } from '../src/host/session-log-repair.js'
 import { install as installSteer } from '../src/host/steer.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -1457,4 +1457,653 @@ test('B4 P2: SessionCatalogLock.forgetSession and CodeModeExecutor agent/dispose
   }
   assert.equal(executor.catalogLock.lastInvalidation('ephemeral-s'), null)
   assert.ok(executor.catalogLock.lastInvalidation('section'), 'disposing one session must not erase shared section invalidation')
+})
+
+// ---------------------------------------------------------------------------
+// 8. Dual-review P1 #1: Non-persisted in-process `ds-bot/ptc-dispatch` preserves
+//    `#W` work ownership of background `create_session`/`close_session`, `steer.js`
+//    job tracking, and `api/runs.js` SSE without writing out-of-turn v4 log rows
+// ---------------------------------------------------------------------------
+
+test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4 log corruption AND preserves #W work ownership via ds-bot/ptc-dispatch', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-p1-bg-work-owner-'))
+  const storageRoot = join(home, 'sessions')
+  mkdirSync(storageRoot, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['a'],
+    bots: {
+      a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
+    },
+    rooms: {},
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+    revision: 0,
+  }))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const turn1Ended = Promise.withResolvers()
+  const bgDone = Promise.withResolvers()
+  const inProcessDispatches = []
+  let bgJobRunning = true
+
+  const { root, agents, tools } = await bootRealSessionRuntime(t, {
+    storageRoot,
+    onTurn: (step) => {
+      // Step 1: foreground in-turn run_code (verifies zero duplicate ds-bot/ptc-dispatch when persisted)
+      if (step === 1) {
+        return {
+          toolCall: {
+            id: 'rc-in-turn-1',
+            name: 'run_code',
+            args: {
+              code: 'return await tools.in_turn_probe({ note: "sync" })',
+              description: 'in-turn probe',
+            },
+          },
+        }
+      }
+      // Step 2: background run_code that waits until Turn 1 closes, then invokes create_session
+      if (step === 2) {
+        return {
+          toolCall: {
+            id: 'rc-bg-work-1',
+            name: 'run_code',
+            args: {
+              code: [
+                '// @script: {"startInBackground": true}',
+                'await tools.gate_bg({})',
+                'return await tools.create_session({ title: "bg-ptc-review", prompt: "review patch" })',
+              ].join('\n'),
+              description: 'background create_session',
+            },
+          },
+        }
+      }
+      return { text: 'Launched background review script.' }
+    },
+  })
+
+  tools.register(defineTool({
+    name: 'in_turn_probe',
+    description: 'Synchronous in-turn probe',
+    parameters: { note: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async ({ note }) => `probed:${note}`,
+  }))
+  tools.register(defineTool({
+    name: 'gate_bg',
+    description: 'Pause background script until Turn 1 ends',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => {
+      await turn1Ended.promise
+      return 'turn1-closed'
+    },
+  }))
+  tools.register(defineTool({
+    name: 'create_session',
+    description: 'Create a child review session',
+    parameters: {
+      title: { type: 'string', required: true },
+      prompt: { type: 'string', required: true },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }],
+    },
+    execute: async () => ({ session_id: 'bg-ptc-child-1', status: 'running' }),
+  }))
+
+  const stubAgents = new Map()
+  const stubAgentOf = (sid) => {
+    if (!stubAgents.has(sid)) {
+      const calls = []
+      stubAgents.set(sid, {
+        id: sid,
+        status: 'idle',
+        session: { id: sid, requestHeader: () => undefined, deriveMessages: () => [] },
+        calls,
+        followup(msg) { calls.push(['followup', msg]) },
+        steer(msg) { calls.push(['steer', msg]) },
+        inject(msg) { calls.push(['inject', msg]) },
+        cancel(cause) { calls.push(['cancel', cause]) },
+        async whenIdle() {},
+        inbox: { nextStep: [], nextTurn: [], remove: () => false },
+      })
+    }
+    return stubAgents.get(sid)
+  }
+
+  root.provide('connection', { fetch: { register: () => () => {} }, listen: () => () => {} })
+  root.provide('workspaceRegistry', {
+    get: () => undefined,
+    resolveByPath: async () => undefined,
+    create: async p => ({ id: 'w1', path: p }),
+    archiveSession: async () => {},
+  })
+  root.provide('sessionTitle', { rename: async () => {} })
+  root.provide('sessionController', {
+    create: async () => ({ sessionId: 's1' }),
+    resolveAgent: async sid => ({ agent: agents.get(sid) ?? stubAgentOf(sid) }),
+    selectModel: async () => {},
+    page: async () => ({ records: [], hasMore: false }),
+  })
+
+  const sessionIdB = SessionId('b')
+  const { agent: agentB } = await agents.create({
+    sessionId: sessionIdB,
+    agentOptions: { provider: 'mock', model: 'm' },
+    meta: { cwd: home },
+  })
+
+  let executor
+  const fiber = root.plugin({
+    name: 'test-p1-bg-work-owner',
+    inject: codeModePlugin.inject,
+    apply(child) {
+      const scope = createScope(child, scopeOf(agentB.ctx))
+      executor = codeModePlugin.apply(scope.ctx, { mode: 'layered', dryRunPreflight: false }, {
+        logDir: join(home, 'logs'),
+        onBackgroundComplete: () => bgDone.resolve(),
+      })
+    },
+  })
+  await fiber
+  t.after(async () => {
+    executor?.disposeSync?.()
+    await fiber.dispose()
+  })
+
+  const rt = createRuntime(root, { home, memoryReview: false, events: { disableTimers: true } })
+  t.after(async () => {
+    await rt.ledger?.flush?.()
+  })
+  await rt.load()
+  const origRunningJobs = rt.runningJobs
+  rt.runningJobs = sid => (sid === 'b' && bgJobRunning ? [{ id: 'bg-ptc-job', status: 'running' }] : (origRunningJobs?.(sid) ?? []))
+  root.on('ds-bot/ptc-dispatch', payload => inProcessDispatches.push(payload))
+
+  // Delegate tracked work #W1 from Chief (a) -> Writer (b).
+  const delegateTool = rt.teamTools.find(d => d.name === 'delegate_work')
+  const receipt = await delegateTool.execute(
+    { to: 'Writer', goal: 'Run background create_session', deliver_to: 'me' },
+    { agent: { id: 'a' } },
+  )
+  assert.match(receipt, /^Delegated work #W1 to Writer\./)
+  const w1 = rt.coordDb.listWorks({ botId: 'b' }).find(w => w.kind !== 'foreground')
+  const workId = w1?.workId
+  assert.ok(workId, 'tracked #W1 work must exist')
+
+  // Wait for Turn 1 on Writer (real DSH agent) to complete cleanly (`step/end`, `turn/end`).
+  await agentB.whenIdle()
+  assert.equal(rt.coordDb.getWork(workId).status, 'waiting', '#W1 must stay waiting on background job')
+  assert.equal(rt.activeWorkIdOf('b'), undefined, 'active work claim must be cleared after Turn 1 closes')
+
+  // Verify the in-turn `in_turn_probe` WAS persisted and emitted ZERO `ds-bot/ptc-dispatch` duplicates!
+  const persistedInTurn = agentB.session.snapshotEvents().filter(
+    e => (e.type === 'tool/ptc-dispatch-start' || e.type === 'tool/ptc-dispatch') && e.data?.name === 'in_turn_probe',
+  )
+  assert.equal(persistedInTurn.length, 2, 'in-turn probe must persist start+end to v4 session log')
+  assert.equal(
+    inProcessDispatches.some(p => p.data?.name === 'in_turn_probe'),
+    false,
+    'persisted in-turn dispatches must NOT also emit ds-bot/ptc-dispatch',
+  )
+
+  // Now allow the background script to execute `create_session` AFTER Turn 1 has ended!
+  turn1Ended.resolve()
+  await bgDone.promise
+  // Allow async logWork task to emit the non-persisted end notification.
+  const waitEnd = Date.now() + 2_000
+  while (!inProcessDispatches.some(p => p.type === 'tool/ptc-dispatch' && p.data?.name === 'create_session') && Date.now() < waitEnd) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+
+  // (a) NO out-of-turn `tool/ptc-dispatch*` events persisted after Turn 1's `turn/end`!
+  const allEvents = agentB.session.snapshotEvents()
+  const turn1EndSeq = allEvents.find(e => e.type === 'turn/end' && e.data?.turn === 1)?.seq
+  assert.ok(Number.isInteger(turn1EndSeq), 'Turn 1 must have a valid turn/end')
+  const outOfTurnPtc = allEvents.filter(
+    e => e.seq > turn1EndSeq && (e.type === 'tool/ptc-dispatch-start' || e.type === 'tool/ptc-dispatch'),
+  )
+  assert.deepEqual(outOfTurnPtc, [], 'background create_session must NOT persist out-of-turn ptc-dispatch events')
+
+  // (b) `turns.js` preserved `#W1` work ownership via `ds-bot/ptc-dispatch` + `ptcCallWorkOwner`!
+  assert.ok(
+    inProcessDispatches.some(p => p.type === 'tool/ptc-dispatch-start' && p.data?.name === 'create_session' && p.data?.rootCallId === 'rc-bg-work-1'),
+    'must emit non-persisted tool/ptc-dispatch-start for background create_session',
+  )
+  assert.ok(
+    inProcessDispatches.some(p => p.type === 'tool/ptc-dispatch' && p.data?.name === 'create_session' && p.data?.rootCallId === 'rc-bg-work-1'),
+    'must emit non-persisted tool/ptc-dispatch for background create_session',
+  )
+  assert.equal(rt.hasDispatchedSessions('b', workId), true, '#W1 must own the background-dispatched child session')
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', workId), ['bg-ptc-child-1'])
+  assert.equal(rt.coordDb.getWork(workId).meta?.dispatchedSessions?.[0]?.childSessionId, 'bg-ptc-child-1')
+  assert.equal(rt.state.foregroundDispatchedSessions?.['bg-ptc-child-1'], undefined, 'must NOT be misclassified as foreground')
+  bgJobRunning = false
+  assert.equal(rt.coordDb.getWork(workId).status, 'waiting', '#W1 stays waiting on bg-ptc-child-1 after bg job ends')
+
+  // (c) On-disk v4 log is 100% valid and cold resume succeeds cleanly!
+  await root.sessions.flush(agentB.session)
+  const { location } = await root.sessionPersistence.stat(sessionIdB)
+  await root.fiber.dispose()
+
+  const parsedLog = parseSessionLogBuffer(readFileSync(location.path))
+  const diag = diagnoseV4Log(parsedLog.header, parsedLog.events)
+  assert.equal(diag.valid, true, `expected 0 v4 violations, got: ${JSON.stringify(diag.violations)}`)
+
+  const resumed = await bootRealSessionRuntime(t, { storageRoot, onTurn: () => ({ text: 'Resumed healthy.' }) })
+  const { agent: coldAgent } = await resumed.agents.resume({
+    resumeSessionId: sessionIdB,
+    agentOptions: { provider: 'mock', model: 'm' },
+  })
+  assert.ok(coldAgent.session.deriveMessages().some(m => m.role === 'assistant' && m.content[0]?.text === 'Launched background review script.'))
+})
+
+test('PR #4709 P1-1: steer.js and api/runs.js observe non-persisted ds-bot/ptc-dispatch events cleanly without cross-turn leak', async (t) => {
+  // 1) steer.js tracks job_kill / job_output over non-persisted ds-bot/ptc-dispatch.
+  const steerCtx = fakeContext()
+  t.after(() => steerCtx.dispose())
+  const steerSession = { id: 'dm-steer-inproc', header: { cwd: tmpdir() } }
+  const steerAgent = {
+    id: 'dm-steer-inproc',
+    status: 'idle',
+    session: steerSession,
+    inbox: { nextStep: [], nextTurn: [], prepend() {}, append() {}, remove: () => false },
+    followup() {},
+    inject() {},
+    send() {},
+    cancel() {},
+  }
+  const origSteerGet = steerCtx.get
+  steerCtx.get = name => (name === 'agents' ? new Map([['dm-steer-inproc', steerAgent]]) : origSteerGet(name))
+  installSteer({
+    ctx: steerCtx,
+    state: { prefs: { backgroundAfterSec: 5 } },
+    chatOwners: new Map([['dm-steer-inproc', 'b1']]),
+    groupOwners: new Map(),
+    taskOwners: new Map(),
+    live: new Map(),
+    isBotSession: id => id === 'dm-steer-inproc',
+    warn() {},
+  })
+  for (const fn of steerCtx.listeners.get('session/event') ?? []) {
+    fn(steerSession, { type: 'job/registered', data: { jobId: 'job-inproc-1', toolCall: { callId: 'call-1' } }, seq: 1, time: Date.now() })
+  }
+  for (const fn of steerCtx.listeners.get('ds-bot/ptc-dispatch') ?? []) {
+    fn({
+      sessionId: 'dm-steer-inproc',
+      type: 'tool/ptc-dispatch-start',
+      time: Date.now(),
+      originTurn: 1,
+      data: { rootCallId: 'rc-1', parentCallId: 'rc-1', subCallId: 'rc-1:ptc:kill', name: 'job_kill', arguments: { job_id: 'job-inproc-1' } },
+    })
+    fn({
+      sessionId: 'dm-steer-inproc',
+      type: 'tool/ptc-dispatch',
+      time: Date.now(),
+      originTurn: 1,
+      data: { rootCallId: 'rc-1', parentCallId: 'rc-1', subCallId: 'rc-1:ptc:kill', name: 'job_kill', arguments: { job_id: 'job-inproc-1' }, isError: false, content: [{ type: 'text', text: 'killed' }] },
+    })
+  }
+  for (const fn of steerCtx.listeners.get('session/event') ?? []) {
+    fn(steerSession, { type: 'job/settled', data: { jobId: 'job-inproc-1', status: 'killed', toolCall: { callId: 'call-1' } }, seq: 2, time: Date.now() })
+  }
+
+  // 2) api/runs.js forwards in-process ds-bot/ptc-dispatch to active group SSE and filters stale originTurn on later chat runs.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-runs-inproc-ptc-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    bots: { b1: { id: 'b1', name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 } },
+    rooms: {
+      r1: { id: 'r1', name: 'Team', named: true, members: ['b1'], admin: 'b1', mode: 'everyone', sessions: { b1: 'g_b1' }, log: [], seq: 0, createdAt: 2 },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    revision: 1,
+  }))
+  let seq = 10
+  const sessions = new Map()
+  const agents = new Map()
+  const ensureSession = sid => {
+    if (!sessions.has(sid)) {
+      const s = { id: sid, seq: 1, snapshotEvents: () => [], requestHeader: () => ({ config: { provider: 'mock' } }), header: { cwd: home } }
+      sessions.set(sid, s)
+      agents.set(sid, { id: sid, session: s, status: 'idle', followup() {}, steer() {}, cancel() {} })
+    }
+    return sessions.get(sid)
+  }
+  let ctx
+  const emitSessionEvent = (sid, event) => {
+    const s = ensureSession(sid)
+    s.seq = Math.max(s.seq, (event.seq ?? 0) + 1)
+    for (const listener of ctx.listeners.get('session/event') ?? []) listener(s, event)
+  }
+  const emitInProcessPtc = payload => {
+    for (const listener of ctx.listeners.get('ds-bot/ptc-dispatch') ?? []) listener(payload)
+  }
+  ctx = fakeContext({ services: { agents } })
+  ctx.llm = { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) }
+  ctx.workspaceRegistry = { get: () => undefined, resolveByPath: async () => undefined, create: async p => ({ id: 'w1', path: p }), archiveSession: async () => {} }
+  ctx.sessions = { flush: async () => {} }
+  ctx.sessionController = {
+    resolveAgent: async sid => ({ agent: (ensureSession(sid), agents.get(sid)) }),
+    prompt: async (req) => {
+      if (req.sessionId === 'b1') {
+        emitSessionEvent('b1', { type: 'turn/start', seq: ++seq, time: Date.now(), data: { turn: 2 } })
+        emitSessionEvent('b1', { type: 'user/message', seq: ++seq, time: Date.now(), data: { content: req.content, source: { kind: 'user', rpcId: req.requestId } } })
+        setTimeout(() => {
+          // Stale background dispatch from Turn 1 must be ignored by Turn 2 chat SSE.
+          emitInProcessPtc({
+            sessionId: 'b1',
+            type: 'tool/ptc-dispatch-start',
+            time: Date.now(),
+            originTurn: 1,
+            data: { rootCallId: 'rc-old', parentCallId: 'rc-old', subCallId: 'rc-old:ptc:1', name: 'stale_tool' },
+          })
+          // Same-turn in-process dispatch (e.g. post-step) IS emitted on Turn 2 chat SSE.
+          emitInProcessPtc({
+            sessionId: 'b1',
+            type: 'tool/ptc-dispatch-start',
+            time: Date.now(),
+            originTurn: 2,
+            data: { rootCallId: 'rc-2', parentCallId: 'rc-2', subCallId: 'rc-2:ptc:1', name: 'live_tool' },
+          })
+          emitInProcessPtc({
+            sessionId: 'b1',
+            type: 'tool/ptc-dispatch',
+            time: Date.now(),
+            originTurn: 2,
+            data: { rootCallId: 'rc-2', parentCallId: 'rc-2', subCallId: 'rc-2:ptc:1', name: 'live_tool', isError: false },
+          })
+          emitSessionEvent('b1', { type: 'assistant/message', seq: ++seq, time: Date.now(), data: { turn: 2, message: { content: [{ type: 'text', text: 'Ok.' }] } } })
+          emitSessionEvent('b1', { type: 'turn/end', seq: ++seq, time: Date.now(), data: { turn: 2, reason: { kind: 'completed' } } })
+        }, 10)
+      }
+      return { ok: true }
+    },
+    page: async () => ({ records: [] }),
+    selectModel: async () => {},
+  }
+  const rt = createRuntime(ctx, { home, memoryReview: false, events: { disableTimers: true } })
+  t.after(async () => {
+    await rt.apiServer?.stop?.()
+    await rt.ledger?.flush?.()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  await rt.load()
+  const view = await rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const key = await rt.apiEndpoint('api-token-create', {
+    name: 'test-inproc',
+    scopes: ['read', 'message'],
+    confirmHighRisk: true,
+    targetScope: 'all_public',
+  })
+  const res = await fetch(`${view.baseUrl}/v1/bots/b1/messages`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key.token}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ text: 'Turn 2 chat', stream: true }),
+  })
+  assert.equal(res.status, 200)
+  const frames = (await res.text()).split('\n\n').filter(b => b.includes('event: ')).map(b => {
+    const lines = b.split('\n')
+    const ev = lines.find(l => l.startsWith('event: '))?.slice(7)
+    const dataLine = lines.find(l => l.startsWith('data: '))?.slice(6)
+    return { event: ev, data: dataLine ? JSON.parse(dataLine) : null }
+  })
+  const calls = frames.filter(f => f.event === 'tool.call').map(f => f.data)
+  const results = frames.filter(f => f.event === 'tool.result').map(f => f.data)
+  assert.equal(calls.some(c => c.name === 'stale_tool'), false, 'stale originTurn=1 in-process dispatch must not leak into Turn 2 chat SSE')
+  assert.ok(calls.some(c => c.callId === 'rc-2:ptc:1' && c.name === 'live_tool' && c.parentCallId === 'rc-2'))
+  assert.ok(results.some(r => r.callId === 'rc-2:ptc:1' && r.parentCallId === 'rc-2'))
+})
+
+// ---------------------------------------------------------------------------
+// 9. Dual-review P1 #2: session-log-repair detects & repairs cross-turn PTC
+//    contamination inside open Turn 2 AND post-step/end PTC events before turn/end
+// ---------------------------------------------------------------------------
+
+test('PR #4709 P1-2: session-log-repair detects and repairs cross-turn ptc-dispatch inside open Turn 2 while preserving Turn 2 tools, and post-step/end ptc-dispatch before turn/end', async (t) => {
+  // --- Case A: Cross-turn contamination ONLY (Turn 1 rc-1 leaks into open Turn 2 Step 1) ---
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-repair-cross-turn-ptc-'))
+    const storageRoot = join(home, 'sessions')
+    mkdirSync(storageRoot, { recursive: true })
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+    let liveSession
+    let injectedCrossTurn = false
+    const { root, agents, tools } = await bootRealSessionRuntime(t, {
+      storageRoot,
+      onTurn: (step) => {
+        if (step === 1) return { toolCall: { id: 'rc-1', name: 'echo_tool', args: { text: 't1' } } }
+        if (step === 2) return { text: 'Turn 1 complete.' }
+        if (step === 3) return { toolCall: { id: 't2-tool', name: 'echo_tool', args: { text: 't2' } } }
+        return { text: 'Turn 2 complete.' }
+      },
+    })
+    tools.register(defineTool({
+      name: 'echo_tool',
+      description: 'Echo',
+      parameters: { text: { type: 'string', required: true } },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+      execute: async ({ text }) => {
+        if (text === 't2' && liveSession && !injectedCrossTurn) {
+          injectedCrossTurn = true
+          // Legitimate Turn 2 PTC dispatch (owned by t2-tool in Turn 2) — MUST be preserved!
+          liveSession.append('tool/ptc-dispatch-start', {
+            rootCallId: 't2-tool',
+            parentCallId: 't2-tool',
+            subCallId: 't2-tool:ptc:valid',
+            name: 'read',
+            arguments: { path: 'keep.txt' },
+          })
+          liveSession.append('tool/ptc-dispatch', {
+            rootCallId: 't2-tool',
+            parentCallId: 't2-tool',
+            subCallId: 't2-tool:ptc:valid',
+            name: 'read',
+            arguments: { path: 'keep.txt' },
+            isError: false,
+            content: [{ type: 'text', text: 'legit-turn-2' }],
+          })
+          // Cross-turn contamination from Turn 1's rc-1 (parent + nested child) inside open Turn 2 Step 1!
+          liveSession.append('tool/ptc-dispatch-start', {
+            rootCallId: 'rc-1',
+            parentCallId: 'rc-1',
+            subCallId: 'rc-1:ptc:leak',
+            name: 'bash',
+            arguments: { command: 'echo leaked' },
+          })
+          liveSession.append('tool/ptc-dispatch-start', {
+            rootCallId: 'rc-1',
+            parentCallId: 'rc-1:ptc:leak',
+            subCallId: 'rc-1:ptc:leak-child',
+            name: 'read',
+            arguments: { path: 'leaked.txt' },
+          })
+          liveSession.append('tool/ptc-dispatch', {
+            rootCallId: 'rc-1',
+            parentCallId: 'rc-1:ptc:leak',
+            subCallId: 'rc-1:ptc:leak-child',
+            name: 'read',
+            arguments: { path: 'leaked.txt' },
+            isError: false,
+            content: [{ type: 'text', text: 'leaked-child' }],
+          })
+          liveSession.append('tool/ptc-dispatch', {
+            rootCallId: 'rc-1',
+            parentCallId: 'rc-1',
+            subCallId: 'rc-1:ptc:leak',
+            name: 'bash',
+            arguments: { command: 'echo leaked' },
+            isError: false,
+            content: [{ type: 'text', text: 'leaked' }],
+          })
+        }
+        return text
+      },
+    }))
+
+    const sessionId = SessionId('bot-repair-cross-turn-ptc')
+    const { agent } = await agents.create({
+      sessionId,
+      agentOptions: { provider: 'mock', model: 'm' },
+      meta: { cwd: home },
+    })
+    liveSession = agent.session
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Turn 1' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Turn 2' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    assert.equal(injectedCrossTurn, true)
+
+    await root.sessions.flush(agent.session)
+    const { location } = await root.sessionPersistence.stat(sessionId)
+    await root.fiber.dispose()
+
+    // Cross-turn contamination is the ONLY issue in this log (no turn === null rows!).
+    const parsed = parseSessionLogBuffer(readFileSync(location.path))
+    const diag = diagnoseV4Log(parsed.header, parsed.events)
+    assert.equal(diag.valid, false, 'cross-turn ptc-dispatch inside open Turn 2 must fail diagnosis')
+    assert.ok(diag.violations.every(v => v.code === 'ptc-dispatch-cross-turn'), `unexpected violations: ${JSON.stringify(diag.violations)}`)
+    assert.equal(diag.violations.length, 4)
+
+    const plan = planSessionLogRepair(parsed.header, parsed.events)
+    assert.equal(plan.status, 'repairable', plan.reason)
+    assert.equal(plan.strategy, 'drop-orphan-ptc-dispatches')
+    assert.equal(plan.droppedOrphanPtcDispatches, 4)
+    assert.equal(diagnoseV4Log(parsed.header, plan.events).valid, true)
+    assert.equal(plan.events.some(e => e.data?.rootCallId === 'rc-1' && e.type.startsWith('tool/ptc-dispatch')), false)
+    assert.equal(plan.events.filter(e => e.data?.subCallId === 't2-tool:ptc:valid').length, 2, 'Turn 2 legitimate PTC dispatch must be preserved')
+    assert.ok(plan.events.some(e => e.type === 'tool/call' && e.data?.callId === 't2-tool'), 'Turn 2 legitimate tool/call must be preserved')
+
+    const repaired = repairSessionDetailed(location.path, undefined, { inPlace: true })
+    assert.equal(repaired.repaired, true)
+    assert.equal(repaired.strategy, 'drop-orphan-ptc-dispatches')
+
+    const resumed = await bootRealSessionRuntime(t, { storageRoot, onTurn: () => ({ text: 'Resumed ok.' }) })
+    const { agent: coldAgent } = await resumed.agents.resume({
+      resumeSessionId: sessionId,
+      agentOptions: { provider: 'mock', model: 'm' },
+    })
+    const texts = coldAgent.session.deriveMessages()
+      .filter(m => m.role === 'assistant')
+      .map(m => m.content.find(b => b.type === 'text')?.text)
+      .filter(Boolean)
+    assert.deepEqual(texts, ['Turn 1 complete.', 'Turn 2 complete.'])
+  }
+
+  // --- Case B: Post-step/end before turn/end ONLY (turn === 1, step === null) ---
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-repair-post-step-ptc-'))
+    const storageRoot = join(home, 'sessions')
+    mkdirSync(storageRoot, { recursive: true })
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+    const { root, agents, tools } = await bootRealSessionRuntime(t, {
+      storageRoot,
+      onTurn: (step) => {
+        if (step === 1) return { toolCall: { id: 'rc-1', name: 'echo_tool', args: { text: 't1' } } }
+        return { text: 'Turn 1 complete.' }
+      },
+    })
+    tools.register(defineTool({
+      name: 'echo_tool',
+      description: 'Echo',
+      parameters: { text: { type: 'string', required: true } },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+      execute: async ({ text }) => text,
+    }))
+
+    const sessionId = SessionId('bot-repair-post-step-ptc')
+    const { agent } = await agents.create({
+      sessionId,
+      agentOptions: { provider: 'mock', model: 'm' },
+      meta: { cwd: home },
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Turn 1' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+
+    await root.sessions.flush(agent.session)
+    const { location } = await root.sessionPersistence.stat(sessionId)
+    await root.fiber.dispose()
+
+    // Splice tool/ptc-dispatch-start + tool/ptc-dispatch strictly AFTER Turn 1's final
+    // `step/end` and BEFORE Turn 1's `turn/end` (turn === 1, step === null), keeping seqs
+    // strictly contiguous so post-step/end ptc-dispatch is the ONLY issue in the log!
+    const clean = parseSessionLogBuffer(readFileSync(location.path))
+    const turnEndIdx = clean.events.findIndex(e => e.type === 'turn/end' && e.data?.turn === 1)
+    assert.ok(turnEndIdx > 0, 'Turn 1 must end cleanly')
+    assert.equal(clean.events[turnEndIdx - 1].type, 'step/end', 'step/end must precede turn/end')
+    const ts = clean.events[turnEndIdx - 1].time ?? Date.now()
+    const mutated = [
+      ...clean.events.slice(0, turnEndIdx),
+      {
+        seq: 0,
+        time: ts,
+        type: 'tool/ptc-dispatch-start',
+        data: {
+          rootCallId: 'rc-1',
+          parentCallId: 'rc-1',
+          subCallId: 'rc-1:ptc:post-step',
+          name: 'read',
+          arguments: { path: 'late.txt' },
+        },
+      },
+      {
+        seq: 0,
+        time: ts + 1,
+        type: 'tool/ptc-dispatch',
+        data: {
+          rootCallId: 'rc-1',
+          parentCallId: 'rc-1',
+          subCallId: 'rc-1:ptc:post-step',
+          name: 'read',
+          arguments: { path: 'late.txt' },
+          isError: false,
+          content: [{ type: 'text', text: 'late-after-step-end' }],
+        },
+      },
+      ...clean.events.slice(turnEndIdx),
+    ].map((ev, idx) => ({ ...ev, seq: idx }))
+    writeFileSync(location.path, serializeSessionLogBuffer(clean.header, mutated, { compressed: clean.compressed }))
+
+    // Post-step/end ptc-dispatch is the ONLY issue in this log!
+    const parsed = parseSessionLogBuffer(readFileSync(location.path))
+    const diag = diagnoseV4Log(parsed.header, parsed.events)
+    assert.equal(diag.valid, false, 'ptc-dispatch after step/end before turn/end must fail diagnosis')
+    assert.ok(diag.violations.every(v => v.code === 'ptc-dispatch-outside-step'), `unexpected violations: ${JSON.stringify(diag.violations)}`)
+    assert.equal(diag.violations.length, 2)
+
+    const plan = planSessionLogRepair(parsed.header, parsed.events)
+    assert.equal(plan.status, 'repairable', plan.reason)
+    assert.equal(plan.strategy, 'drop-orphan-ptc-dispatches')
+    assert.equal(plan.droppedOrphanPtcDispatches, 2)
+    assert.equal(diagnoseV4Log(parsed.header, plan.events).valid, true)
+
+    const repaired = repairSessionDetailed(location.path, undefined, { inPlace: true })
+    assert.equal(repaired.repaired, true)
+    assert.equal(repaired.strategy, 'drop-orphan-ptc-dispatches')
+
+    const resumed = await bootRealSessionRuntime(t, { storageRoot, onTurn: () => ({ text: 'Resumed ok.' }) })
+    const { agent: coldAgent } = await resumed.agents.resume({
+      resumeSessionId: sessionId,
+      agentOptions: { provider: 'mock', model: 'm' },
+    })
+    const texts = coldAgent.session.deriveMessages()
+      .filter(m => m.role === 'assistant')
+      .map(m => m.content.find(b => b.type === 'text')?.text)
+      .filter(Boolean)
+    assert.deepEqual(texts, ['Turn 1 complete.'])
+  }
 })

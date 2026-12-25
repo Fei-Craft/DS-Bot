@@ -1444,6 +1444,7 @@ export function createRunCoordinator(rt, auth) {
   // idle/disabled gateway adds zero per-event overhead to normal chats.
   let offSessionEvent = null
   let offStreamEvent = null
+  let offPtcDispatch = null
   let sessionTurns = new WeakMap()
   let liveSessionTurns = new Map()
 
@@ -1908,10 +1909,25 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
+  function handleInProcessPtcDispatch(payload) {
+    const sid = payload?.sessionId
+    if (typeof sid !== 'string' || sid === '') return
+    if (payload.type !== 'tool/ptc-dispatch-start' && payload.type !== 'tool/ptc-dispatch') return
+    if (!payload.data || typeof payload.data !== 'object') return
+    const session = ctx.get?.('agents')?.get?.(sid)?.session
+      ?? ctx.get?.('sessions')?.get?.(sid)
+      ?? { id: sid }
+    const data = payload.originTurn === undefined
+      ? payload.data
+      : { ...payload.data, turn: payload.originTurn }
+    handleSessionEvent(session, { type: payload.type, time: payload.time, data })
+  }
+
   function attachListeners() {
     if (!reconciled) reconcileInterruptedApiRuns()
     if (offSessionEvent === null) offSessionEvent = ctx.on('session/event', handleSessionEvent)
     if (offStreamEvent === null) offStreamEvent = ctx.on('agent/assistant-stream', handleAssistantStream)
+    if (offPtcDispatch === null) offPtcDispatch = ctx.on('ds-bot/ptc-dispatch', handleInProcessPtcDispatch)
   }
 
   function detachListeners() {
@@ -1919,6 +1935,8 @@ export function createRunCoordinator(rt, auth) {
     offSessionEvent = null
     offStreamEvent?.()
     offStreamEvent = null
+    offPtcDispatch?.()
+    offPtcDispatch = null
     sessionTurns = new WeakMap()
     liveSessionTurns = new Map()
   }
