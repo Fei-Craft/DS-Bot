@@ -22,7 +22,7 @@ import { useLinger } from './motion.js'
 import { t } from './i18n.js'
 import { createConnectionFeedback } from './connection-feedback.js'
 import { settingsPreferences } from './settings-preferences.js'
-import { callServiceMethod, readServiceMember } from './host-service.js'
+import { callServiceMethod, readServiceMember, resolveServiceKey } from './host-service.js'
 
 // The child slots of the seat, as ui-settings declares their types.
 // The row that holds the settings trigger. `bt-host-triggerRow` is an external anchor,
@@ -760,7 +760,7 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         return () => { for (const off of offs.reverse()) off() }
       }, 'ds-bot: code work view row')
     }),
-    ctx.inject(['remote', 'remote.settings', 'configForms'], (scope) => {
+    ctx.inject(['remote', resolveServiceKey(ctx, 'remote', 'settings'), 'configForms'], (scope) => {
       if (!scope.remote.$host?.isLoopback) return
       scope.effect(() => {
         const doc = documentSource(scope.configForms.describe(), () => scope.remote.settings.openSettingsDocument())
