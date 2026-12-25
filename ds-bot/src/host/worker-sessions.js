@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { isContextOnlySource } from './context-messages.js'
 import { sameImOrigin } from './im/origin.js'
 import { splitRef } from './text.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
@@ -23,6 +24,7 @@ const privateTools = new Set(TEAM_TOOLS.filter(name => ![
 ].includes(name)))
 const required = description => ({ type: 'string', required: true, description })
 const workerId = required('Exact worker_id from worker_start or worker_list.')
+const wakesTurn = message => !isContextOnlySource(message?.source) && message?.source?.role !== 'task-handoff'
 const needsRouter = w => w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
 const output = { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] }
 const receiptText = w => {
@@ -57,7 +59,8 @@ export function install(rt) {
   const posting = new Set()
   const journal = () => rt.coordDb?.workers
   const roomIdOf = id => rt.groupOwners?.get(id)?.roomId
-  const router = (id, { includePeerTurns = false } = {}) => {
+  const pendingPeerTurns = new Set()
+  const router = (id, { includePeerTurns = false, executing = false } = {}) => {
     const group = rt.groupOwners?.get(id)
     const botId = group?.botId ?? rt.chatOwners.get(id)
     if (!botId || rt.taskOwners.has(id) || rt.botOf(botId)?.workMode !== 'router') return false
@@ -65,6 +68,7 @@ export function install(rt) {
     // A peer request has its own tracked return path. It must never settle that
     // caller's work with a dispatch acknowledgement or leak its result to the DM.
     const info = rt.live?.get(id)?.info
+    if (!executing && !info && pendingPeerTurns.has(id)) return false
     return info?.role !== 'request' && (group !== undefined || !rt.isHiddenBotWorkTurn?.(botId, info))
   }
   const workerOf = id => owners.get(id)
@@ -122,15 +126,15 @@ export function install(rt) {
     // The journal is authoritative. A team revision invalidates subscribed roster views.
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
-  function allowed(id, name) {
-    if (router(id)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
+  function allowed(id, name, options) {
+    if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
     if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
     return !workerOnly.has(name)
   }
-  ctx.on('tools/execute', async (exec, next) => {
+  ctx.on('tools/execute', async function guardWorkerTools(exec, next) {
     const id = exec.agent?.id ?? exec.agent?.session?.id
-    if (!allowed(id, exec.name)) throw new Error('This tool is not available in this session.')
+    if (!allowed(id, exec.name, { executing: true })) throw new Error('This tool is not available in this session.')
     if (owners.has(id) && workerOf(id).status !== 'running') throw new Error('Worker is not running.')
     return next()
   }, { prepend: true })
@@ -343,7 +347,19 @@ export function install(rt) {
     return true
   }
   const unknown = { status: 'needs_verification', summary: 'Execution outcome unknown. Inspect before continuing; no automatic retry.' }
-  ctx.on('session/event', (session, event) => {
+  ctx.on('session/event', function trackWorkerTurn(session, event) {
+    // DSH captures declarations before pre-step and commits user/message later.
+    // Preview only the first waking source; execution still requires the live claim.
+    if (event.type === 'turn/start') {
+      pendingPeerTurns.delete(session.id)
+      if (router(session.id) && !rt.live?.get(session.id)?.info) {
+        const inbox = ctx.get?.('agents')?.get?.(session.id)?.inbox
+        const source = (inbox?.nextStep?.find(wakesTurn) ?? inbox?.nextTurn?.find(wakesTurn))?.source
+        if (source?.kind === SOURCE_KIND && source.role === 'request') pendingPeerTurns.add(session.id)
+      }
+    } else if (event.type === 'turn/end' || (event.type === 'user/message' && wakesTurn(event.data))) {
+      pendingPeerTurns.delete(session.id)
+    }
     // turn/start precedes the trigger and even a silent turn/end can hide
     // the tentative pin. Only move it if there is still no visible anchor.
     if (event.type === 'turn/start' && awaitingFirstTurn.has(session.id) && Number.isInteger(event.data?.turn)

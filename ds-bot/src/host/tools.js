@@ -2778,10 +2778,12 @@ export function install(rt) {
       const connectorOffPrefixes = botId ? (rt.connectorOffFor?.(botId) ?? []) : []
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
       const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
-      const scopeKey = relayOnly ? 'relay' : `${scopeKeyOf(id, agent)}:${rt.isRouterPrimarySession?.(id) === true}`
+      const routerTurn = rt.isRouterPrimarySession?.(id) === true
+      const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
       if (held?.tools === true) {
-        if (!relayOnly && held.scopeKey !== scopeKey) {
+        if (!relayOnly && (held.scopeKey !== scopeKey || held.routerTurn !== routerTurn)) {
           held.scopeKey = scopeKey
+          held.routerTurn = routerTurn
           for (const name of held.added ?? []) {
             if (hiddenScoped.has(name)) disposeScopedTool(held, name)
           }
@@ -2860,6 +2862,7 @@ export function install(rt) {
       held.tools = true
       held.local = localBot
       held.scopeKey = scopeKey
+      held.routerTurn = routerTurn
       held.disposers.push(...disposers)
       held.added = new Set(registered)
       scoped.set(id, held)
@@ -3581,8 +3584,18 @@ export function install(rt) {
     }
   })
 
-  ctx.on('agent/pre-step', async function flushToolMasks(_payload, next) {
+  // A peer request can be claimed at turn/start or only at user/message.
+  // Prompt assembly is too late: DSH has already captured this step's tools.
+  const syncRouterTurn = id => {
+    const held = scoped.get(id)
+    if (held?.tools && !held.relay && held.routerTurn !== (rt.isRouterPrimarySession?.(id) === true)) {
+      return syncScopedSession(id)
+    }
+  }
+  ctx.on('agent/pre-step', async function flushToolMasks({ agent }, next) {
     flushPendingToolMasks()
+    const ready = syncRouterTurn(agent?.session?.id ?? agent?.id)
+    if (ready) await ready
     return next()
   })
 
@@ -3900,7 +3913,8 @@ export function install(rt) {
       rt.warn('ds-bot: blocking the goal in %s failed: %s', sessionId, error)
     }
   }
-  ctx.on('session/event', (session, event) => {
+  ctx.on('session/event', function trackToolTurn(session, event) {
+    if (event.type === 'turn/start' || event.type === 'user/message') syncRouterTurn(session?.id)
     if (event.type === 'turn/start') {
       const id = session?.id
       if (id !== undefined) {

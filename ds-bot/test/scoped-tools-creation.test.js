@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { z } from 'zod'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from '../src/host/constants.js'
 import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
@@ -598,6 +598,89 @@ test('Main Router guidance matches scoped management tools without Direct execut
     assert.equal(rt.workerToolAllowed('research', name), true)
     assert.ok(scopedNames(host, 'research').includes(name), name)
   }
+})
+
+test('a warm Router executes a peer request and restores dispatch on the same Agent', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.b.workMode = 'router'
+  team.rooms.r1.sessions.b = 'gb'
+  const liveAgents = new Map()
+  const host = start(team, {}, [], { liveAgents })
+  t.after(host.stop)
+  await host.call('state', {})
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  await mountAgentLoopTestDependencies(root)
+  const executed = []
+  root.tools.register({
+    name: 'read_fixture', description: 'Read the peer fixture', parameters: { type: 'object', properties: {} },
+    output: { schema: { type: 'string' }, render: () => [] },
+    execute(_args, exec) { executed.push(exec.agent.id); return 'fixture' },
+  })
+  host.ctx.tools.schemas = agent => root.tools.schemas?.(agent) ?? root.tools.getAll(agent)
+  const requests = []
+  class Adapter extends LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      requests.push(options.tools.map(tool => tool.name))
+      if (requests.length === 2) {
+        yield { type: 'tool-call-delta', index: 0, id: 'peer', name: 'read_fixture', argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'peer', name: 'read_fixture', arguments: '{}' } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      } else yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['peer-test'], new Adapter())
+  await mountAgentLoopTestHarness(root)
+  root.on('session/event', (session, event) => {
+    if (event.type === 'user/message') rt.live.set(session.id, { info: event.data.source })
+    if (event.type === 'turn/end') rt.live.delete(session.id)
+  })
+  root.on('session/event', host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn'))
+  attachHostBuiltinFilters(root, host)
+  root.on('session/event', host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackToolTurn'))
+  root.on('agent/pre-step', host.ctx.listeners.get('agent/pre-step').find(fn => fn.name === 'flushToolMasks'))
+  root.on('tools/execute', host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools'))
+  for (const id of ['b', 'gb']) {
+    const agent = await root.agentLoop.create(SessionId(id), { provider: 'peer-test', model: 'test' })
+    liveAgents.set(id, agent)
+    await rt.hideBotUnusedTools(agent)
+    requests.length = 0
+    for (const role of ['user', 'request', 'user']) {
+      // A trigger may already be claimed or only become known at user/message.
+      if (id === 'gb') rt.live.set(id, { info: { role } })
+      const source = role === 'request' ? { kind: SOURCE_KIND, role, exchangeId: 'peer-job' } : { kind: 'user' }
+      agent.followup(createUserMessage({ source, content: [{ type: 'text', text: role }] }))
+      await agent.whenIdle()
+    }
+    assert.deepEqual(requests.map(names => names.includes('read_fixture')), [false, true, true, false], id)
+    assert.deepEqual(requests.map(names => names.includes('worker_start')), [true, false, false, true], id)
+    assert.equal(executed.at(-1), id)
+  }
+  assert.deepEqual(executed, ['b', 'gb'])
+})
+
+test('previewing a queued peer request cannot authorize execution or displace an earlier user request', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.b.workMode = 'router'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  const agent = host.agentOf('b')
+  const track = host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
+  const guard = host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools')
+  const peer = { source: { kind: SOURCE_KIND, role: 'request' } }
+  const user = { source: { kind: 'user' } }
+  agent.inbox.nextTurn.push(user, peer)
+  track(agent.session, { type: 'turn/start' })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), true)
+  agent.inbox.nextTurn[0] = { source: { kind: SOURCE_KIND, role: 'note', silent: true } }
+  track(agent.session, { type: 'turn/start' })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), false)
+  assert.equal(rt.workerToolAllowed('b', 'read_fixture'), true)
+  await assert.rejects(guard({ agent, name: 'read_fixture' }, assert.fail), /not available/)
+  track(agent.session, { type: 'user/message', data: user })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), true)
 })
 
 test('Router profiles do not fragment shared rules', async t => {
