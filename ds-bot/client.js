@@ -56976,13 +56976,15 @@ function savedView(saved, call2) {
 function placeView(saved, { turn, viewId, title, view, ...call2 }) {
   const key = placedViewKey(turn, viewId);
   const placed = ownOf(saved, key);
-  const complete = placed === void 0 && call2.baseRevision === void 0;
-  return { ...saved, [key]: { ...placed ?? markOf(call2), ...complete ? {} : { title, view, interactive: false } } };
+  const drawn = isDrawn(placed);
+  const complete = !drawn && call2.baseRevision === void 0;
+  return { ...saved, [key]: { ...placed, ...drawn ? {} : markOf(call2), ...complete ? {} : { title, view, interactive: false } } };
 }
+var isDrawn = (placed) => placed?.callId !== void 0;
 function keepViewApart(saved, { turn, viewId, ...call2 }) {
   const key = placedViewKey(turn, viewId);
   const placed = ownOf(saved, key);
-  return placed === void 0 ? saved : { ...saved, [key]: { ...placed, apart: [...placed.apart ?? [], markOf(call2)] } };
+  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
 }
 function trimSavedCalls(saved, max) {
   const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
@@ -85511,7 +85513,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
     const key = call2.modelCallId ?? call2.callId ?? index;
     const name = toolName(call2) || "tool";
     const isComp = isCua(name);
-    const isDrawn = DRAWN.has(name) || isComp;
+    const isDrawn2 = DRAWN.has(name) || isComp;
     const groupRun = runAtStart.get(index);
     const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call2) ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }) : [];
     return safeRenderCard(
@@ -85519,7 +85521,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
         import_react72.Fragment,
         { key },
         groupRun ? (0, import_react72.createElement)(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
-        isDrawn ? renderCall(call2, env) : null,
+        isDrawn2 ? renderCall(call2, env) : null,
         callApprovals.length > 0 ? (0, import_react72.createElement)(InlineToolApprovals, {
           approvals: callApprovals,
           sessionId,
@@ -121613,7 +121615,7 @@ function makeTailContext({
     }
   }
   const use = Object.freeze(useBag);
-  const isDrawn = (cardsState, callKey, targetSessionId = sessionId) => Boolean(
+  const isDrawn2 = (cardsState, callKey, targetSessionId = sessionId) => Boolean(
     callKey && targetSessionId && cardsState?.[targetSessionId]?.[callKey] > 0
   );
   const isHeld = (heldState, kind, id, targetSessionId = sessionId) => Boolean(
@@ -121629,9 +121631,9 @@ function makeTailContext({
     actions: actions ?? EMPTY_OBJ2,
     use,
     pendingInteraction,
-    isDrawn,
+    isDrawn: isDrawn2,
     isHeld,
-    useDrawn: (callKey, targetSessionId = sessionId) => use.cards((state) => isDrawn(state, callKey, targetSessionId)),
+    useDrawn: (callKey, targetSessionId = sessionId) => use.cards((state) => isDrawn2(state, callKey, targetSessionId)),
     useHeld: (kind, id, targetSessionId = sessionId) => use.heldCards((state) => isHeld(state, kind, id, targetSessionId))
   });
 }

@@ -48,15 +48,20 @@ export function savedView(saved, call) {
 export function placeView(saved, { turn, viewId, title, view, ...call }) {
   const key = placedViewKey(turn, viewId)
   const placed = ownOf(saved, key)
-  const complete = placed === undefined && call.baseRevision === undefined
-  return { ...saved, [key]: { ...(placed ?? markOf(call)), ...(complete ? {} : { title, view, interactive: false }) } }
+  const drawn = isDrawn(placed)
+  const complete = !drawn && call.baseRevision === undefined
+  return { ...saved, [key]: { ...placed, ...(drawn ? {} : markOf(call)), ...(complete ? {} : { title, view, interactive: false }) } }
 }
 
-// A call that waits for an answer keeps a card of its own, also when it updates a view.
+// Whether a call of this turn drew the card; before that, calls kept apart can already be noted.
+export const isDrawn = placed => placed?.callId !== undefined
+
+// A call that waits for an answer keeps a card of its own, also when it updates a view, and also
+// when the card it shares the view id with comes later.
 export function keepViewApart(saved, { turn, viewId, ...call }) {
   const key = placedViewKey(turn, viewId)
   const placed = ownOf(saved, key)
-  return placed === undefined ? saved : { ...saved, [key]: { ...placed, apart: [...(placed.apart ?? []), markOf(call)] } }
+  return { ...saved, [key]: { ...placed, apart: [...(placed?.apart ?? []), markOf(call)] } }
 }
 
 // Content saved for a single call only helps to draw it again, so the newest is kept. Cards are

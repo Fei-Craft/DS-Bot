@@ -200,3 +200,16 @@ test('questions that share a call id each close on their own on the phone', asyn
   delete rt.state.questions.s1
   assert.deepEqual(closed(), [['Question 15', 'dismissed']])
 })
+
+test('a question and a card sent together under one view id are both drawn', async (t) => {
+  const { rt, show, items, web } = await bot(t)
+  await show(1, 'ask', { view_id: 'report', view: { type: 'confirm', id: 'go' } })
+  await show(1, 'draw', { view_id: 'report', view: metric(2) })
+  await show(1, 'again', { view_id: 'report', view: metric(3) })
+  assert.deepEqual(items().map(item => [item.view.type, item.pending === true]), [['confirm', true], ['metric', false]])
+  assert.deepEqual(web().slice(1), ['3', null])
+  rt.closeCard('s1', rt.state.views.s1, 'dismissed')
+  delete rt.state.views.s1
+  const all = rt.displayItems('s1', [{ type: 'tool/call', seq: 1, time: 1, data: { name: 'show_view', turn: 1, step: 1, callId: 'ask', arguments: { view_id: 'report', view: { type: 'confirm', id: 'go' } } } }])
+  assert.deepEqual(all.map(item => [item.kind, item.closed]), [['closed', 'dismissed']])
+})
