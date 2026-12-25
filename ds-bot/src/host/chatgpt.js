@@ -101,11 +101,29 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // registered in `affinityOriginal`, so this listener passes it straight through while
   // every earlier DS Bot hook skips on `isCacheAffinityRewritten`, and `usage` (the
   // last listener) still journals the real child session via `originalSessionId`.
+  // Only rewrite sessionId on DSH's built-in LLM adapters (`llm-pi-ai`,
+  // `llm-deepseek`, `llm-deepseek-api-key`), which treat `options.sessionId` as
+  // model-hidden transport metadata for prompt-cache affinity. Third-party
+  // adapter plugins (e.g. `dsh-neartoken` under `ui-neartoken-provider`) key
+  // per-session routing state — group selection, lineage inheritance, service
+  // tier, privacy masking — on the real `options.sessionId`, so rewriting it
+  // breaks their lookup and silently falls back to defaults.
+  const BUILTIN_CACHE_KEY_NAMESPACES = new Set(['llm-pi-ai', 'llm-deepseek', 'llm-deepseek-api-key'])
+  const shouldRewriteCacheAffinity = provider => {
+    if (typeof provider !== 'string' || provider === '') return true
+    let list
+    try { list = rt.ctx.llm?.listConfigurableProviders?.() } catch { return true }
+    if (!Array.isArray(list) || list.length === 0) return true
+    const entry = list.find(item => item?.provider === provider)
+    if (entry === undefined || typeof entry.settingsNs !== 'string' || entry.settingsNs === '') return true
+    return BUILTIN_CACHE_KEY_NAMESPACES.has(entry.settingsNs)
+  }
   rt.ctx.on?.('llm/stream', function cacheAffinitySession(options, next) {
     if (affinityOriginal.has(options)) return next()
     if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
     if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
     if (rt.isLocalAgentRoute?.(options.provider) === true) return next()
+    if (!shouldRewriteCacheAffinity(options.provider)) return next()
     const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
     let cacheSessionId
     if (options.purpose === 'session-title') {
