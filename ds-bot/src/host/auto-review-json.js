@@ -268,8 +268,16 @@ function parseSingleLineFence(line) {
   return { info, text: body, invalid: false }
 }
 
+function stripBlockquotePrefix(line) {
+  let out = line
+  while (/^[ ]{0,3}>/.test(out)) {
+    out = out.replace(/^[ ]{0,3}>[ \t]?/, '')
+  }
+  return out
+}
+
 // Splits `text` into prose, fenced code blocks, and disallowed Markdown regions
-// (blockquotes, 4-space/tab indented code blocks, and indented fences).
+// (coalesced blockquotes, 4-space/tab indented code blocks, and indented fences).
 // Closing fences are line-anchored per CommonMark §4.5 so triple backticks
 // inside JSON string values never close a fence early. Any unclosed fence,
 // JSON hidden on a fence info line, or merged multi-fence single line fails closed.
@@ -277,6 +285,8 @@ function splitFencedSegments(text) {
   const lines = text.split(/\r?\n/)
   const segments = []
   let proseLines = []
+  let blockquoteLines = []
+  let indentedLines = []
   let openFence = null
   let prevLineBlank = true
   let inIndentedCode = false
@@ -285,6 +295,18 @@ function splitFencedSegments(text) {
     if (proseLines.length > 0) {
       segments.push({ kind: 'prose', info: '', text: proseLines.join('\n') })
       proseLines = []
+    }
+  }
+  const flushBlockquote = () => {
+    if (blockquoteLines.length > 0) {
+      segments.push({ kind: 'disallowed', info: 'blockquote', text: blockquoteLines.join('\n') })
+      blockquoteLines = []
+    }
+  }
+  const flushIndented = () => {
+    if (indentedLines.length > 0) {
+      segments.push({ kind: 'disallowed', info: 'indented', text: indentedLines.join('\n') })
+      indentedLines = []
     }
   }
 
@@ -303,39 +325,44 @@ function splitFencedSegments(text) {
 
     const isBlank = /^[ \t]*$/.test(line)
     if (isBlank) {
+      flushBlockquote()
       if (inIndentedCode) {
-        inIndentedCode = false
+        indentedLines.push('')
+      } else {
+        proseLines.push(line)
       }
-      proseLines.push(line)
       prevLineBlank = true
       continue
     }
 
     // Markdown blockquotes (`> ...`) can never carry an authoritative decision,
-    // even if they wrap a fenced code block inside the quote.
+    // even if they wrap a multi-line JSON object or fenced code block.
     if (/^[ ]{0,3}>/.test(line)) {
       inIndentedCode = false
+      flushIndented()
       flushProse()
-      segments.push({ kind: 'disallowed', info: 'blockquote', text: line })
+      blockquoteLines.push(stripBlockquotePrefix(line))
       prevLineBlank = false
       continue
     }
+    flushBlockquote()
 
     // Markdown 4-space/tab indented code blocks (starting at BOF, after a blank
     // line, or continuing an indented code block) and indented fence markers
-    // (`    ```bash`) are disallowed so quoted examples never become verdicts,
-    // while multi-line pretty-printed JSON inside prose keeps its 4-space body
-    // indentation intact because its preceding `{` line is non-blank.
+    // (`    ```bash`) are coalesced into disallowed segments so multi-line
+    // quoted JSON never escapes conflict detection, while pretty-printed JSON
+    // inside prose keeps its 4-space body indentation because `{` is non-blank.
     const isIndented = /^(?: {4}|\t)/.test(line)
     const isIndentedFence = isIndented && /^[ \t]+(?:`{3,}|~{3,})/.test(line)
     if (isIndentedFence || (isIndented && (prevLineBlank || inIndentedCode))) {
       inIndentedCode = true
       flushProse()
-      segments.push({ kind: 'disallowed', info: 'indented', text: line })
+      indentedLines.push(line)
       prevLineBlank = false
       continue
     }
     inIndentedCode = false
+    flushIndented()
 
     const single = parseSingleLineFence(line)
     if (single !== null) {
@@ -354,11 +381,10 @@ function splitFencedSegments(text) {
       // CommonMark §4.5: backtick fence info strings may not contain backticks.
       if (markerChar === '~' || !rest.includes('`')) {
         const trimmedRest = rest.trim()
-        const info = trimmedRest.split(/\s+/)[0] ?? ''
-        const trailingInfo = trimmedRest.slice(info.length)
-        if (containsAnyJsonObjectOrFragment(trailingInfo)) {
+        if (containsAnyJsonObjectOrFragment(trimmedRest)) {
           return { segments, failed: true }
         }
+        const info = trimmedRest.split(/\s+/)[0] ?? ''
         flushProse()
         openFence = { markerChar, markerLen, info, lines: [] }
         prevLineBlank = false
@@ -373,6 +399,8 @@ function splitFencedSegments(text) {
   if (openFence !== null) {
     return { segments, failed: true }
   }
+  flushBlockquote()
+  flushIndented()
   flushProse()
   return { segments, failed: false }
 }
