@@ -4012,10 +4012,15 @@ export function install(rt) {
         // stripped per-block by host projections and the desktop renderer.
         const silentReply = replyText()
         const silent = isSilentTurnText(silentReply) || isTakenBack(silentReply, info?.role)
-        const asks = state.questions?.[id] !== undefined || state.views?.[id] !== undefined
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
           && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'own-time', 'come-back'].includes(info.role)
         const selfStarted = info?.kind === SOURCE_KIND && (info.role === 'own-time' || info.role === 'come-back')
+        // A card from an earlier turn stays open until the user answers. It is nothing new from
+        // a turn of the Bot's own.
+        const began = info?.retried === true ? entry.began ?? since : since
+        entry.began = retry ? began : undefined
+        const asks = [state.questions?.[id], state.views?.[id]]
+          .some(card => card !== undefined && !((selfStarted || byItself) && card.askedAt < began))
         const tried = entry.tried
         // Its first try goes with it: nothing ran there.
         entry.tried = retry && selfStarted && !changedFiles ? turn : undefined
@@ -4066,7 +4071,7 @@ export function install(rt) {
             byItself,
             worked,
             silent,
-            seen: uiToolCount > 0 || changedFiles || asks,
+            seen: uiToolCount > 0 || asks,
             reply: silentReply,
             failed: failure !== undefined || cutOff || reasonKind === 'aborted',
             // DSH also cuts turns off by itself, as when the account is signed out.

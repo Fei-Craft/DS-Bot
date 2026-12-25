@@ -322,18 +322,54 @@ test('a Bot that was stopped is not woken by its watches either, until it goes o
   assert.equal(later.bot().pace.resting, undefined)
 })
 
-test('a question or a changed file without a word is no reason to rest', async (t) => {
+test('a question just asked is no reason to rest, one that still waits, a page looked at or a file left behind is no reason not to', async (t) => {
   const host = await start(t, { bot: CARES })
-  await host.look()
-  host.say('b', undefined, 'ask_user'); host.rt.state.questions.b = { id: 'q1', question: 'Release 1.2 now?', askedAt: 1 }
-  host.end('b')
+  const again = () => { host.bot().pace.look.at = Date.now() }
+  const asks = async (kind, tool) => {
+    await host.look()
+    host.say('b', undefined, tool); host.rt.state[kind].b = { id: 'q1', question: 'Release 1.2 now?', title: 'The release', askedAt: Date.now() }
+    host.end('b')
+  }
+  await asks('questions', 'ask_user')
   assert.deepEqual([host.bot().pace.look.idle, host.bot().pace.done, host.bot().pace.today], [undefined, undefined, undefined])
-  assert.match((await host.look()).content[0].text, /Leave it open/)
-  delete host.rt.state.questions.b
-  host.emit('b', 'workspace/changes', { turn: host.rt.live.get('b').turn }); host.end('b')
+  let rests = 0
+  for (const kind of ['questions', 'views']) {
+    if (kind === 'views') { delete host.rt.state.questions.b; again(); await asks('views', 'show_view'); rests = 0 }
+    // The user does not answer. Each look rests longer, and leaves no line in the chat.
+    for (const leaves of [
+      () => {},
+      () => host.say('b', undefined, 'bash'),
+    ]) {
+      await host.look()
+      const { turn } = host.rt.live.get('b')
+      leaves()
+      host.say('b', '[PASS]'); host.end('b')
+      rests += 1
+      assert.equal(host.bot().pace.look.idle, rests)
+      assert.ok(host.bot().pace.look.at > Date.now() + restAfter(rests) - 5_000)
+      assert.ok(host.rt.state.exchangeTurns.b.includes(turn), kind)
+      again()
+    }
+  }
+  // These the user sees, and it still rests.
+  for (const leaves of [
+    turn => host.emit('b', 'workspace/changes', { turn }),
+    () => host.say('b', undefined, 'open_browser'),
+  ]) {
+    await host.look()
+    const { turn } = host.rt.live.get('b')
+    leaves(turn)
+    host.say('b', '[PASS]'); host.end('b')
+    rests += 1
+    assert.equal(host.bot().pace.look.idle, rests)
+    assert.ok(!host.rt.state.exchangeTurns.b.includes(turn))
+    again()
+  }
+  // Done without a word on it.
   await host.look()
-  host.say('b', '[PASS]'); host.end('b')
-  assert.equal(host.bot().pace.look.idle, 1)
+  host.emit('b', 'workspace/changes', { turn: host.rt.live.get('b').turn }); host.end('b')
+  assert.equal(host.bot().pace.look.idle, rests + 1)
+  host.bot().pace.look.idle = 1
   // An event that calls off the next look and comes to nothing leaves a rest, too.
   host.open('b', { content: textBlock('A check ended'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', duty: true, exchangeId: 'e1' } })
   await host.comeBack({ in_minutes: 5, for: 'Look again' })
@@ -793,6 +829,36 @@ test('a look says what wakes the Bot already, and what it does in a folder it wa
   await events.pollWatch(asked.id, { manual: true })
   writeFileSync(join(folder, 'report.pdf'), 'by somebody')
   assert.equal((await events.pollWatch(asked.id, { manual: true })).emitted, 1)
+})
+
+test('what the user changes while the Bot looks is looked at next, however that turn ends', async (t) => {
+  for (const [name, ends] of [
+    ['failed', host => host.end('b', { kind: 'error', error: { message: 'x' } })],
+    ['nothing', (host) => { host.say('b', '[PASS]'); host.end('b') }],
+  ]) {
+    const host = await start(t, { bot: CARES })
+    await host.look()
+    await host.rt.updateBot('b', { duty: { text: 'The mail' } })
+    ends(host)
+    assert.match((await host.look()).content[0].text, /do the next thing/, name)
+    // With the text cleared it asks for another in a minute, not in an hour.
+    await host.rt.updateBot('b', { duty: { text: '' } })
+    ends(host)
+    assert.ok(host.bot().pace.look.at < Date.now() + 2 * 60_000, name)
+  }
+})
+
+test('a Bot that asked what to take care of does not ask again while that waits for the user', async (t) => {
+  const host = await start(t)
+  await host.rt.updateBot('b', { duty: { on: true } })
+  host.bot().pace.look.at = Date.now()
+  await host.look()
+  const back = host.runs()
+  host.say('b', undefined, 'ask_user'); host.rt.state.questions.b = { id: 'q1', question: 'Take care of the shop?', askedAt: Date.now() }; host.end('b')
+  host.open('b', back)
+  host.say('b', '[PASS]'); host.end('b')
+  assert.equal(host.bot().pace.look?.at, undefined)
+  await host.quiet()
 })
 
 test('a watch still being checked when the user ends the duty is not set', async (t) => {
@@ -1416,18 +1482,20 @@ test('a turn of its own that changed a file is there for the user to see, howeve
 })
 
 test('a turn of its own that is tried again leaves nothing when there was nothing, and what it changed otherwise', async (t) => {
-  for (const changed of [undefined, 'at once', 'late']) {
+  for (const changed of [undefined, 'at once', 'late', 'a question']) {
     const host = await start(t, { bot: CARES })
-      const { message } = await host.until(() => host.started('own-time')[0], 'own time')
+    const { message } = await host.until(() => host.started('own-time')[0], 'own time')
     const first = host.open('b', message)
     if (changed === 'at once') host.emit('b', 'workspace/changes', { turn: first })
+    if (changed === 'a question') host.rt.state.questions.b = { id: 'q1', question: 'Release 1.2 now?', askedAt: Date.now() }
     host.say('b', '<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>')
     host.end('b')
     if (changed === 'late') host.emit('b', 'workspace/changes', { turn: first })
     const again = (await host.until(() => host.started('own-time')[1], 'the second try')).message
+    await delay(5)
     const second = host.open('b', again)
     host.say('b', '[PASS]'); host.end('b')
-    assert.deepEqual(host.rt.state.exchangeTurns.b, changed === undefined ? [first, second] : [second], changed)
+    assert.deepEqual(host.rt.state.exchangeTurns.b, changed === undefined ? [first, second] : changed === 'a question' ? undefined : [second], changed)
   }
 })
 

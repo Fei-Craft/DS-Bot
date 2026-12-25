@@ -25,7 +25,7 @@
 import { randomUUID } from 'node:crypto'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { REPLY_KIND } from './constants.js'
+import { isPassSentinelText, isTakenBack, REPLY_KIND } from './constants.js'
 import { sameImChat } from './im/origin.js'
 import { COME_BACK, OWN_TIME } from './pace.js'
 import { reportWorkId } from './room-reports.js'
@@ -276,6 +276,8 @@ export function install(rt) {
   }
 
   function rest(bot, look, now) {
+    // What the user changed during the turn comes first.
+    if (look.soon === true) return
     look.idle = (look.idle ?? 0) + 1
     look.at = now + Math.max(shortestWait(awayOf(bot, now), settings), restAfter(look.idle, settings))
   }
@@ -299,8 +301,8 @@ export function install(rt) {
   }
 
   // `userTurn`: the user asked for it or wrote in it. `worked`: it used tools that do something.
-  // `silent`: it had nothing to tell. `seen`: it left something else to see, as a question, a
-  // view or a changed file. `byItself`: `startedItself`, read before the turn was over.
+  // `silent`: it had nothing to tell. `seen`: it put something else before the user, as a
+  // question, a view or a file. `byItself`: `startedItself`, read before the turn was over.
   function initiativeTurnEnded({ id, info, userTurn, byItself, worked, silent, seen, reply = '', stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
@@ -324,6 +326,7 @@ export function install(rt) {
       const look = pace.look ??= {}
       if (byItself) {
         const looked = info?.role === OWN_TIME
+        const passed = isPassSentinelText(reply) || isTakenBack(reply, info?.role)
         // Answering a teammate hands nothing over.
         if (info?.role === 'ask_back') silent = true
         const done = !silent && !failed && !stoppedByUser
@@ -338,8 +341,9 @@ export function install(rt) {
           // What it started before the user stopped it came back. It stays stopped.
         } else if (failed) {
           if (looked || look.at === undefined) rest(bot, look, now)
-        } else if (silent && !seen) {
-          // The time it named holds. One that names none rests, longer each time.
+        } else if (passed || (silent && !seen)) {
+          // The time it named holds. One that names none rests, longer each time: also when
+          // looking opened a page or left a file, or it would never come to rest.
           if (look.at === undefined) rest(bot, look, now)
         } else {
           delete look.idle
@@ -353,7 +357,7 @@ export function install(rt) {
       }
       // A look the user joined, or one that asked for the duty and got it.
       if (ours && pace.look.held !== true) pace.look.at ??= now
-    } else if (bot.duty?.on === true && byItself && !stoppedByUser && (failed || (silent && !seen))) {
+    } else if (bot.duty?.on === true && byItself && !stoppedByUser && (failed || (silent && !seen)) && rt.own(state.questions, id) === undefined) {
       // It was to ask what it should take care of, and the user has not seen a question.
       rest(bot, pace.look ??= {}, now)
     }
