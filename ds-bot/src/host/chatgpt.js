@@ -11,6 +11,40 @@ const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
 
 const nonEmptyString = value => (typeof value === 'string' && value !== '' ? value : undefined)
+const PROBE_IMAGE = Object.freeze({
+  attachmentId: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+  mediaType: 'image/png',
+  bytes: 1,
+  width: 1,
+  height: 1,
+})
+
+// Verify that `dsh-llm-pi-ai`'s `PiAiAdapter` — not a conflicting third-party
+// adapter that won a `DUPLICATE_ADAPTER` race with an identical display name —
+// actually owns `provider` in `LlmRuntime`, using only the documented
+// synchronous public `llm.imageRequestTarget()` API. `dsh-llm-pi-ai` forbids
+// empty model IDs, so probing `''` against a live `PiAiAdapter` synchronously
+// throws its `UNKNOWN_MODEL` (or route-level `INVALID_CONFIG`) diagnostic with
+// no I/O, credential lookup, or logging, whereas base `LlmAdapter` returns the
+// target unchanged and other adapters (such as `dsh-llm-deepseek`) raise their
+// own adapter-specific error.
+function verifyPiAiAdapterOwnership(llm, provider) {
+  if (typeof llm.imageRequestTarget !== 'function') return true
+  try {
+    llm.imageRequestTarget(provider, '', PROBE_IMAGE)
+    return false
+  } catch (error) {
+    const code = error?.code
+    const message = typeof error?.message === 'string' ? error.message : ''
+    if (code === 'UNKNOWN_MODEL') {
+      return message === `pi-ai provider "${provider}" has no configured model ""`
+    }
+    if (code === 'INVALID_CONFIG') {
+      return message.startsWith(`llm-pi-ai: provider "${provider}" `)
+    }
+    return false
+  }
+}
 
 function resolvePiAiNamespaces(ctx) {
   const namespaces = new Set([PI_AI_SETTINGS_NS])
@@ -90,30 +124,35 @@ function computePiAiProvidersForContext(ctx) {
       cacheable = false
     }
   }
+  const matchesRegisteredProvider = (entry, profileDisplayName) => {
+    const entryDisplayName = nonEmptyString(entry.displayName)
+    if (profileDisplayName !== undefined && entryDisplayName !== undefined && entryDisplayName !== profileDisplayName) {
+      return false
+    }
+    if (registeredProviders !== undefined) {
+      if (!registeredProviders.has(entry.provider)) return false
+      const registeredName = registeredProviders.get(entry.provider)
+      const expectedName = profileDisplayName ?? entryDisplayName ?? entry.provider
+      if (registeredName !== undefined && registeredName !== expectedName) return false
+    }
+    return verifyPiAiAdapterOwnership(llm, entry.provider)
+  }
   const active = new Set()
   for (const [ns, list] of candidatesByNs) {
     const sec = sectionsByNs.get(ns)
     if (sec !== undefined) {
       // `value.providers` is the exact set of routes `dsh-llm-pi-ai` actively
       // registers; dormant catalog entries stay excluded so a third-party
-      // adapter claiming a catalog name is never rewritten. When `listProviders`
-      // exposes a live display name that contradicts
-      // `profile.displayName ?? entry.displayName ?? entry.provider`, another
-      // adapter won a duplicate-provider race and owns the route.
+      // adapter claiming a catalog name is never rewritten. Both display-name
+      // consistency and the public `imageRequestTarget` ownership probe stay
+      // fail-closed when another adapter won a `DUPLICATE_ADAPTER` race.
       const providersMap = sec.value?.providers
       if (providersMap !== null && typeof providersMap === 'object') {
         for (const entry of list) {
           if (!Object.hasOwn(providersMap, entry.provider)) continue
           const profile = providersMap[entry.provider]
           if (profile === null || typeof profile !== 'object') continue
-          if (registeredProviders !== undefined) {
-            if (!registeredProviders.has(entry.provider)) continue
-            const registeredName = registeredProviders.get(entry.provider)
-            const expectedName = nonEmptyString(profile.displayName)
-              ?? nonEmptyString(entry.displayName)
-              ?? entry.provider
-            if (registeredName !== undefined && registeredName !== expectedName) continue
-          }
+          if (!matchesRegisteredProvider(entry, nonEmptyString(profile.displayName))) continue
           active.add(entry.provider)
         }
       }
@@ -122,10 +161,9 @@ function computePiAiProvidersForContext(ctx) {
       // DSH without settings), only hand-declared pi-ai routes are guaranteed
       // active; dormant catalog entries (`declared: false`) stay fail-closed.
       for (const entry of list) {
-        if (entry.declared === true
-          && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
-          active.add(entry.provider)
-        }
+        if (entry.declared !== true) continue
+        if (!matchesRegisteredProvider(entry, undefined)) continue
+        active.add(entry.provider)
       }
     }
   }

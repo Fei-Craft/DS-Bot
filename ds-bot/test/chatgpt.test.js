@@ -510,7 +510,7 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
   const delivered = []
   const llmService = {
     listProviders: () => [{ id: 'openai-chatgpt', name: 'ChatGPT Plan' }],
-    listConfigurableProviders: () => [{ provider: 'openai-chatgpt', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-chatgpt'], declared: true }],
+    listConfigurableProviders: () => [{ provider: 'openai-chatgpt', displayName: 'ChatGPT Plan', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-chatgpt'], declared: true }],
     stream: options => {
       const chain = ctx.listeners.get('llm/stream') ?? []
       const run = (index) => {
@@ -1158,4 +1158,217 @@ test('full host llm/stream middleware chain preserves real sessionId and auxilia
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.deepEqual({ ...row }, { session: 'g1', kind: 'approval', input: 12, output: 4 })
+})
+
+test('real dsh-llm-pi-ai rejects third-party DUPLICATE_ADAPTER preemption even with matching default displayName on catalog and custom routes', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.plugin(dshLlm.LlmRuntime)
+
+  const routes = {
+    'my-gw': {
+      api: 'openai-completions',
+      baseURL: 'http://127.0.0.1:1/v1',
+      apiKeyEnv: 'MY_GW_KEY',
+      models: [{ id: 'm1', name: 'M1' }],
+    },
+    anthropic: {
+      api: 'anthropic-messages',
+      baseURL: 'http://127.0.0.1:1/v1',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+    },
+  }
+  let volatileProviders = dshPiAi.Config({ providers: structuredClone(routes) }).providers.get()
+  ctx.plugin(
+    { name: dshPiAi.name, inject: dshPiAi.inject, apply: dshPiAi.apply },
+    { providers: { get: () => volatileProviders } },
+  )
+  ctx.provide('settings', {
+    configure: () => () => {},
+    describe: () => [{
+      ns: 'llm-pi-ai',
+      revision: 1,
+      value: { providers: structuredClone(routes) },
+      user: { providers: structuredClone(routes) },
+    }],
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const delivered = []
+  // Third-party adapter that keeps base LlmAdapter.providerInfo() (`name === provider`)
+  // and base LlmAdapter.imageRequestTarget() on both a dormant catalog ID (`openai`)
+  // and a custom provider ID (`foo`).
+  class DefaultNameThirdPartyAdapter extends dshLlm.LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      delivered.push({ provider: options.provider, sessionId: options.sessionId })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  // Third-party adapter with an explicit matching displayName (`Google`) on catalog route `google`.
+  class MatchingDisplayNameThirdPartyAdapter extends dshLlm.LlmAdapter {
+    providerInfo(provider) { return { id: provider, name: 'Google' } }
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      delivered.push({ provider: options.provider, sessionId: options.sessionId })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  // Third-party adapter that, like DeepSeekAdapter, throws UNKNOWN_MODEL on unknown models
+  // in imageRequestTarget with its own non-pi-ai diagnostic.
+  class DeepSeekLikeThirdPartyAdapter extends dshLlm.LlmAdapter {
+    imageRequestTarget(_provider, model, image) {
+      if (model === '') throw new dshLlm.LlmError('DeepSeek model "" has no declared image projection', 'UNKNOWN_MODEL')
+      return super.imageRequestTarget(_provider, model, image)
+    }
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      delivered.push({ provider: options.provider, sessionId: options.sessionId })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+
+  const disposeOpenAiThirdParty = ctx.llm.registerAdapter(['openai'], new DefaultNameThirdPartyAdapter())
+  ctx.llm.registerAdapter(['foo'], new DefaultNameThirdPartyAdapter())
+  ctx.llm.registerAdapter(['google'], new MatchingDisplayNameThirdPartyAdapter())
+  ctx.llm.registerAdapter(['deepseek'], new DeepSeekLikeThirdPartyAdapter())
+
+  const rt = {
+    ctx,
+    cacheAffinityOf: () => undefined,
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+
+  // User adds conflicting `openai` (no displayName), `foo` (custom, no displayName),
+  // `google` (matching displayName: 'Google'), and `deepseek` (no displayName) to
+  // llm-pi-ai settings; dsh-llm-pi-ai hits DUPLICATE_ADAPTER on volatile-update and
+  // leaves the third-party adapters owning all four routes while settings retains them.
+  routes.openai = { api: 'openai-responses', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'OPENAI_API_KEY' }
+  routes.foo = { api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'FOO_API_KEY', models: [{ id: 'f1', name: 'F1' }] }
+  routes.google = { displayName: 'Google', api: 'google-generative-ai', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'GOOGLE_API_KEY' }
+  routes.deepseek = { api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'DEEPSEEK_API_KEY' }
+  volatileProviders = dshPiAi.Config({ providers: structuredClone(routes) }).providers.get()
+  ctx.emit('loader/volatile-update', [['providers']])
+  ctx.emit('settings/document-updated', 'llm-pi-ai', 2)
+
+  // Confirm listProviders() really reports default name === provider for openai and deepseek.
+  assert.deepEqual(ctx.llm.listProviders().find(item => item.id === 'openai'), { id: 'openai', name: 'openai' })
+  assert.deepEqual(ctx.llm.listProviders().find(item => item.id === 'deepseek'), { id: 'deepseek', name: 'deepseek' })
+
+  // Legitimate dsh-llm-pi-ai routes (both custom and built-in catalog without displayName) stay active.
+  assert.equal(rt.isPiAiProvider('my-gw'), true)
+  assert.equal(rt.isPiAiProvider('anthropic'), true)
+  assert.equal(isPiAiProviderForContext(ctx, 'anthropic'), true)
+
+  // All four preempted routes MUST fail closed despite matching displayName / settings entries.
+  for (const preempted of ['openai', 'foo', 'google', 'deepseek']) {
+    assert.equal(rt.isPiAiProvider(preempted), false, `preempted route ${preempted} must not be classified as llm-pi-ai`)
+    assert.equal(isPiAiProviderForContext(ctx, preempted), false, `standalone check for preempted route ${preempted} must fail closed`)
+  }
+
+  const RAW_SID = 'session-third-party-raw-9999'
+  for (const preempted of ['openai', 'foo', 'google', 'deepseek']) {
+    for await (const chunk of ctx.llm.stream(Object.freeze({
+      provider: preempted,
+      model: 'm1',
+      sessionId: RAW_SID,
+      messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    }))) {
+      if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+    }
+  }
+  assert.deepEqual(delivered, [
+    { provider: 'openai', sessionId: RAW_SID },
+    { provider: 'foo', sessionId: RAW_SID },
+    { provider: 'google', sessionId: RAW_SID },
+    { provider: 'deepseek', sessionId: RAW_SID },
+  ])
+
+  // Even when a custom provider `foo` IS present in listConfigurableProviders() under
+  // llm-pi-ai with declared: true and matching default displayName === 'foo', ownership
+  // verification still rejects the third-party adapter (both with and without settings).
+  const customCtx = new Context()
+  t.after(() => customCtx.fiber.dispose())
+  customCtx.plugin(dshLlm.LlmRuntime)
+  await new Promise(resolve => setImmediate(resolve))
+  customCtx.llm.registerAdapter(['foo'], new DefaultNameThirdPartyAdapter())
+  customCtx.llm.registerConfigurableProviders([
+    { provider: 'foo', displayName: 'foo', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'foo'], declared: true },
+  ])
+  assert.equal(isPiAiProviderForContext(customCtx, 'foo'), false, 'headless declared custom route owned by third-party adapter with default name must fail closed')
+  customCtx.provide('settings', {
+    configure: () => () => {},
+    describe: () => [{ ns: 'llm-pi-ai', value: { providers: { foo: { api: 'openai-completions' } } } }],
+  })
+  assert.equal(isPiAiProviderForContext(customCtx, 'foo'), false, 'configured custom route owned by third-party adapter with default name must fail closed')
+
+  // Recovery: once conflicting routes are cleared and third-party releases `openai`,
+  // dsh-llm-pi-ai takes ownership of `openai` and isPiAiProvider flips to true.
+  disposeOpenAiThirdParty()
+  delete routes.foo
+  delete routes.google
+  delete routes.deepseek
+  volatileProviders = dshPiAi.Config({ providers: structuredClone(routes) }).providers.get()
+  ctx.emit('loader/volatile-update', [['providers']])
+  ctx.emit('settings/document-updated', 'llm-pi-ai', 3)
+  assert.equal(rt.isPiAiProvider('openai'), true, 'openai flips to active llm-pi-ai once dsh-llm-pi-ai actually owns it')
+})
+
+test('isPiAiProvider enforces displayName and adapter-ownership conflict checks when settings service is unavailable', async t => {
+  // Without settings service (`sec === undefined`), a conflicting displayName on a
+  // declared route must fail closed whether entry.displayName is explicit or omitted.
+  const explicitMismatchCtx = {
+    on() {},
+    get: () => undefined,
+    llm: {
+      listProviders: () => [
+        { id: 'custom-gw', name: 'ThirdParty GW' },
+        { id: 'bare-gw', name: 'ThirdParty Bare' },
+        { id: 'ok-gw', name: 'OK GW' },
+        { id: 'default-gw', name: 'default-gw' },
+      ],
+      listConfigurableProviders: () => [
+        { provider: 'custom-gw', displayName: 'Custom GW', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'custom-gw'], declared: true },
+        { provider: 'bare-gw', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'bare-gw'], declared: true },
+        { provider: 'ok-gw', displayName: 'OK GW', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'ok-gw'], declared: true },
+        { provider: 'default-gw', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'default-gw'], declared: true },
+      ],
+    },
+  }
+  const rt = { ctx: explicitMismatchCtx, isLocalAgentRoute: () => false }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(rt.isPiAiProvider('custom-gw'), false, 'sec === undefined rejects registeredName contradicting entry.displayName')
+  assert.equal(isPiAiProviderForContext(explicitMismatchCtx, 'custom-gw'), false)
+  assert.equal(rt.isPiAiProvider('bare-gw'), false, 'sec === undefined rejects registeredName contradicting fallback entry.provider')
+  assert.equal(isPiAiProviderForContext(explicitMismatchCtx, 'bare-gw'), false)
+  assert.equal(rt.isPiAiProvider('ok-gw'), true, 'sec === undefined accepts matching explicit entry.displayName')
+  assert.equal(rt.isPiAiProvider('default-gw'), true, 'sec === undefined accepts matching fallback entry.provider')
+
+  // Headless real dsh-llm-pi-ai (no settings service mounted): legitimate declared
+  // route is recognized, while dormant catalog route stays fail-closed.
+  const headlessRealCtx = new Context()
+  t.after(() => headlessRealCtx.fiber.dispose())
+  headlessRealCtx.plugin(dshLlm.LlmRuntime)
+  headlessRealCtx.plugin(dshPiAi, {
+    providers: {
+      'headless-gw': {
+        displayName: 'Headless GW',
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'HEADLESS_GW_KEY',
+        models: [{ id: 'm1', name: 'M1' }],
+      },
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'headless-gw'), true, 'real headless dsh-llm-pi-ai declared route is recognized')
+  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'openai'), false, 'real headless dormant catalog route stays fail-closed')
 })

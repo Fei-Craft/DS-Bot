@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { LlmAdapter, LlmError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { install as installChatGPT } from '../src/host/chatgpt.js'
@@ -153,6 +153,11 @@ test('a frozen session-title request re-enters the official llm/stream path with
   t.after(() => llmContext.fiber.dispose())
   const delivered = []
   class TitleAdapter extends LlmAdapter {
+    providerInfo(provider) { return { id: provider, name: 'Mock' } }
+    imageRequestTarget(provider, model, image) {
+      if (model === '') throw new LlmError(`pi-ai provider "${provider}" has no configured model ""`, 'UNKNOWN_MODEL')
+      return super.imageRequestTarget(provider, model, image)
+    }
     async *stream(options) {
       delivered.push(options)
       yield { type: 'finish', reason: { kind: 'stop' } }
@@ -197,6 +202,11 @@ test('real Agent Loop frozen main chat and prefix-preserving compaction share on
   let prepares = 0
   const delivered = []
   class LoopAdapter extends LlmAdapter {
+    providerInfo(provider) { return { id: provider, name: provider === 'mock' ? 'Mock' : 'Other' } }
+    imageRequestTarget(provider, model, image) {
+      if (model === '') throw new LlmError(`pi-ai provider "${provider}" has no configured model ""`, 'UNKNOWN_MODEL')
+      return super.imageRequestTarget(provider, model, image)
+    }
     async prepareCall(provider, model, signal) {
       prepares += 1
       return super.prepareCall(provider, model, signal)
@@ -313,7 +323,7 @@ test('/btw on a forked child inherits the clamped parent affinity key while usag
   ctx.llm = {
     ...ctx.llm,
     listProviders: () => [{ id: 'mock', name: 'Mock' }],
-    listConfigurableProviders: () => [{ provider: 'mock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'], declared: true }],
+    listConfigurableProviders: () => [{ provider: 'mock', displayName: 'Mock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'], declared: true }],
     stream(options) {
       const chain = ctx.listeners.get('llm/stream') ?? []
       const terminal = async function* () {
@@ -603,6 +613,11 @@ test('prefix-reusable compaction mark survives earlier llm/stream cloning hooks 
 
   const observed = []
   class CaptureAdapter extends LlmAdapter {
+    providerInfo(provider) { return { id: provider, name: 'Mock' } }
+    imageRequestTarget(provider, model, image) {
+      if (model === '') throw new LlmError(`pi-ai provider "${provider}" has no configured model ""`, 'UNKNOWN_MODEL')
+      return super.imageRequestTarget(provider, model, image)
+    }
     async *stream(options) {
       observed.push({ sessionId: options.sessionId, tools: (options.tools ?? []).map(tool => tool.name) })
       yield { type: 'block-start', index: 0, blockType: 'text' }

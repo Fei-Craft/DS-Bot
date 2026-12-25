@@ -80,7 +80,7 @@ function start({ summarize = true, outlet = false, stream, messages = [{ role: '
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
       listConfigurableProviders: () => ['deepseek', 'old', 'small'].map(provider => ({
-        provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true,
+        provider, displayName: ({ deepseek: 'DeepSeek', old: 'Old', small: 'Small' })[provider] ?? provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true,
       })),
       listModels: async () => [{ id: 'v4' }],
       resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 8_000 }),
