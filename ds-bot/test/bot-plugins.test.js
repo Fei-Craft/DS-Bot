@@ -4870,6 +4870,14 @@ test('reconcileAll unexpected error clears lastSyncSignature so next store sync 
   const fakeLoader = {
     async import() { return { apply() {} } },
   }
+  const retryBrowserMcp = {
+    id: 'mcp:retry-browser',
+    name: 'Retry Browser MCP',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://retry-browser.example.com/mcp' } },
+  }
   const generalMcp = {
     id: 'mcp:retry-general',
     name: 'Retry General MCP',
@@ -4885,9 +4893,12 @@ test('reconcileAll unexpected error clears lastSyncSignature so next store sync 
       bots: {},
       rooms: {},
       plugins: {
-        slots: { browser: 'builtin:bot-browser' },
+        slots: { browser: 'mcp:retry-browser' },
         enabled: { 'mcp:retry-general': true },
-        snapshots: { 'mcp:retry-general': generalMcp },
+        snapshots: {
+          'mcp:retry-browser': retryBrowserMcp,
+          'mcp:retry-general': generalMcp,
+        },
       },
     },
   })
@@ -4920,7 +4931,66 @@ test('reconcileAll unexpected error clears lastSyncSignature so next store sync 
 
   // Next store sync with the exact same store must retry (lastSyncSignature was cleared, not locked).
   await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'mcp:retry-browser', 'retry pass kept the saved browser slot mounted')
   assert.ok(rt.plugins.getActiveMount('plugin:mcp:retry-general'), 'retry pass mounted the general plugin')
+})
+
+test('no-op startup reconcile skips redundant reapplyToolMasks while external offFor sync still reapplies (#2730, #3000)', async (t) => {
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: {},
+        offFor: {},
+        snapshots: {
+          'mcp:notes': {
+            id: 'mcp:notes',
+            name: 'Notes MCP',
+            category: 'tools',
+            slot: null,
+            kind: 'mcp',
+            toolPrefixes: ['mcp__notes__'],
+            install: { mcp: { transport: 'streamable-http', url: 'https://notes.example.com/mcp' } },
+          },
+        },
+      },
+    },
+  })
+  t.after(stop)
+  let reapplyCalls = 0
+  const origReapply = rt.reapplyToolMasks
+  rt.reapplyToolMasks = (...args) => {
+    reapplyCalls += 1
+    return origReapply?.(...args)
+  }
+
+  // Startup builtin slot was synchronously pre-mounted; initial no-op reconcileAll must not
+  // trigger redundant reapplyToolMasks() calls across live Bots.
+  await rt.load()
+  await delay(50)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser')
+  assert.equal(reapplyCalls, 0, 'no-op initial reconcile must not invoke reapplyToolMasks')
+
+  // Another no-op reconcileAll also skips reapplyToolMasks.
+  await rt.plugins.reconcileAll()
+  assert.equal(reapplyCalls, 0, 'subsequent no-op reconcileAll must not invoke reapplyToolMasks')
+
+  // External offFor change with unchanged slots/enabled still triggers reapplyToolMasks once.
+  rt.state.plugins.offFor['mcp:notes'] = ['a']
+  await rt.onPluginsStoreSync()
+  assert.equal(reapplyCalls, 1, 'external offFor change must reapply tool masks once even when slot and general mounts are unchanged')
+
+  // Re-running with unchanged offFor does not reapply again.
+  await rt.plugins.reconcileAll()
+  assert.equal(reapplyCalls, 1, 'steady state after offFor change must not redundantly reapply tool masks')
+
+  // Clearing offFor externally triggers reapplyToolMasks once more to lift the denial.
+  delete rt.state.plugins.offFor['mcp:notes']
+  await rt.onPluginsStoreSync()
+  assert.equal(reapplyCalls, 2, 'clearing offFor externally must reapply tool masks once')
 })
 
 test('activateFallback logs redacted diagnostics and buildPluginsView propagates unavailable error across MCP, DSH, bare DSH, and provider alias entries (#2730)', async (t) => {

@@ -696,6 +696,7 @@ export function install(rt) {
   let suspendingSlots = false
   const slotsSuspended = () => suspendingSlots || rt.hasLoaded?.() === false || pluginStore().slotsSuspended === true
   let lastSyncSignature = null
+  let lastAppliedMaskSignature = null
   let pendingSyncSignature = null
   let readOnlyAbortEpoch = 0
   let pendingAbortEpoch = 0
@@ -743,6 +744,38 @@ export function install(rt) {
     if (lastSyncSignature === null || lastSyncSignature === 'readonly') return
     lastSyncSignature = fingerprint(store)
   }
+  const serializePluginDeniedRules = (rules) => ({
+    prefixes: [...rules.prefixes].sort(),
+    exact: [...rules.exact].sort(),
+    scopedDenied: [...rules.scopedDenied].sort(),
+    activeOwnedTools: [...rules.activeOwnedTools].sort(),
+  })
+  const effectivePluginMaskSignature = () => {
+    const store = pluginStore()
+    const botIds = new Set()
+    for (const offBots of Object.values(store.offFor)) {
+      if (!Array.isArray(offBots)) continue
+      for (const id of offBots) {
+        if (typeof id === 'string' && id) botIds.add(id)
+      }
+    }
+    const perBot = {}
+    for (const botId of [...botIds].sort()) {
+      perBot[botId] = serializePluginDeniedRules(pluginDeniedRules(botId))
+    }
+    return fingerprint({
+      global: serializePluginDeniedRules(pluginDeniedRules(null)),
+      perBot,
+    })
+  }
+  const syncPluginToolMasks = ({ force = false } = {}) => {
+    const nextSig = effectivePluginMaskSignature()
+    if (!force && lastAppliedMaskSignature === nextSig) return false
+    rt.reapplyToolMasks?.()
+    lastAppliedMaskSignature = nextSig
+    return true
+  }
+  const reapplyPluginToolMasks = () => syncPluginToolMasks({ force: true })
   // True only when DS Bot owns the running DSH profile itself (the standalone Electron
   // desktop app). When running as a DSH plugin inside a shared host (DSH Desktop, DSH
   // Web, DSH Tauri, DSH CLI), DS Bot is a guest sharing the profile with host bundles
@@ -1021,7 +1054,7 @@ export function install(rt) {
     const changed = merged.length !== prev.length || merged.some((v, i) => v !== prev[i])
     if (changed) {
       store.bundleTools[pkgName] = merged
-      if (reapply) rt.reapplyToolMasks?.()
+      if (reapply) reapplyPluginToolMasks()
     }
     return changed
   }
@@ -1150,7 +1183,7 @@ export function install(rt) {
           pruned = true
         }
       }
-      if (maskPruned) rt.reapplyToolMasks?.()
+      if (maskPruned) reapplyPluginToolMasks()
       if (pruned && !isReadOnly()) {
         syncSignatureAfterStoreWrite(store)
         void rt.save().catch(() => {})
@@ -1633,11 +1666,13 @@ export function install(rt) {
   }
 
   async function unmountAll() {
-    for (const key of activeMounts.keys()) {
+    let changed = runtimeStatus.size > 0
+    for (const key of Array.from(activeMounts.keys())) {
       await unmountKey(key)
+      changed = true
     }
     runtimeStatus.clear()
-    rt.reapplyToolMasks?.()
+    syncPluginToolMasks({ force: changed })
   }
 
   // --- Execution-tier, consent-fingerprint and kill-list activation gates ---
@@ -2565,6 +2600,7 @@ function oversizedConsentMessage(hashError) {
         dispose: cleanup,
       })
       runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
+      if (!rt.installed) lastAppliedMaskSignature = effectivePluginMaskSignature()
       return true
     } catch (error) {
       void cleanup()
@@ -2589,6 +2625,7 @@ function oversizedConsentMessage(hashError) {
             void fb.cleanup()
           }
         }
+        if (!rt.installed) lastAppliedMaskSignature = effectivePluginMaskSignature()
         return true
       }
       throw error
@@ -2808,9 +2845,10 @@ function oversizedConsentMessage(hashError) {
       if (stopped) return true
       if (!isReadOnly()) return false
       markReadOnlyAbort()
+      const hadState = activeMounts.has(mountKey) || runtimeStatus.has(mountKey)
       await unmountKey(mountKey)
       runtimeStatus.delete(mountKey)
-      rt.reapplyToolMasks?.()
+      syncPluginToolMasks({ force: hadState })
       return true
     }
     if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
@@ -2859,7 +2897,7 @@ function oversizedConsentMessage(hashError) {
             }
           } catch { /* fallback failure is already reported by the next reconcile */ }
         }
-        rt.reapplyToolMasks?.()
+        reapplyPluginToolMasks()
         return
       }
       // Byte or version drift under an unchanged config must not run on stale consent:
@@ -2870,7 +2908,7 @@ function oversizedConsentMessage(hashError) {
       const drifted = Boolean(live && (live.blocked || live.killed || live.hashError
         || (live.fingerprint ?? null) !== (current.securityFingerprint ?? null)))
       if (!drifted) {
-        rt.reapplyToolMasks?.()
+        syncPluginToolMasks()
         return
       }
     }
@@ -2930,12 +2968,12 @@ function oversizedConsentMessage(hashError) {
           reason,
         )
       }
-      rt.reapplyToolMasks?.()
+      reapplyPluginToolMasks()
     }
 
     if (!targetId) {
       runtimeStatus.delete(mountKey)
-      rt.reapplyToolMasks?.()
+      syncPluginToolMasks({ force: Boolean(current || currentStatus) })
       return
     }
 
@@ -2959,7 +2997,7 @@ function oversizedConsentMessage(hashError) {
         const status = error?.code === 'browser/unavailable' ? 'unavailable' : 'error'
         await activateFallback({ status, desiredId: targetId, error: redactError(rt, error) })
       }
-      rt.reapplyToolMasks?.()
+      reapplyPluginToolMasks()
       return
     }
 
@@ -3130,7 +3168,7 @@ function oversizedConsentMessage(hashError) {
         if (await abortSlotIfStoppedOrReadOnly()) return
         await activateFallback({ status: 'error', desiredId: targetId, error: redactError(rt, error) })
       }
-      rt.reapplyToolMasks?.()
+      reapplyPluginToolMasks()
       return
     }
 
@@ -3164,7 +3202,7 @@ function oversizedConsentMessage(hashError) {
         if (await abortSlotIfStoppedOrReadOnly()) return
         await activateFallback({ status: 'error', desiredId: targetId, error: redactError(rt, error) })
       }
-      rt.reapplyToolMasks?.()
+      reapplyPluginToolMasks()
       return
     }
 
@@ -3271,7 +3309,7 @@ function oversizedConsentMessage(hashError) {
           if (await abortSlotIfStoppedOrReadOnly()) return
           await activateFallback({ status: 'error', desiredId: targetId, error: redactError(rt, error) })
         }
-        rt.reapplyToolMasks?.()
+        reapplyPluginToolMasks()
         return
       }
       if (!isBundleResolvable(bundle)) {
@@ -3433,7 +3471,7 @@ function oversizedConsentMessage(hashError) {
       })
       if (dshGate) recordConsentBaseline(targetId, dshGate.fingerprint, dshGate.consentState, dshGate.inputs?.packageName ?? actualPkg ?? null)
       runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
-      rt.reapplyToolMasks?.()
+      reapplyPluginToolMasks()
       return
     }
 
@@ -3501,18 +3539,41 @@ function oversizedConsentMessage(hashError) {
       if (stopped) return true
       if (!isReadOnly()) return false
       markReadOnlyAbort()
+      let hadState = false
       for (const key of Array.from(activeMounts.keys())) {
         if (!key.startsWith('plugin:')) continue
+        hadState = true
         await unmountKey(key)
         runtimeStatus.delete(key)
       }
-      rt.reapplyToolMasks?.()
+      for (const key of Array.from(runtimeStatus.keys())) {
+        if (!key.startsWith('plugin:')) continue
+        hadState = true
+        runtimeStatus.delete(key)
+      }
+      syncPluginToolMasks({ force: hadState })
       return true
     }
     if (await abortGeneralIfStoppedOrReadOnly()) return
     const store = pluginStore()
     const catalogEntries = peekCatalog().entries
     const desiredActive = new Set()
+    let changed = false
+    const unmountGeneralKey = async (key) => {
+      if (activeMounts.has(key)) changed = true
+      await unmountKey(key)
+    }
+    const setGeneralStatus = (key, nextStatus) => {
+      const prev = runtimeStatus.get(key)
+      if (
+        prev?.status !== nextStatus?.status
+        || prev?.error !== nextStatus?.error
+        || prev?.restartReason !== nextStatus?.restartReason
+      ) {
+        changed = true
+      }
+      runtimeStatus.set(key, nextStatus)
+    }
 
     if (!onlyPackage) for (const [id, enabled] of Object.entries(store.enabled)) {
       if (enabled !== true) continue
@@ -3528,8 +3589,8 @@ function oversizedConsentMessage(hashError) {
         const gate = await activationSecurityCheck(id, { activationKind: 'mcp', entry })
         if (await abortGeneralIfStoppedOrReadOnly()) return
         if (gate?.blocked) {
-          await unmountKey(mountKey)
-          runtimeStatus.set(mountKey, { status: gate.blocked.status, error: gate.blocked.error })
+          await unmountGeneralKey(mountKey)
+          setGeneralStatus(mountKey, { status: gate.blocked.status, error: gate.blocked.error })
           continue
         }
         let needRemount = !existing
@@ -3549,7 +3610,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (needRemount) {
-          await unmountKey(mountKey)
+          await unmountGeneralKey(mountKey)
           if (await abortGeneralIfStoppedOrReadOnly()) return
           try {
             const mount = await mountMcpEntry(entry)
@@ -3565,13 +3626,14 @@ function oversizedConsentMessage(hashError) {
                 recordConsentBaseline(id, gate.fingerprint, gate.consentState)
               }
               activeMounts.set(mountKey, mount)
-              runtimeStatus.set(mountKey, { status: 'ready' })
+              changed = true
+              setGeneralStatus(mountKey, { status: 'ready' })
             } else if (await abortGeneralIfStoppedOrReadOnly()) {
               return
             }
           } catch (error) {
             if (await abortGeneralIfStoppedOrReadOnly()) return
-            runtimeStatus.set(mountKey, { status: 'error', error: redactError(rt, error) })
+            setGeneralStatus(mountKey, { status: 'error', error: redactError(rt, error) })
           }
         }
       }
@@ -3583,8 +3645,8 @@ function oversizedConsentMessage(hashError) {
       const stateKey = nativeStateKey(desc)
       const backing = nativeBackingBundleState(desc)
       if (backing) {
-        await unmountKey(`plugin:${stateKey}`)
-        runtimeStatus.set(`plugin:${stateKey}`, {
+        await unmountGeneralKey(`plugin:${stateKey}`)
+        setGeneralStatus(`plugin:${stateKey}`, {
           status: backing.kind === 'unsupported' ? 'error' : 'unavailable',
           error: backing.kind === 'unsupported'
             ? backing.error
@@ -3604,8 +3666,8 @@ function oversizedConsentMessage(hashError) {
         // BEFORE remounting so duplicate tool registration never collides.
         for (const [oldMountKey, oldMount] of Array.from(activeMounts.entries())) {
           if (oldMountKey !== mountKey && oldMountKey.startsWith('plugin:') && oldMount?.descriptor === desc) {
-            await unmountKey(oldMountKey)
-            runtimeStatus.delete(oldMountKey)
+            await unmountGeneralKey(oldMountKey)
+            if (runtimeStatus.delete(oldMountKey)) changed = true
           }
         }
         const existing = activeMounts.get(mountKey)
@@ -3617,8 +3679,8 @@ function oversizedConsentMessage(hashError) {
           await killListStore.load()
           const kill = killHitForInputs(stateKey, existing.securityInputs)
           if (kill) {
-            await unmountKey(mountKey)
-            runtimeStatus.set(mountKey, {
+            await unmountGeneralKey(mountKey)
+            setGeneralStatus(mountKey, {
               status: 'killed',
               error: kill.reason ? `Plugin disabled by the kill list: ${kill.reason}` : 'Plugin disabled by the kill list.',
             })
@@ -3633,16 +3695,16 @@ function oversizedConsentMessage(hashError) {
             || (live.fingerprint ?? null) !== (existing.securityFingerprint ?? null)))
           if (!drifted) continue
         }
-        if (existing) await unmountKey(mountKey)
+        if (existing) await unmountGeneralKey(mountKey)
         if (await abortGeneralIfStoppedOrReadOnly()) return
         const gate = await activationSecurityCheck(stateKey, { activationKind: 'provider', descriptor: desc })
         if (await abortGeneralIfStoppedOrReadOnly()) return
         if (gate?.blocked) {
-          runtimeStatus.set(mountKey, { status: gate.blocked.status, error: gate.blocked.error })
+          setGeneralStatus(mountKey, { status: gate.blocked.status, error: gate.blocked.error })
           continue
         }
         if (pending) {
-          runtimeStatus.set(mountKey, { status: 'restart-required', restartReason: pending.reason })
+          setGeneralStatus(mountKey, { status: 'restart-required', restartReason: pending.reason })
           continue
         }
         try {
@@ -3659,13 +3721,14 @@ function oversizedConsentMessage(hashError) {
               recordConsentBaseline(stateKey, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? desc.packageName ?? null)
             }
             activeMounts.set(mountKey, mount)
-            runtimeStatus.set(mountKey, { status: 'ready' })
+            changed = true
+            setGeneralStatus(mountKey, { status: 'ready' })
           } else if (await abortGeneralIfStoppedOrReadOnly()) {
             return
           }
         } catch (error) {
           if (await abortGeneralIfStoppedOrReadOnly()) return
-          runtimeStatus.set(mountKey, { status: 'error', error: redactError(rt, error) })
+          setGeneralStatus(mountKey, { status: 'error', error: redactError(rt, error) })
         }
       }
     }
@@ -3683,11 +3746,11 @@ function oversizedConsentMessage(hashError) {
         if (mountPkg !== onlyPackage) continue
       }
       if (!desiredActive.has(id)) {
-        await unmountKey(mountKey)
-        runtimeStatus.delete(mountKey)
+        await unmountGeneralKey(mountKey)
+        if (runtimeStatus.delete(mountKey)) changed = true
       }
     }
-    rt.reapplyToolMasks?.()
+    syncPluginToolMasks({ force: changed })
   }
 
   // --- Bundle-level enforcement: the DSH selection is made to agree with the gates ---
@@ -4016,7 +4079,7 @@ function oversizedConsentMessage(hashError) {
     })
     // Reapply masks immediately from in-memory denial state so a transient
     // save failure cannot leave active Bot sessions unmasked.
-    rt.reapplyToolMasks?.()
+    reapplyPluginToolMasks()
     syncSignatureAfterStoreWrite(store)
     if (!stopped && !isReadOnly()) await rt.save()
   }
@@ -4118,7 +4181,7 @@ function oversizedConsentMessage(hashError) {
       if (own(store.knownPrefixes, pkgName) === undefined && own(store.knownTools, pkgName) === undefined) return
       if (hasBlockedRuntimeStatus(pkgName, catalogEntries, extraKeys)) return
       if (clearLiveEnableMaskState(pkgName)) {
-        rt.reapplyToolMasks?.()
+        reapplyPluginToolMasks()
         syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
@@ -4227,7 +4290,7 @@ function oversizedConsentMessage(hashError) {
               bundleWide: pending?.bundleWide !== false,
             })
             if (storeMutated) {
-              rt.reapplyToolMasks?.()
+              reapplyPluginToolMasks()
               syncSignatureAfterStoreWrite(store)
               await rt.save()
               if (checkStoppedOrReadOnly()) return
@@ -4237,7 +4300,7 @@ function oversizedConsentMessage(hashError) {
             runtimeStatus.set(`plugin:${key}`, { status, error, ...(spec.slot ? { slot: spec.slot } : {}) })
           }
           if (cachedBundles.get(bundle.name)?.enabled === true) {
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
           }
           continue
         }
@@ -4347,7 +4410,7 @@ function oversizedConsentMessage(hashError) {
                 await refreshBundles()
                 if (checkStoppedOrReadOnly()) return
               }
-              if (maskStateChanged) rt.reapplyToolMasks?.()
+              if (maskStateChanged) reapplyPluginToolMasks()
               if (maskStateChanged || discoveredChanged) {
                 syncSignatureAfterStoreWrite(store)
                 if (!isReadOnly()) await rt.save()
@@ -4530,7 +4593,7 @@ function oversizedConsentMessage(hashError) {
             bundleWide: pending?.bundleWide !== false,
           })
           if (storeMutated) {
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
             syncSignatureAfterStoreWrite(store)
             await rt.save()
             if (checkStoppedOrReadOnly()) return
@@ -4540,7 +4603,7 @@ function oversizedConsentMessage(hashError) {
           runtimeStatus.set(`plugin:${key}`, { status, error, ...(spec.slot ? { slot: spec.slot } : {}) })
         }
         if (cachedBundles.get(bundle.name)?.enabled === true) {
-          rt.reapplyToolMasks?.()
+          reapplyPluginToolMasks()
         }
         continue
       }
@@ -4628,7 +4691,7 @@ function oversizedConsentMessage(hashError) {
               await refreshBundles()
               if (checkStoppedOrReadOnly()) return
             }
-            if (maskStateChanged) rt.reapplyToolMasks?.()
+            if (maskStateChanged) reapplyPluginToolMasks()
             if (maskStateChanged || discoveredChanged) {
               syncSignatureAfterStoreWrite(store)
               if (!isReadOnly()) await rt.save()
@@ -4691,7 +4754,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (standaloneCleared) {
-          rt.reapplyToolMasks?.()
+          reapplyPluginToolMasks()
           syncSignatureAfterStoreWrite(store)
           await rt.save()
         }
@@ -4927,7 +4990,7 @@ function oversizedConsentMessage(hashError) {
         if (disabled) changed = true
       }
     }
-    if (changed) rt.reapplyToolMasks?.()
+    if (changed) reapplyPluginToolMasks()
   }
 
   function enqueueReconcile(fn) {
@@ -4940,59 +5003,35 @@ function oversizedConsentMessage(hashError) {
   function reconcileSlot(slot, { refresh = false } = {}) {
     return enqueueReconcile(async () => {
       if (stopped || slotsSuspended()) return
-      if (isReadOnly()) {
+      const mountKey = `slot:${slot}`
+      const abortIfReadOnly = async () => {
+        if (!isReadOnly()) return false
         markReadOnlyAbort()
-        await unmountKey(`slot:${slot}`)
-        runtimeStatus.delete(`slot:${slot}`)
-        rt.reapplyToolMasks?.()
-        return
+        const hadState = activeMounts.has(mountKey) || runtimeStatus.has(mountKey)
+        await unmountKey(mountKey)
+        runtimeStatus.delete(mountKey)
+        syncPluginToolMasks({ force: hadState })
+        return true
       }
+      if (await abortIfReadOnly()) return
       if (refresh) {
         await refreshBundles()
         if (stopped || slotsSuspended()) return
-        if (isReadOnly()) {
-          markReadOnlyAbort()
-          await unmountKey(`slot:${slot}`)
-          runtimeStatus.delete(`slot:${slot}`)
-          rt.reapplyToolMasks?.()
-          return
-        }
+        if (await abortIfReadOnly()) return
       }
       // A reconcile that leaves the slot without what it asked for used to fail silently: the panel
       // then reads `getActive()`'s default and shows a read-only browser as if it were in use. One
       // line naming the three values answers "did it land?"; it stays quiet when nothing moved.
-      const mountKey = `slot:${slot}`
       const wanted = desiredSlotTarget(slot) ?? null
       const before = activeMounts.get(mountKey)?.slotTargetId ?? null
       await reconcileSlotInner(slot)
-      if (stopped) return
-      if (isReadOnly()) {
-        markReadOnlyAbort()
-        await unmountKey(mountKey)
-        runtimeStatus.delete(mountKey)
-        rt.reapplyToolMasks?.()
-        return
-      }
+      if (stopped || await abortIfReadOnly()) return
       // Slot-only reconciles still enforce bundle alignment: a blocked slot target's
       // bundle must not keep running in the profile just because no full pass ran.
       await enforceBundleGateAlignment()
-      if (stopped) return
-      if (isReadOnly()) {
-        markReadOnlyAbort()
-        await unmountKey(mountKey)
-        runtimeStatus.delete(mountKey)
-        rt.reapplyToolMasks?.()
-        return
-      }
+      if (stopped || await abortIfReadOnly()) return
       await disableInactiveSlotBundles(slot)
-      if (stopped) return
-      if (isReadOnly()) {
-        markReadOnlyAbort()
-        await unmountKey(mountKey)
-        runtimeStatus.delete(mountKey)
-        rt.reapplyToolMasks?.()
-        return
-      }
+      if (stopped || await abortIfReadOnly()) return
       const after = activeMounts.get(mountKey)?.slotTargetId ?? null
       // Only a slot that ended without what it wanted deserves a line. A successful mount, a normal
       // engine switch and a read-only host all leave `wanted === after` (or mount nothing on
@@ -6701,7 +6740,7 @@ function oversizedConsentMessage(hashError) {
             store,
             extraPrefixes: cleanPrefixes(existingEntry?.toolPrefixes),
           })
-          rt.reapplyToolMasks?.()
+          reapplyPluginToolMasks()
         }
         pendingRestartPackages.set(actualPkg, {
           ...(pendingRestartPackages.get(actualPkg) ?? { action: 'install', reason: result.restartReason ?? 'no-hmr', bundleWide: true }),
@@ -6945,7 +6984,7 @@ function oversizedConsentMessage(hashError) {
                     : false
                   const discoveredChanged = recordDiscoveredBundleTools(actualPkg, beforeTools, { reapply: false })
                   if (maskCleared || discoveredChanged) {
-                    rt.reapplyToolMasks?.()
+                    reapplyPluginToolMasks()
                     syncSignatureAfterStoreWrite(store)
                     await rt.save()
                   }
@@ -7128,7 +7167,7 @@ function oversizedConsentMessage(hashError) {
             extraPrefixes: cleanPrefixes(entry?.toolPrefixes),
             bundleWide: res?.application === 'restart-required',
           })
-          rt.reapplyToolMasks?.()
+          reapplyPluginToolMasks()
           if (storeMutated) {
             syncSignatureAfterStoreWrite(store)
             await rt.save()
@@ -7144,7 +7183,7 @@ function oversizedConsentMessage(hashError) {
           const maskCleared = clearLiveEnableMaskState(pkgName)
           const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
           if (maskCleared || discoveredChanged) {
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
             syncSignatureAfterStoreWrite(store)
             await rt.save()
           }
@@ -7481,7 +7520,7 @@ function oversizedConsentMessage(hashError) {
                 const maskCleared = !keepPendingRestart ? clearLiveEnableMaskState(bundle.name) : false
                 const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools, { reapply: false })
                 if (maskCleared || discoveredChanged) {
-                  rt.reapplyToolMasks?.()
+                  reapplyPluginToolMasks()
                   const store = pluginStore()
                   syncSignatureAfterStoreWrite(store)
                   if (!stopped && !isReadOnly()) await rt.save()
@@ -7527,7 +7566,7 @@ function oversizedConsentMessage(hashError) {
         catalogEntries: peekCatalog().entries,
         store: pluginStore(),
       })
-      rt.reapplyToolMasks?.()
+      reapplyPluginToolMasks()
     } else if (preDisableRestartRequired) {
       const prev = pendingRestartPackages.get(bundle.name)
       pendingRestartPackages.set(bundle.name, {
@@ -7596,7 +7635,7 @@ function oversizedConsentMessage(hashError) {
               const maskCleared = !keepPendingRestart ? clearLiveEnableMaskState(bundle.name) : false
               const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools, { reapply: false })
               if (maskCleared || discoveredChanged) {
-                rt.reapplyToolMasks?.()
+                reapplyPluginToolMasks()
                 const store = pluginStore()
                 syncSignatureAfterStoreWrite(store)
                 if (!stopped && !isReadOnly()) await rt.save()
@@ -7670,7 +7709,7 @@ function oversizedConsentMessage(hashError) {
     else store.offFor[id] = [...current]
     syncSignatureAfterStoreWrite(store)
     await rt.save()
-    rt.reapplyToolMasks?.()
+    reapplyPluginToolMasks()
     return buildPluginsView()
   }
 
@@ -8160,7 +8199,7 @@ function oversizedConsentMessage(hashError) {
             unmounted = true
           }
         }
-        if (unmounted) rt.reapplyToolMasks?.()
+        if (unmounted) reapplyPluginToolMasks()
       })
     }
     return true
@@ -8738,7 +8777,7 @@ function oversizedConsentMessage(hashError) {
             markManagedBundle(cleanPkg, bundle)
             storeMutated = true
           }
-          if (shouldReapply) rt.reapplyToolMasks?.()
+          if (shouldReapply) reapplyPluginToolMasks()
           if (storeMutated) {
             syncSignatureAfterStoreWrite(store)
             await rt.save()
@@ -8965,7 +9004,7 @@ function oversizedConsentMessage(hashError) {
                   const pkgEntryMasks = entryMasksMap.get(pkgName)
                   if (pkgEntryMasks?.delete(cleanEntryId)) {
                     if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
-                    rt.reapplyToolMasks?.()
+                    reapplyPluginToolMasks()
                   }
                 }
                 const current = (await refreshBundles()).get(pkgName) ?? null
@@ -9010,7 +9049,7 @@ function oversizedConsentMessage(hashError) {
                   }
                 }
                 const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools, { reapply: false })
-                if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
+                if (maskCleared || discoveredChanged) reapplyPluginToolMasks()
                 if (maskCleared || discoveredChanged) {
                   const store = pluginStore()
                   syncSignatureAfterStoreWrite(store)
@@ -9172,7 +9211,7 @@ function oversizedConsentMessage(hashError) {
           extraPrefixes: Array.isArray(beforeSurface?.prefixes) ? beforeSurface.prefixes : [],
           extraTools: Array.isArray(beforeSurface?.tools) ? beforeSurface.tools : [],
         })
-        rt.reapplyToolMasks?.()
+        reapplyPluginToolMasks()
         syncSignatureAfterStoreWrite(store)
         await rt.save()
         return { masked: true }
@@ -9200,7 +9239,7 @@ function oversizedConsentMessage(hashError) {
               extraTools: Array.isArray(beforeSurface?.tools) ? beforeSurface.tools : [],
               bundleWide: false,
             })
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
             syncSignatureAfterStoreWrite(store)
             await rt.save()
             return { masked: true }
@@ -9212,7 +9251,7 @@ function oversizedConsentMessage(hashError) {
             if (pm) seenEnabledSetFor(pm).delete(cleanPkg)
             if (clearLiveEnableMaskState(cleanPkg)) {
               storeMutated = true
-              rt.reapplyToolMasks?.()
+              reapplyPluginToolMasks()
             }
           }
           if (storeMutated) {
@@ -9248,7 +9287,7 @@ function oversizedConsentMessage(hashError) {
             bundleWide: prevPending ? prevPending.bundleWide !== false : !hasPendingRestartEntries(cleanPkg),
           })
         }
-        rt.reapplyToolMasks?.()
+        reapplyPluginToolMasks()
         syncSignatureAfterStoreWrite(store)
         await rt.save()
       }
@@ -9384,7 +9423,7 @@ function oversizedConsentMessage(hashError) {
               catalogEntries: peekCatalog().entries,
               store,
             })
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
             syncSignatureAfterStoreWrite(store)
             await rt.save()
           } else {
@@ -9402,7 +9441,7 @@ function oversizedConsentMessage(hashError) {
             enforcementDisabled.delete(cleanPkg)
             pendingRestartEntriesMapFor().delete(cleanPkg)
             const maskCleared = clearLiveEnableMaskState(cleanPkg)
-            if (maskCleared || discoveredChanged) rt.reapplyToolMasks?.()
+            if (maskCleared || discoveredChanged) reapplyPluginToolMasks()
             if (maskCleared || discoveredChanged) {
               syncSignatureAfterStoreWrite(store)
               await rt.save()
@@ -9420,7 +9459,7 @@ function oversizedConsentMessage(hashError) {
                 bundleWide: prevPending ? prevPending.bundleWide !== false : true,
               })
             }
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
             syncSignatureAfterStoreWrite(store)
             await rt.save()
             return { maskCleared: false, discoveredChanged: true }
@@ -9440,7 +9479,7 @@ function oversizedConsentMessage(hashError) {
             store,
             bundleWide: effectiveBundleWide,
           })
-          rt.reapplyToolMasks?.()
+          reapplyPluginToolMasks()
           syncSignatureAfterStoreWrite(store)
           await rt.save()
         } else if (app === 'applied') {
@@ -9516,7 +9555,7 @@ function oversizedConsentMessage(hashError) {
                 entryMasksMap.set(resolvedPkg, maskMap)
               }
               maskMap.set(cleanEntryId, entrySurface)
-              rt.reapplyToolMasks?.()
+              reapplyPluginToolMasks()
               return { maskCleared: false, discoveredChanged: false }
             }
           }
@@ -9530,7 +9569,7 @@ function oversizedConsentMessage(hashError) {
           const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
           if (pkgEntryMasks?.delete(cleanEntryId)) {
             if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
-            rt.reapplyToolMasks?.()
+            reapplyPluginToolMasks()
           }
           if (!hasEnabledSibling) {
             const hasRemainingPendingSibling = (entriesMap.get(resolvedPkg)?.size ?? 0) > 0
@@ -9572,7 +9611,7 @@ function oversizedConsentMessage(hashError) {
             const discoveredChanged = beforeTools
               ? await recordExternalBundleTools(resolvedPkg, beforeTools)
               : false
-            if (entryMaskRemoved && !discoveredChanged) rt.reapplyToolMasks?.()
+            if (entryMaskRemoved && !discoveredChanged) reapplyPluginToolMasks()
             return { maskCleared: entryMaskRemoved, discoveredChanged }
           }
           const synced = await syncExternalBundleToggle(resolvedPkg, true, res, {
@@ -9580,7 +9619,7 @@ function oversizedConsentMessage(hashError) {
             enforcementGenBefore,
             standaloneLiveEnabled,
           })
-          if (entryMaskRemoved && !synced.maskCleared && !synced.discoveredChanged) rt.reapplyToolMasks?.()
+          if (entryMaskRemoved && !synced.maskCleared && !synced.discoveredChanged) reapplyPluginToolMasks()
           return {
             maskCleared: Boolean(synced.maskCleared || entryMaskRemoved),
             discoveredChanged: Boolean(synced.discoveredChanged),
@@ -9596,7 +9635,7 @@ function oversizedConsentMessage(hashError) {
             if (pkgEntryMasks?.delete(cleanEntryId)) {
               if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
               entryMaskRemoved = true
-              rt.reapplyToolMasks?.()
+              reapplyPluginToolMasks()
             }
           }
           if (!hasEnabledSibling || pendingRestartPackages.has(resolvedPkg)) {
@@ -9644,4 +9683,5 @@ function oversizedConsentMessage(hashError) {
   rt.pluginToolBlockerFor = pluginToolBlockerFor
   rt.reconcilePlugins = reconcileAll
   rt.onPluginsStoreSync = onPluginsStoreSync
+  lastAppliedMaskSignature = effectivePluginMaskSignature()
 }
