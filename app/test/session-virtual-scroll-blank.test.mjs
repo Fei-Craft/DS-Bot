@@ -7,9 +7,11 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { build as viteBuild } from 'vite'
 import baseConfig, { toVitePath } from '../vite.config.js'
+import { pageByMessageBudget } from './helpers/page-by-message-budget.mjs'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 const uiSrcDir = toVitePath(join(appDir, 'ui/src'))
+const pageBudgetHelper = toVitePath(join(appDir, 'test/helpers/page-by-message-budget.mjs'))
 const req = createRequire(join(appDir, 'package.json'))
 
 const LONG_REPLY = [
@@ -158,6 +160,15 @@ async function launchBrowserOrSkip(t) {
   try {
     return await playwright.chromium.launch({ headless: true })
   } catch (err) {
+    if (/not found|doesn't exist|not installed/i.test(err.message)) {
+      try {
+        return await playwright.chromium.launch({ headless: true, channel: 'chrome' })
+      } catch (chromeErr) {
+        if (requireBrowser) throw chromeErr
+        t.skip(`Chromium binary unavailable: ${chromeErr.message}`)
+        return null
+      }
+    }
     if (requireBrowser) throw err
     t.skip(`Chromium binary unavailable: ${err.message}`)
     return null
@@ -180,6 +191,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       import { createElement as h } from 'react'
       import { createRoot } from 'react-dom/client'
       import { Transcript } from ${JSON.stringify(`${uiSrcDir}/chat-transcript.js`)}
+      import { pageByMessageBudget } from ${JSON.stringify(pageBudgetHelper)}
       import ${JSON.stringify(`${uiSrcDir}/composer.css`)}
       import ${JSON.stringify(`${uiSrcDir}/app.css`)}
       import ${JSON.stringify(`${uiSrcDir}/sidebar-slots.css`)}
@@ -231,8 +243,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
               const beforeSeq = payload?.beforeSeq ?? Infinity
               const maxMessages = payload?.maxMessages ?? 40
               const older = window.__fullRecords.filter(r => r.event.seq < beforeSeq)
-              const start = Math.max(0, older.length - maxMessages)
-              nextPage = { records: older.slice(start), hasMore: start > 0 }
+              nextPage = pageByMessageBudget(older, maxMessages)
             } else {
               nextPage = Array.isArray(window.__sessionPages) ? window.__sessionPages.shift() : null
             }
@@ -269,7 +280,11 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
               window.__pendingRecords = null
               window.__pendingHasMore = false
               const cursor = records.length ? records[records.length - 1].event.seq : -1
+              window.__lastSeq = cursor
               const frame = { type: 'snapshot', header: { id }, records, cursor, hasMore }
+              controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+            }
+            window.__pushFrame = (frame) => {
               controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
             }
           },
@@ -287,6 +302,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         earlierPages = [],
         running = false,
         runningLabel = '',
+        classic = false,
       }) => {
         currentEarlier = earlierPages
         currentSessionStatus = running ? new Map([[sessionId, { running: true }]]) : new Map()
@@ -335,14 +351,14 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
               h('div', { className: 'dsb-conversation-seat' },
                 h('div', { className: 'dsb-head' },
                   h('div', { className: 'bt-head' }, h('button', { type: 'button', className: 'bt-pill' }, 'TestBot'))),
-                h('div', { className: 'dsb-chat' },
+                h('div', { className: classic ? 'dsb-chat dsb-classic-chat' : 'dsb-chat', 'data-classic': classic ? '' : undefined },
                   h(Transcript, {
                     sessionId,
                     activeSessionId: sessionId,
                     viewedSessionId: sessionId,
                     isRoom: false,
-                    isAgent: false,
-                    isClassic: false,
+                    isAgent: classic,
+                    isClassic: classic,
                     bot,
                     roster: currentRoster,
                     actions,
@@ -459,6 +475,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0,
         ).length
         const earlier = flow?.querySelector(':scope > .bt-earlier')
+        const topSpacer = flow?.querySelector(':scope > [data-bt-vspacer="top"]')
+        const bottomSpacer = flow?.querySelector(':scope > [data-bt-vspacer="bottom"]')
         const pill = document.querySelector('.bt-pill')
         const searchBtn = document.querySelector('.bt-head-search')
         const composerRoot = document.querySelector('.dsb-composer-root')
@@ -477,6 +495,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           visibleTimeSeps,
           earlierHeight: earlier ? Math.round(earlier.getBoundingClientRect().height) : 0,
           earlierBubbleCount: earlier ? earlier.querySelectorAll('.bt-bubble').length : 0,
+          topSpacerH: topSpacer ? Math.round(topSpacer.getBoundingClientRect().height) : 0,
+          bottomSpacerH: bottomSpacer ? Math.round(bottomSpacer.getBoundingClientRect().height) : 0,
           earlierCalls: window.__earlierCalls,
           earlierTopText: earlierTop ? (earlierTop.textContent || '').trim() : '',
           runningTop: runningEl ? Math.round(runningEl.getBoundingClientRect().top - sRect.top) : null,
@@ -845,6 +865,176 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.ok(snap.runningTop !== null && snap.runningTop > promptBubble.top, `running row must sit below recovered prompt (prompt=${promptBubble.top}, running=${snap.runningTop})`)
     })
 
+    await t.test('non-empty underfilled DM above >500 invisible tool events escalates to 200/page, fills viewport, and scrolls smoothly on wheel up', async () => {
+      const fullRecords = []
+      let seq = 1
+      let time = Date.now() - 7200_000
+      const push = (type, data, dt = 4000) => fullRecords.push({ event: { seq: seq++, time: (time += dt), type, data } })
+      for (let i = 1; i <= 4; i += 1) {
+        push('turn/start', { turn: i })
+        push('user/message', { turn: i, source: { kind: 'user' }, content: [{ type: 'text', text: `Earlier prompt #${i}: check backend module and align API fields.` }] })
+        push('assistant/message', {
+          turn: i,
+          step: 1,
+          message: { role: 'assistant', content: [{ type: 'text', text: `Earlier reply #${i}\n\n${'Verified module fields and updated endpoint contracts. '.repeat(6)}` }] },
+        })
+        push('turn/end', { turn: i, reason: { kind: 'completed' } })
+      }
+      push('turn/start', { turn: 5 })
+      push('user/message', { turn: 5, source: { kind: 'user' }, content: [{ type: 'text', text: 'Update all import/export handlers and reconcile the UI pages.' }] })
+      for (let j = 0; j < 420; j += 1) {
+        const callId = `uf-tc-${j}`
+        push('assistant/message', {
+          turn: 5,
+          step: j + 1,
+          message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `src/Module${j}.java`, old_text: 'a', new_text: 'b' } }] },
+        })
+        push('tool/call', { turn: 5, step: j + 1, callId, name: 'edit_file', arguments: { path: `src/Module${j}.java`, old_text: 'a', new_text: 'b' } })
+        push('tool/result', { turn: 5, step: j + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
+      }
+      push('assistant/message', {
+        turn: 5,
+        step: 421,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Starting the backend import/export updates before reconciling the UI pages.' }] },
+      }, 35 * 60_000)
+      push('assistant/message', {
+        turn: 5,
+        step: 422,
+        message: { role: 'assistant', content: [{ type: 'tool-call', id: 'uf-live', name: 'write_file', arguments: { path: 'ImportExportHandler.java', content: 'class ImportExportHandler {}' } }] },
+      })
+      push('tool/call', { turn: 5, step: 422, callId: 'uf-live', name: 'write_file', arguments: { path: 'ImportExportHandler.java', content: 'class ImportExportHandler {}' } })
+      const tailSnapshot = pageByMessageBudget(fullRecords, 40).records
+      await page.goto('http://vscroll.local/')
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-underfilled-nonempty',
+        records: tailSnapshot,
+        fullRecords,
+        hasMore: true,
+        running: true,
+        runningLabel: 'Editing ImportExportHandler.java…',
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.bubbles.length > 0)
+      }, { timeout: 10_000 })
+      await waitStableLayout()
+      // Give the auto-fill loop time to finish all chained fetches (either filled or hit MAX_AUTO_FILL_PAGES).
+      await page.waitForFunction(() => !window.__sessionPagePending, { timeout: 10_000 })
+      await page.waitForTimeout(400)
+      await waitStableLayout()
+      if (errors.length > 0) throw errors[0]
+
+      const { snap, reqs } = await page.evaluate(() => ({ snap: window.inspect(), reqs: window.__sessionPageRequests }))
+      const maxMsgs = reqs.map(r => r?.maxMessages ?? 40)
+      assert.equal(maxMsgs[0], 40, `first non-empty underfilled page must keep default 40 (got ${JSON.stringify(maxMsgs)})`)
+      assert.ok(maxMsgs.slice(1).includes(200), `stalled underfilled DM must escalate to maxMessages=200 (got ${JSON.stringify(maxMsgs)})`)
+      assert.ok(snap.bubbles.some(b => b.txt.includes('Update all import/export') || b.txt.includes('Earlier reply')), `older history must load across >320 counted messages (bubbles=${JSON.stringify(snap.bubbles.map(b => b.txt))})`)
+      const scrollablePx = snap.scrollHeight - snap.clientHeight
+      assert.ok(scrollablePx > 0, `transcript must become scrollable after escalation (scrollHeight=${snap.scrollHeight}, clientHeight=${snap.clientHeight}, pages=${JSON.stringify(maxMsgs)})`)
+      assert.equal(snap.earlierTopText.includes('Load earlier'), false, `must not stop stuck on Load earlier while underfilled (got "${snap.earlierTopText}")`)
+
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForTimeout(200)
+      const afterWheel = await page.evaluate(() => window.inspect())
+      assert.ok(afterWheel.scrollTop < snap.scrollTop, `upward wheel must move scrollTop (before=${snap.scrollTop}, after=${afterWheel.scrollTop})`)
+      assert.equal(afterWheel.following, 'false')
+    })
+
+    await t.test('completed classic turn with collapsed TurnProcessBar and text progress rows escalates from 40 to 200 and becomes scrollable', async () => {
+      const fullRecords = []
+      let seq = 1
+      let time = Date.now() - 7200_000
+      const push = (type, data, dt = 4000) => fullRecords.push({ event: { seq: seq++, time: (time += dt), type, data } })
+      for (let i = 1; i <= 4; i += 1) {
+        push('turn/start', { turn: i })
+        push('user/message', { turn: i, source: { kind: 'user' }, content: [{ type: 'text', text: `Earlier classic prompt #${i}: check module contracts.` }] })
+        push('assistant/message', {
+          turn: i,
+          step: 1,
+          message: { role: 'assistant', content: [{ type: 'text', text: `Earlier classic reply #${i}\n\n${'Verified module fields and updated endpoint contracts. '.repeat(6)}` }] },
+        })
+        push('turn/end', { turn: i, reason: { kind: 'completed' } })
+      }
+      push('turn/start', { turn: 5 })
+      push('user/message', { turn: 5, source: { kind: 'user' }, content: [{ type: 'text', text: 'Reconcile all classic handlers and verify output.' }] })
+      for (let j = 0; j < 420; j += 1) {
+        if (j > 0 && j % 10 === 0) {
+          push('assistant/message', {
+            turn: 5,
+            step: j + 1,
+            message: { role: 'assistant', content: [{ type: 'text', text: `Intermediate classic progress note #${j}` }] },
+          })
+        }
+        const callId = `clf-tc-${j}`
+        push('assistant/message', {
+          turn: 5,
+          step: j + 1,
+          message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `src/Classic${j}.js`, old_text: 'a', new_text: 'b' } }] },
+        })
+        push('tool/call', { turn: 5, step: j + 1, callId, name: 'edit_file', arguments: { path: `src/Classic${j}.js`, old_text: 'a', new_text: 'b' } })
+        push('tool/result', { turn: 5, step: j + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
+      }
+      push('assistant/message', {
+        turn: 5,
+        step: 421,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Finished reconciling all handlers.' }] },
+      })
+      push('turn/end', { turn: 5, reason: { kind: 'completed' } })
+      const tailSnapshot = pageByMessageBudget(fullRecords, 40).records
+      await page.goto('http://vscroll.local/')
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'classic-collapsed-underfilled',
+        records: tailSnapshot,
+        fullRecords,
+        hasMore: true,
+        running: false,
+        classic: true,
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && document.querySelector('[data-turn-process="5"]'))
+      }, { timeout: 10_000 })
+      await waitStableLayout()
+      await page.waitForFunction(() => !window.__sessionPagePending, { timeout: 10_000 })
+      await page.waitForTimeout(400)
+      await waitStableLayout()
+      if (errors.length > 0) throw errors[0]
+
+      const { snap, reqs, procState, flowText } = await page.evaluate(() => {
+        const proc = document.querySelector('[data-turn-process="5"]')
+        const btn = proc?.querySelector('.dsb-turn-proc-head')
+        const flow = document.querySelector('[data-bt-flow]')
+        return {
+          snap: window.inspect(),
+          reqs: window.__sessionPageRequests,
+          flowText: flow?.textContent ?? '',
+          procState: {
+            exists: Boolean(proc),
+            open: proc?.hasAttribute('data-open') ?? null,
+            expanded: btn?.getAttribute('aria-expanded') ?? null,
+          },
+        }
+      })
+      const maxMsgs = reqs.map(r => r?.maxMessages ?? 40)
+      assert.equal(procState.exists, true, 'completed turn 5 must render TurnProcessBar')
+      assert.equal(procState.open, false, 'completed error-free TurnProcessBar must stay collapsed')
+      assert.equal(procState.expanded, 'false', 'aria-expanded must be false')
+      assert.equal(maxMsgs[0], 40, `first underfilled classic page must keep default 40 (got ${JSON.stringify(maxMsgs)})`)
+      assert.ok(maxMsgs.slice(1).includes(200), `collapsed turn-process text progress rows must not block escalation to 200 (got ${JSON.stringify(maxMsgs)})`)
+      assert.ok(flowText.includes('Reconcile all classic handlers') || flowText.includes('Earlier classic reply'), `older history must load across collapsed turn-process progress rows (flowTextLen=${flowText.length})`)
+      const scrollablePx = snap.scrollHeight - snap.clientHeight
+      assert.ok(scrollablePx > 0, `classic transcript must become scrollable after escalation (scrollHeight=${snap.scrollHeight}, clientHeight=${snap.clientHeight}, pages=${JSON.stringify(maxMsgs)})`)
+      assert.equal(snap.earlierTopText.includes('Load earlier'), false, `must not stop stuck on Load earlier while underfilled (got "${snap.earlierTopText}")`)
+
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForTimeout(200)
+      const afterWheel = await page.evaluate(() => window.inspect())
+      assert.ok(afterWheel.scrollTop < snap.scrollTop, `upward wheel must move scrollTop (before=${snap.scrollTop}, after=${afterWheel.scrollTop})`)
+      assert.equal(afterWheel.following, 'false')
+    })
+
     await t.test('group chat shows delayed Loading shimmer, recovers after empty-tail full refresh, and locks floating pill unclipped', async () => {
       const now = Date.now()
       const roomHistory = Array.from({ length: 18 }, (_, i) => ({
@@ -1010,6 +1200,221 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.ok(overlayFallback.top >= 0 && overlayFallback.bottom <= overlayFallback.vh && overlayFallback.left >= 0 && overlayFallback.right <= overlayFallback.vw,
         `overlay recovery Retry button must sit inside viewport: ${JSON.stringify(overlayFallback)}`)
       await page.setViewportSize({ width: 1000, height: 800 })
+    })
+
+    await t.test('unfollowed mid-stream commit with paused rAF syncs viewportMetrics immediately instead of turning blank', async () => {
+      const longRecords = buildTurnRecords({ olderTurns: 55, toolCount: 0, includeFinal: true })
+      await mount({
+        sessionId: 'bot-stale-viewport',
+        records: longRecords,
+      })
+      // Break follow and settle near the top so scrollTopSynced=true and activeMetrics.scrollTop is small.
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = 600
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      const settled = await page.evaluate(() => window.inspect())
+      assert.equal(settled.following, 'false')
+      assert.ok(settled.scrollHeight > settled.clientHeight + 4500, `expected tall transcript (sh=${settled.scrollHeight}, vh=${settled.clientHeight})`)
+
+      // Pause requestAnimationFrame to emulate a background/occluded Electron window where SSE
+      // event frames still flush synchronously while rAF callbacks wait.
+      const jumpTarget = Math.min(settled.scrollHeight - settled.clientHeight - 400, settled.scrollTop + 4800)
+      await page.evaluate((nextTop) => {
+        window.__origRAF = window.requestAnimationFrame
+        window.__origCAF = window.cancelAnimationFrame
+        window.__queuedRAFs = []
+        window.requestAnimationFrame = (cb) => {
+          window.__queuedRAFs.push(cb)
+          return window.__queuedRAFs.length
+        }
+        window.cancelAnimationFrame = () => {}
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = nextTop
+        s.dispatchEvent(new Event('scroll'))
+        const seq = (window.__lastSeq ?? 0) + 1
+        window.__lastSeq = seq
+        window.__pushFrame({
+          type: 'event',
+          event: {
+            seq,
+            time: Date.now(),
+            type: 'turn/start',
+            data: { turn: 999 },
+          },
+        })
+      }, jumpTarget)
+      await page.waitForTimeout(100)
+
+      const midStream = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        return {
+          scrollTop: s.scrollTop,
+          clientHeight: s.clientHeight,
+          topSpacerH: s.topSpacerH,
+          bottomSpacerH: s.bottomSpacerH,
+          mounted: s.bubbles.length,
+          visibleCount: visible.length,
+          following: s.following,
+        }
+      })
+
+      // Restore rAF cleanly before asserting so later subtests remain unaffected.
+      await page.evaluate(() => {
+        if (window.__origRAF) {
+          window.requestAnimationFrame = window.__origRAF
+          window.__origRAF = null
+        }
+        if (window.__origCAF) {
+          window.cancelAnimationFrame = window.__origCAF
+          window.__origCAF = null
+        }
+        window.__queuedRAFs = []
+      })
+
+      assert.ok(
+        midStream.visibleCount >= 1,
+        `unfollowed streaming commit must keep visible rows inside viewport even while rAF is paused (got ${JSON.stringify(midStream)})`,
+      )
+    })
+
+    await t.test('returning from hidden document resyncs stale unfollowed scrollTop even while rAF is paused', async () => {
+      const longRecords = buildTurnRecords({ olderTurns: 55, toolCount: 0, includeFinal: true })
+      await mount({
+        sessionId: 'bot-visibility-resync',
+        records: longRecords,
+      })
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = 400
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      const settled = await page.evaluate(() => window.inspect())
+      const jumpTarget = Math.min(settled.scrollHeight - settled.clientHeight - 400, settled.scrollTop + 4800)
+      await page.evaluate((nextTop) => {
+        window.__origRAF = window.requestAnimationFrame
+        window.__origCAF = window.cancelAnimationFrame
+        window.__queuedRAFs = []
+        window.requestAnimationFrame = (cb) => {
+          window.__queuedRAFs.push(cb)
+          return window.__queuedRAFs.length
+        }
+        window.cancelAnimationFrame = () => {}
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = nextTop
+        s.dispatchEvent(new Event('scroll'))
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, jumpTarget)
+      await page.waitForTimeout(100)
+
+      const afterVis = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        delete document.hidden
+        delete document.visibilityState
+        if (window.__origRAF) {
+          window.requestAnimationFrame = window.__origRAF
+          window.__origRAF = null
+        }
+        if (window.__origCAF) {
+          window.cancelAnimationFrame = window.__origCAF
+          window.__origCAF = null
+        }
+        window.__queuedRAFs = []
+        return {
+          scrollTop: s.scrollTop,
+          clientHeight: s.clientHeight,
+          topSpacerH: s.topSpacerH,
+          bottomSpacerH: s.bottomSpacerH,
+          visibleCount: visible.length,
+        }
+      })
+      assert.ok(
+        afterVis.visibleCount >= 1,
+        `visibilitychange back to visible must resync stale unfollowed viewport even while rAF is paused (got ${JSON.stringify(afterVis)})`,
+      )
+    })
+
+    await t.test('switching into a long unfollowed chat near the bottom keeps rows and newly sent messages visible', async () => {
+      const longChatB = buildTurnRecords({ olderTurns: 50, toolCount: 20, includeFinal: true })
+      await mount({
+        sessionId: 'bot-switch-b',
+        records: longChatB,
+      })
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight - 120)
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      // Switch to a second chat, then switch back into bot-switch-b so cached scrollTop near bottom restores.
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-switch-a',
+        records: buildTurnRecords({ olderTurns: 5, toolCount: 0, includeFinal: true }),
+      })
+      await page.waitForTimeout(80)
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-switch-b',
+        records: longChatB,
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.virtual && s.following === 'false')
+      }, null, { timeout: 10_000 })
+      await waitStableLayout()
+
+      // Simulate sending a new user message / starting a turn while still unfollowed near bottom.
+      await page.evaluate(() => {
+        const seq = (window.__lastSeq ?? 0) + 1
+        window.__lastSeq = seq
+        window.__pushFrame({
+          type: 'event',
+          event: {
+            seq,
+            time: Date.now(),
+            type: 'user/message',
+            data: { turn: 1001, source: { kind: 'user' }, content: [{ type: 'text', text: 'Follow-up after switch' }] },
+          },
+        })
+      })
+      await waitStableLayout()
+      const afterSwitch = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        return {
+          following: s.following,
+          scrollTop: s.scrollTop,
+          scrollHeight: s.scrollHeight,
+          clientHeight: s.clientHeight,
+          topSpacerH: s.topSpacerH,
+          bottomSpacerH: s.bottomSpacerH,
+          visibleCount: visible.length,
+        }
+      })
+      assert.ok(
+        afterSwitch.visibleCount >= 1,
+        `switching back near bottom and sending a message must render visible rows (got ${JSON.stringify(afterSwitch)})`,
+      )
     })
 
     assert.equal(errors.length, 0, `unexpected page errors: ${errors.map(e => e.message).join('; ')}`)
