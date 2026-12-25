@@ -1204,9 +1204,10 @@ test('cards that share a call id each keep their own outcome, and stay mounted',
   assert.equal(text(show(second, { roster })), 'Second?Answered by message')
   const answeredOnCard = ask('Fourth?', { callId: 'call_0@4.1', modelCallId: 'call_0', callSeq: 8 })
   assert.doesNotMatch(text(show(answeredOnCard, { roster })), /Answered by message|Third/)
-  // Cards closed before the exact outcome was saved go by the bare id.
+  // Cards closed before the exact outcome was saved go by the bare id, which the newest call has.
   const older = team({ questions: {}, views: {}, closedCards: { [chief.id]: { call_0: 'dismissed' } } })
-  assert.equal(text(show(first, { roster: older })), 'First?Dismissed')
+  assert.equal(text(show(first, { roster: older })), '')
+  assert.equal(text(show(ask('Fifth?', { callSeq: 11 }), { roster: older })), 'Fifth?Dismissed')
   const keyOf = (node) => {
     const [card] = [ToolCell(props(node, { roster })).props.children].flat(Infinity)
     effects = []

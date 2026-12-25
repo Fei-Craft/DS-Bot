@@ -54225,6 +54225,7 @@ function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSe
     if (Object.hasOwn(exact, key)) return exact[key];
     if (Object.keys(exact).some((item) => item.startsWith(`${modelCallId}@`))) return void 0;
   }
+  if (modelCallId !== callId) return void 0;
   const byId = roster?.closedCards?.[sessionId];
   return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
 }

@@ -348,12 +348,6 @@ const isEarlierCall = (handle, { turn, step }) => (
   handle.phase === 'result' && Number.isInteger(turn) && Number.isInteger(step)
     && (handle.turn !== turn || handle.step !== step)
 )
-function releaseCallId(handle) {
-  const { block } = handle
-  const callId = `${block.callId}@${handle.turn}.${handle.step}`
-  handle.update({ ...block, callId, modelCallId: block.callId })
-  if (handle.row !== null) handle.row.callId = callId
-}
 const repeatedCallKey = ({ callId, turn, step }) => `call:${callId}@${turn}.${step}`
 
 function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, error }) {
@@ -706,6 +700,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   // Maps every callId / subCallId to its handle so upgrades (preparing -> start -> result)
   // and PTC nested dispatches update the exact ToolCallBlock in place without wrapper drift.
   const callsById = new Map()
+  const releasedIds = new Set()
   const retriesById = new Map()
   const turnStarts = new Map()
   const turnReasoningTotals = new Map()
@@ -745,10 +740,19 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
+  const releaseCallId = (handle) => {
+    const { block } = handle
+    const callId = `${block.callId}@${handle.turn}.${handle.step}`
+    callsById.delete(block.callId)
+    releasedIds.add(block.callId)
+    handle.update({ ...block, callId, modelCallId: block.callId })
+    if (handle.row !== null) handle.row.callId = callId
+  }
+
   const addTopTool = (block, { seq, time, turn, step }) => {
     const row = {
       kind: 'tool',
-      key: callsById.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step }) : `call:${block.callId}`,
+      key: releasedIds.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step }) : `call:${block.callId}`,
       seq,
       time,
       turn,
@@ -1200,12 +1204,13 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const step = item.data?.step ?? currentStep
       const callId = item.data?.callId ?? `call-${item.seq}`
       const name = typeof item.data?.name === 'string' ? item.data.name : ''
-      if (hidden(turn, item) && !isClosedCard(name, callId, item.seq)) continue
-      const argsRaw = stringifyArgs(item.data?.arguments)
+      // A hidden call takes its id too, or the earlier row would draw what it asks.
       const known = callsById.get(callId)
       const earlier = known !== undefined && isEarlierCall(known, { turn, step })
       if (earlier) releaseCallId(known)
       const existing = earlier ? undefined : known
+      if (hidden(turn, item) && !isClosedCard(name, callId, item.seq)) continue
+      const argsRaw = stringifyArgs(item.data?.arguments)
       const block = {
         phase: 'start',
         seq: item.seq,
@@ -1391,7 +1396,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
-  return { rows, callsById, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns: bareHandoffState.userTurns, botTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
+  return { rows, callsById, releasedIds, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns: bareHandoffState.userTurns, botTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
 }
 
 // Live in-progress reply rows from DSH's BlockAssembler, rebuilt per stream chunk. They
@@ -1483,12 +1488,13 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     const known = committed.callsById.get(callId)
     const repeated = known !== undefined && isEarlierCall(known, { turn: writingTurn, step: writingStep })
     if (taken.has(callId) || (known !== undefined && !repeated)) continue
+    const reused = repeated || committed.releasedIds?.has(callId)
     taken.add(callId)
     const name = typeof block.name === 'string' ? block.name : ''
     const argsRaw = stringifyArgs(block.arguments)
     rows.push({
       kind: 'tool',
-      key: repeated ? repeatedCallKey({ callId, turn: writingTurn, step: writingStep }) : `call:${callId}`,
+      key: reused && Number.isInteger(writingTurn) && Number.isInteger(writingStep) ? repeatedCallKey({ callId, turn: writingTurn, step: writingStep }) : `call:${callId}`,
       seq: null,
       time: null,
       turn: writingTurn,
