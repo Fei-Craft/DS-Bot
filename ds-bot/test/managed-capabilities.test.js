@@ -7,7 +7,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import { createRuntime } from '../index.js'
-import { install } from '../src/host/capabilities.js'
+import { expandCapabilityNames, install } from '../src/host/capabilities.js'
+import { addManagedCapabilities } from '../src/host/plugins/managed-mount.js'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { describeManagedMcp } from '../src/host/plugins/managed-mcp.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
@@ -49,6 +50,8 @@ async function setup(t, hooks = {}) {
   const schema = 'https://agent-plugins.org/schemas/1.1.0/'
   await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
   await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nScoped instructions')
+  await mkdir(join(dir, 'references'))
+  await writeFile(join(dir, 'references', 'guide.md'), 'bundled guide body')
   await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
     mcpServers: { demo: { type: 'stdio', command: 'node', args: [] } } }))
   const store = createManagedInstallStore({ root: join(home, 'store'), assertWritable() {} })
@@ -134,7 +137,8 @@ test('use_pack scopes managed skills and deduplicates inherited MCP tools across
   await rt.usePack('alice', notes)
   await rt.usePack('bob', demo)
   for (const agent of [alice, bob]) {
-    assert.deepEqual([...agent.tools.keys()], [echo])
+    const expectedTools = agent.id === 'alice' ? [echo, 'managed_skill__' + notes + '__read_resource'].sort() : [echo]
+    assert.deepEqual([...agent.tools.keys()].sort(), expectedTools)
     await agent.tools.get(echo).execute({ message: agent.id }, { agent })
   }
   assert.deepEqual(calls, [[data('alice'), { message: 'alice' }], [data('bob'), { message: 'bob' }]])
@@ -160,6 +164,43 @@ test('tool unregistrars that already disposed with INACTIVE_EFFECT do not poison
   await rt.usePack('alice', demo)
   await revoke('alice')
   assert.equal(alice.tools.size, 0)
+})
+
+test('managed skill exposes a session tool to read bundled reference resources', async t => {
+  const { rt, alice, notes } = await setup(t)
+  await rt.usePack('alice', notes)
+  const resourceToolName = 'managed_skill__' + notes.replaceAll('-', '_') + '__read_resource'
+  const resourceTool = alice.tools.get(resourceToolName)
+  assert.ok(resourceTool, 'skill resource tool must be registered in the Bot session')
+  assert.deepEqual(await resourceTool.execute({ path: 'references/guide.md' }, { agent: alice }), { text: 'bundled guide body' })
+  assert.match((await alice.lookup()).resourceBase.description, new RegExp(resourceToolName))
+  await assert.rejects(resourceTool.execute({ path: '../plugin.json' }, { agent: alice }))
+})
+
+test('managed MCP mount approves tools/list once and cards show redacted args and callId', async t => {
+  const cards = []
+  const { rt, alice, demo, echo, calls } = await setup(t, {
+    runtime: { requestActionApproval: async (request, evidence) => { cards.push([request, evidence]); return 'allowed-once' } },
+  })
+  await rt.usePack('alice', demo)
+  assert.deepEqual(cards.map(([, evidence]) => evidence.action), ['connect', 'tools/list'])
+  await alice.tools.get(echo).execute({ message: 'hi', token: 'fixture-token-value' }, { agent: alice, callId: 'call-args-1' })
+  const [request, evidence] = cards.at(-1)
+  assert.equal(request.callId, 'call-args-1')
+  assert.equal(evidence.action, 'tools/call:echo')
+  const shown = JSON.parse(evidence.managedArguments)
+  assert.equal(shown.message, 'hi')
+  assert.equal(shown.token, '[secret]')
+  assert.equal(calls.at(-1)[1].token, 'fixture-token-value')
+})
+
+test('conflict components become non-mountable placeholders that expand without throwing', () => {
+  const managed = { records: () => [{ sourceId: 's1', packageId: 'kit', generation: 2, grants: [],
+    components: [{ key: 'k1', shortName: 'notes', type: 'skill', id: 'notes', conflict: 'mcp:notes' }], tombstones: [] }] }
+  const lib = addManagedCapabilities({ other: { kind: 'skill', name: 'other' } }, managed)
+  assert.equal(lib.notes.managed.removed, true)
+  assert.deepEqual([...expandCapabilityNames(['notes', 'other'], lib)], ['other'])
+  assert.deepEqual([...expandCapabilityNames(['kit'], { ...lib, kit: { kind: 'pack', name: 'kit', items: ['notes'] } })], [])
 })
 
 test('resource wrappers ignore ungranted same-name tools but keep an authorized tool', async t => {

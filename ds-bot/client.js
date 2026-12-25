@@ -3686,7 +3686,8 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "该来源目录已登记为受管包，请在「已安装」中更新或恢复对应包。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -4367,6 +4368,7 @@ var init_zh_tw = __esm({
     DICT_OVERRIDES = {
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
+      "Permissions to revoke": "將撤銷的授權",
       "Preview after": "預覽門檻",
       "View quota": "查看額度",
       "Hide quota": "收合額度",
@@ -8523,7 +8525,8 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "このソースフォルダーは既に管理プラグインとして登録されています。インストール済みタブで更新または復元してください。"]
     ];
     DSH_JA = {
       "common": {
@@ -13333,7 +13336,8 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "이 소스 경로는 이미 관리 플러그인으로 등록되어 있습니다. 설치됨에서 업데이트 또는 복원하세요."]
     ];
     DSH_KO = {
       common: {
@@ -18143,7 +18147,8 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "Esta ruta de origen ya está registrada como un complemento. Para actualizar o restaurar el paquete, usa la sección de complementos instalados."]
     ];
     DSH_ES = {
       common: {
@@ -22908,7 +22913,8 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "Ce chemin source est déjà enregistré comme plugin géré. Utilisez la section des plugins installés pour mettre à jour ou restaurer le paquet."]
     ];
     DSH_FR = {
       "common": {
@@ -27718,7 +27724,8 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "Dieser Quellpfad ist bereits als verwaltetes Plugin registriert. Verwenden Sie den Abschnitt 'Installierte Plugins', um das Paket zu aktualisieren oder wiederherzustellen."]
     ];
     DSH_DE = {
       common: {
@@ -54944,7 +54951,7 @@ function ToolApprovalCard({
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
-    code ? (0, import_react29.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
+    code ? (0, import_react29.createElement)(DeepViewCode, { label: approval.tool === "plugin_manager" ? "JSON" : null, text: code, copyable: false }) : null,
     reason ? (0, import_react29.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
     reviewNote ? (0, import_react29.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
     scopeText ? (0, import_react29.createElement)("p", { className: "bt-approval-scope" }, scopeText) : null
@@ -98754,6 +98761,7 @@ function pluginErrorText(raw) {
   if (text === "unsupported-platform") return t("Not supported on this platform.");
   return hostText(text);
 }
+var ALREADY_REGISTERED_SOURCE_MESSAGE = "Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.";
 function safeExternalUrl(raw) {
   if (typeof raw !== "string") return null;
   const text = raw.trim();
@@ -99231,8 +99239,9 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
     ) : null
   );
 }
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, onInstall, managed, busy, Section: Section2, Row: Row4 }) {
   const { preview, error } = result;
+  const existing = preview && (managed ?? []).find((item) => item.sourcePath && item.sourcePath === preview.sourceCandidate);
   const field = (label, value) => (0, import_react98.createElement)(Row4, { label }, (0, import_react98.createElement)("code", { className: "bt-plg-code" }, value));
   return (0, import_react98.createElement)(
     Subview3,
@@ -99268,7 +99277,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         { key: "diagnostics", title: t("Diagnostics") },
         (0, import_react98.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
       ),
-      onInstall && preview.components.length > 0 && (0, import_react98.createElement)(DeepViewActions, {
+      existing ? (0, import_react98.createElement)(StatusAlert, { key: "registered", error: pluginErrorText(ALREADY_REGISTERED_SOURCE_MESSAGE) }) : onInstall && preview.components.length > 0 && (0, import_react98.createElement)(DeepViewActions, {
         key: "install",
         start: t("Installation grants no permissions and runs no code."),
         actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : t("Confirm installation") }]
@@ -99507,6 +99516,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     busy,
     Section: Section2,
     Row: Row4,
+    managed: view?.managed,
     onBack: () => setResult(null),
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
       if (disabled) return;

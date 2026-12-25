@@ -4113,6 +4113,7 @@ export const HOST_ERRORS_FR = [
   [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+  [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "Ce chemin source est déjà enregistré comme plugin géré. Utilisez la section des plugins installés pour mettre à jour ou restaurer le paquet."],
 ]
 
 export const DSH_FR = {

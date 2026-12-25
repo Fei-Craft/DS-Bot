@@ -716,6 +716,34 @@ test('single-Bot revoke waiting on an unreadable failed change does not wipe sib
   assert.equal(managed.pending('kit'), false)
 })
 
+test('install-managed on an already-registered source folder returns a localized-guidance refusal', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-dup-install-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  const path = join(home, 'dup-source')
+  await mkdir(path)
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit',
+  }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+    mcpServers: { demo: { type: 'streamable-http', url: 'https://example.org/rpc' } },
+  }))
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const body = { path, fingerprint: preview.fingerprint }
+  const { managed } = await rt.pluginEndpoint('install-managed', body)
+  const failure = await rt.channelCall('plugins-install-managed', body, undefined, false)
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error.code, 'bot/refused')
+  assert.match(failure.error.message, /Open Installed plugins to update or restore/)
+  assert.deepEqual(rt.plugins.managed.records().map(r => r.sourceId), [managed[0].sourceId])
+})
+
 test('preview-change-managed rejects symlink-redirected sourcePath', async t => {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-review-canon-'))
   const ctx = fakeContext()

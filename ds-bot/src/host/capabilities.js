@@ -57,6 +57,13 @@ export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
   return name
 }
 
+// A deliberately empty pack is valid. A pack of only uninstalled or conflicting managed
+// references is unavailable in the catalog and skipped by use_pack / prompt rendering.
+function unavailableInCatalog(item, lib) {
+  return item?.managed?.removed || (item?.kind === 'pack' && item.items?.length > 0 &&
+    item.items.every(name => own(lib, name)?.managed?.removed))
+}
+
 export function expandCapabilityNames(capabilities, library) {
   const expanded = new Set()
   for (const name of capabilities ?? []) {
@@ -886,7 +893,7 @@ export function install(rt) {
     if (builtins.length > 0) throw new Error(`${name} includes the built-in Catalog skill ${builtins.join(', ')}: attach it with mode catalog, and the Bot loads it with use_pack when a task needs it.`)
     if (attached) {
       const lib = library()
-      if (own(lib, name)?.managed?.removed) throw new Error('Managed capability is no longer installed.')
+      if (unavailableInCatalog(own(lib, name), lib)) throw new Error('Managed capability is no longer installed.')
       checkManagedSelection(expandCapabilityNames([name], lib), bot.id)
     }
     const hadCapabilities = Object.hasOwn(bot, 'capabilities')
@@ -1098,15 +1105,25 @@ export function install(rt) {
   // DSH ends the whole host process on an unhandled rejection, so one throwing
   // unregister must neither escape nor keep the fiber disposal from running.
   const failedCleanup = new Set()
+  const closingManaged = new Map()
+  const sharesData = (a, b) => a.botId === b.botId && a.managed.sourceId === b.managed.sourceId
   const disposeMount = async mount => {
     if (mount?.managed) {
       mount.active = false
+      // Single-flight per mount, but never memoize failure: later dispose calls retry.
+      // Callers sharing PLUGIN_DATA await this promise before starting a new process.
+      if (closingManaged.has(mount)) return closingManaged.get(mount)
+      const closing = Promise.withResolvers()
+      closingManaged.set(mount, closing.promise)
       try {
         await mount.fiber?.dispose()
         failedCleanup.delete(mount)
       } catch {
         failedCleanup.add(mount)
         rt.warn('ds-bot: managed capability cleanup pending')
+      } finally {
+        closingManaged.delete(mount)
+        closing.resolve()
       }
       return
     }
@@ -1277,8 +1294,27 @@ export function install(rt) {
           if (activeItem.managed) {
             mounted.managed = activeItem.managed
             mounted.botId = bot.id
+            if (activeItem.kind === 'mcp') {
+              // The approved PLUGIN_DATA path belongs to this Bot and install. Drain
+              // retiring/released agents and failed cleanups before spawning a process.
+              for (const prior of failedCleanup) if (sharesData(prior, mounted)) void disposeMount(prior)
+              const closing = []
+              for (const [prior, pendingClose] of closingManaged) if (sharesData(prior, mounted)) closing.push(pendingClose)
+              if (closing.length) await Promise.all(closing)
+              if ([...failedCleanup].some(prior => sharesData(prior, mounted))) throw new Error('Managed cleanup pending')
+              if (!mounted.active || isStale() || agentMounts.get(name) !== mounted || !desiredStillIncludes()) {
+                await drop(mounted)
+                return
+              }
+            }
             mounted.fiber = startManagedMount(rt, agent, bot.id, activeItem, loadMcpPlugin,
-              () => mounted.active && !isStale() && agentMounts.get(name) === mounted && desiredStillIncludes())
+              () => mounted.active && !isStale() && agentMounts.get(name) === mounted && desiredStillIncludes(),
+              async () => {
+                await drop(mounted)
+                if (!isSuperseded() && !agentMounts.has(name) && desiredStillIncludes()) {
+                  statusSet(bot.id, name, sessionId, { state: 'error', error: 'Managed MCP unavailable' })
+                }
+              })
             await mounted.fiber.await()
             if (isStale() || !mounted.active || agentMounts.get(name) !== mounted || !desiredStillIncludes()) {
               await drop(mounted)
@@ -1417,6 +1453,11 @@ export function install(rt) {
   }
   const reconcileAgent = async (agent, bot) => {
     pruneAgent(agent)
+    const closing = []
+    for (const [mount, promise] of closingManaged) {
+      if (mount.sessionId === agent.session.id) closing.push(promise)
+    }
+    if (closing.length) await Promise.all(closing)
     const sessionId = agent.session.id
     if (!isAgentTracked(agent, sessionId)) return 'completed'
     const generation = agentGenerations.get(agent)
@@ -1524,7 +1565,29 @@ export function install(rt) {
     const managed = rt.plugins?.managed
     if (!managed || unsubscribeManaged) return
     unsubscribeManaged = managed.subscribe(async sourceId => {
+      const lib = library()
+      const affected = name => own(lib, name)?.managed?.sourceId === sourceId
+      for (const id of frozenCatalogs.keys()) {
+        if (botOfSession(id)?.packs?.some(name => affected(name) || own(lib, name)?.items?.some(affected))) frozenCatalogs.delete(id)
+      }
+      for (const [id, packs] of loaded) {
+        for (const [name, leaves] of packs) {
+          if (unavailableInCatalog(own(lib, name), lib)) {
+            packs.delete(name)
+            pendingDrops.get(id)?.delete(name)
+          } else {
+            for (const child of leaves) if (own(lib, child)?.managed?.removed) leaves.delete(child)
+          }
+        }
+        if (!packs.size) {
+          loaded.delete(id)
+          rt.syncScopedSession?.(id)
+        }
+      }
       const pending = []
+      for (const [mount, closing] of closingManaged) {
+        if (mount.managed.sourceId === sourceId) pending.push(closing)
+      }
       for (const mount of failedCleanup) {
         if (mount.managed.sourceId === sourceId) pending.push(disposeMount(mount))
       }
@@ -1542,8 +1605,10 @@ export function install(rt) {
         }
       }
       await Promise.all(pending)
-      if (!stopped && !managed.pending?.(sourceId)) await scheduleReconcile()
-      if ([...failedCleanup].some(m => m.managed.sourceId === sourceId)) throw new Error('Managed cleanup pending')
+      const stillFailed = [...failedCleanup].some(m => m.managed.sourceId === sourceId)
+      // Do not remount replacements while an old mount's process/scope failed to close.
+      if (!stopped && !managed.pending?.(sourceId) && !stillFailed) await scheduleReconcile()
+      if (stillFailed) throw new Error('Managed cleanup pending')
     })
   }
   const loadInputs = async () => {
@@ -2673,8 +2738,9 @@ export function install(rt) {
     if (!bot) return { text: '', entries: new Map(), collapsedNames: new Set() }
     const entries = new Map()
     const rows = [...(bot.packs ?? [])].sort().flatMap(name => {
-      const item = own(library(), name)
-      if (!item || item.managed?.removed) return []
+      const lib = library()
+      const item = own(lib, name)
+      if (!item || unavailableInCatalog(item, lib)) return []
       const rawDesc = typeof item.description === 'string' ? item.description.replace(/\s+/g, ' ').trim() : ''
       const fallbackDesc = item.kind === 'mcp'
         ? 'MCP server'
@@ -2881,7 +2947,7 @@ export function install(rt) {
     const readiness = rt.plugins?.managed?.ready?.()
     if (readiness) await readiness
     const lib = library()
-    if (own(lib, name)?.managed?.removed) throw new Error('Managed capability is no longer installed.')
+    if (unavailableInCatalog(own(lib, name), lib)) throw new Error('Managed capability is no longer installed.')
     const leaves = expandCapabilityNames([name], lib)
     checkManagedSelection(leaves, bot.id)
     const agent = await raceWithStop(rt.resolveAgent(sessionId))
@@ -3084,7 +3150,7 @@ export function install(rt) {
       pendingCompactionRefresh.clear()
       priorDeliveredBySession.clear()
       statusesCache = undefined
-      await Promise.all([...retiring, ...live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount))])
+      await Promise.all([...closingManaged.values(), ...retiring, ...live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount))])
     }
   }, 'ds-bot: capabilities')
   const loadedPackStatusesOf = (sessionId) => {

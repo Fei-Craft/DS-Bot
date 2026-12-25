@@ -63,6 +63,8 @@ function pluginErrorText(raw) {
   if (text === 'unsupported-platform') return t('Not supported on this platform.')
   return hostText(text)
 }
+
+const ALREADY_REGISTERED_SOURCE_MESSAGE = 'Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.'
 function safeExternalUrl(raw) {
   if (typeof raw !== 'string') return null
   const text = raw.trim()
@@ -561,8 +563,9 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
       : null)
 }
 
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
+function LocalPluginPreview({ result, onBack, onInstall, managed, busy, Section, Row }) {
   const { preview, error } = result
+  const existing = preview && (managed ?? []).find(item => item.sourcePath && item.sourcePath === preview.sourceCandidate)
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
     title: t('Preview local plugin'), onBack, backDisabled: busy,
@@ -585,7 +588,9 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
     field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
-    onInstall && preview.components.length > 0 && h(DeepViewActions, {
+    existing
+      ? h(StatusAlert, { key: 'registered', error: pluginErrorText(ALREADY_REGISTERED_SOURCE_MESSAGE) })
+      : onInstall && preview.components.length > 0 && h(DeepViewActions, {
       key: 'install', start: t('Installation grants no permissions and runs no code.'),
       actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : t('Confirm installation') }],
     }),
@@ -754,7 +759,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     }
   }
   if (result) return h(LocalPluginPreview, {
-    result, busy, Section, Row,
+    result, busy, Section, Row, managed: view?.managed,
     onBack: () => setResult(null),
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
       if (disabled) return

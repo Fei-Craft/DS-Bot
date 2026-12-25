@@ -4147,6 +4147,7 @@ export const HOST_ERRORS_ES = [
   [/^A theme needs a name$/, "Un tema necesita un nombre"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+  [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "Esta ruta de origen ya está registrada como un complemento. Para actualizar o restaurar el paquete, usa la sección de complementos instalados."],
 ]
 
 export const DSH_ES = {

@@ -226,6 +226,27 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
 })
 
+test('local preview of an already-registered source guides to update/restore instead of a doomed install', async () => {
+  const installs = []
+  const managed = [{ sourceId: 'local-tools', packageId: 'toolkit', sourcePath: '/selected', generation: 1, components: [] }]
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
+    pluginsPreview: async () => ({ preview: {
+      sourceCandidate: '/selected', fingerprint: 'fp', name: 'toolkit', schemaVersion: '1.0.0',
+      components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    } }),
+    pluginsInstallManaged: async body => { installs.push(body); throw new Error('Use the original plugin sourceId') },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  await flush()
+  assert.equal(button('Confirm installation'), undefined)
+  assert.match(textOf(draw()), /Managed plugin source is already registered/)
+  assert.deepEqual(installs, [])
+})
+
 test('managed changes review local differences and bind each confirmation to its generation and token', async () => {
   const requests = []
   const pkg = { sourceId: 'notes', packageId: 'Notes', components: [], dataBots: ['writer'] }

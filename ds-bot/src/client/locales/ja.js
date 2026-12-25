@@ -4113,6 +4113,7 @@ export const HOST_ERRORS_JA = [
   [/^A theme needs a name$/, "テーマには名前が必要です"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
   [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+  [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "このソースフォルダーは既に管理プラグインとして登録されています。インストール済みタブで更新または復元してください。"],
 ]
 
 export const DSH_JA = {

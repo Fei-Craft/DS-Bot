@@ -1,7 +1,7 @@
 import { dataName } from './managed-storage.js'
 import { existsSync } from 'node:fs'
 import { mkdir, rmdir } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { reviewManagedChange } from './managed-review.js'
 import { describeManagedMcp } from './managed-mcp.js'
@@ -165,7 +165,7 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   function view() {
     return records.map(record => {
-      const { sourceId, packageId, version, fingerprint, generation } = record
+      const { sourceId, sourcePath, packageId, version, fingerprint, generation } = record
       const components = record.components.map(({ key, type, id, shortName, conflict }) => {
         const byBot = new Map()
         for (const grant of record.grants) {
@@ -177,7 +177,7 @@ export function createManagedGrants(rt, managedStore, kills) {
         const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : conflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
         return { key, type, id, shortName, conflict, grants: [...byBot.values()], ...(reason && { reason }) }
       })
-      return { sourceId, packageId, version, fingerprint, generation, components,
+      return { sourceId, sourcePath, packageId, version, fingerprint, generation, components,
         removed: !!record.removed, pendingCleanup: !!(record.pendingCleanup || record.transition),
         tombstones: record.tombstones ?? [], dataBots: record.dataBots ?? [] }
     })
@@ -455,6 +455,12 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   async function install(input, lease, signal) {
     if (!hasRead) await refresh()
+    if (!input?.sourceId && typeof input?.path === 'string') {
+      const requestedPath = resolve(input.path)
+      if (records.some(r => r.sourcePath && !relative(r.sourcePath, requestedPath))) {
+        refuse('Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.')
+      }
+    }
     let heldSourceId
     let writing
     let draining

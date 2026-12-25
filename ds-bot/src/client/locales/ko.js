@@ -4147,6 +4147,7 @@ export const HOST_ERRORS_KO = [
   [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
   [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+  [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "이 소스 경로는 이미 관리 플러그인으로 등록되어 있습니다. 설치됨에서 업데이트 또는 복원하세요."],
 ]
 
 export const DSH_KO = {

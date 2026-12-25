@@ -68,7 +68,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
     return { ...input, request: { ...request, generation } }
   }
   const describe = field => describeManagedMcp(store, request.component, dataDirectory, { ...binding, field })
-  return { open, describe, regrant, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
+  return { open, describe, regrant, input, reads, key, policy, signal, revoke, root, store, directory: join(root, record.snapshot) }
 }
 
 async function endpoint(t, redirect, respond) {
@@ -318,6 +318,21 @@ for (const transport of ['stdio', 'streamable-http']) {
     }
   })
 }
+
+test('transient store read failure fails one call without releasing a healthy connection', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  let fatal = 0
+  const handle = await f.open({ onFatal: async () => { fatal += 1 } })
+  const list = f.store.list.bind(f.store)
+  f.store.list = async () => { throw Object.assign(new Error('too many open files'), { code: 'EMFILE' }) }
+  await assert.rejects(handle.call('echo', {}))
+  f.store.list = list
+  assert.equal(fatal, 0)
+  assert.ok((await handle.call('echo', {})).content[0])
+  assert.equal(fatal, 0)
+  await handle.release()
+})
 
 test('describeManagedMcp rejects connector bindings and prefixed tool aliases are not valid grants', async t => {
   const { server } = await endpoint(t)

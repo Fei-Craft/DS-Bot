@@ -65,7 +65,7 @@ function privateRegistry() {
 
 // F owns the revocation signal, subject isolation and the existing action approval guard.
 // facts() must synchronously resolve live session policy, including the actual recipient.
-export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, serverName = 'managed', load = createMcpClientLoader(ctx) }) {
+export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, serverName = 'managed', onFatal, load = createMcpClientLoader(ctx) }) {
   const toolPrefix = managedToolPrefix(serverName)
   return async function connect(input, signal) {
     const { request, binding, dataDirectory } = structuredClone(input)
@@ -75,6 +75,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     let gateway, fiber, closing, value, boundFields
     const boundKeys = new Set()
     let started = false
+    const invalidated = new Error('Managed MCP authorization invalidated')
     function bind(fields, key) {
       boundFields = fields
       boundKeys.add(key)
@@ -109,13 +110,13 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
       const resolved = await store.resolveComponent(request.component, signal)
-      if (!resolved) throw denied()
+      if (!resolved) throw invalidated
       const config = await resolveManagedMcp(resolved, dataDirectory, { allowMissingDataCwd: !started })
       const target = await targetOf(config)
       const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
-      if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw denied()
+      if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw invalidated
       const { session, enabled, terminated, subject, isolated } = facts()
-      if (isolated !== true || session.intent !== 'execute') throw denied()
+      if (isolated !== true || session.intent !== 'execute') throw invalidated
       // DSH synchronizes tools during startup and can refresh them on list changes.
       // Both grants must remain live for the lifetime of either transport.
       const allowed = required => {
@@ -125,47 +126,50 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         return record.grants.some(grant =>
           decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')
       }
-      if (!allowed('connect') || !allowed('tools/list')) throw denied()
+      if (!allowed('connect') || !allowed('tools/list')) throw invalidated
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
       return { config, allowed }
     }
     async function check(operation, callSignal = controller.signal) {
       callSignal.throwIfAborted()
-      const { config, allowed } = await mountAccess().catch(async () => {
-        await release()
-        throw denied()
-      })
+      // Transient read/I/O errors and single-operation grant misses must not tear down
+      // the shared connection; only `invalidated` marks terminal authorization loss.
+      const { config, allowed } = await mountAccess()
       callSignal.throwIfAborted()
       if (!allowed(operation)) throw denied()
       return config
     }
-    async function authorize(operation, payload, callSignal = controller.signal) {
+    async function authorize(operation, payload, callSignal = controller.signal, callId) {
       await check(operation, callSignal)
-      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), callSignal) !== true) throw denied()
+      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), callSignal, callId) !== true) throw denied()
       return check(operation, callSignal)
     }
-    async function run(operation, payload, execute, abort) {
+    async function run(operation, payload, execute, abort, callId) {
       const callSignal = abort ? AbortSignal.any([controller.signal, abort]) : controller.signal
       try {
         const snapshot = structuredClone(payload)
-        await authorize(operation, snapshot, callSignal)
+        // connect already obtained one tools/list approval for mount-time discovery.
+        if (operation === 'tools/list') await check(operation, callSignal)
+        else await authorize(operation, snapshot, callSignal, callId)
         callSignal.throwIfAborted()
         const result = await execute(snapshot, { signal: callSignal })
         await check(operation, callSignal)
-        if (value) {
+        if (value && value.length >= 8) {
           let containsSecret = false
           JSON.stringify(result, (key, part) => {
             containsSecret ||= key.includes(value) || (typeof part === 'string' && part.includes(value))
             return part
           })
-          if (containsSecret) {
-            await release()
-            throw denied()
-          }
+          if (containsSecret) throw invalidated
         }
         return result
-      } catch {
+      } catch (error) {
+        if (error === invalidated && !closing) {
+          const closed = release().catch(() => {})
+          if (operation !== 'tools/list') await onFatal?.().catch(() => {})
+          await closed
+        }
         throw denied()
       }
     }
@@ -234,13 +238,13 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         release,
         listTools: () => run('tools/list', {}, () => [...registry.tools.values()].filter(tool => tool.name.startsWith(toolPrefix))
           .map(tool => ({ name: tool.name.slice(toolPrefix.length), description: tool.description, inputSchema: structuredClone(tool.parameters) }))),
-        listResources: (cursor, abort) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, abort),
-        call: (name, args, abort) => isManagedToolAlias(serverName, name) ? run('tools/call:' + name, args, (body, exec) =>
-          registry.tools.get(toolPrefix + name).execute(body, exec), abort) : Promise.reject(denied()),
-        read: (uri, abort) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, abort) : Promise.reject(denied()),
+        listResources: (cursor, abort, callId) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, abort, callId),
+        call: (name, args, abort, callId) => isManagedToolAlias(serverName, name) ? run('tools/call:' + name, args, (body, exec) =>
+          registry.tools.get(toolPrefix + name).execute(body, exec), abort, callId) : Promise.reject(denied()),
+        read: (uri, abort, callId) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, abort, callId) : Promise.reject(denied()),
       }
     } catch {
-      await release()
+      await release().catch(() => {})
       throw denied()
     }
   }

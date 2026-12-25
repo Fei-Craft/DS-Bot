@@ -3634,6 +3634,7 @@ export const HOST_ERRORS = [
   [/^A theme needs a name$/, "主题需要一个名称"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
   [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+  [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "该来源目录已登记为受管包，请在「已安装」中更新或恢复对应包。"],
 ]
 
 // Local-agent host errors shown in FailureCell / GroupFailureEvent / mobile group failures.

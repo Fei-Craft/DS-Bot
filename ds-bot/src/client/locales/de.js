@@ -4147,6 +4147,7 @@ export const HOST_ERRORS_DE = [
   [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
   [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+  [/^Managed plugin source is already registered\. Open Installed plugins to update or restore the package instead of installing it again\.$/, "Dieser Quellpfad ist bereits als verwaltetes Plugin registriert. Verwenden Sie den Abschnitt 'Installierte Plugins', um das Paket zu aktualisieren oder wiederherzustellen."],
 ]
 
 export const DSH_DE = {
