@@ -5,7 +5,7 @@ import { Suspense, createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { PAGE_LOADING } from '../../../ds-bot/src/client/motion.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
-import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
+import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from './retryable-lazy.js'
 import { SlotErrorBoundary } from './slots.js'
 
 const installedStyles = new Set()
@@ -209,3 +209,22 @@ export const UsagePage = lazyPage(
   'UsagePage',
   { chunkPattern: /\/usage-page(?:-[^/?#]+)?\.js(?:$|[?#])/i, styles: [['usage', 'USAGE_CSS']] },
 )
+
+const PRIMARY_PAGES = [
+  OverviewPage, CloudAccountPage, AppearancePage, ProvidersPage, ProviderPage,
+  LocalAgentsPage, BotModelsPage, DeepSeekServicesPage, ShortcutsPage,
+  BotSettingsForm, GroupSettingsForm, NewGroupForm, CreateBot, KeptPrivateSection,
+]
+const SECONDARY_PAGES = [
+  SchedulesPage, PluginsPage, ConnectorsPage, ImPage, PhonePage, ApiPage,
+  ComputerPage, BrowserPage, CapabilitiesPage, SecretsPage, UsagePage,
+  AboutPage, PrivacyPage, FeedbackPage,
+]
+
+export function preloadSettingsPages(loadBridge) {
+  for (const page of PRIMARY_PAGES) page.preload?.()
+  return scheduleIdlePreload(() => {
+    for (const page of SECONDARY_PAGES) page.preload?.()
+    loadBridge?.().then(mod => mod.preloadEngineSettingsChunk?.()).catch(() => {})
+  }, 180, 600)
+}
