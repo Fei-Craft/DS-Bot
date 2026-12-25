@@ -26,7 +26,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
-import { writeJsonAtomic } from './router.js'
+import { redactUrlForBot, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
 
 export const EXTERNAL_WATCH_KINDS = new Set(['github', 'http', 'folder', 'mail'])
@@ -51,6 +51,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const MAX_CONSECUTIVE_ERRORS = 5
 const SEEN_CAP = 2_000
 const TRACKED_PRS_CAP = 200
+const DEFAULT_MAX_PR_STATE_OVERFLOW_CHECKS = 10
 const DEFAULT_FOLDER_MAX_DEPTH = 6
 const MAX_FOLDER_DEPTH = 12
 const DEFAULT_FOLDER_MAX_FILES = 2_000
@@ -1094,12 +1095,90 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           // retaining still-open overflow PRs AND closed/merged baselines (bounded by TRACKED_PRS_CAP)
           // so neither late merges nor closed->open reopens are silently dropped.
           if (signals.has('pr_state')) {
+            const overflowOpen = []
             for (const [numKey, prevPr] of Object.entries(prevTracked)) {
               if (nextTracked[numKey] || !prevPr) continue
               if (isBaselined && prevPr.state === 'open') {
+                overflowOpen.push([numKey, prevPr])
+              } else {
+                nextTracked[numKey] = prevPr
+              }
+            }
+            if (overflowOpen.length > 0) {
+              const rawCap = Number(eventsCfg().maxGithubOverflowChecksPerPoll)
+              const overflowCap = Number.isFinite(rawCap) && rawCap >= 1
+                ? Math.min(TRACKED_PRS_CAP, Math.floor(rawCap))
+                : DEFAULT_MAX_PR_STATE_OVERFLOW_CHECKS
+              const resolvedViaClosedBatch = new Set()
+              // When overflow exceeds the per-poll detail cap, run a single ETag-cached batch query
+              // for recently updated closed PRs so closed/merged tracked PRs are detected in O(1).
+              if (overflowOpen.length > overflowCap) {
+                activeEtagKeys.add('pullsClosed')
                 try {
-                  const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
-                  if (!detail.notModified && detail.data) {
+                  const closedRes = await githubGetJson(
+                    `${apiBase}/repos/${cfg.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100`,
+                    { headers, etag: etags.pullsClosed, nowMs },
+                  )
+                  if (closedRes.etag) etags.pullsClosed = closedRes.etag
+                  if (!closedRes.notModified && Array.isArray(closedRes.data)) {
+                    const closedByNum = new Map()
+                    for (const item of closedRes.data) {
+                      const num = Number(item?.number)
+                      if (Number.isSafeInteger(num) && num > 0) closedByNum.set(String(num), item)
+                    }
+                    for (const [numKey, prevPr] of overflowOpen) {
+                      const closedItem = closedByNum.get(numKey)
+                      if (!closedItem) continue
+                      const currPr = {
+                        number: Number(closedItem.number ?? numKey),
+                        title: String(closedItem.title ?? prevPr.title ?? ''),
+                        state: String(closedItem.state ?? 'closed'),
+                        merged: closedItem.merged === true || Boolean(closedItem.merged_at),
+                        draft: closedItem.draft === true,
+                        headSha: String(closedItem.head?.sha ?? prevPr.headSha ?? ''),
+                        url: String(closedItem.html_url ?? prevPr.url),
+                        author: String(closedItem.user?.login ?? prevPr.author ?? ''),
+                        actor: String(closedItem.merged_by?.login ?? closedItem.user?.login ?? ''),
+                        trackedAt: nowMs,
+                        overflowCheckedAt: nowMs,
+                      }
+                      nextTracked[numKey] = currPr
+                      resolvedViaClosedBatch.add(numKey)
+                      const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+                      if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+                    }
+                  }
+                } catch (err) {
+                  if (err?.rateLimited === true || err?.authFailed === true) throw err
+                }
+              }
+
+              // Round-robin check remaining still-open overflow PRs oldest-checked-first,
+              // passing & retaining per-PR ETags and strictly capping per-poll requests.
+              const remainingOverflow = overflowOpen
+                .filter(([numKey]) => !resolvedViaClosedBatch.has(numKey))
+                .sort(([, a], [, b]) => (Number(a?.overflowCheckedAt ?? a?.trackedAt ?? 0)) - (Number(b?.overflowCheckedAt ?? b?.trackedAt ?? 0)))
+
+              let checkedCount = 0
+              for (const [numKey, prevPr] of remainingOverflow) {
+                if (checkedCount >= overflowCap) {
+                  nextTracked[numKey] = prevPr
+                  continue
+                }
+                checkedCount += 1
+                const prKey = `pr:${numKey}`
+                try {
+                  const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, {
+                    headers,
+                    etag: etags[prKey],
+                    nowMs,
+                  })
+                  if (detail.etag) etags[prKey] = detail.etag
+                  if (detail.notModified) {
+                    nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs }
+                    continue
+                  }
+                  if (detail.data) {
                     const currPr = {
                       number: Number(detail.data.number ?? numKey),
                       title: String(detail.data.title ?? prevPr.title ?? ''),
@@ -1111,15 +1190,19 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
                       author: String(detail.data.user?.login ?? prevPr.author ?? ''),
                       actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
                       trackedAt: nowMs,
+                      overflowCheckedAt: nowMs,
                     }
                     nextTracked[numKey] = currPr
                     const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
                     if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
                     continue
                   }
-                } catch { /* best-effort disappeared PR check; retain prevPr for next poll */ }
+                } catch (err) {
+                  if (err?.rateLimited === true || err?.authFailed === true) throw err
+                  /* best-effort disappeared PR check; retain prevPr and rotate to back of queue */
+                }
+                nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs }
               }
-              nextTracked[numKey] = prevPr
             }
           }
           const entries = Object.entries(nextTracked)
@@ -1136,6 +1219,13 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           } else {
             for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
             Object.assign(trackedPrs, nextTracked)
+          }
+          if (signals.has('pr_state')) {
+            for (const [numKey, pr] of Object.entries(trackedPrs)) {
+              if (pr?.state === 'open' && typeof etags[`pr:${numKey}`] === 'string' && etags[`pr:${numKey}`] !== '') {
+                activeEtagKeys.add(`pr:${numKey}`)
+              }
+            }
           }
           activePrs = openPagePrs.slice(0, cfg.maxPrs)
         } else {
@@ -1296,7 +1386,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         for (const issue of [...issRes.data].reverse()) {
           if (!issue || issue.pull_request !== undefined) continue
           const issueId = String(issue.id ?? issue.number ?? '')
-          if (!issueId || seenIssues.has(issueId)) continue
+          if (!issueId) continue
+          if (seenIssues.has(issueId)) {
+            seenIssues.delete(issueId)
+            seenIssues.add(issueId)
+            continue
+          }
           seenIssues.add(issueId)
           if (!isBaselined) continue
           const actor = String(issue.user?.login ?? '')
@@ -1338,7 +1433,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!evRes.notModified && Array.isArray(evRes.data)) {
         for (const item of [...evRes.data].reverse()) {
           const id = String(item?.id ?? '')
-          if (!id || seenEvents.has(id)) continue
+          if (!id) continue
+          if (seenEvents.has(id)) {
+            seenEvents.delete(id)
+            seenEvents.add(id)
+            continue
+          }
           seenEvents.add(id)
           if (!isBaselined) continue
           const actor = String(item.actor?.login ?? '')
@@ -1412,6 +1512,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const tracksHealth = cfg.mode === 'health' || cfg.mode === 'both'
     const tracksChange = cfg.method !== 'HEAD' && (cfg.mode === 'change' || cfg.mode === 'both')
     const tracksRss = cfg.mode === 'rss'
+    const safeUrl = redactUrlForBot(cfg.url)
+    const sanitizeHttpError = (rawMessage) => {
+      let msg = String(rawMessage ?? '')
+      if (cfg.url && safeUrl && cfg.url !== safeUrl && msg.includes(cfg.url)) {
+        msg = msg.split(cfg.url).join(safeUrl)
+      }
+      return msg.replace(/https?:\/\/[^\s"'<>]+/gi, m => redactUrlForBot(m))
+    }
 
     let res
     try {
@@ -1426,6 +1534,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       })
       res = fetched.response
     } catch (error) {
+      const safeErrMsg = sanitizeHttpError(error?.message ?? String(error))
       if (tracksHealth && error?.code !== 'bot/invalid') {
         const wasHealthy = rtState.lastHealthy
         rtState.lastHealthy = false
@@ -1442,15 +1551,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               eventType: 'http.health_down',
               dedupeKey: `http:${watchObj.id}:down:seq${rtState.changeSeq}`,
               title: `${watchObj.name} unreachable`,
-              summary: `${watchObj.name} is unreachable (${error.message})`,
-              body: `URL: ${cfg.url}\nError: ${error.message}`,
-              meta: { url: cfg.url, status: 0, healthy: false },
+              summary: `${watchObj.name} is unreachable (${safeErrMsg})`,
+              body: `URL: ${safeUrl}\nError: ${safeErrMsg}`,
+              meta: { url: safeUrl, status: 0, healthy: false },
             }],
             changed: true,
           }
         }
         rtState.baselined = true
         return { events: [], changed: false }
+      }
+      if (safeErrMsg !== String(error?.message ?? '')) {
+        throw Object.assign(new Error(safeErrMsg), {
+          ...(error?.code ? { code: error.code } : {}),
+          ...(error?.authFailed ? { authFailed: true } : {}),
+          ...(error?.rateLimited ? { rateLimited: true, backoffMs: error.backoffMs } : {}),
+          ...(error?.authRevoked ? { authRevoked: true } : {}),
+        })
       }
       throw error
     }
@@ -1470,8 +1587,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           dedupeKey: `http:${watchObj.id}:recovered:seq${rtState.changeSeq}`,
           title: `${watchObj.name} recovered`,
           summary: `${watchObj.name} recovered (HTTP 304 Not Modified)`,
-          body: `URL: ${cfg.url}\nStatus: 304`,
-          meta: { url: cfg.url, status: 304, healthy: true },
+          body: `URL: ${safeUrl}\nStatus: 304`,
+          meta: { url: safeUrl, status: 304, healthy: true },
         })
       }
       rtState.lastHealthy = true
@@ -1523,8 +1640,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         summary: healthy
           ? `${watchObj.name} recovered (HTTP ${res.status})`
           : `${watchObj.name} unhealthy (HTTP ${res.status})`,
-        body: `URL: ${cfg.url}\nStatus: ${res.status}${text ? `\n\n${text.slice(0, 1500)}` : ''}`,
-        meta: { url: cfg.url, status: res.status, healthy },
+        body: `URL: ${safeUrl}\nStatus: ${res.status}${text ? `\n\n${text.slice(0, 1500)}` : ''}`,
+        meta: { url: safeUrl, status: res.status, healthy },
       })
     }
 
@@ -1542,8 +1659,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           dedupeKey: `http:${watchObj.id}:hash:${hash.slice(0, 16)}:seq${rtState.changeSeq}`,
           title: `${watchObj.name} changed`,
           summary: `${watchObj.name} content changed (HTTP ${res.status}, sha256 ${hash.slice(0, 10)})`,
-          body: `URL: ${cfg.url}\nStatus: ${res.status}\nPrevious hash: ${prevHash.slice(0, 12)}\nNew hash: ${hash.slice(0, 12)}\n\n${text.slice(0, 2000)}`,
-          meta: { url: cfg.url, status: res.status, previousHash: prevHash, hash },
+          body: `URL: ${safeUrl}\nStatus: ${res.status}\nPrevious hash: ${prevHash.slice(0, 12)}\nNew hash: ${hash.slice(0, 12)}\n\n${text.slice(0, 2000)}`,
+          meta: { url: safeUrl, status: res.status, previousHash: prevHash, hash },
         })
       }
       rtState.lastHash = hash
@@ -1553,7 +1670,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const seenRss = new Set(Array.isArray(rtState.seenRssIds) ? rtState.seenRssIds : [])
       const feedItems = parseFeedItems(text)
       for (const item of [...feedItems].reverse()) {
-        if (seenRss.has(item.id)) continue
+        if (seenRss.has(item.id)) {
+          seenRss.delete(item.id)
+          seenRss.add(item.id)
+          continue
+        }
         seenRss.add(item.id)
         if (!rtState.baselined) continue
         emitted.push({
@@ -1571,7 +1692,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             ...(item.published ? [`Published: ${item.published}`] : []),
             ...(item.summary ? ['', item.summary] : []),
           ].join('\n'),
-          meta: { url: item.link || cfg.url, feedUrl: cfg.url, itemId: item.id },
+          meta: { url: item.link || safeUrl, feedUrl: safeUrl, itemId: item.id },
         })
       }
       rtState.seenRssIds = [...seenRss].slice(-SEEN_CAP)
@@ -1748,9 +1869,28 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
 
-    rtState.folderSnapshot = walk.truncated && prev && typeof prev === 'object'
-      ? { ...prev, ...current }
-      : current
+    let nextSnapshot
+    if (walk.truncated && prev && typeof prev === 'object') {
+      const maxFiles = cfg.maxFiles ?? DEFAULT_FOLDER_MAX_FILES
+      const snapshotCap = Math.max(Object.keys(current).length, maxFiles * 2)
+      const merged = { ...prev, ...current }
+      if (Object.keys(merged).length > snapshotCap) {
+        const currentKeys = new Set(Object.keys(current))
+        const unseenPrev = Object.entries(prev)
+          .filter(([rel]) => !currentKeys.has(rel))
+          .sort(([, a], [, b]) => (Number(b?.mtimeMs) || 0) - (Number(a?.mtimeMs) || 0))
+        const keepUnseenCount = Math.max(0, snapshotCap - currentKeys.size)
+        nextSnapshot = { ...current }
+        for (const [rel, meta] of unseenPrev.slice(0, keepUnseenCount)) {
+          nextSnapshot[rel] = meta
+        }
+      } else {
+        nextSnapshot = merged
+      }
+    } else {
+      nextSnapshot = current
+    }
+    rtState.folderSnapshot = nextSnapshot
     rtState.lastWalkStats = {
       visitedEntries: walk.visitedEntries,
       elapsedMs: walk.elapsedMs,
@@ -1952,6 +2092,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (!uid) continue
         const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
         const key = `${msgAccount}:${folderName}:${uid}`
+        seenUids.delete(key)
         seenUids.add(key)
       }
       rtState.seenMailUids = [...seenUids].slice(-SEEN_CAP)
@@ -1970,7 +2111,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!uid) continue
       const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
       const key = `${msgAccount}:${folderName}:${uid}`
-      if (seenUids.has(key) || seenInBatch.has(key)) continue
+      if (seenUids.has(key)) {
+        seenUids.delete(key)
+        seenUids.add(key)
+        continue
+      }
+      if (seenInBatch.has(key)) continue
       seenInBatch.add(key)
       let bucket = unseenByAccount.get(msgAccount)
       if (!bucket) {

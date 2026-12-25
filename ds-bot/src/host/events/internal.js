@@ -54,13 +54,29 @@ function normalizeWorkRef(raw) {
   return m ? `W${m[1]}` : bare
 }
 
+const ACTIVE_AGENT_STATUSES = new Set(['running', 'thinking', 'working'])
+
 function normalizeWorkStatus(rawStatus) {
   const s = String(rawStatus ?? '').toLowerCase()
   if (s === 'done' || s === 'completed') return 'completed'
   if (s === 'failed' || s === 'stopped' || s === 'cancelled' || s === 'canceled') return 'failed'
   if (s === 'blocked' || s === 'paused' || s === 'waiting_user' || s === 'waiting_caller' || s === 'waiting_approval' || s === 'needs_verification') return 'blocked'
-  if (s === 'idle' || s === 'stopping' || s === 'running' || s === 'queued' || s === 'waiting' || s === 'waiting_children' || s === 'open' || s === 'active') return 'active'
+  if (s === 'idle') return 'idle'
+  if (s === 'stopping' || s === 'running' || s === 'queued' || s === 'waiting' || s === 'waiting_children' || s === 'open' || s === 'active') return 'active'
   return s || 'unknown'
+}
+
+function isIdleForegroundWork(work) {
+  if (!work) return false
+  const isFg = work.kind === 'foreground' || (work.kind === undefined && typeof work.workId === 'string' && work.workId.startsWith('fg:'))
+  return isFg && String(work.status ?? '').toLowerCase() === 'idle'
+}
+
+// Delegated works (`task`, `room_work`) sitting in `idle` are unsettled and can stall,
+// whereas permanent `foreground` works (`fg:<botId>`) in `idle` are simply waiting for the user.
+function isWorkActiveForStale(work, normalizedStatus = normalizeWorkStatus(work?.status)) {
+  if (!work || isIdleForegroundWork(work)) return false
+  return normalizedStatus === 'active' || normalizedStatus === 'idle'
 }
 
 function goalFingerprint(goal) {
@@ -98,11 +114,11 @@ function snapshotRoomTasks(tasks) {
   return map
 }
 
-export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, getActiveCausalChain } = {}) {
+export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, getActiveCausalChain, onPartSwitch } = {}) {
   const runtimeDir = join(rt.home, 'events', 'runtime')
   const timers = new Map()
   const activeSessions = new Map() // sessionId -> { botId, roomId, startedAt, lastActivityAt }
-  const sessionStatus = new Map() // sessionId -> last agent/status string
+  const sessionStatus = new Map() // sessionId -> { status, botId, roomId }
   const knownChatSessions = new Map() // botId -> current own-chat sessionId
   const knownRoomGoals = new Map() // roomId -> goalFingerprint
   const knownRoomTasks = new Map() // roomId -> Map<taskId, { status, fingerprint }>
@@ -208,6 +224,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
         return {
           workId: inner.workId ?? resolved.workId ?? resolved.id ?? ref,
           workRef: inner.workRef ?? inner.ref ?? compat.ref ?? resolved.workRef ?? resolved.ref ?? ref,
+          ...(inner.kind || compat.kind || resolved.kind ? { kind: inner.kind ?? compat.kind ?? resolved.kind } : {}),
           botId: inner.botId ?? inner.toId ?? compat.botId ?? compat.toId ?? resolved.botId ?? resolved.toId ?? null,
           roomId: inner.roomId ?? compat.roomId ?? resolved.roomId ?? null,
           status: inner.status ?? compat.status ?? resolved.status ?? (resolved.closed ? 'done' : 'running'),
@@ -232,6 +249,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
         return {
           workId: inner.workId ?? closed.workId ?? closed.id ?? ref,
           workRef: inner.workRef ?? inner.ref ?? compat.ref ?? closed.workRef ?? closed.ref ?? ref,
+          ...(inner.kind || compat.kind || closed.kind ? { kind: inner.kind ?? compat.kind ?? closed.kind } : {}),
           botId: inner.botId ?? inner.toId ?? compat.botId ?? compat.toId ?? closed.botId ?? closed.toId ?? null,
           roomId: inner.roomId ?? compat.roomId ?? closed.roomId ?? null,
           status: inner.status ?? compat.status ?? closed.status ?? 'done',
@@ -487,24 +505,66 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   function onAgentStatus({ agent, status, nowMs = Date.now() } = {}) {
     const sessionId = agent?.id
     if (!sessionId) return
-    const prev = sessionStatus.get(sessionId)
-    sessionStatus.set(sessionId, status)
+    const prevEntry = sessionStatus.get(sessionId)
+    const prev = prevEntry?.status
+    const botId = rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId) ?? prevEntry?.botId ?? null
+    const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? rt.roomOwners?.get?.(sessionId) ?? prevEntry?.roomId ?? null
+    sessionStatus.set(sessionId, { status, botId, roomId })
     if (status === 'idle') {
       activeSessions.delete(sessionId)
       if (prev && prev !== 'idle' && writes()) {
-        const botId = rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
         if (botId) {
           void onSessionSignal({
             type: 'idle',
             botId,
             sessionId,
-            roomId: rt.groupOwners?.get(sessionId)?.roomId,
+            roomId: roomId ?? undefined,
             nowMs,
           }).catch(err => rt.warn?.('ds-bot: session idle watch failed: %s', err))
         }
       }
-    } else if (status === 'running' || status === 'thinking' || status === 'working') {
+    } else if (ACTIVE_AGENT_STATUSES.has(status)) {
       markSessionActivity(sessionId, { active: true, nowMs })
+    } else {
+      activeSessions.delete(sessionId)
+    }
+  }
+
+  function onSessionReleased(sessionId) {
+    if (!sessionId) return
+    activeSessions.delete(sessionId)
+    sessionStatus.delete(sessionId)
+  }
+
+  function onEntityDeleted(kind, id) {
+    if (!id) return
+    if (kind === 'bot') {
+      knownChatSessions.delete(id)
+      for (const [sid, info] of Array.from(activeSessions.entries())) {
+        if (info?.botId === id || sid === id) {
+          activeSessions.delete(sid)
+          sessionStatus.delete(sid)
+        }
+      }
+      for (const [sid, meta] of Array.from(sessionStatus.entries())) {
+        if (meta?.botId === id || sid === id || rt.selfOf?.(sid) === id || rt.chatOwners?.get(sid) === id) {
+          sessionStatus.delete(sid)
+        }
+      }
+    } else if (kind === 'room') {
+      knownRoomGoals.delete(id)
+      knownRoomTasks.delete(id)
+      for (const [sid, info] of Array.from(activeSessions.entries())) {
+        if (info?.roomId === id || sid === id) {
+          activeSessions.delete(sid)
+          sessionStatus.delete(sid)
+        }
+      }
+      for (const [sid, meta] of Array.from(sessionStatus.entries())) {
+        if (meta?.roomId === id || sid === id || rt.groupOwners?.get(sid)?.roomId === id || rt.roomOwners?.get?.(sid) === id) {
+          sessionStatus.delete(sid)
+        }
+      }
     }
   }
 
@@ -850,6 +910,9 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
           previousSessionId: prev,
           nowMs,
         })
+        activeSessions.delete(prev)
+        sessionStatus.delete(prev)
+        onPartSwitch?.({ botId: bot.id, previousSessionId: prev, sessionId: current })
       }
     }
 
@@ -987,7 +1050,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
         },
       }, watchObj, { nowMs, expectedVersion: startVersion, token })
       emittedCount += 1
-    } else if (currStatus === 'active' && subscribed.includes('stale')) {
+    } else if (isWorkActiveForStale(work, currStatus) && subscribed.includes('stale')) {
       const lastProgress = Number(work.updatedAt || work.startedAt || work.createdAt || 0)
       if (lastProgress > 0 && nowMs - lastProgress >= staleAfterMs) {
         const staleKey = `${work.workId}:${lastProgress}`
@@ -1028,7 +1091,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     rtState.baselined = true
     rtState.lastStatus = currStatus
     rtState.lastUpdatedAt = work.updatedAt ?? nowMs
-    if (currStatus !== 'active') rtState.lastStaleKey = null
+    if (!isWorkActiveForStale(work, currStatus)) rtState.lastStaleKey = null
     saveRuntime(watchObj.id, rtState, token)
     router.recordWatchCheck(watchObj.id, { nowMs, expectedVersion: afterWatch.version, token })
     return emittedCount
@@ -1071,8 +1134,14 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
 
     // 1. Check active Bot sessions tracked via session/event + agent/status + assistant-stream
     if (!cfg.workRef && !cfg.workId) {
-      for (const [sessionId, info] of activeSessions.entries()) {
+      for (const [sessionId, info] of Array.from(activeSessions.entries())) {
         if (!isTokenValid(token) || !router.isWatchCurrent(watchObj.id, startVersion)) break
+        if ((info.botId && typeof rt.botOf === 'function' && !rt.botOf(info.botId))
+          || (info.roomId && typeof rt.roomOf === 'function' && !rt.roomOf(info.roomId))) {
+          activeSessions.delete(sessionId)
+          sessionStatus.delete(sessionId)
+          continue
+        }
         if (cfg.botId && info.botId !== cfg.botId) continue
         const bot = info.botId ? rt.botOf?.(info.botId) : null
         const sourceScope = info.roomId
@@ -1128,7 +1197,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       const activeWorks = []
       if (cfg.workRef || cfg.workId) {
         const one = lookupWorkRecord(cfg)
-        if (one && normalizeWorkStatus(one.status) === 'active') activeWorks.push(one)
+        if (one && isWorkActiveForStale(one)) activeWorks.push(one)
       } else if (rt.coordDb?.listWorks) {
         const list = rt.coordDb.listWorks({
           ...(cfg.botId ? { botId: cfg.botId } : {}),
@@ -1136,7 +1205,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
           limit: 200,
         })
         for (const w of list ?? []) {
-          if (normalizeWorkStatus(w.status) === 'active') activeWorks.push(w)
+          if (isWorkActiveForStale(w)) activeWorks.push(w)
         }
       }
 
@@ -1322,6 +1391,9 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     for (const t of timers.values()) clearInterval(t)
     timers.clear()
     activeSessions.clear()
+    sessionStatus.clear()
+    knownChatSessions.clear()
+    knownRoomGoals.clear()
     knownRoomTasks.clear()
   }
 
@@ -1330,6 +1402,8 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     seedBaselines,
     markSessionActivity,
     onAgentStatus,
+    onSessionReleased,
+    onEntityDeleted,
     onSessionEvent,
     onAssistantStream,
     onSessionSignal,

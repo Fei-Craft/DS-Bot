@@ -103,9 +103,47 @@ export function install(rt) {
   const eventLedger = createEventLedger(rt)
   const leaseFence = createLeaseFence(rt)
   const pauseAlerts = []
-  const activeSessionCausal = new Map() // sessionId -> causalChain
-  const activeBotCausal = new Map() // botId -> { sessionId, chain }
+  const activeSessionCausal = new Map() // sessionId -> { chain, botId, roomId }
+  const activeBotCausal = new Map() // botId -> { sessionId, roomId, chain }
   let recoveryInFlight = null
+  let recoveredGeneration = null
+
+  function clearSessionCausal(sessionId, { botId } = {}) {
+    if (!sessionId) return
+    const existing = activeSessionCausal.get(sessionId)
+    activeSessionCausal.delete(sessionId)
+    const resolvedBotId = botId ?? existing?.botId ?? rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
+    if (resolvedBotId && activeBotCausal.get(resolvedBotId)?.sessionId === sessionId) {
+      activeBotCausal.delete(resolvedBotId)
+    } else {
+      for (const [bid, entry] of activeBotCausal.entries()) {
+        if (entry?.sessionId === sessionId) activeBotCausal.delete(bid)
+      }
+    }
+  }
+
+  function clearBotCausal(botId) {
+    if (!botId) return
+    const entry = activeBotCausal.get(botId)
+    if (entry?.sessionId) activeSessionCausal.delete(entry.sessionId)
+    activeBotCausal.delete(botId)
+    for (const [sid, meta] of Array.from(activeSessionCausal.entries())) {
+      const owner = meta?.botId ?? rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)
+      if (owner === botId || sid === botId) activeSessionCausal.delete(sid)
+    }
+  }
+
+  function clearRoomCausal(roomId) {
+    if (!roomId) return
+    for (const [sid, meta] of Array.from(activeSessionCausal.entries())) {
+      if (meta?.roomId === roomId || rt.groupOwners?.get(sid)?.roomId === roomId || rt.roomOwners?.get?.(sid) === roomId || sid === roomId) {
+        clearSessionCausal(sid, { botId: meta?.botId ?? undefined })
+      }
+    }
+    for (const [bid, entry] of Array.from(activeBotCausal.entries())) {
+      if (entry?.roomId === roomId) activeBotCausal.delete(bid)
+    }
+  }
 
   const pushPauseAlert = async (watch, reason) => {
     const label = watch?.name || watch?.id || 'watch'
@@ -163,10 +201,16 @@ export function install(rt) {
   function schedulePendingRecovery(token) {
     if (!token || !leaseFence.isCurrent(token)) return null
     if (rt.hasLoaded?.() === false) return null
+    if (recoveredGeneration === token.generation) return recoveryInFlight
+    recoveredGeneration = token.generation
     const run = Promise.resolve().then(async () => {
-      if (!leaseFence.isCurrent(token)) return { recovered: 0, pruned: 0 }
+      if (!leaseFence.isCurrent(token)) {
+        if (recoveredGeneration === token.generation) recoveredGeneration = null
+        return { recovered: 0, pruned: 0 }
+      }
       return await router.recoverPendingDeliveries({ token })
     }).catch((err) => {
+      if (recoveredGeneration === token.generation) recoveredGeneration = null
       rt.warn?.('ds-bot: pending event recovery failed: %s', err)
       return { recovered: 0, pruned: 0 }
     }).finally(() => {
@@ -179,12 +223,17 @@ export function install(rt) {
   // On lock acquisition or reclaim: reload all durable state from disk BEFORE
   // any write or timer fires, then recover any pending deliveries.
   leaseFence.onTakeover((token) => {
+    activeSessionCausal.clear()
+    activeBotCausal.clear()
     router.reloadForLease(token)
     probes?.reloadForLease(token)
     internal?.reloadForLease(token)
     schedulePendingRecovery(token)
   })
   leaseFence.onLost(() => {
+    recoveredGeneration = null
+    activeSessionCausal.clear()
+    activeBotCausal.clear()
     probes?.stopForLostLease()
     internal?.stopForLostLease()
     router.stopForLostLease()
@@ -193,7 +242,7 @@ export function install(rt) {
   function getActiveCausalChain({ sessionId, botId } = {}) {
     const chains = []
     if (sessionId && activeSessionCausal.has(sessionId)) {
-      chains.push(activeSessionCausal.get(sessionId))
+      chains.push(activeSessionCausal.get(sessionId)?.chain)
     }
     if (botId && activeBotCausal.has(botId)) {
       chains.push(activeBotCausal.get(botId)?.chain)
@@ -577,6 +626,9 @@ export function install(rt) {
   internal = createInternalWatchRunner(rt, router, {
     leaseFence,
     getActiveCausalChain,
+    onPartSwitch: ({ botId, previousSessionId }) => {
+      clearSessionCausal(previousSessionId, { botId })
+    },
     onEvent: async (ev, watchObj, opts) => {
       return await acceptEvent(ev, {
         watch: watchObj,
@@ -897,6 +949,7 @@ export function install(rt) {
       return decision
     }
     const botId = sid ? (rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)) : undefined
+    const roomId = sid ? (rt.groupOwners?.get(sid)?.roomId ?? rt.roomOwners?.get?.(sid) ?? null) : null
     const isSyntheticPreStepMessage = (msg) => {
       const src = msg?.source
       if (!src || typeof src !== 'object') return false
@@ -907,13 +960,13 @@ export function install(rt) {
     }
     const hasSubstantiveIncoming = decision.messages.some(m => !isSyntheticPreStepMessage(m))
     const msgChains = decision.messages.map(m => m?.source?.causalChain).filter(Boolean)
-    const priorChain = !hasSubstantiveIncoming && sid ? activeSessionCausal.get(sid) : null
+    const priorChain = !hasSubstantiveIncoming && sid ? activeSessionCausal.get(sid)?.chain : null
     const baseChain = mergeCausalChains([priorChain, ...msgChains])
     const applyActiveCausal = (chain) => {
       if (!sid) return
       if (chain) {
-        activeSessionCausal.set(sid, chain)
-        if (botId) activeBotCausal.set(botId, { sessionId: sid, chain })
+        activeSessionCausal.set(sid, { chain, botId: botId ?? null, roomId })
+        if (botId) activeBotCausal.set(botId, { sessionId: sid, roomId, chain })
       } else if (hasSubstantiveIncoming) {
         activeSessionCausal.delete(sid)
         if (botId && activeBotCausal.get(botId)?.sessionId === sid) activeBotCausal.delete(botId)
@@ -964,6 +1017,7 @@ export function install(rt) {
 
   // --- Internal session / stream / status hooks ---
   ctx.on('session/event', (session, event) => {
+    const isTurnEnd = event?.type === 'turn/end' || event?.type === 'turn_end'
     if (event?.type === 'user/message' && session?.id) {
       const src = event.data?.source
       if (src && typeof src === 'object' && (src.contextId || src.contextClaimId || (src.role === 'event' && src.silent === true))) {
@@ -976,29 +1030,54 @@ export function install(rt) {
           })
         } catch { /* best effort; cold restart reconciliation will settle */ }
       }
-    } else if ((event?.type === 'turn/end' || event?.type === 'turn_end') && session?.id) {
+    } else if (isTurnEnd && session?.id) {
       scheduleSessionContextReconcile(session.id)
     }
     internal.onSessionEvent({ session, event })
+    if (isTurnEnd && session?.id) {
+      clearSessionCausal(session.id)
+    }
   })
   ctx.on('agent/status', ({ agent, status } = {}) => {
-    if (agent?.id && (status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped')) {
+    const isTerminalStatus = status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped'
+    if (agent?.id && isTerminalStatus) {
       scheduleSessionContextReconcile(agent.id)
     }
     internal.onAgentStatus({ agent, status })
+    if (agent?.id && isTerminalStatus) {
+      clearSessionCausal(agent.id)
+    }
   })
   ctx.on('agent/assistant-stream', ({ agent } = {}) => {
     internal.onAssistantStream({ agent })
   })
+  ctx.on('agent/disposed', ({ agent } = {}) => {
+    const sid = agent?.id
+    if (!sid) return
+    clearSessionCausal(sid)
+    internal.onSessionReleased(sid)
+  })
 
-  rt.onSaved?.(() => {
+  const offSaved = rt.onSaved?.(() => {
     void internal.onStateSaved().catch((err) => {
       if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
       rt.warn?.('ds-bot: state watch diff failed: %s', err)
     })
   })
-  rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id))
-  rt.onRoomDelete?.(id => router.handleTargetRemoved('room', id))
+  const offSessionReleased = rt.onSessionReleased?.((sessionId) => {
+    clearSessionCausal(sessionId)
+    internal.onSessionReleased(sessionId)
+  })
+  const offBotDelete = rt.onBotDelete?.((id) => {
+    clearBotCausal(id)
+    internal.onEntityDeleted('bot', id)
+    router.handleTargetRemoved('bot', id)
+  })
+  const offRoomDelete = rt.onRoomDelete?.((id) => {
+    clearRoomCausal(id)
+    internal.onEntityDeleted('room', id)
+    router.handleTargetRemoved('room', id)
+  })
   rt.addInboxSource?.(() => [...pauseAlerts, ...router.inboxItems()])
 
   // --- Register Bot native tools (`watch`, `unwatch`, `list_watches`, `read_event`) ---
@@ -1226,25 +1305,48 @@ export function install(rt) {
 
   // --- Host lock lifecycle effect ---
   ctx.effect(() => {
+    let effectDisposed = false
     const sync = () => {
-      if (rt.hasLoaded?.() === false) return
+      if (effectDisposed || rt.hasLoaded?.() === false) return
       const token = leaseFence.sync()
       if (token) {
         probes.reconcile(token)
         internal.reconcile(token)
+        if (recoveredGeneration !== token.generation) {
+          schedulePendingRecovery(token)
+        }
       }
     }
     const offAdopted = rt.onAdopted?.(() => {
-      leaseFence.sync({ forceReload: true })
+      if (effectDisposed) return
+      const token = leaseFence.sync({ forceReload: true })
+      if (token && rt.hasLoaded?.() === false) {
+        queueMicrotask(() => {
+          if (!effectDisposed) sync()
+        })
+      }
+    })
+    const offLoad = rt.onLoad?.(() => {
+      if (!effectDisposed) sync()
     })
     const timer = setInterval(sync, LOCK_SYNC_MS)
     timer.unref?.()
     if (rt.hasLoaded?.() !== false) {
-      leaseFence.sync()
+      const token = leaseFence.sync()
+      if (token && recoveredGeneration !== token.generation) {
+        schedulePendingRecovery(token)
+      }
     }
     return () => {
+      effectDisposed = true
       clearInterval(timer)
+      offLoad?.()
       offAdopted?.()
+      offSaved?.()
+      offSessionReleased?.()
+      offBotDelete?.()
+      offRoomDelete?.()
+      recoveredGeneration = null
       activeSessionCausal.clear()
       activeBotCausal.clear()
       probes.dispose()
@@ -1268,8 +1370,15 @@ export function install(rt) {
       deleteWatch,
       pollWatch,
       pauseAlerts,
-      syncLease: (opts) => leaseFence.sync(opts),
+      syncLease: (opts) => {
+        const token = leaseFence.sync(opts)
+        if (token && rt.hasLoaded?.() !== false && recoveredGeneration !== token.generation) {
+          schedulePendingRecovery(token)
+        }
+        return token
+      },
       leaseGeneration: () => leaseFence.generation(),
+      waitForRecovery: () => recoveryInFlight ?? Promise.resolve(null),
       recoverPending: async (opts) => {
         if (recoveryInFlight) await recoveryInFlight
         return await router.recoverPendingDeliveries(opts)

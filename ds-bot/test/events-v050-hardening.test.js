@@ -1,0 +1,1412 @@
+// v0.5.0 Events Engine hardening regression suite (Fix-3):
+//   P0-4  : Cold-start automatic recoverPendingDeliveries without manual recoverPending()
+//   P1-12 : Watchdog & work watch ignore idle foreground work (fg:<botId>)
+//   P1-13 : activeSessionCausal / activeBotCausal cleanup on turn/end, non-running status,
+//           part rollover, session release / dispose, entity delete, and lease change
+//   P1-14 : writeJsonAtomic uses replaceFileSync + lease check + syncDirSync;
+//           failed disk writes never diverge in-memory watches / pendingDeliveries
+//   P1-15 : deliverNow isolates deliverToTarget so post-delivery bookkeeping failures
+//           never enqueue into DLQ or double-deliver on recovery
+//   P1-16 : probeGithub pr_state overflow loop re-throws rateLimited/authFailed,
+//           uses per-PR ETags, caps detail calls, and uses state=closed batch O(1)
+//   P1-17 : replayDeadLetter preserves explicit config.match for push watches (live & deleted)
+//   P2-03 : internal.js clears activeSessions on error/aborted/stopped/disposed/released,
+//           prunes dead entities in pollWatchdogInner, and clears all maps in dispose()
+//   P2-04 : handleTargetRemoved('bot', id) disables createdBy===id watches and purges contextQueue
+//   P2-05 : probeFolder caps folderSnapshot on walk.truncated keeping current + newest unseen
+//   P2-06 : probeHttp redacts URL query params / userinfo in events and errors
+//   P2-07 : LRU touch on cache hits for seenMailUids, seenRssIds, and seenIssueIds
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createRuntime } from '../index.js'
+import * as eventsMod from '../src/host/events/index.js'
+import { redactUrlForBot, writeJsonAtomic } from '../src/host/events/router.js'
+import * as ledgerMod from '../src/host/ledger.js'
+import * as storeMod from '../src/host/store.js'
+import { fakeContext } from './fake-ctx.js'
+
+function startHttpServer(t, handler) {
+  return new Promise((resolve, reject) => {
+    const server = createServer(handler)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${addr.port}`
+      t.after(() => new Promise(done => server.close(() => done())))
+      resolve({ server, port: addr.port, baseUrl })
+    })
+    server.on('error', reject)
+  })
+}
+
+function makeBaseTeam(workRoot) {
+  const b1Dir = join(workRoot, 'ws-b1')
+  const b2Dir = join(workRoot, 'ws-b2')
+  mkdirSync(b1Dir, { recursive: true })
+  mkdirSync(b2Dir, { recursive: true })
+  return {
+    version: 1,
+    mainBotIds: ['b1'],
+    bots: {
+      b1: { id: 'b1', name: 'Chief', role: 'Lead', sessionId: 'b1', workDir: b1Dir, instructions: '', createdAt: 1 },
+      b2: { id: 'b2', name: 'Builder', role: 'Dev', sessionId: 'b2', workDir: b2Dir, instructions: '', createdAt: 2 },
+      b3: { id: 'b3', name: 'Helper', role: 'Ops', sessionId: 'b3', instructions: '', createdAt: 3 },
+    },
+    rooms: {
+      r1: {
+        id: 'r1',
+        name: 'Core Team',
+        named: true,
+        members: ['b1', 'b2'],
+        admin: 'b1',
+        mode: 'everyone',
+        sessions: { b1: 'g_b1', b2: 'g_b2' },
+        log: [],
+        seq: 0,
+        createdAt: 5,
+      },
+    },
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+    revision: 1,
+    _dirs: { b1Dir, b2Dir },
+  }
+}
+
+function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = false } = {}) {
+  const ownsHome = !home
+  const dir = home ?? mkdtempSync(join(tmpdir(), 'dsb-ev-v050-'))
+  const wRoot = workRoot ?? mkdtempSync(join(tmpdir(), 'dsb-ev-v050-ws-'))
+  const team = seed ?? makeBaseTeam(wRoot)
+  if (ownsHome) {
+    const clean = { ...team }
+    delete clean._dirs
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(clean))
+  }
+
+  const ctx = fakeContext()
+  const followups = []
+  const agents = new Map()
+  const agentOf = (id) => {
+    if (!agents.has(id)) {
+      agents.set(id, {
+        id,
+        session: { id, requestHeader: () => undefined, snapshotEvents: () => [] },
+        followup(msg, opts) {
+          followups.push({ sessionId: id, msg, opts })
+        },
+        steer(msg, opts) {
+          followups.push({ sessionId: id, msg, opts, steer: true })
+        },
+        cancel() {},
+        inbox: { nextStep: [], nextTurn: [], remove: () => false },
+        async whenIdle() {},
+      })
+    }
+    return agents.get(id)
+  }
+
+  let botRoute
+  const origRegister = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (opts) => {
+    if (opts.path === '/api/bot') botRoute = opts
+    return origRegister(opts)
+  }
+
+  Object.assign(ctx, {
+    llm: { listProviders: () => [] },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+    sessionController: {
+      prompt: async () => ({ ok: true }),
+      resolveAgent: async (sid) => ({ agent: agentOf(sid) }),
+      selectModel: async () => {},
+      page: async () => ({ events: [], hasMore: false }),
+    },
+    sessions: { flush: async () => true },
+  })
+  const origGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : origGet(name))
+
+  const rt = createRuntime(ctx, {
+    home: dir,
+    memoryReview: false,
+    events: { disableTimers: true, ...eventsConfig },
+  })
+  if (readOnly) {
+    rt.readOnly = () => 'Locked by another host'
+    rt.teamWriteLease = () => null
+  }
+
+  let disposed = false
+  const dispose = async () => {
+    if (disposed) return
+    disposed = true
+    await rt.ledger?.flush?.()
+    await ctx.dispose()
+    if (ownsHome) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  }
+  t.after(dispose)
+
+  const call = async (endpoint, payload = {}) => {
+    const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return res.json()
+  }
+
+  const runPreStep = async (sessionId, baseMessages = []) => {
+    const listeners = ctx.listeners.get('agent/pre-step') ?? []
+    let idx = 0
+    const next = async () => {
+      if (idx >= listeners.length) return { kind: 'proceed', messages: [...baseMessages] }
+      const fn = listeners[idx++]
+      return await fn({ agent: { id: sessionId, session: { id: sessionId } }, signal: { aborted: false } }, next)
+    }
+    return await next()
+  }
+
+  return { rt, ctx, home: dir, workRoot: wRoot, dirs: team._dirs, followups, call, runPreStep, dispose }
+}
+
+// =============================================================================
+// P0-4: Cold-start auto-recovery WITHOUT manually calling rt.events.recoverPending()
+// =============================================================================
+test('P0-4: cold-start rt.load() automatically recovers pending deliveries, orphan events, and claimed one-shot watches without manual recoverPending()', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-p0-4-cold-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-p0-4-cold-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Host 1: create a persistent watch + a one-shot watch, simulate crashes before delivery commits.
+  const h1 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  const origResolve1 = h1.ctx.sessionController.resolveAgent
+  let crashOnOneShot = false
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashOnOneShot && sid === 'b2') {
+      const err = new Error('Simulated crash after one-shot claim')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve1(sid)
+  }
+  await h1.rt.load()
+
+  const persistentWatch = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Cold-start persistent watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'cold-orphan' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const oneShotWatch = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Cold-start one-shot watch',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'cold-once' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // 1) Orphan event appended to ledger before routing/pending write
+  await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'cold-orphan', name: 'ColdOrphan' },
+    trust: 'external_untrusted',
+    eventType: 'job.done',
+    summary: 'Orphan survived cold boot',
+    dedupeKey: 'p0-4-orphan-1',
+  })
+
+  // 2) Claimed one-shot watch + durable immediate pending entry
+  crashOnOneShot = true
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'cold-once', name: 'ColdOnce' },
+    eventType: 'release.shipped',
+    summary: 'One-shot survived cold boot',
+    dedupeKey: 'p0-4-once-1',
+  })
+  assert.equal(h1.followups.length, 0)
+  assert.equal(h1.rt.events.router.getWatch(oneShotWatch.id).status, 'claimed')
+  assert.equal(h1.rt.events.router.listPendingDeliveries().length, 1)
+  await h1.dispose()
+
+  // Host 2: genuine cold start WITHOUT calling `h2.rt.events.recoverPending()`.
+  const h2 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h2.rt.load()
+  assert.equal(h2.rt.hasLoaded(), true)
+
+  // Wait only for automatic recovery triggered by cold-start load (never invoking recoverPending).
+  const deadline = Date.now() + 3_000
+  while ((h2.followups.length < 2 || h2.rt.events.router.listPendingDeliveries().length > 0) && Date.now() < deadline) {
+    await delay(15)
+  }
+  await h2.rt.events.waitForRecovery()
+
+  const b1Msgs = h2.followups.filter(f => f.sessionId === 'b1').map(f => f.msg.content[0].text)
+  const b2Msgs = h2.followups.filter(f => f.sessionId === 'b2').map(f => f.msg.content[0].text)
+  assert.equal(b1Msgs.length, 1, 'cold start must auto-recover orphan ledger event to b1')
+  assert.match(b1Msgs[0], /Orphan survived cold boot/)
+  assert.equal(b2Msgs.length, 1, 'cold start must auto-recover claimed one-shot pending event to b2')
+  assert.match(b2Msgs[0], /One-shot survived cold boot/)
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0, 'all pending entries must be drained automatically')
+  assert.equal(h2.rt.events.router.getWatch(oneShotWatch.id).status, 'completed', 'claimed one-shot watch must auto-complete')
+  assert.ok(persistentWatch.id)
+
+  // Calling syncLease() again for the same generation must NOT re-trigger recovery.
+  let extraRecoveries = 0
+  const origRecover = h2.rt.events.router.recoverPendingDeliveries
+  h2.rt.events.router.recoverPendingDeliveries = async (...args) => {
+    extraRecoveries += 1
+    return await origRecover(...args)
+  }
+  h2.rt.events.syncLease()
+  await h2.rt.events.waitForRecovery()
+  assert.equal(extraRecoveries, 0, 'recovery must run strictly once per lease generation')
+})
+
+test('P0-4: store.baseLoad() firing onAdopted BEFORE storeReady=true still auto-runs recoverPendingDeliveries once, and retries cleanly after failure', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-p0-4-base-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-p0-4-base-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Seed durable watch + orphan ledger event using full host, then dispose cleanly.
+  const h1 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h1.rt.load()
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'BaseLoad recovery watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'base-rec' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'base-rec', name: 'BaseRec' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Recovered after storeReady flip',
+    dedupeKey: 'p0-4-base-1',
+  })
+  await h1.dispose()
+
+  // Boot a minimal runtime (store + ledger + events ONLY, so rt.load() has NOT run yet during install).
+  const bootMinimalColdHost = () => {
+    const ctx = fakeContext()
+    const delivered = []
+    const rt = {
+      ctx,
+      home: sharedHome,
+      statePath: join(sharedHome, 'state.json'),
+      config: { home: sharedHome, events: { disableTimers: true } },
+      teamTools: [],
+      warn: () => {},
+      autoRoomName: () => 'Group',
+      retitleRoom: async () => {},
+      deliver: async (opts) => { delivered.push(opts); return { ok: true } },
+    }
+    storeMod.install(rt)
+    ledgerMod.install(rt)
+    eventsMod.install(rt)
+    t.after(async () => {
+      await rt.ledger?.flush?.()
+      await ctx.dispose()
+    })
+    return { rt, ctx, delivered }
+  }
+
+  // Case 1: Normal cold start where onAdopted fires BEFORE storeReady=true -> runs recovery ONCE automatically!
+  const c1 = bootMinimalColdHost()
+  assert.equal(c1.rt.hasLoaded(), false, 'store must start unloaded before rt.load()')
+  let hasLoadedDuringAdopted = null
+  c1.rt.onAdopted(() => { hasLoadedDuringAdopted = c1.rt.hasLoaded() })
+
+  let normalAttempts = 0
+  const origRecover1 = c1.rt.events.router.recoverPendingDeliveries
+  c1.rt.events.router.recoverPendingDeliveries = async (...args) => {
+    normalAttempts += 1
+    return await origRecover1(...args)
+  }
+
+  await c1.rt.load()
+  assert.equal(hasLoadedDuringAdopted, false, 'real store.baseLoad() fires onAdopted while hasLoaded() is still false')
+  assert.equal(c1.rt.hasLoaded(), true)
+  await c1.rt.events.waitForRecovery()
+  assert.equal(normalAttempts, 1, 'cold-start load must automatically run recovery strictly once for the lease generation')
+  assert.equal(c1.delivered.length, 1, 'orphan event must be delivered without manually calling recoverPending()')
+  assert.match(c1.delivered[0].text, /Recovered after storeReady flip/)
+
+  // Further syncLease() calls for the same generation must NOT re-run recovery.
+  c1.rt.events.syncLease()
+  await c1.rt.events.waitForRecovery()
+  assert.equal(normalAttempts, 1, 'recovery must not repeat once generation succeeded')
+  await c1.rt.ledger?.flush?.()
+  await c1.ctx.dispose()
+
+  // Case 2: If recovery fails transiently during cold start, recoveredGeneration resets so subsequent sync retries cleanly!
+  const c2Seed = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await c2Seed.rt.load()
+  await c2Seed.rt.events.waitForRecovery()
+  await c2Seed.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'base-rec', name: 'BaseRec' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Recovered after transient failure retry',
+    dedupeKey: 'p0-4-base-retry-2',
+  })
+  await c2Seed.dispose()
+
+  const c2 = bootMinimalColdHost()
+  let failRecovery = true
+  let retryAttempts = 0
+  const origRecover2 = c2.rt.events.router.recoverPendingDeliveries
+  c2.rt.events.router.recoverPendingDeliveries = async (...args) => {
+    retryAttempts += 1
+    if (failRecovery) throw new Error('Transient disk glitch during recovery')
+    return await origRecover2(...args)
+  }
+
+  await c2.rt.load()
+  await c2.rt.events.waitForRecovery()
+  assert.ok(retryAttempts >= 1, 'cold-start load must attempt recovery')
+  assert.equal(c2.delivered.length, 0)
+
+  // Clear transient failure -> syncLease() retries on same generation and delivers cleanly!
+  const attemptsBeforeRetry = retryAttempts
+  failRecovery = false
+  c2.rt.events.syncLease()
+  await c2.rt.events.waitForRecovery()
+  assert.equal(retryAttempts, attemptsBeforeRetry + 1)
+  assert.equal(c2.delivered.length, 1)
+  assert.match(c2.delivered[0].text, /Recovered after transient failure retry/)
+
+  // Subsequent syncLease() must not re-run once succeeded.
+  c2.rt.events.syncLease()
+  await c2.rt.events.waitForRecovery()
+  assert.equal(retryAttempts, attemptsBeforeRetry + 1)
+})
+
+// =============================================================================
+// P1-12: Watchdog & work watch ignore idle foreground work (`fg:<botId>`)
+// =============================================================================
+test('P1-12: Watchdog and work watch skip idle foreground work (fg:<botId>) while still detecting stalled running works', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const t0 = 1_700_000_000_000
+  // Idle foreground works for b1 and b2 (mirrors real coordDb state when Bots are idle).
+  h.rt.coordDb.createWork({
+    workId: 'fg:b1',
+    botId: 'b1',
+    sessionId: 'b1',
+    kind: 'foreground',
+    status: 'idle',
+    title: 'Chief foreground',
+    createdAt: t0,
+    updatedAt: t0,
+  })
+  h.rt.coordDb.createWork({
+    workId: 'fg:b2',
+    botId: 'b2',
+    sessionId: 'b2',
+    kind: 'foreground',
+    status: 'idle',
+    title: 'Builder foreground',
+    createdAt: t0,
+    updatedAt: t0,
+  })
+  // One genuinely stalled active task work on b1.
+  const activeTask = h.rt.coordDb.createWork({
+    workId: 'work_active_1',
+    workRef: 'W55',
+    botId: 'b1',
+    sessionId: 'b1',
+    kind: 'task',
+    status: 'running',
+    title: 'Active task',
+    createdAt: t0,
+    updatedAt: t0,
+  }).work
+
+  // Self-targeting watchdog on b2 (would infinitely self-wake if idle fg:b2 were treated as active).
+  const wdB2 = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Watchdog b2',
+      kind: 'watchdog',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { botId: 'b2', staleAfterSec: 60, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Team-wide watchdog targeting b1.
+  const wdAll = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Watchdog all',
+      kind: 'watchdog',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { staleAfterSec: 60, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Direct work watch with `stale` on idle fg:b2.
+  const workWatchFg = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Work watch fg:b2',
+      kind: 'work',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { workId: 'fg:b2', events: ['stale', 'completed'], staleAfterSec: 60, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const later = Math.max(t0, activeTask.updatedAt ?? t0) + 600_000
+  const rB2 = await h.rt.events.internal.pollWatch(wdB2.id, { nowMs: later })
+  assert.equal(rB2.emitted, 0, 'idle foreground work fg:b2 must NEVER fire watchdog.stalled')
+
+  const rFgWork = await h.rt.events.internal.pollWatch(workWatchFg.id, { nowMs: later })
+  assert.equal(rFgWork.emitted, 0, 'idle foreground work must NEVER fire work.stale')
+
+  const rAll = await h.rt.events.internal.pollWatch(wdAll.id, { nowMs: later })
+  assert.equal(rAll.emitted, 1, 'team-wide watchdog must alert ONLY for the active task work, not idle fg works')
+  assert.match(h.followups.at(-1).msg.content[0].text, /#W55/)
+  assert.doesNotMatch(h.followups.at(-1).msg.content[0].text, /fg:/)
+
+  // A genuinely stalled delegated task sitting in `idle` MUST alert once (and NOT spam on repeat poll).
+  const idleTask = h.rt.coordDb.createWork({
+    workId: 'work_idle_task_1',
+    workRef: 'W56',
+    botId: 'b3',
+    sessionId: 'b3',
+    kind: 'task',
+    status: 'idle',
+    title: 'Forgotten delegated task',
+    createdAt: t0,
+    updatedAt: t0,
+  }).work
+  const workWatchTask = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Work watch W56',
+      kind: 'work',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { workRef: 'W56', events: ['stale'], staleAfterSec: 60, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const taskLater = Math.max(t0, idleTask.updatedAt ?? t0) + 600_000
+  assert.equal((await h.rt.events.internal.pollWatch(workWatchTask.id, { nowMs: taskLater })).emitted, 1, 'idle delegated task must still emit work.stale once')
+  assert.equal((await h.rt.events.internal.pollWatch(workWatchTask.id, { nowMs: taskLater + 60_000 })).emitted, 0, 'idle delegated task must not spam duplicate work.stale without progress')
+})
+
+// =============================================================================
+// P1-13 & P2-03: Causal chain cleanup & internal session/entity lifecycle cleanup
+// =============================================================================
+test('P1-13: activeSessionCausal and activeBotCausal clear on turn/end, non-running agent/status, part rollover, session release, entity delete, and lease changes', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const seedChain = async (sessionId, watchId = 'w_seed', botId = 'b1') => {
+    await h.runPreStep(sessionId, [{
+      role: 'user',
+      content: [{ type: 'text', text: '[Internal Event] wake' }],
+      source: {
+        kind: 'bot',
+        role: 'event',
+        watchId,
+        causalChain: { hopCount: 1, watchIds: [watchId], botIds: [botId, 'b2'], roomIds: [] },
+      },
+    }])
+    assert.ok(h.rt.events.getActiveCausalChain({ sessionId, botId: 'b2' }), `chain must be seeded on ${sessionId}`)
+  }
+
+  const emitSessionEvent = (session, event) => {
+    for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+      fn(session, event)
+    }
+  }
+
+  // 1) turn/end clears activeSessionCausal & activeBotCausal
+  await seedChain('b2', 'w_turn_end')
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'turn/end must clear causal chain')
+
+  // 2) non-running agent/status (idle, error, aborted, stopped) clears causal chain
+  for (const status of ['idle', 'error', 'aborted', 'stopped']) {
+    await seedChain('b2', `w_status_${status}`)
+    h.ctx.emit('agent/status', { agent: { id: 'b2' }, status })
+    assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, `agent/status=${status} must clear causal chain`)
+  }
+
+  // 3) part rollover clears previous session causal chain
+  await seedChain('b2', 'w_part_rollover')
+  h.rt.state.bots.b2.sessionId = 'b2-part2'
+  await h.rt.save()
+  const rollDeadline = Date.now() + 2_000
+  while (h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }) !== null && Date.now() < rollDeadline) {
+    await delay(10)
+  }
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'part rollover must clear prior session causal chain')
+  // Restore sessionId for subsequent assertions
+  h.rt.state.bots.b2.sessionId = 'b2'
+  await h.rt.save()
+
+  // 4) rt.releaseSession (onSessionReleased) & agent/disposed clear causal chain
+  await seedChain('b2', 'w_released')
+  h.rt.releaseSession('b2', { reason: 'idle-unload', force: true })
+  await h.rt.awaitSessionRelease?.('b2')
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'onSessionReleased must clear causal chain')
+
+  await seedChain('b2', 'w_disposed')
+  h.ctx.emit('agent/disposed', { agent: { id: 'b2' } })
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'agent/disposed must clear causal chain')
+
+  // 5) lease takeover & lease loss clear causal chain
+  await seedChain('b2', 'w_takeover')
+  h.rt.events.syncLease({ forceReload: true })
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'lease takeover must clear causal chain')
+
+  await seedChain('b2', 'w_lost')
+  const origRo = h.rt.readOnly
+  const origLease = h.rt.teamWriteLease
+  h.rt.readOnly = () => 'Lost lock'
+  h.rt.teamWriteLease = () => null
+  h.rt.events.syncLease()
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'lease loss must clear causal chain')
+  h.rt.readOnly = origRo
+  h.rt.teamWriteLease = origLease
+  h.rt.events.syncLease()
+
+  // 6) entity deletion clears causal chain (room delete & bot delete)
+  await seedChain('g_b2', 'w_room_del')
+  assert.ok(h.rt.events.getActiveCausalChain({ sessionId: 'g_b2' }))
+  await h.rt.deleteRoom('r1')
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'g_b2' }), null, 'room deletion must clear group session causal chain')
+
+  await seedChain('b2', 'w_bot_del')
+  await h.rt.deleteBot('b2')
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'bot deletion must clear bot causal chain')
+})
+
+test('P2-03: internal watchdog clears activeSessions on error/aborted/stopped/disposed/released and prunes dead entities', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const wd = (await h.call('events-watch-save', {
+    watch: {
+      name: 'All bots watchdog',
+      kind: 'watchdog',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { staleAfterSec: 30, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const t0 = 1_700_000_000_000
+  for (const status of ['error', 'aborted', 'stopped']) {
+    h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'turn/start' }, nowMs: t0 })
+    h.ctx.emit('agent/status', { agent: { id: 'b2' }, status })
+    const res = await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })
+    assert.equal(res.emitted, 0, `status=${status} must clear activeSessions so watchdog does not falsely alert`)
+  }
+
+  // agent/disposed clears activeSessions
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'turn/start' }, nowMs: t0 })
+  h.ctx.emit('agent/disposed', { agent: { id: 'b2' } })
+  assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })).emitted, 0, 'agent/disposed must clear activeSessions')
+
+  // onSessionReleased clears activeSessions
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'turn/start' }, nowMs: t0 })
+  h.rt.releaseSession('b2', { reason: 'idle-unload', force: true })
+  await h.rt.awaitSessionRelease?.('b2')
+  assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })).emitted, 0, 'onSessionReleased must clear activeSessions')
+
+  // Dead entity deleted directly from state without callback is pruned during pollWatchdogInner
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b3' }, event: { type: 'turn/start' }, nowMs: t0 })
+  delete h.rt.state.bots.b3
+  assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })).emitted, 0, 'pollWatchdogInner must prune deleted bot sessions')
+})
+
+// =============================================================================
+// P1-14: writeJsonAtomic lease check + transactional rollback for watches/pending
+// =============================================================================
+test('P1-14: writeJsonAtomic enforces lease inside replaceFileSync check and failed writes never diverge in-memory watches or pendingDeliveries', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const created = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Tx watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'tx-w' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const diskBefore = readFileSync(watchesPath, 'utf8')
+
+  // Break watches.json with a directory so replaceFileSync fails with real OS EISDIR.
+  rmSync(watchesPath, { recursive: true, force: true })
+  mkdirSync(watchesPath, { recursive: true })
+
+  // 1) saveWatch (create & update), toggleWatch, pauseWatch, completeWatch, recordWatchCheck, recordWatchHit, deleteWatch
+  assert.throws(() => h.rt.events.router.saveWatch({
+    name: 'Should not linger in memory',
+    kind: 'push',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { match: { sourceId: 'ghost' } },
+  }, { isUser: true }))
+  assert.equal(h.rt.events.router.listWatches().length, 1, 'failed create must NOT insert watch into memory')
+
+  assert.throws(() => h.rt.events.router.toggleWatch(created.id, false, { isUser: true }))
+  assert.equal(h.rt.events.router.getWatch(created.id).enabled, true, 'failed toggleWatch must NOT mutate in-memory enabled')
+  assert.equal(h.rt.events.router.getWatch(created.id).version, created.version, 'failed toggleWatch must NOT bump in-memory version')
+
+  assert.throws(() => h.rt.events.router.pauseWatch(created.id, 'manual'))
+  assert.equal(h.rt.events.router.getWatch(created.id).status, 'active', 'failed pauseWatch must NOT mutate in-memory status')
+
+  assert.throws(() => h.rt.events.router.recordWatchHit(created.id))
+  assert.equal(h.rt.events.router.getWatch(created.id).hitCount, 0, 'failed recordWatchHit must NOT increment in-memory hitCount')
+
+  assert.throws(() => h.rt.events.router.recordWatchCheck(created.id, { nowMs: 12345 }))
+  assert.equal(h.rt.events.router.getWatch(created.id).lastCheckedAt, null, 'failed recordWatchCheck must NOT mutate in-memory lastCheckedAt')
+
+  assert.throws(() => h.rt.events.router.deleteWatch(created.id, { isUser: true }))
+  assert.ok(h.rt.events.router.getWatch(created.id), 'failed deleteWatch must NOT remove watch from memory')
+
+  // Restore watches.json and confirm disk & memory are still consistent
+  rmSync(watchesPath, { recursive: true, force: true })
+  writeFileSync(watchesPath, diskBefore)
+
+  // 2) Break pending-deliveries.json with a directory -> failed staging must NOT pollute in-memory pendingDeliveries
+  rmSync(pendingPath, { recursive: true, force: true })
+  mkdirSync(pendingPath, { recursive: true })
+  assert.throws(() => h.rt.events.router.stagePlannedDeliveries(
+    { id: 'ev_tx_1', summary: 'test' },
+    [{
+      deliveryKey: 'ev_tx_1:w:bot:b1',
+      watchId: created.id,
+      watchVersion: created.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+    }],
+  ))
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0, 'failed pending write must NOT leak into in-memory pendingDeliveries')
+  rmSync(pendingPath, { recursive: true, force: true })
+
+  // 3) writeJsonAtomic re-verifies lease in replaceFileSync check and cleans up temp file on lease loss
+  let checkCount = 0
+  const fakeRt = {
+    readOnly: () => undefined,
+    teamWriteLease: () => ({ access: 'locked', epoch: 0, serial: 1 }),
+    assertTeamWriteLease: () => {
+      checkCount += 1
+      if (checkCount >= 2) {
+        throw Object.assign(new Error('lock lost during rename'), { code: 'ELOCKLOST' })
+      }
+    },
+  }
+  const targetFile = join(h.home, 'events', 'lease-check.json')
+  assert.throws(
+    () => writeJsonAtomic(fakeRt, targetFile, { ok: true }),
+    err => err?.code === 'ELOCKLOST',
+  )
+  assert.equal(existsSync(targetFile), false, 'target file must not be published when lease check fails before rename')
+})
+
+// =============================================================================
+// P1-15: Post-delivery bookkeeping errors never enqueue DLQ or double-deliver
+// =============================================================================
+test('P1-15: bookkeeping write errors after confirmed deliverToTarget do NOT write failed_dlq/DLQ and reconcile idempotently without double delivery', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const oneShot = (await h.call('events-watch-save', {
+    watch: {
+      name: 'One-shot bookkeeping resilience',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'bk-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const watchesBackup = readFileSync(watchesPath, 'utf8')
+  const deliveredKeys = new Set()
+  const origDeliver = h.rt.deliver
+  h.rt.deliver = async (opts) => {
+    const res = await origDeliver(opts)
+    if (opts?.idempotencyKey) deliveredKeys.add(opts.idempotencyKey)
+    // Right AFTER delivery to target succeeded, break watches.json so recordWatchHit + completeWatch fail!
+    rmSync(watchesPath, { recursive: true, force: true })
+    mkdirSync(watchesPath, { recursive: true })
+    return res
+  }
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  let failDecisionOnce = true
+  h.rt.events.ledger.recordDecision = async (dec, opts) => {
+    if (failDecisionOnce && dec?.outcome === 'delivered') {
+      failDecisionOnce = false
+      throw new Error('Simulated transient ledger write error after delivery')
+    }
+    return await origRecordDecision(dec, opts)
+  }
+  h.rt.queryDeliveryStatus = async (_sid, query) => {
+    if (query?.idempotencyKey && deliveredKeys.has(query.idempotencyKey)) {
+      return { status: 'completed', consumed: true, idempotencyKey: query.idempotencyKey }
+    }
+    return { status: 'not_found', consumed: false }
+  }
+
+  const acc = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'bk-src', name: 'BkSrc' },
+    eventType: 'order.paid',
+    summary: 'Paid once even if bookkeeping fails',
+    dedupeKey: 'p1-15-once',
+  })
+
+  // Target received the event once; MUST NOT be treated as failed_dlq or enqueued into DLQ!
+  assert.equal(h.followups.length, 1, 'target must receive the event once')
+  assert.equal(acc.decisions[0]?.outcome, 'delivered', 'deliverNow must report confirmed delivery outcome, never failed_dlq')
+  assert.equal(h.rt.events.router.listDeadLetters().length, 0, 'post-delivery bookkeeping error must NEVER enqueue into DLQ')
+  const ev = h.rt.events.ledger.readEvent(acc.event.id)
+  assert.equal(ev.decisions.some(d => d.outcome === 'failed_dlq'), false, 'must never write failed_dlq after confirmed delivery')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 1, 'pending entry must be retained when terminal bookkeeping failed')
+
+  // Restore disk and run recovery -> reconciles decision & completes one-shot watch with ZERO duplicate delivery!
+  h.rt.deliver = origDeliver
+  rmSync(watchesPath, { recursive: true, force: true })
+  writeFileSync(watchesPath, watchesBackup)
+  await h.rt.events.recoverPending()
+
+  assert.equal(h.followups.length, 1, 'idempotent recovery must NOT double-deliver after bookkeeping recovery')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0, 'pending entry must drain after reconciliation')
+  assert.equal(h.rt.events.router.getWatch(oneShot.id).status, 'completed', 'one-shot watch must finalize to completed')
+  const evAfter = h.rt.events.ledger.readEvent(acc.event.id)
+  assert.ok(evAfter.decisions.some(d => d.outcome === 'delivered' && d.deduplicated === true))
+})
+
+// =============================================================================
+// P1-16: probeGithub pr_state overflow caps detail calls, uses ETags, batches closed PRs,
+//        and re-throws rateLimited (429) / authFailed (401)
+// =============================================================================
+test('P1-16: probeGithub pr_state overflow caps detail calls, uses per-PR ETags, catches closed PRs via state=closed batch, and propagates 429/401', async (t) => {
+  let openList = [
+    { number: 1, title: 'PR 1', state: 'open', head: { sha: 's1' }, html_url: 'https://github.com/acme/repo/pull/1', user: { login: 'dev' } },
+    { number: 2, title: 'PR 2', state: 'open', head: { sha: 's2' }, html_url: 'https://github.com/acme/repo/pull/2', user: { login: 'dev' } },
+  ]
+  let closedList = []
+  let overflowMode = 'ok'
+  const hits = []
+
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    hits.push({ url: req.url, inm: req.headers['if-none-match'] ?? '' })
+    if (req.url.includes('/pulls?state=open')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(openList))
+      return
+    }
+    if (req.url.includes('/pulls?state=closed')) {
+      if (overflowMode === 'closed_429') {
+        res.writeHead(429, { 'Retry-After': '30' })
+        res.end('rate limited')
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"closed-v1"' })
+      res.end(JSON.stringify(closedList))
+      return
+    }
+    const m = /\/pulls\/(\d+)$/.exec(req.url)
+    if (m) {
+      if (overflowMode === 'detail_429') {
+        res.writeHead(429, { 'Retry-After': '45' })
+        res.end('rate limited')
+        return
+      }
+      if (overflowMode === 'detail_401') {
+        res.writeHead(401)
+        res.end('unauthorized')
+        return
+      }
+      const num = Number(m[1])
+      const etag = `"pr-${num}-v1"`
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: etag })
+      res.end(JSON.stringify({
+        number: num,
+        title: `PR ${num}`,
+        state: 'open',
+        merged: false,
+        head: { sha: `s${num}` },
+        html_url: `https://github.com/acme/repo/pull/${num}`,
+        user: { login: 'dev' },
+      }))
+      return
+    }
+    res.writeHead(404); res.end()
+  })
+
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      maxGithubOverflowChecksPerPoll: 2,
+    },
+  })
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Overflow repo PR state',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { repo: 'acme/repo', apiBase: baseUrl, watch: ['pr_state'], maxPrs: 2, tokenSecret: '', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Poll 1: baseline
+  assert.equal((await h.rt.events.pollWatch(w.id, { manual: true })).emitted, 0)
+
+  // Seed 6 tracked open PRs (101..106) into runtime state so all 6 overflow page 1.
+  const rtPath = join(h.home, 'events', 'runtime', `${w.id}.json`)
+  const rtState = JSON.parse(readFileSync(rtPath, 'utf8'))
+  for (let n = 101; n <= 106; n += 1) {
+    rtState.trackedPrs[String(n)] = {
+      number: n,
+      title: `PR ${n}`,
+      state: 'open',
+      merged: false,
+      draft: false,
+      headSha: `s${n}`,
+      url: `https://github.com/acme/repo/pull/${n}`,
+      author: 'dev',
+      actor: 'dev',
+      trackedAt: 1000 + n,
+    }
+  }
+  writeFileSync(rtPath, JSON.stringify(rtState, null, 2))
+
+  // Mark PR #106 merged in the closed list!
+  closedList = [{
+    number: 106,
+    title: 'PR 106',
+    state: 'closed',
+    merged_at: '2026-12-25T00:00:00Z',
+    head: { sha: 's106' },
+    html_url: 'https://github.com/acme/repo/pull/106',
+    user: { login: 'dev' },
+  }]
+
+  // Poll 2: PR #106 caught via O(1) pulls?state=closed batch; per-PR detail requests strictly capped at 2!
+  hits.length = 0
+  const r2 = await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 10_000 })
+  assert.equal(r2.emitted, 1, 'PR #106 merge must be detected immediately via state=closed batch')
+  assert.match(h.followups.at(-1).msg.content[0].text, /PR #106 merged/)
+  const detailHits2 = hits.filter(x => /\/pulls\/\d+$/.test(x.url))
+  assert.equal(detailHits2.length, 2, 'overflow detail requests must be strictly capped at maxGithubOverflowChecksPerPoll (2)')
+  assert.ok(hits.some(x => x.url.includes('/pulls?state=closed')), 'must query state=closed batch when overflow exceeds cap')
+
+  // Poll 3 & 4: round-robin finishes remaining PRs, then Poll 5 re-checks PR #101 WITH its stored ETag (304)!
+  closedList = []
+  await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 20_000 })
+  await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 30_000 })
+  hits.length = 0
+  await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 40_000 })
+  const recheckedWithEtag = hits.filter(x => /\/pulls\/(101|102)$/.test(x.url) && x.inm !== '')
+  assert.ok(recheckedWithEtag.length >= 1, `expected per-PR If-None-Match ETag on overflow re-check, got ${JSON.stringify(hits)}`)
+
+  // Rate-limit 429 inside overflow detail lookup must NOT be swallowed!
+  overflowMode = 'detail_429'
+  hits.length = 0
+  const r429 = await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 50_000 })
+  assert.equal(r429.rateLimited, true, '429 in overflow loop must propagate rateLimited')
+  assert.equal(hits.filter(x => /\/pulls\/\d+$/.test(x.url)).length, 1, 'must stop immediately on first 429 without firing remaining overflow requests')
+  const rtAfter429 = h.rt.events.probes.readRuntime(w.id)
+  assert.ok(rtAfter429.backoffUntilMs > 50_000, 'backoffUntilMs must be recorded on overflow 429')
+
+  // Auth failure 401 inside overflow detail lookup must NOT be swallowed -> auto-pauses watch!
+  overflowMode = 'detail_401'
+  const r401 = await h.rt.events.pollWatch(w.id, { manual: true, nowMs: rtAfter429.backoffUntilMs + 1_000 })
+  assert.equal(r401.paused, true, '401 in overflow loop must propagate authFailed and pause watch')
+  assert.equal(h.rt.events.router.getWatch(w.id).status, 'error')
+})
+
+// =============================================================================
+// P1-17: replayDeadLetter preserves explicit config.match for push watches
+// =============================================================================
+test('P1-17: replayDeadLetter restores explicit push config.match both while live and after watch deletion (while wildcard push stays restricted)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // User creates an explicit-match push watch on b2 that subscribes to github issues (even when event targets b1).
+  const pushWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Mirror GitHub issues to b2',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: {
+        match: { sourceKind: 'github', eventTypes: ['github.issue.opened'] },
+        fastPath: { maxPerHour: 1, coalesceMs: 0 },
+      },
+    },
+  })).value.watch
+
+  // Event 1 targets b1 (external) -> fans out to b2 (consumes 1/1 hourly slot).
+  await h.rt.events.acceptEvent({
+    source: { kind: 'github', id: 'gh-probe', name: 'GH' },
+    trust: 'external_untrusted',
+    eventType: 'github.issue.opened',
+    summary: 'Issue #1',
+    target: { kind: 'bot', botId: 'b1' },
+    dedupeKey: 'p1-17-1',
+  }, { directTarget: { kind: 'bot', botId: 'b1' } })
+
+  // Event 2 targets b1 -> trips b2 pushWatch rate_limit -> lands in DLQ with persisted match snapshot!
+  await h.rt.events.acceptEvent({
+    source: { kind: 'github', id: 'gh-probe', name: 'GH' },
+    trust: 'external_untrusted',
+    eventType: 'github.issue.opened',
+    summary: 'Issue #2 (DLQ live replay)',
+    target: { kind: 'bot', botId: 'b1' },
+    dedupeKey: 'p1-17-2',
+  }, { directTarget: { kind: 'bot', botId: 'b1' } })
+
+  const dlq1 = h.rt.events.router.listDeadLetters().find(d => d.watchId === pushWatch.id)
+  assert.ok(dlq1, 'rate-limited explicit push watch event must land in DLQ')
+  assert.deepEqual(dlq1.match, { sourceKind: 'github', eventTypes: ['github.issue.opened'] })
+
+  // Case A: Replay while live watch exists -> MUST deliver (NOT denied_source_scope)!
+  const repLive = await h.rt.events.router.replayDeadLetter(dlq1.id)
+  assert.equal(repLive.outcome, 'delivered', `explicit push watch replay must succeed, got: ${JSON.stringify(repLive)}`)
+  assert.ok(h.followups.some(f => f.sessionId === 'b2' && f.msg.content[0].text.includes('Issue #2 (DLQ live replay)')))
+
+  // Case B: Create a second DLQ entry, DELETE the original push watch, and replay -> MUST still succeed from entry.match!
+  const ev3 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'github', id: 'gh-probe', name: 'GH' },
+    trust: 'external_untrusted',
+    eventType: 'github.issue.opened',
+    summary: 'Issue #3 (DLQ after delete)',
+    target: { kind: 'bot', botId: 'b1' },
+    dedupeKey: 'p1-17-3',
+  })
+  const dlq2 = h.rt.events.router.recordDeadLetter(ev3, pushWatch, { reason: 'rate_limit', pauseReason: 'rate_limit' })
+  assert.deepEqual(dlq2.match, { sourceKind: 'github', eventTypes: ['github.issue.opened'] })
+  h.rt.events.deleteWatch(pushWatch.id, { isUser: true })
+
+  const repDeleted = await h.rt.events.router.replayDeadLetter(dlq2.id)
+  assert.equal(repDeleted.outcome, 'delivered', `replay after watch delete must restore entry.match, got: ${JSON.stringify(repDeleted)}`)
+  assert.ok(h.followups.some(f => f.sessionId === 'b2' && f.msg.content[0].text.includes('Issue #3 (DLQ after delete)')))
+
+  // Case C: Wildcard push watch (no explicit match) MUST still be blocked by external isolation on replay!
+  const wildcardWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Wildcard push',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: {}, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const dlqWild = h.rt.events.router.recordDeadLetter(ev3, wildcardWatch, { reason: 'manual' })
+  assert.equal(dlqWild.match, undefined)
+  const repWild = await h.rt.events.router.replayDeadLetter(dlqWild.id)
+  assert.equal(repWild.outcome, 'denied_source_scope', 'wildcard push watch without explicit match must remain denied')
+})
+
+// =============================================================================
+// P2-04: handleTargetRemoved('bot', id) disables createdBy===id & purges contextQueue
+// =============================================================================
+test('P2-04: deleting a Bot disables watches with createdBy === id and purges bot:<id> contextQueue entries', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // Bot b2 creates a room-targeted watch (target is r1, NOT b2) and a user-notify watch (target is null).
+  const wRoomByB2 = await h.rt.events.saveWatch({
+    name: 'Room watch created by b2',
+    kind: 'push',
+    mode: 'wake',
+    target: { kind: 'room', roomId: 'r1' },
+    config: { match: { sourceId: 'b2-room-src' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: false, callerBotId: 'b2' })
+
+  const wNotifyByB2 = await h.rt.events.saveWatch({
+    name: 'Notify watch created by b2',
+    kind: 'push',
+    mode: 'notify',
+    target: null,
+    config: { match: { sourceId: 'b2-notify-src' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: false, callerBotId: 'b2' })
+
+  // Context watches for b1 and b2
+  await h.rt.events.saveWatch({
+    name: 'Context b2',
+    kind: 'push',
+    mode: 'context',
+    target: { kind: 'bot', botId: 'b2' },
+    config: { match: { sourceId: 'ctx-shared' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+  await h.rt.events.saveWatch({
+    name: 'Context b1',
+    kind: 'push',
+    mode: 'context',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { match: { sourceId: 'ctx-shared' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-shared', name: 'CtxShared' },
+    eventType: 'info',
+    summary: 'Queued for both b1 and b2',
+    dedupeKey: 'p2-04-ctx-1',
+  })
+  assert.equal(h.rt.events.router.listPendingContext('bot:b2', { includeHandedOff: true }).length, 1)
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length, 1)
+
+  // Delete Bot b2
+  await h.rt.deleteBot('b2')
+
+  const afterRoomWatch = h.rt.events.router.getWatch(wRoomByB2.id)
+  const afterNotifyWatch = h.rt.events.router.getWatch(wNotifyByB2.id)
+  assert.equal(afterRoomWatch.enabled, false, 'watch created by deleted Bot targeting a room must be disabled')
+  assert.equal(afterRoomWatch.status, 'disabled')
+  assert.equal(afterRoomWatch.pauseReason, 'bot_deleted')
+  assert.equal(afterNotifyWatch.enabled, false, 'notify watch created by deleted Bot must be disabled')
+  assert.equal(afterNotifyWatch.pauseReason, 'bot_deleted')
+
+  // bot:b2 contextQueue purged both in memory and on disk; bot:b1 preserved!
+  assert.equal(h.rt.events.router.listPendingContext('bot:b2', { includeHandedOff: true }).length, 0)
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length, 1)
+  const diskCtx = JSON.parse(readFileSync(join(h.home, 'events', 'context-queue.json'), 'utf8'))
+  assert.equal(diskCtx.items.some(item => item.targetKey === 'bot:b2'), false, 'bot:b2 entries must be removed from context-queue.json')
+  assert.equal(diskCtx.items.some(item => item.targetKey === 'bot:b1'), true, 'bot:b1 entries must remain in context-queue.json')
+})
+
+// =============================================================================
+// P2-05: probeFolder caps folderSnapshot when walk.truncated === true
+// =============================================================================
+test('P2-05: probeFolder caps folderSnapshot at maxFiles * 2 on truncated walks, keeping current entries and newest unseen prev keys', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const watchedDir = join(h.dirs.b1Dir, 'big-folder')
+  mkdirSync(watchedDir, { recursive: true })
+  // Create 15 files so maxFiles: 10 (min clamp) triggers walk.truncated === true
+  for (let i = 1; i <= 15; i += 1) {
+    const filePath = join(watchedDir, `curr-${String(i).padStart(2, '0')}.txt`)
+    writeFileSync(filePath, `file-${i}`)
+    const ts = new Date(2_000_000 + i * 1_000)
+    utimesSync(filePath, ts, ts)
+  }
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Bounded truncated folder',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: watchedDir, maxFiles: 10, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Poll 1: baseline
+  await h.rt.events.pollWatch(w.id, { manual: true })
+
+  // Seed 20 unseen historical entries with mtimeMs 100..2000 into runtime snapshot
+  const rtPath = join(h.home, 'events', 'runtime', `${w.id}.json`)
+  const rtState = JSON.parse(readFileSync(rtPath, 'utf8'))
+  assert.equal(rtState.lastWalkStats.truncated, true)
+  const walkedNow = Object.keys(rtState.folderSnapshot)
+  assert.equal(walkedNow.length, 10)
+
+  const seededPrev = { ...rtState.folderSnapshot }
+  for (let i = 1; i <= 20; i += 1) {
+    seededPrev[`ghost-${String(i).padStart(2, '0')}.txt`] = { size: 10, mtimeMs: i * 100 }
+  }
+  rtState.folderSnapshot = seededPrev
+  writeFileSync(rtPath, JSON.stringify(rtState, null, 2))
+
+  // Poll 2: truncated walk merges prev + current -> must cap at maxFiles * 2 = 20 (10 current + 10 newest unseen: ghost-11..ghost-20)
+  await h.rt.events.pollWatch(w.id, { manual: true })
+  const after = h.rt.events.probes.readRuntime(w.id)
+  const snapKeys = Object.keys(after.folderSnapshot)
+  assert.equal(snapKeys.length, 20, `folderSnapshot must be capped at maxFiles * 2 (20), got ${snapKeys.length}`)
+  for (const currKey of walkedNow) {
+    assert.ok(snapKeys.includes(currKey), `walked current key ${currKey} must be retained`)
+  }
+  assert.ok(snapKeys.includes('ghost-20.txt') && snapKeys.includes('ghost-11.txt'), 'newest unseen entries by mtimeMs must be kept')
+  assert.equal(snapKeys.includes('ghost-01.txt'), false, 'oldest unseen entries must be evicted')
+  assert.equal(snapKeys.includes('ghost-10.txt'), false, 'older unseen entries beyond cap must be evicted')
+})
+
+// =============================================================================
+// P2-06: probeHttp redacts URL query params / userinfo in events and errors
+// =============================================================================
+test('P2-06: probeHttp redacts query params and userinfo from event body, meta.url, meta.feedUrl, and error messages', async (t) => {
+  let mode = 'ok'
+  let body = 'v1'
+  let rssItems = [{ id: 'rss-1', title: 'Base item', link: 'https://news.example.com/1' }]
+
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    if (req.url.startsWith('/feed')) {
+      const xml = `<?xml version="1.0"?><rss><channel>${rssItems.map(i => `<item><guid>${i.id}</guid><title>${i.title}</title><link>${i.link}</link></item>`).join('')}</channel></rss>`
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' })
+      res.end(xml)
+      return
+    }
+    if (mode === 'down') {
+      res.writeHead(503, { 'Content-Type': 'text/plain' })
+      res.end('service unavailable')
+      return
+    }
+    if (mode === '304') {
+      res.writeHead(304)
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain', ETag: '"e1"' })
+    res.end(body)
+  })
+
+  const secretToken = 'super_secret_query_tok_98765'
+  const healthUrl = `${baseUrl}/status?token=${secretToken}&env=prod`
+  const rssUrl = `${baseUrl}/feed?api_key=${secretToken}`
+  const expectedRedactedHealth = redactUrlForBot(healthUrl)
+  const expectedRedactedRss = redactUrlForBot(rssUrl)
+  assert.ok(!expectedRedactedHealth.includes(secretToken))
+  assert.ok(expectedRedactedHealth.endsWith('?[redacted]'))
+
+  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await h.rt.load()
+
+  const wBoth = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Secret URL both',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: healthUrl, mode: 'both', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wRss = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Secret URL rss',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: rssUrl, mode: 'rss', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // 1) Baseline both & rss
+  await h.rt.events.pollWatch(wBoth.id, { manual: true })
+  await h.rt.events.pollWatch(wRss.id, { manual: true })
+
+  // 2) Content change -> redacted URL in body & meta.url
+  body = 'v2'
+  assert.equal((await h.rt.events.pollWatch(wBoth.id, { manual: true })).emitted, 1)
+
+  // 3) Health down (503) -> redacted URL
+  mode = 'down'
+  assert.equal((await h.rt.events.pollWatch(wBoth.id, { manual: true })).emitted, 1)
+
+  // 4) Health recovered via 304 -> redacted URL
+  mode = '304'
+  assert.equal((await h.rt.events.pollWatch(wBoth.id, { manual: true })).emitted, 1)
+
+  // 5) RSS new item -> redacted feedUrl (and fallback url when link absent)
+  rssItems = [
+    { id: 'rss-2', title: 'New article without link', link: '' },
+    ...rssItems,
+  ]
+  assert.equal((await h.rt.events.pollWatch(wRss.id, { manual: true })).emitted, 1)
+
+  // 6) Network error containing raw URL in error.message -> sanitized in health_down event AND change-mode lastError!
+  const wErr = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Secret URL err',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: healthUrl, mode: 'health', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wChangeErr = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Secret URL change err',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: healthUrl, mode: 'change', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  mode = 'ok'
+  await h.rt.events.pollWatch(wErr.id, { manual: true })
+  await h.rt.events.pollWatch(wChangeErr.id, { manual: true })
+  const origReq = h.rt.config.events.request
+  h.rt.config.events.request = () => {
+    const req = new EventEmitter()
+    req.setTimeout = () => req
+    req.destroy = () => {}
+    req.end = () => {
+      process.nextTick(() => req.emit('error', new Error(`connect ECONNREFUSED ${healthUrl}`)))
+    }
+    return req
+  }
+  const errPoll = await h.rt.events.pollWatch(wErr.id, { manual: true })
+  const changeErrPoll = await h.rt.events.pollWatch(wChangeErr.id, { manual: true })
+  h.rt.config.events.request = origReq
+  assert.equal(errPoll.emitted, 1)
+  assert.equal(changeErrPoll.ok, false)
+  assert.equal(String(changeErrPoll.error ?? '').includes(secretToken), false, 'thrown HTTP error must redact URL query params')
+  assert.equal(String(h.rt.events.router.getWatch(wChangeErr.id).lastError ?? '').includes(secretToken), false, 'watch.lastError must not contain raw URL query params')
+
+  const allEvents = h.rt.events.ledger.listEvents({ limit: 50 })
+  assert.ok(allEvents.length >= 5)
+  for (const ev of allEvents) {
+    const serialized = JSON.stringify(ev)
+    assert.equal(serialized.includes(secretToken), false, `secret query param leaked in ledger event ${ev.eventType}: ${serialized}`)
+  }
+  const rssEv = allEvents.find(e => e.eventType === 'http.rss_item')
+  assert.equal(rssEv.meta.feedUrl, expectedRedactedRss)
+  assert.equal(rssEv.meta.url, expectedRedactedRss)
+  const changeEv = allEvents.find(e => e.eventType === 'http.content_changed')
+  assert.equal(changeEv.meta.url, expectedRedactedHealth)
+})
+
+// =============================================================================
+// P2-07: LRU touch on cache hits for seenMailUids, seenRssIds, and seenIssueIds
+// =============================================================================
+test('P2-07: LRU touch prevents eviction and duplicate re-emission of active items across SEEN_CAP in mail, rss, and github issues probes', async (t) => {
+  let mailRows = [{ uid: 'old-mail', from: 'alice@example.com', subject: 'Long-lived unread' }]
+  let rssItems = [{ id: 'old-rss', title: 'Pinned RSS entry', link: 'https://example.com/pinned' }]
+  let ghIssues = [{ id: 900001, number: 1, title: 'Long-lived issue', body: 'open', user: { login: 'alice' }, labels: [], html_url: 'https://github.com/acme/lru/issues/1' }]
+
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    if (req.url === '/rss') {
+      const xml = `<?xml version="1.0"?><rss><channel>${rssItems.map(i => `<item><guid>${i.id}</guid><title>${i.title}</title><link>${i.link}</link></item>`).join('')}</channel></rss>`
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' })
+      res.end(xml)
+      return
+    }
+    if (req.url.startsWith('/repos/acme/lru/issues?')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(ghIssues))
+      return
+    }
+    res.writeHead(404); res.end()
+  })
+
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      mailSearch: async () => ({ messages: mailRows }),
+    },
+  })
+  await h.rt.load()
+
+  const wMail = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Mail LRU',
+      kind: 'mail',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { folder: 'INBOX', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wRss = (await h.call('events-watch-save', {
+    watch: {
+      name: 'RSS LRU',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: `${baseUrl}/rss`, mode: 'rss', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wGh = (await h.call('events-watch-save', {
+    watch: {
+      name: 'GitHub Issues LRU',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { repo: 'acme/lru', apiBase: baseUrl, watch: ['issues'], tokenSecret: '', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Baseline all three
+  assert.equal((await h.rt.events.pollWatch(wMail.id, { manual: true })).emitted, 0)
+  assert.equal((await h.rt.events.pollWatch(wRss.id, { manual: true })).emitted, 0)
+  assert.equal((await h.rt.events.pollWatch(wGh.id, { manual: true })).emitted, 0)
+
+  // Fill each seen list to SEEN_CAP (2000) with the still-active item at index 0 (oldest position).
+  const padSeen = (watchId, field, oldestKey, prefix) => {
+    const p = join(h.home, 'events', 'runtime', `${watchId}.json`)
+    const st = JSON.parse(readFileSync(p, 'utf8'))
+    const arr = [oldestKey]
+    for (let i = 1; i < 2000; i += 1) arr.push(`${prefix}-${i}`)
+    st[field] = arr
+    writeFileSync(p, JSON.stringify(st))
+  }
+  padSeen(wMail.id, 'seenMailUids', ':INBOX:old-mail', ':INBOX:filler')
+  padSeen(wRss.id, 'seenRssIds', 'old-rss', 'rss-filler')
+  padSeen(wGh.id, 'seenIssueIds', '900001', 'issue-filler')
+
+  // Poll 1: 1 new item arrives alongside the still-present oldest item -> touches oldest item to tail!
+  mailRows = [
+    { uid: 'new-mail-1', from: 'bob@example.com', subject: 'New 1' },
+    { uid: 'old-mail', from: 'alice@example.com', subject: 'Long-lived unread' },
+  ]
+  rssItems = [
+    { id: 'new-rss-1', title: 'New RSS 1', link: 'https://example.com/n1' },
+    { id: 'old-rss', title: 'Pinned RSS entry', link: 'https://example.com/pinned' },
+  ]
+  ghIssues = [
+    { id: 900002, number: 2, title: 'New issue 1', body: 'new', user: { login: 'bob' }, labels: [], html_url: 'https://github.com/acme/lru/issues/2' },
+    { id: 900001, number: 1, title: 'Long-lived issue', body: 'open', user: { login: 'alice' }, labels: [], html_url: 'https://github.com/acme/lru/issues/1' },
+  ]
+  assert.equal((await h.rt.events.pollWatch(wMail.id, { manual: true })).emitted, 1)
+  assert.equal((await h.rt.events.pollWatch(wRss.id, { manual: true })).emitted, 1)
+  assert.equal((await h.rt.events.pollWatch(wGh.id, { manual: true })).emitted, 1)
+
+  // Poll 2: another new item arrives -> old item MUST still be in seen set and NOT re-emitted!
+  mailRows = [
+    { uid: 'new-mail-2', from: 'carol@example.com', subject: 'New 2' },
+    { uid: 'old-mail', from: 'alice@example.com', subject: 'Long-lived unread' },
+  ]
+  rssItems = [
+    { id: 'new-rss-2', title: 'New RSS 2', link: 'https://example.com/n2' },
+    { id: 'old-rss', title: 'Pinned RSS entry', link: 'https://example.com/pinned' },
+  ]
+  ghIssues = [
+    { id: 900003, number: 3, title: 'New issue 2', body: 'new', user: { login: 'carol' }, labels: [], html_url: 'https://github.com/acme/lru/issues/3' },
+    { id: 900001, number: 1, title: 'Long-lived issue', body: 'open', user: { login: 'alice' }, labels: [], html_url: 'https://github.com/acme/lru/issues/1' },
+  ]
+  assert.equal((await h.rt.events.pollWatch(wMail.id, { manual: true })).emitted, 1, 'old-mail must not re-emit after SEEN_CAP rollover')
+  assert.equal((await h.rt.events.pollWatch(wRss.id, { manual: true })).emitted, 1, 'old-rss must not re-emit after SEEN_CAP rollover')
+  assert.equal((await h.rt.events.pollWatch(wGh.id, { manual: true })).emitted, 1, 'old-issue must not re-emit after SEEN_CAP rollover')
+})
