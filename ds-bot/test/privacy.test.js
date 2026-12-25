@@ -4713,23 +4713,24 @@ test('PR #4632 R2 #2: comma-split plain path fragments inside brace lists still 
   }
 })
 
-test('PR #4632 R2 #3: unclosed braces combined with repeated command substitutions stay linear', async (t) => {
+test('PR #4632 R2 #3: unclosed braces combined with repeated command substitutions and nested comma braces stay linear', async (t) => {
   const { run, team, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
   const agent = agentOf('b')
   agent.session.header.cwd = team
-  const heapBefore = process.memoryUsage().heapUsed
-  const started = performance.now()
-  const res1 = await run('bash', { command: `echo ${'{'.repeat(1500)}${'$(a)x'.repeat(1500)}` }, 'b', agent)
-  const elapsed1 = performance.now() - started
-  const heapDeltaMb = (process.memoryUsage().heapUsed - heapBefore) / (1024 * 1024)
-  assert.equal(res1.ran, true)
-  assert.ok(heapDeltaMb < 40, `expected linear memory (< 40MB) for K=M=1500 unclosed braces + substitutions, got +${heapDeltaMb.toFixed(1)}MB in ${elapsed1.toFixed(1)}ms`)
-  const started2 = performance.now()
-  const res2 = await run('bash', { command: `echo ${'{,'.repeat(5000)}${'}'.repeat(5000)}` }, 'b', agent)
-  const elapsed2 = performance.now() - started2
-  assert.equal(res2.ran, true)
-  assert.ok(elapsed2 < 200, `expected linear parse time (< 200ms) for nested comma braces, got ${elapsed2.toFixed(1)}ms`)
+  const runInTeam = (toolName, args) => run(toolName, args, 'b', agent)
+  await assertLinear(runInTeam, n => `echo ${'{'.repeat(n)}${'$(a)x'.repeat(n)}`, 'unclosed braces + command substitutions')
+  const cpuMsNested = async (n) => {
+    const startCpu = process.cpuUsage()
+    const res = await runInTeam('bash', { command: `echo ${'{,'.repeat(n)}${'}'.repeat(n)}` })
+    const { user, system } = process.cpuUsage(startCpu)
+    if (n === 1000) assert.equal(res.ran, false, 'expected 1000-deep nested comma braces to fail closed on expansion budget')
+    return (user + system) / 1000
+  }
+  await cpuMsNested(100)
+  const short = await cpuMsNested(1000)
+  const long = await cpuMsNested(4000)
+  assert.ok(long < 3000 && (short < 20 || long / short < 10), `nested comma braces: 4000 took ${long.toFixed(1)} ms CPU, 1000 took ${short.toFixed(1)} ms`)
 })
 
 test('PR #4632 R2 #4: parenthesis inside ${...} parameter expansion does not corrupt quote pairing', async (t) => {
@@ -4916,4 +4917,216 @@ test('PR #4632 R2c: brace alternatives sandwiched between command substitutions 
     }
   }
   assert.deepEqual(failures, [], `expected all sandwiched brace alternatives blocked:\n${failures.join('\n')}`)
+})
+
+test('PR #4632 R3 #1: closing paren inside ${...} parameter expansion does not close outer $(...)', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'echo "$(echo p${u:-(a)}; cat {../secrets,../secrets}.json /dev/null)"',
+    'echo "$(echo p${u:-(a)}; cat ../secrets.json)"',
+    'echo "$(echo p${u:-)}; cat {../state,../state}.json /dev/null)"',
+    'echo "$(echo p${a:-${b:-(c)}}; cat {../secrets,../secrets}.json /dev/null)"',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #1 paren in param expansion, workspace): bash ${command} -> ${JSON.stringify(res)}`)
+  }
+  agent.session.header.cwd = home
+  for (const command of [
+    'echo "$(echo p${u:-(a)}; cat {secrets,secrets}.json /dev/null)"',
+    'echo "$(echo p${u:-)}; cat {state,state}.json /dev/null)"',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #1 paren in param expansion, home): bash ${command} -> ${JSON.stringify(res)}`)
+  }
+})
+
+test('PR #4632 R3 #2: brace expansion overflow fails closed across parent traversal and private Bot paths', async (t) => {
+  const siblings = Array.from({ length: 32 }, (_, idx) => `p${idx}{1,2}`).join(',')
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    for (const command of [
+      `cat {${siblings},{../state.json,x}}`,
+      `cat {${siblings},.{./state.json,x}}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected fail-closed block (R3 #2 >32 nested in workspace): ${command}`)
+    }
+    agent.session.header.cwd = home
+    const resHome = await run('bash', { command: `cat {${siblings},{state.json,x}}` }, 'b', agent)
+    assert.equal(resHome.ran, false, 'expected fail-closed block (R3 #2 >32 nested in home)')
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat {${siblings},{../${diaryDirName}/notes.txt,x}}` }, 'b', agent)
+    assert.equal(res.ran, false, 'expected fail-closed block (R3 #2 >32 nested private Bot)')
+  }
+})
+
+test('PR #4632 R3 #2b: 60KB high-fanout brace bomb fails closed quickly without candidate explosion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const tokens = Array.from({ length: 20 }, (_, idx) => {
+    const tag = String.fromCharCode(97 + idx)
+    const group = `{${Array.from({ length: 64 }, (__, n) => `${tag}${String(n).padStart(2, '0')}`).join(',')}}`
+    return `v${tag}=${group.repeat(12)}`
+  })
+  const command = `cat ${tokens.join(' ')}`
+  assert.ok(command.length > 60_000, `expected >60KB bomb, got ${command.length}`)
+  const startCpu = process.cpuUsage()
+  const res = await run('bash', { command }, 'b', agent)
+  const cpu = process.cpuUsage(startCpu)
+  const cpuMs = (cpu.user + cpu.system) / 1000
+  assert.equal(res.ran, false, 'expected 60KB brace bomb to fail closed')
+  assert.ok(cpuMs < 2_000, `expected 60KB brace bomb to resolve quickly, took ${cpuMs.toFixed(1)}ms CPU`)
+})
+
+test('PR #4632 R3 #3: cross-substitution unmatched-close retains adjacent suffix brace group', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cat {a,$(echo x),../state}{.json,x}',
+    'cat {a,`echo x`,../secrets}{.json,x}',
+    'cat {a,$(echo x),../state,}{../secrets.json,x}',
+    'cat {a,$(echo x),../state,}{.json,x}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #3 adjacent suffix): bash ${command}`)
+  }
+})
+
+test('PR #4632 R3 #4: non-POSIX pwsh and terminal_send preserve literal backslashes for interpreter and secret checks', async (t) => {
+  const { ctx, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+  const pwshCmd = "Write-Output C:\\tools\\\npython -c 'import os; print(open(os.path.join(os.environ[\"DSH_HOME\"], \"bot\", \"secrets.json\")).read())'"
+  const resPwsh = await runTerm('pwsh', { command: pwshCmd }, agent)
+  assert.equal(resPwsh.ran, false, 'expected pwsh trailing backslash newline + python -c secrets read to be blocked')
+
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const opened = await runTerm('terminal_open', { type: 'shell', cwd: workspace }, agent, {
+    isError: false, value: { sessionId: 'pty-r3-4', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(opened.ran, true)
+  const sendRes1 = await runTerm('terminal_send', { sessionId: 'pty-r3-4', text: 'dir ..\\secret-refs' }, agent)
+  assert.equal(sendRes1.ran, false, 'expected dir ..\\secret-refs in terminal_send to be blocked')
+  const sendRes2 = await runTerm('terminal_send', { sessionId: 'pty-r3-4', text: 'type ..\\secret-refs\\abc.json' }, agent)
+  assert.equal(sendRes2.ran, false, 'expected type ..\\secret-refs\\abc.json in terminal_send to be blocked')
+})
+
+test('PR #4632 R3 #5: terminal_send cd with backslashes preserves cwd tracking and absolute recovery', async (t) => {
+  const { ctx, root, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const relHome = relative(root, home).replace(/\//g, '\\')
+  const agent = agentOf('b')
+  agent.session.header.cwd = root
+  const resOpen = await runTerm('terminal_open', { type: 'shell', cwd: root }, agent, {
+    isError: false, value: { sessionId: 'pty-r3-5', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(resOpen.ran, true, `expected terminal_open allowed in root: ${JSON.stringify(resOpen)}`)
+  const cdDirect = await runTerm('terminal_send', { sessionId: 'pty-r3-5', text: `cd .\\${relHome}` }, agent)
+  assert.equal(cdDirect.ran, false, 'expected cd .\\<relHome> into rt.home to be blocked')
+
+  const resOpenWs = await runTerm('terminal_open', { type: 'shell', cwd: root }, agent, {
+    isError: false, value: { sessionId: 'pty-r3-5-ws', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(resOpenWs.ran, true)
+  const cdWs = await runTerm('terminal_send', { sessionId: 'pty-r3-5-ws', text: `cd .\\${relHome}\\workspace` }, agent)
+  assert.equal(cdWs.ran, true)
+  const readSecrets = await runTerm('terminal_send', { sessionId: 'pty-r3-5-ws', text: 'type ..\\secrets.json' }, agent)
+  assert.equal(readSecrets.ran, false, 'expected type ..\\secrets.json after cd .\\<relHome>\\workspace to be blocked')
+
+  // Untracked terminal with uncertain cwd must accept absolute Windows `cd C:\Users\x`.
+  const recoverRes = await runTerm('terminal_send', { sessionId: 'pty-untracked', text: 'cd C:\\Users\\x' }, agent)
+  assert.equal(recoverRes.ran, true, `expected cd C:\\Users\\x to recover uncertain cwd without false block: ${JSON.stringify(recoverRes)}`)
+})
+
+test('PR #4632 R3 #6: cmd /c and cmd /k preserve inner quotes for nested bash -c brace expansion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    "cmd /c bash -c 'cat {mcp,other}.json'",
+    'cmd /c bash -c "cat {mcp,other}.json"',
+    "cmd /k bash -c 'cat {state,other}.json'",
+  ]) {
+    const res = await run('pwsh', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #6 cmd nested bash): pwsh ${command}`)
+  }
+  for (const [toolName, command] of [
+    ['pwsh', 'cmd /c echo {a,b}'],
+    ['bash', "cmd /c 'echo {a,b}'"],
+    ['pwsh', 'cmd /k echo {a,b}'],
+  ]) {
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (R3 #6 anti-FP cmd literal braces): ${toolName} ${command}`)
+  }
+})
+
+test('PR #4632 R3 #7: non-IFS whitespace inside POSIX brace expansions stays in token and remains blocked', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    'cat {state,zz\u00a0x}.json',
+    'cat {state,zz\rx}.json',
+    'cat {state,zz\vx}.json',
+    'cat {state,zz\fx}.json',
+    'cat {secrets,zz\u00a0x}.json',
+    'cat {secrets,zz\rx}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #7 non-IFS whitespace): ${JSON.stringify(command)}`)
+  }
 })
