@@ -3652,4 +3652,439 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // so Turn 4's stale microtask must NOT have wiped Turn 5's recentFallbackYieldTurns!
     assert.equal(rt.wasFallbackYielded('sess-yield-overlap', 5), true, 'Turn 4 microtask must not clear newer Turn 5 recentFallbackYieldTurns')
   })
+
+  it('Slot A P1 #1: scheduleReleasedHeldAdoptionReconciliation skips works migrated by sessionId or logicalAddress before D2 and inside both transactions', async () => {
+    const makeGate = () => {
+      let resolve
+      let enteredResolve
+      const entered = new Promise(r => { enteredResolve = r })
+      const promise = new Promise(r => { resolve = r })
+      return { entered, enter() { enteredResolve(); return promise }, resolve }
+    }
+
+    const agentOld = makeFakeAgent('sess-mig-old', { status: 'running' })
+    const agentNew = makeFakeAgent('sess-mig-new', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-mig-old', agentOld],
+      ['sess-mig-new', agentNew],
+    ])
+    const logicalMap = new Map([
+      ['chat:bot-mig-pause', 'sess-mig-old'],
+      ['chat:bot-mig-stay', 'sess-mig-old'],
+    ])
+    const d2Gates = new Map()
+    const d2Calls = []
+
+    const { rt } = makeHarness({
+      agents,
+      overrides: {
+        resolveLogicalSession: addr => logicalMap.get(addr),
+      },
+    })
+    rt.ctx.sessionController.deliveryStatus = async ({ sessionId, idempotencyKey }) => {
+      d2Calls.push({ sessionId, idempotencyKey })
+      const gate = d2Gates.get(idempotencyKey)
+      if (gate) {
+        d2Gates.delete(idempotencyKey)
+        return gate.enter()
+      }
+      return { status: 'queued', consumed: false }
+    }
+
+    // Active work occupying sess-mig-old so subsequent queued adoptions park in heldAdoptions.
+    const { work: wActive } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-mig-active',
+      sessionId: 'sess-mig-old',
+      deliveryKey: 'dk-mig-active',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wActive, 'sess-mig-old', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+
+    // W1: no logicalAddress, rebounds to sess-mig-new BEFORE releaseSession -> must skip BEFORE D2 query.
+    const { work: wPreRebound } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-mig-pre',
+      sessionId: 'sess-mig-old',
+      deliveryKey: 'dk-mig-pre',
+      withUnreadFollowUp: false,
+    })
+    // W2: no logicalAddress, rebounds to sess-mig-new WHILE D2 awaits not_found -> must skip reconcileDeliveryStatus tx.
+    const { work: wMidReconcile } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-mig-mid-rec',
+      sessionId: 'sess-mig-old',
+      deliveryKey: 'dk-mig-mid-rec',
+      withUnreadFollowUp: false,
+    })
+    // W3: logicalAddress flips to sess-mig-new WHILE D2 awaits queued -> must skip pauseWork tx.
+    const { work: wMidPause } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-mig-mid-pause',
+      sessionId: 'sess-mig-old',
+      logicalAddress: 'chat:bot-mig-pause',
+      deliveryKey: 'dk-mig-mid-pause',
+      withUnreadFollowUp: false,
+    })
+    // W4: control — stays bound to sess-mig-old -> must pause cleanly to needs_verification.
+    const { work: wControl } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-mig-stay',
+      sessionId: 'sess-mig-old',
+      logicalAddress: 'chat:bot-mig-stay',
+      deliveryKey: 'dk-mig-stay',
+      withUnreadFollowUp: false,
+    })
+
+    for (const w of [wPreRebound, wMidReconcile, wMidPause, wControl]) {
+      const res = await rt.adoptActiveDelivery(w, 'sess-mig-old', { status: 'queued', consumed: false })
+      assert.equal(res.held, true, `expected ${w.workId} to park in heldAdoptions`)
+    }
+
+    const gateMidRec = makeGate()
+    const gateMidPause = makeGate()
+    d2Gates.set('dk-mig-mid-rec', gateMidRec)
+    d2Gates.set('dk-mig-mid-pause', gateMidPause)
+
+    // Migrate W1 before permanent release (simulates moveSilentNotes calling rebindSession before releaseSession).
+    rt.coordDb.rebindSession(wPreRebound.workId, 'sess-mig-new')
+
+    // End active turn and release sess-mig-old -> schedules scheduleReleasedHeldAdoptionReconciliation.
+    agentOld.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-mig-old', turn: 1, reasonKind: 'completed', text: 'done' })
+    rt.releaseSession('sess-mig-old', { reason: 'part-switched', force: true })
+
+    // Wait until reconciliation enters D2 for W2, then migrate W2 to sess-mig-new and return not_found.
+    await gateMidRec.entered
+    rt.coordDb.rebindSession(wMidReconcile.workId, 'sess-mig-new')
+    gateMidRec.resolve({ status: 'not_found', consumed: false })
+
+    // Wait until reconciliation enters D2 for W3, then switch logicalAddress to sess-mig-new and return queued.
+    await gateMidPause.entered
+    logicalMap.set('chat:bot-mig-pause', 'sess-mig-new')
+    gateMidPause.resolve({ status: 'queued', consumed: false })
+
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(d2Calls.some(c => c.idempotencyKey === 'dk-mig-pre'), false, 'already-rebound work W1 must be skipped before D2 query')
+
+    const row1 = rt.coordDb.getWork(wPreRebound.workId)
+    assert.equal(row1.status, 'running')
+    assert.equal(row1.sessionId, 'sess-mig-new')
+    assert.equal(row1.claimToken, wPreRebound.claimToken)
+    assert.equal(row1.activeDeliveryKey, 'dk-mig-pre')
+
+    const row2 = rt.coordDb.getWork(wMidReconcile.workId)
+    assert.equal(row2.status, 'running', 'W2 rebound during D2 await must not be requeued/settled by stale sessionOld not_found')
+    assert.equal(row2.sessionId, 'sess-mig-new')
+    assert.equal(row2.claimToken, wMidReconcile.claimToken)
+    assert.equal(row2.activeDeliveryKey, 'dk-mig-mid-rec')
+    assert.equal(agentNew.followups.length, 0, 'W2 must not be double-dispatched onto sessionNew')
+
+    const row3 = rt.coordDb.getWork(wMidPause.workId)
+    assert.equal(row3.status, 'running', 'W3 whose logicalAddress migrated during D2 await must not be paused in needs_verification')
+    assert.equal(row3.pauseReason, null)
+
+    const row4 = rt.coordDb.getWork(wControl.workId)
+    assert.equal(row4.status, 'needs_verification', 'non-migrated held work W4 must still pause cleanly')
+    assert.equal(row4.pauseReason, 'session_released_while_held')
+  })
+
+  it('Slot A P1 #2: handlePreWakeSessionRelease guards its retry microtask with retryGuard and isSessionKnownArchived against re-archive races', async () => {
+    const makeGate = () => {
+      let resolve
+      let enteredResolve
+      const entered = new Promise(r => { enteredResolve = r })
+      const promise = new Promise(r => { resolve = r })
+      return { entered, enter() { enteredResolve(); return promise }, resolve }
+    }
+
+    const capGates = new Map()
+    const resolveCounts = new Map()
+    const archivedSessionIds = new Set()
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async ensureCapabilities(sid) {
+          const gate = capGates.get(sid)
+          if (gate) {
+            capGates.delete(sid)
+            await gate.enter()
+          }
+        },
+        async resolveAgent(sid) {
+          resolveCounts.set(sid, (resolveCounts.get(sid) ?? 0) + 1)
+          return agents.get(sid)
+        },
+      },
+    })
+    ctx.workspaceRegistry = { archivedSessionIds }
+
+    const runScenario = async (sid, mode) => {
+      const agent = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+      agents.set(sid, agent)
+      const { work } = createStrandedRunningWork(rt.coordDb, {
+        botId: `bot-${sid}`,
+        sessionId: sid,
+        deliveryKey: `dk-${sid}`,
+        withUnreadFollowUp: false,
+      })
+      agent.inbox.nextTurn.push({
+        id: `parked-${sid}`,
+        content: [{ type: 'text', text: `parked ${sid}` }],
+        source: {
+          kind: SOURCE_KIND,
+          coordWorkId: work.workId,
+          idempotencyKey: `dk-${sid}`,
+          coordClaimToken: work.claimToken,
+          coordDeliveryKey: `dk-${sid}`,
+        },
+      })
+
+      const gate = makeGate()
+      capGates.set(sid, gate)
+      const adoptPromise = rt.adoptActiveDelivery(work, sid, { status: 'queued', consumed: false })
+      await gate.entered
+
+      // Archive -> unarchive while ensureCapabilities is still awaiting.
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+      // Drain recoverSessionAfterUnarchive microtask (skips work because isWorkDispatching(workId) is true).
+      await new Promise(resolve => setTimeout(resolve, 10))
+      assert.equal(resolveCounts.get(sid) ?? 0, 0)
+
+      // Capture the retry microtask queued by handlePreWakeSessionRelease before it executes.
+      const captured = []
+      const origQueueMicrotask = globalThis.queueMicrotask
+      globalThis.queueMicrotask = (fn) => { captured.push(fn) }
+      try {
+        gate.resolve()
+        const firstRes = await adoptPromise
+        assert.equal(firstRes.adopted, false)
+      } finally {
+        globalThis.queueMicrotask = origQueueMicrotask
+      }
+      assert.equal(captured.length, 1, `${mode}: handlePreWakeSessionRelease must queue exactly one retry microtask`)
+
+      if (mode === 'rearchived-event') {
+        // Re-archive fires via releaseSessionState before the queued microtask runs (invalidates retryGuard).
+        ctx.emit('workspace/session-archived', { sessionId: sid })
+      } else if (mode === 'archived-registry') {
+        // Archived flag set in workspaceRegistry before workspace/session-archived fires (caught by isSessionKnownArchived).
+        archivedSessionIds.add(sid)
+      }
+
+      for (const fn of captured) fn()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      return { work, agent }
+    }
+
+    // 1. Re-archived via workspace/session-archived before retry microtask executes -> must NOT hydrate or wake.
+    const r1 = await runScenario('sess-prewake-rearch-ev', 'rearchived-event')
+    assert.equal(resolveCounts.get('sess-prewake-rearch-ev') ?? 0, 0, 're-archived session must not be hydrated by stale pre-wake retry microtask')
+    assert.equal(r1.agent.followups.length, 0, 're-archived session must not be woken')
+    assert.equal(rt.hasActiveWorkClaim(r1.work.workId), false)
+
+    // 2. Marked archived in workspaceRegistry before retry microtask executes -> must NOT hydrate or wake.
+    const r2 = await runScenario('sess-prewake-rearch-reg', 'archived-registry')
+    assert.equal(resolveCounts.get('sess-prewake-rearch-reg') ?? 0, 0, 'session known archived in registry must not be hydrated')
+    assert.equal(r2.agent.followups.length, 0, 'session known archived in registry must not be woken')
+    assert.equal(rt.hasActiveWorkClaim(r2.work.workId), false)
+
+    // 3. Control: still unarchived -> retry microtask re-adopts, hydrates, and wakes normally.
+    const r3 = await runScenario('sess-prewake-rearch-ok', 'unarchived-ok')
+    assert.equal(resolveCounts.get('sess-prewake-rearch-ok'), 1, 'unarchived session must still hydrate and re-adopt normally')
+    assert.equal(r3.agent.followups.length, 1, 'unarchived session must wake once')
+    assert.equal(rt.hasActiveWorkClaim(r3.work.workId), true)
+  })
+
+  it('Slot A P2 #3: recoverUnarchivedHeldWork does not resume work when ctx.sessions.flush returns false', async () => {
+    const agentFail = makeFakeAgent('sess-unarch-flush-false', { status: 'idle', queueInInbox: true })
+    const agentOk = makeFakeAgent('sess-unarch-flush-true', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-unarch-flush-false', agentFail],
+      ['sess-unarch-flush-true', agentOk],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+    const flushCalls = []
+    ctx.sessions = {
+      async flush(session) {
+        flushCalls.push(session?.id)
+        if (session?.id === 'sess-unarch-flush-false') return false
+        return true
+      },
+    }
+
+    const setupPausedHeld = (sid, botId, dk) => {
+      const { work } = createStrandedRunningWork(rt.coordDb, {
+        botId,
+        sessionId: sid,
+        deliveryKey: dk,
+        withUnreadFollowUp: false,
+      })
+      rt.coordDb.pauseWork(work.workId, {
+        status: 'needs_verification',
+        reason: 'session_released_while_held',
+        detail: { sessionId: sid, deliveryKey: dk, deliveryStatus: 'queued' },
+      })
+      agents.get(sid).inbox.nextTurn.push({
+        id: `parked-${sid}`,
+        content: [{ type: 'text', text: `parked on ${sid}` }],
+        source: {
+          kind: SOURCE_KIND,
+          coordWorkId: work.workId,
+          idempotencyKey: dk,
+          coordClaimToken: work.claimToken,
+          coordDeliveryKey: dk,
+        },
+      })
+      return work
+    }
+
+    const wFalse = setupPausedHeld('sess-unarch-flush-false', 'b-flush-false', 'dk-flush-false')
+    const wTrue = setupPausedHeld('sess-unarch-flush-true', 'b-flush-true', 'dk-flush-true')
+
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-unarch-flush-false' })
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-unarch-flush-true' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(flushCalls.includes('sess-unarch-flush-false'), true)
+    assert.equal(rt.coordDb.getWork(wFalse.workId).status, 'needs_verification', 'flush() === false must keep work paused in needs_verification to prevent duplicate delivery')
+    assert.equal(rt.coordDb.getWork(wFalse.workId).pauseReason, 'session_released_while_held')
+    assert.equal(agentFail.followups.length, 0, 'flush() === false must not resume and re-dispatch work')
+
+    assert.equal(flushCalls.includes('sess-unarch-flush-true'), true)
+    assert.equal(agentOk.followups.length, 1, 'flush() === true control must resume and dispatch once')
+    assert.equal(rt.coordDb.getWork(wTrue.workId).status, 'running')
+  })
+
+  it('Slot A P2 #4: direct continuation adopted or accepted in gateCoordinationStep and turn/user-message sets admitted=true so pre-commit archive retains claim', async () => {
+    const agentGate = makeFakeAgent('sess-dc-gate-admit', { status: 'running' })
+    const agentAccepted = makeFakeAgent('sess-dc-acc-admit', { status: 'running' })
+    const agentUserMsg = makeFakeAgent('sess-dc-um-admit', { status: 'running' })
+    const agents = new Map([
+      ['sess-dc-gate-admit', agentGate],
+      ['sess-dc-acc-admit', agentAccepted],
+      ['sess-dc-um-admit', agentUserMsg],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    const seedDirectContinuation = (sid, botId, token) => {
+      const { work } = rt.coordDb.createWork({
+        botId,
+        kind: 'task',
+        sessionId: sid,
+        priority: 'interactive',
+      })
+      const dk = `coord-direct:${work.workId}:${token}`
+      rt.coordDb.updateWorkMeta(work.workId, meta => ({
+        ...meta,
+        pendingDirectContinuations: [{
+          idempotencyKey: dk,
+          continuationToken: token,
+          sessionId: sid,
+          workId: work.workId,
+          content: [{ type: 'text', text: 'user reply' }],
+          source: { kind: 'reply', coordDirectContinuation: true, coordWorkId: work.workId, idempotencyKey: dk, coordContinuationToken: token },
+          state: 'enqueued',
+          createdAt: Date.now(),
+        }],
+      }))
+      const claim = rt.coordDb.claimDirectContinuation({
+        workId: work.workId,
+        owner: 'user-card-reply',
+        sessionId: sid,
+        idempotencyKey: dk,
+        continuationToken: token,
+      })
+      assert.equal(claim.claimed, true)
+      const source = {
+        kind: 'reply',
+        coordDirectContinuation: true,
+        coordWorkId: work.workId,
+        idempotencyKey: dk,
+        coordContinuationToken: token,
+        coordClaimToken: claim.claimToken,
+        coordDeliveryKey: dk,
+      }
+      const message = { id: `msg-${token}`, content: [{ type: 'text', text: 'user reply' }], source }
+      return { work, claim, dk, source, message }
+    }
+
+    // Case A: Adopted fresh in step-1 agent/pre-step (empty activeClaims, message already popped from inbox,
+    // before user/message). Permanent release in that pre-commit window must retain claim + preStepAcceptedContinuations!
+    const dcA = seedDirectContinuation('sess-dc-gate-admit', 'b-dc-a', 'tok-a')
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-gate-admit'), false)
+    const gateDecisionA = await ctx.runHook(
+      'agent/pre-step',
+      { agent: agentGate, step: 1, messages: [dcA.message] },
+      async () => ({ kind: 'enter', messages: [dcA.message] }),
+    )
+    assert.equal(gateDecisionA.kind, 'enter')
+    assert.equal(gateDecisionA.messages.length, 1)
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-gate-admit'), true)
+    assert.equal(rt.hasActiveWorkClaim(dcA.work.workId), true)
+
+    // Permanent release BEFORE turn/user-message commits:
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-dc-gate-admit' })
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-gate-admit'), true, 'permanent release before user/message must not evict live direct-continuation claim adopted in gateCoordinationStep')
+    assert.equal(rt.hasActiveWorkClaim(dcA.work.workId), true)
+
+    // Duplicate copy hitting step-1 pre-step must still be dropped because preStepAcceptedContinuations was preserved!
+    const dupDecisionA = await ctx.runHook(
+      'agent/pre-step',
+      { agent: agentGate, step: 1, messages: [dcA.message] },
+      async () => ({ kind: 'enter', messages: [dcA.message] }),
+    )
+    assert.equal(dupDecisionA.messages.length, 0, 'preStepAcceptedContinuations must remain intact after pre-commit permanent release')
+
+    // Once user/message commits, abortWorkExecution retains full cancellation authority over the live turn.
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-dc-gate-admit', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-dc-gate-admit', turn: 1, source: dcA.source })
+    await rt.abortWorkExecution(dcA.work.workId, { reason: 'cancel direct continuation after pre-commit archive' })
+    assert.equal(agentGate.cancelled.length, 1, 'abortWorkExecution must cancel live direct-continuation turn after pre-commit archive')
+    assert.equal(rt.coordDb.getWork(dcA.work.workId).status, 'stopped')
+
+    // Case B: Existing in-memory claim (created without admitted=true) accepted by gateCoordinationStep,
+    // followed by pre-commit archive + pre-commit turn/failed before user/message (D2-verified attribution).
+    const dcB = seedDirectContinuation('sess-dc-acc-admit', 'b-dc-b', 'tok-b')
+    ctx.sessionController.deliveryStatus = async ({ sessionId, idempotencyKey }) => (
+      sessionId === 'sess-dc-acc-admit' && idempotencyKey === dcB.dk
+        ? { status: 'failed', turn: 1, consumed: false }
+        : { status: 'not_found', consumed: false }
+    )
+    assert.ok(rt.adoptDirectContinuation('sess-dc-acc-admit', dcB.source))
+    await ctx.runHook(
+      'agent/pre-step',
+      { agent: agentAccepted, step: 1, messages: [dcB.message] },
+      async () => ({ kind: 'enter', messages: [dcB.message] }),
+    )
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-dc-acc-admit' })
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-acc-admit'), true, 'accepted direct continuation must retain claim across pre-commit permanent release')
+    assert.equal(rt.hasActiveWorkClaim(dcB.work.workId), true)
+
+    agentAccepted.status = 'idle'
+    rt.notifyTurnLifecycle({
+      type: 'turn/failed',
+      sessionId: 'sess-dc-acc-admit',
+      turn: 1,
+      reasonKind: 'error',
+      hadUserMessage: false,
+      failure: { code: 'model/error', message: 'pre-commit failure' },
+    })
+    await rt.awaitPendingTurnVerification(dcB.work.workId)
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-acc-admit'), false, 'pre-commit failure must attribute and release claim cleanly')
+    assert.equal(rt.coordDb.getWork(dcB.work.workId).status, 'failed', 'pre-commit failure must attribute via retained activeClaim and settle direct continuation work')
+
+    // Case C: Direct continuation adopted directly on turn/user-message (even without integer turn evidence)
+    // sets admitted=true so permanent release preserves active claim.
+    const dcC = seedDirectContinuation('sess-dc-um-admit', 'b-dc-c', 'tok-c')
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-um-admit'), false)
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-dc-um-admit',
+      turn: undefined,
+      source: dcC.source,
+    })
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-um-admit'), true)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-dc-um-admit' })
+    assert.equal(rt.hasActiveSessionClaim('sess-dc-um-admit'), true, 'direct continuation adopted on turn/user-message must set admitted=true and survive permanent release')
+    assert.equal(rt.hasActiveWorkClaim(dcC.work.workId), true)
+  })
 })

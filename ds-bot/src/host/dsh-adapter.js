@@ -1566,6 +1566,13 @@ export function install(rt) {
           }
           if (!hasDispatchLease(coordDb, dispatchLease)) return
 
+          const stillBoundToSession = (row) => {
+            if (!row) return false
+            if (typeof row.sessionId === 'string' && row.sessionId !== '' && row.sessionId !== sessionId) return false
+            const resolvedSid = row.logicalAddress ? rt.resolveLogicalSession?.(row.logicalAddress) : undefined
+            return typeof resolvedSid !== 'string' || resolvedSid === '' || resolvedSid === sessionId
+          }
+
           for (const entry of evictedEntries) {
             if (disposed || token.cancelled || !hasDispatchLease(coordDb, dispatchLease)) return
             const heldWork = entry?.work
@@ -1583,11 +1590,10 @@ export function install(rt) {
             }
             if (!current || current.status !== 'running'
               || current.claimToken !== heldWork.claimToken
-              || current.activeDeliveryKey !== heldWork.activeDeliveryKey) {
+              || current.activeDeliveryKey !== heldWork.activeDeliveryKey
+              || !stillBoundToSession(current)) {
               continue
             }
-            const resolvedSid = current.logicalAddress ? rt.resolveLogicalSession?.(current.logicalAddress) : undefined
-            if (typeof resolvedSid === 'string' && resolvedSid !== '' && resolvedSid !== sessionId) continue
             const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
             if (liveAgent?.status === 'running' && hasOpenTurnDeliveryEvidence(sessionId, current.activeDeliveryKey)) continue
 
@@ -1617,7 +1623,8 @@ export function install(rt) {
                   const latest = coordDb.getWork(workId)
                   if (!latest || latest.status !== 'running'
                     || latest.claimToken !== heldWork.claimToken
-                    || latest.activeDeliveryKey !== heldWork.activeDeliveryKey) {
+                    || latest.activeDeliveryKey !== heldWork.activeDeliveryKey
+                    || !stillBoundToSession(latest)) {
                     return { action: 'stale_snapshot' }
                   }
                   return coordDb.reconcileDeliveryStatus({
@@ -1647,7 +1654,8 @@ export function install(rt) {
                 const latest = coordDb.getWork(workId)
                 if (!latest || latest.status !== 'running'
                   || latest.claimToken !== heldWork.claimToken
-                  || latest.activeDeliveryKey !== heldWork.activeDeliveryKey) {
+                  || latest.activeDeliveryKey !== heldWork.activeDeliveryKey
+                  || !stillBoundToSession(latest)) {
                   return undefined
                 }
                 return coordDb.pauseWork(workId, {
@@ -1915,9 +1923,10 @@ export function install(rt) {
 
     if (parked !== undefined) {
       if (agent.inbox?.remove?.(parked.id) === true) {
+        let flushed
         try {
-          await boundedDispatchStage(
-            Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
+          flushed = await boundedDispatchStage(
+            () => ctx.sessions?.flush?.(agent.session),
             'session flush',
             sessionId,
             flushTimeoutMs(),
@@ -1928,6 +1937,7 @@ export function install(rt) {
           }
           return
         }
+        if (flushed === false) return
         safeToResume = true
       }
     } else if (hasDeliveryStatusBackend(sessionId)) {
@@ -5410,7 +5420,10 @@ export function install(rt) {
       const src = message.source
       const active = activeClaims.get(sessionId)
       if (active?.workId === src.coordWorkId) continue
-      if (adoptionCandidate(coordDb.getWork(src.coordWorkId), src)) adoptDirectContinuation(sessionId, src)
+      if (adoptionCandidate(coordDb.getWork(src.coordWorkId), src)) {
+        const adopted = adoptDirectContinuation(sessionId, src)
+        if (adopted?.claimRecord !== undefined) adopted.claimRecord.admitted = true
+      }
     }
 
     const validCounts = new Map()
@@ -5441,6 +5454,7 @@ export function install(rt) {
         const transferred = message.id !== undefined && active.transferredMessageId === message.id
         if (transferred || pendingMatches(work, src)) {
           if (transferred) delete active.transferredMessageId
+          active.admitted = true
           validCounts.set(key, 1)
           acceptedKeys.push(key)
         }
@@ -7531,11 +7545,14 @@ export function install(rt) {
       const src = event.source
       recordTurnDeliveryEvidence(sessionId, event.turn, src)
       const directClaim = adoptDirectContinuation(sessionId, src)
-      if (directClaim !== undefined && Number.isInteger(event.turn)) {
-        try {
-          coordDb.recordActiveTurn(directClaim.workId, event.turn, { claimToken: directClaim.claimToken })
-        } catch (error) {
-          warnPersistenceError(rt, `recording active turn for ${directClaim.workId}`, error, { disposed })
+      if (directClaim !== undefined) {
+        if (directClaim.claimRecord !== undefined) directClaim.claimRecord.admitted = true
+        if (Number.isInteger(event.turn)) {
+          try {
+            coordDb.recordActiveTurn(directClaim.workId, event.turn, { claimToken: directClaim.claimToken })
+          } catch (error) {
+            warnPersistenceError(rt, `recording active turn for ${directClaim.workId}`, error, { disposed })
+          }
         }
       }
       if (src?.coordDirectContinuation === true && typeof src.coordWorkId === 'string' && typeof src.idempotencyKey === 'string') {
@@ -8502,9 +8519,10 @@ export function install(rt) {
       }
       if (preWakeRelease.unarchivedAfterRelease) {
         if (!isStopped(coordDb) && hasDispatchLease(coordDb, dispatchLease)) {
+          const retryGuard = acquireSessionGeneration(sessionId)
           queueMicrotask(() => {
             try {
-              if (disposed || isStopped(coordDb) || !hasDispatchLease(coordDb, dispatchLease) || !snapshotStillMatches()) return
+              if (disposed || !retryGuard.isValid() || isSessionKnownArchived(sessionId) || isStopped(coordDb) || !hasDispatchLease(coordDb, dispatchLease) || !snapshotStillMatches()) return
               const latest = coordDb.getWork(work.workId)
               if (!latest) return
               void adoptActiveDelivery(latest, sessionId, deliveryStatus).catch((adoptError) => {
@@ -8516,6 +8534,8 @@ export function install(rt) {
               if (!disposed && !isWriteLeaseLossError(readError) && !isSqliteBusyError(readError)) {
                 warnPersistenceError(rt, `re-reading work ${work.workId} on unarchived ${sessionId}`, readError, { disposed })
               }
+            } finally {
+              retryGuard.release()
             }
           })
         }
