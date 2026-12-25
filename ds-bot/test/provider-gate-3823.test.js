@@ -5,6 +5,7 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { createUserMessage, LlmAdapter, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import * as llmRetry from '@deepseek-ai/dsh-llm-retry'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviderGate } from '../src/host/provider-gate.js'
@@ -1673,5 +1674,119 @@ test('real synchronous foreground subagents (direct, PTC, passive workspace, nes
   } finally {
     legacyDispose?.()
   }
+})
+
+test('settings-intent ownRequest (h:settings:) bypasses auxPaced while staying aux and honoring finite limit (#3823)', async (t) => {
+  const ownMsgs = new WeakSet()
+  const host = makeDirectGateHost({
+    groupOwners: new Map([
+      ['g1', { roomId: 'r1', botId: 'b1' }],
+      ['g2', { roomId: 'r1', botId: 'b2' }],
+    ]),
+    ownRequest: opts => ownMsgs.has(opts?.messages),
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => host.dispose())
+
+  // 1) Trigger auxPaced via foreground + background overlap 503 while keeping foreground limit=Infinity.
+  const warmOverlap = Promise.withResolvers()
+  let warmHits = 0
+  await Promise.all([
+    collectAll(host.stream(
+      { provider: 'relay-settings-intent', sessionId: 'g1', messages: [userMsg('fg')], signal: new AbortController().signal },
+      async function* () {
+        warmHits += 1
+        if (warmHits === 2) warmOverlap.resolve()
+        await warmOverlap.promise
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    )),
+    collectAll(host.stream(
+      { provider: 'relay-settings-intent', sessionId: 'g1', purpose: 'memory', messages: [userMsg('mem')], signal: new AbortController().signal },
+      async function* () {
+        warmHits += 1
+        if (warmHits === 2) warmOverlap.resolve()
+        await warmOverlap.promise
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: '503' } } }
+      },
+    )),
+  ])
+  assert.equal(host.rt.providerGateSnapshot()['relay-settings-intent'].auxPaced, true)
+  assert.equal(host.rt.providerGateSnapshot()['relay-settings-intent'].limit, Infinity)
+
+  // 2) Active foreground turn must NOT starve interactive settings-intent, and a 503 from
+  // settings-intent overlapping foreground must keep limit=Infinity (still classified as aux).
+  const fgEntered = Promise.withResolvers()
+  const fgRelease = Promise.withResolvers()
+  t.after(() => fgRelease.resolve())
+  const pFg = collectAll(host.stream(
+    { provider: 'relay-settings-intent', sessionId: 'g1', messages: [userMsg('long fg')], signal: new AbortController().signal },
+    async function* () {
+      fgEntered.resolve()
+      await fgRelease.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await fgEntered.promise
+
+  const settingsMessages = [userMsg('easier on my eyes at night')]
+  ownMsgs.add(settingsMessages)
+  const settingsKey = stableCacheKey('settings', 'relay-settings-intent/model-a')
+  let settingsRan = false
+  await collectAll(host.stream(
+    { provider: 'relay-settings-intent', sessionId: settingsKey, messages: settingsMessages, signal: AbortSignal.timeout(250) },
+    async function* () {
+      settingsRan = true
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: '503' } } }
+    },
+  ))
+  fgRelease.resolve()
+  await pFg
+  assert.equal(settingsRan, true, 'settings-intent (h:settings:) must not stall behind auxPaced')
+  assert.equal(host.rt.providerGateSnapshot()['relay-settings-intent'].limit, Infinity, 'settings-intent 503 overlap must not clamp foreground limit')
+
+  // 3) Under a finite limit=1, settings-intent still waits for the active foreground slot.
+  const clampOverlap = Promise.withResolvers()
+  let clampHits = 0
+  await Promise.all(['g1', 'g2'].map(sid => collectAll(host.stream(
+    { provider: 'relay-settings-limit1', sessionId: sid, messages: [userMsg('x')], signal: new AbortController().signal },
+    async function* () {
+      clampHits += 1
+      if (clampHits === 2) clampOverlap.resolve()
+      await clampOverlap.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'timeout' } } }
+    },
+  ))))
+  assert.equal(host.rt.providerGateSnapshot()['relay-settings-limit1'].limit, 1)
+
+  const fg1Entered = Promise.withResolvers()
+  const fg1Release = Promise.withResolvers()
+  t.after(() => fg1Release.resolve())
+  const pFg1 = collectAll(host.stream(
+    { provider: 'relay-settings-limit1', sessionId: 'g1', messages: [userMsg('fg1')], signal: new AbortController().signal },
+    async function* () {
+      fg1Entered.resolve()
+      await fg1Release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await fg1Entered.promise
+
+  const queuedSettingsMessages = [userMsg('turn down motion')]
+  ownMsgs.add(queuedSettingsMessages)
+  let ranWhileFull = false
+  const pSettings = collectAll(host.stream(
+    { provider: 'relay-settings-limit1', sessionId: settingsKey, messages: queuedSettingsMessages, signal: new AbortController().signal },
+    async function* () {
+      ranWhileFull = true
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(ranWhileFull, false, 'settings-intent must respect finite limit=1 when foreground holds the slot')
+  assert.equal(host.rt.providerGateSnapshot()['relay-settings-limit1'].queued, 1)
+  fg1Release.resolve()
+  await Promise.all([pFg1, pSettings])
+  assert.equal(ranWhileFull, true, 'settings-intent must run once the foreground slot clears')
 })
 

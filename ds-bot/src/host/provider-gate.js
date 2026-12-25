@@ -282,7 +282,7 @@ function syncForegroundAncestorOfSubagent(rt, store, state, sessionId) {
 
 function isBlockingOwnRequest(options) {
   const sid = options?.sessionId
-  if (typeof sid === 'string' && (sid.startsWith('h:approval:') || sid.startsWith('h:browser-task:'))) return true
+  if (typeof sid === 'string' && (sid.startsWith('h:approval:') || sid.startsWith('h:browser-task:') || sid.startsWith('h:settings:'))) return true
   const messages = Array.isArray(options?.messages) ? options.messages : []
   return messages.some(msg => Array.isArray(msg?.content) && msg.content.some(block => block?.type === 'image'))
 }
