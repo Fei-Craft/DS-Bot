@@ -1,6 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Dimensions, Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { t, clockLabel } from '../../ui/i18n.ts'
@@ -19,6 +19,7 @@ import { viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
+import { quotePreviewText } from './quote.ts'
 
 export interface ImageRef { attachmentId: string; mime?: string; name?: string }
 
@@ -537,23 +538,73 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage 
 
 // The bottom sheet a long-press opens: copy the source text or read it in a
 // selectable page. ChatView mounts one of each for the whole conversation.
-export function Actions({ visible, text, p, onClose, onSelect }: { visible: boolean; text: string; p: Palette; onClose: () => void; onSelect: () => void }) {
+export function Actions({ visible, text, annotating, p, onClose, onSelect, onQuote, onAnnotate, onAddAnnotation }: {
+  visible: boolean
+  text: string
+  annotating: boolean
+  p: Palette
+  onClose: () => void
+  onSelect: () => void
+  onQuote: () => void
+  onAnnotate: () => void
+  onAddAnnotation: (note: string) => void
+}) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.scrim} onPress={onClose}>
+      <KeyboardAvoidingView style={styles.scrim} behavior="padding">
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
         <View style={[styles.sheet, { backgroundColor: p.card, borderColor: p.line }]}>
-          <Pressable accessibilityRole="button" onPress={async () => { await Clipboard.setStringAsync(text); onClose() }} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
-            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Copy')}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={onSelect} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
-            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Select text')}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
-            <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Cancel')}</Text>
-          </Pressable>
+          {annotating ? (
+            <AnnotationEditor text={text} p={p} onClose={onClose} onAdd={onAddAnnotation} />
+          ) : (
+            <>
+              <Pressable accessibilityRole="button" onPress={async () => { await Clipboard.setStringAsync(text); onClose() }} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+                <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Copy')}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={onSelect} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+                <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Select text')}</Text>
+              </Pressable>
+              {text.trim() !== '' ? (
+                <>
+                  <Pressable accessibilityRole="button" onPress={onQuote} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+                    <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Quote')}</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" onPress={onAnnotate} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+                    <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Annotate')}</Text>
+                  </Pressable>
+                </>
+              ) : null}
+              <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+                <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Cancel')}</Text>
+              </Pressable>
+            </>
+          )}
         </View>
-      </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
+  )
+}
+
+function AnnotationEditor({ text, p, onClose, onAdd }: { text: string; p: Palette; onClose: () => void; onAdd: (note: string) => void }) {
+  const [note, setNote] = useState('')
+  return (
+    <>
+      <View style={styles.annotationBody}>
+        <Text accessibilityRole="header" style={[typeScale.settingsRow, { color: p.ink, fontWeight: '600' }]}>{t('Annotate quote')}</Text>
+        <Text numberOfLines={3} style={[typeScale.small, styles.annotationQuote, { color: p.ink2, borderStartColor: p.accent }]}>{quotePreviewText(text, 180)}</Text>
+        <TextInput value={note} onChangeText={setNote} multiline
+          accessibilityLabel={t('Annotation')} placeholder={t('Add an annotation…')} placeholderTextColor={p.ink3}
+          style={[typeScale.settingsRow, styles.annotationInput, { color: p.ink, backgroundColor: p.hover }]} />
+      </View>
+      <View style={styles.annotationActions}>
+        <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+          <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Cancel')}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => onAdd(note)} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+          <Text style={[typeScale.settingsRow, { color: p.accent, fontWeight: '600' }]}>{t('Add')}</Text>
+        </Pressable>
+      </View>
+    </>
   )
 }
 
@@ -597,5 +648,9 @@ const styles = StyleSheet.create({
   readerClose: { position: 'absolute', bottom: 30, alignSelf: 'center', paddingHorizontal: 24, paddingVertical: 10, borderRadius: 20, borderWidth: 1 },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,.35)', justifyContent: 'flex-end' },
   sheet: { marginHorizontal: 12, marginBottom: 34, borderRadius: 14, borderWidth: 1, overflow: 'hidden' },
-  sheetRow: { paddingVertical: 14, paddingHorizontal: 18 },
+  sheetRow: { minHeight: 44, justifyContent: 'center', paddingVertical: 14, paddingHorizontal: 18 },
+  annotationBody: { padding: 18, gap: 10 },
+  annotationQuote: { borderStartWidth: 2, paddingStart: 8 },
+  annotationInput: { minHeight: 72, maxHeight: 116, padding: 10, borderRadius: 8, textAlignVertical: 'top' },
+  annotationActions: { flexDirection: 'row', justifyContent: 'flex-end' },
 })
