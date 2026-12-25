@@ -153,6 +153,14 @@ base_url = "http://127.0.0.1:8080/v1"
 `)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
 
+  // Inline table with valid TOML RFC 3339 date/datetime must not fail closed as malformed.
+  writeFresh(file, `model_provider = "custom"
+meta = { updated = 2026-01-01T00:00:00Z, day = 2026-01-02, time = 12:34:56 }
+[model_providers.custom]
+base_url = "http://127.0.0.1:8080/v1"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
   // Malformed TOML fails closed to official protection.
   writeFresh(file, 'model_provider = "custom"\nmodel_providers.custom = { base_url = \n')
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)

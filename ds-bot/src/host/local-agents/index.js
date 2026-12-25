@@ -1173,15 +1173,17 @@ export function install(rt, {
         await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         for (const agent of list.detected) {
-          quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
-          if (releaseCustomRouteCooldown(agent.route)) continue
+          const custom = releaseCustomRouteCooldown(agent.route)
+          quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false || custom })
+          if (custom) continue
           if (agent.signedIn === true) quotaFailover.clear(agent.route)
           agent.quota = quotaProbes.peek(agent.route)
           agent.cooldown = cooldownStatusFor(agent.route, { customProxy: false, quota: agent.quota })
         }
         for (const profile of list.profiles) {
-          quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
-          if (releaseCustomRouteCooldown(profile.route)) continue
+          const custom = releaseCustomRouteCooldown(profile.route)
+          quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false || custom })
+          if (custom) continue
           if (profile.signedIn === true) quotaFailover.clear(profile.route)
           profile.quota = quotaProbes.peek(profile.route)
           profile.cooldown = cooldownStatusFor(profile.route, { customProxy: false, quota: profile.quota })

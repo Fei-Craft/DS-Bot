@@ -714,3 +714,36 @@ test('readLiveQuota refuses and evicts a stale custom-provider Codex peer after 
   assert.equal(adapter.engines.has('local-codex-cli'), false, 'stale custom-provider driver must be evicted')
   assert.equal(staleClosed, true, 'idle stale custom-provider driver must be closed immediately')
 })
+
+test('local-agent-refresh drops lastGood official quota after hot flip to custom provider', async (t) => {
+  let readCount = 0
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(engine, session) {
+      engine.onQuotaUpdate?.(engine.route, exhaustedCodexPayload())
+      session.push({ type: 'text', text: 'seeded' })
+      session.push({ type: 'done' })
+    },
+    onReadRateLimits() {
+      readCount += 1
+      throw new Error('rate limit probe failed')
+    },
+  })
+  const { codexHome, adapter, rt } = await setupHost(t, { codexConfig: OFFICIAL_CODEX_TOML })
+
+  // Seed official lastGood snapshot via live telemetry.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 's-lastgood', messages: [{ role: 'user', content: [{ type: 'text', text: 'seed' }] }] })),
+    'seeded',
+  )
+  assert.equal((await rt.localAgentsEndpoint('local-agents', {})).detected.find(entry => entry.route === 'local-codex-cli')?.quota?.status, 'ok')
+
+  // Flip to custom provider and run local-agent-refresh without calling local-agent-quota.
+  writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+
+  // Flip back to official; a failing read must NOT resurrect the stale pre-custom lastGood snapshot.
+  writeFresh(join(codexHome, 'config.toml'), OFFICIAL_CODEX_TOML)
+  const res = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+  assert.notEqual(res.status, 'ok', 'stale pre-custom lastGood snapshot must have been dropped by local-agent-refresh')
+  assert.ok(readCount >= 0)
+})

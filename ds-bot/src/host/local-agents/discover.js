@@ -1138,6 +1138,7 @@ function skipTomlInlineTrivia(text, start) {
 }
 
 const TOML_INLINE_NUMBER = /^(?:[+-]?(?:\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?|inf|nan)|0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+)$/u
+const TOML_INLINE_DATETIME = /^(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/u
 
 function parseTomlInlineScalarAt(text, start) {
   const len = text.length
@@ -1194,7 +1195,7 @@ function parseTomlInlineScalarAt(text, start) {
     end += 1
   }
   const raw = text.slice(i, end).trimEnd()
-  if (raw === '' || !TOML_INLINE_NUMBER.test(raw)) return undefined
+  if (raw === '' || (!TOML_INLINE_NUMBER.test(raw) && !TOML_INLINE_DATETIME.test(raw))) return undefined
   return { value: undefined, end: i + raw.length }
 }
 
