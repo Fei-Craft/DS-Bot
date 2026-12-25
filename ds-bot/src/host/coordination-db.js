@@ -4504,7 +4504,8 @@ export function openCoordinationDb({
       for (const target of targets) {
         stmt.cancelStaleRequiredCallWaits.run(ts, ts, target.work_id)
         const openReqWaits = stmt.countOpenRequiredWaits.get(target.work_id).n
-        const shouldQueue = openReqWaits === 0
+        const hasDispatched = hasActiveDispatchedSessions(target)
+        const shouldQueue = (openReqWaits === 0 && !hasDispatched)
           || ((target.kind === 'foreground' || blockingRequiredWaitsFor(target) === 0)
             && stmt.hasUnreadWakingAfter.get(target.work_id, 0) !== undefined)
         if (shouldQueue) {
@@ -4636,6 +4637,9 @@ export function openCoordinationDb({
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
       if (TERMINAL_WORK_STATUSES.has(work.status)) {
         return { requeued: false, reason: 'work_terminal', work: mapWork(work) }
+      }
+      if ((work.status === 'waiting' || work.status === 'idle') && work.kind !== 'foreground' && blockingRequiredWaitsFor(work) > 0) {
+        return { requeued: false, reason: 'still_blocked', work: mapWork(work) }
       }
       const ts = now()
       clearPendingSessionBindMeta(work, ts)

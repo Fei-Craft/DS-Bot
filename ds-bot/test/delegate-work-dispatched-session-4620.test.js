@@ -2334,4 +2334,87 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wEId).workRef, reason: 'rollover cleanup' }, 'a')
   await settled(() => !host2.rt.hasDispatchedSessions('b-part-2', wEId))
   assert.equal(host2.rt.hasDispatchedSessions('b-part-2', wEId), false, 'settling work must clean up dispatched records migrated to a new part session')
+
+  // 7) R24-P1 #1: Pausing a waiting work with an active dispatched session and then resuming it
+  //    must keep the work `waiting` (NOT queue/re-execute) until the dispatched session completes.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Pause and resume while dispatched session active', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId, wDId, wEId].includes(m.source.coordWorkId)))
+  const wFMsg = h2Followups().findLast(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId, wDId, wEId].includes(m.source.coordWorkId))
+  const wFId = wFMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 13 })
+  host2.emit('b', 'user/message', { content: wFMsg.content, source: wFMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wF', name: 'create_session', arguments: '{"title":"wF-child"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wF', content: [{ type: 'text', text: '{"session_id":"wF-child-1"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on wF-child-1.'))
+  host2.emit('b', 'turn/end', { turn: 13, reason: { kind: 'completed' } })
+  assert.equal(host2.rt.coordDb.getWork(wFId).status, 'waiting')
+
+  host2.rt.coordDb.pauseWork(wFId, { reason: 'user_pause' })
+  assert.equal(host2.rt.coordDb.getWork(wFId).status, 'paused')
+  const resumeWhileActive = host2.rt.coordDb.resumeWork(wFId, { reason: 'user_resume' })
+  assert.equal(resumeWhileActive.resumed, true)
+  assert.deepEqual(resumeWhileActive.queuedWorkIds, [], 'resumeWork must NOT queue while dispatchedSessions is non-empty')
+  assert.equal(host2.rt.coordDb.getWork(wFId).status, 'waiting', 'resumed work with active dispatched session must stay waiting')
+
+  // Pause again, let the dispatched child finish while paused (persisting receipt & clearing dispatchedSessions),
+  // then resume -> NOW resumeWork must queue the work so it consumes the persisted receipt.
+  host2.rt.coordDb.pauseWork(wFId, { reason: 'user_pause' })
+  host2.emit('wF-child-1', 'turn/start', { turn: 1 })
+  host2.emit('wF-child-1', 'turn/end', { turn: 1, reason: { kind: 'error', message: 'failed while paused' } })
+  assert.equal(host2.rt.hasDispatchedSessions('b', wFId), false)
+  assert.equal(host2.rt.coordDb.getWork(wFId).status, 'paused')
+  const resumeAfterDone = host2.rt.coordDb.resumeWork(wFId, { reason: 'user_resume' })
+  assert.ok(resumeAfterDone.queuedWorkIds.includes(wFId), 'resumeWork must queue once dispatchedSessions has cleared')
+  assert.equal(host2.rt.coordDb.getWork(wFId).status, 'queued')
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wFId).workRef, reason: 'cleanup' }, 'a')
+
+  // 8) R24-P1 #2: `requeueInterruptedWork` (e.g. user question card resolved with unread sibling
+  //    receipt already in SQLite inbox) must refuse to requeue while another dispatched session is active.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'User card resolve must respect remaining dispatched session', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId, wDId, wEId, wFId].includes(m.source.coordWorkId)))
+  const wGMsg = h2Followups().findLast(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId, wDId, wEId, wFId].includes(m.source.coordWorkId))
+  const wGId = wGMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 14 })
+  host2.emit('b', 'user/message', { content: wGMsg.content, source: wGMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wG1', name: 'create_session', arguments: '{"title":"wG-child-1"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wG1', content: [{ type: 'text', text: '{"session_id":"wG-child-1"}' }] } })
+  host2.emit('b', 'tool/call', { callId: 'c-wG2', name: 'create_session', arguments: '{"title":"wG-child-2"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wG2', content: [{ type: 'text', text: '{"session_id":"wG-child-2"}' }] } })
+  host2.rt.coordDb.addWait({ waitId: 'wait-g-q1', workId: wGId, kind: 'user_question', targetId: 'question:qg1', required: true })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on question + two children.'))
+  host2.emit('b', 'turn/end', { turn: 14, reason: { kind: 'completed' } })
+  assert.equal(host2.rt.coordDb.getWork(wGId).status, 'waiting')
+
+  // Sibling 1 fails -> unread result sits in SQLite inbox while wG-child-2 is still active.
+  host2.emit('wG-child-1', 'turn/start', { turn: 1 })
+  host2.emit('wG-child-1', 'turn/end', { turn: 1, reason: { kind: 'error', message: 'sib1 fail' } })
+  assert.equal(host2.rt.coordDb.getWork(wGId).status, 'waiting')
+  assert.ok(host2.rt.coordDb.listInbox(wGId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0)
+
+  // Resolve the user_question wait and attempt `requeueInterruptedWork` -> MUST be refused (`still_blocked`).
+  host2.rt.coordDb.resolveWait({ waitId: 'wait-g-q1', wake: false })
+  const blockedReq = host2.rt.coordDb.requeueInterruptedWork(wGId, { reason: 'pending_inbox_after_user_question' })
+  assert.equal(blockedReq.requeued, false, 'requeueInterruptedWork must refuse while dispatchedSessions still active')
+  assert.equal(blockedReq.reason, 'still_blocked')
+  assert.equal(host2.rt.coordDb.getWork(wGId).status, 'waiting')
+
+  // 9) R24-P2: `hydrateDispatchedSessions` with settleGraceMs=0 and mixed expired + completed-local
+  //    items must NOT re-persist the synchronously settled local child into SQLite `meta.dispatchedSessions`.
+  host2.rt.configureDispatchedSessions({ settleGraceMs: 0 })
+  await host2.rt.stopDispatchedSessions('b', { workId: wGId })
+  const doneChild = host2.agentOf('local-sync-done-1')
+  doneChild.status = 'idle'
+  const syncSince = Date.now() - 500
+  doneChild.session.snapshotEvents = () => [{ type: 'turn/end', time: syncSince + 50, data: { turn: 1, reason: { kind: 'completed' } } }]
+  host2.rt.coordDb.updateWorkMeta(wGId, meta => ({
+    ...meta,
+    dispatchedSessions: [
+      { childKey: 'expired-item-1', childSessionId: 'expired-item-1', parentSessionId: 'b', since: syncSince - 5000, deadlineAt: syncSince - 1000 },
+      { childKey: 'local-sync-done-1', childSessionId: 'local-sync-done-1', parentSessionId: 'b', since: syncSince, deadlineAt: Date.now() + 60_000 },
+    ],
+  }))
+  host2.rt.hydrateDispatchedSessions()
+  assert.equal(host2.rt.hasDispatchedSessions('b', wGId), false, 'synchronously grace-settled child must not stay in memory')
+  assert.equal(host2.rt.coordDb.getWork(wGId).meta?.dispatchedSessions, undefined, 'hydrateDispatchedSessions must NOT re-persist synchronously settled child into SQLite')
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wGId).workRef, reason: 'cleanup' }, 'a')
 })

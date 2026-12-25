@@ -1147,7 +1147,7 @@ export function install(rt) {
             deadlineAt,
             persist: false,
           })
-          if (restored !== undefined) {
+          if (restored !== undefined && dispatchedSessionsByParent.get(parentSid)?.has(restored.childKey)) {
             surviving.push(item)
             hydrated += 1
           } else {
