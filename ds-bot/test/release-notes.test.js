@@ -2000,6 +2000,25 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
     assert.equal(btn.disabled, true)
   }
 
+  // Silent no-op resolution (authoritative channel unchanged) relinquishes optimistic state cleanly instead of sticking.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: 'stable',
+      platform: 'desktop',
+      actions: { ...actions, setOwnAppUpdateChannel: async () => undefined },
+      onClose: () => {},
+    }))
+  })
+  const silentAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  const silentAlphaBtn = silentAlpha.querySelectorAll('.bt-rn-card-seg button')[1]
+  await act(async () => { silentAlphaBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(silentAlpha.querySelector('.bt-rn-preview-channel').getAttribute('data-mode'), 'stable')
+  assert.equal(silentAlpha.querySelector('.bt-rn-card-status').textContent, 'On Stable')
+
   // Outside packaged desktop (plugin / unpackaged, updateChannel === null):
   // showcases Alpha preview and offers a safe View releases link instead of dead buttons.
   await act(async () => {
@@ -2065,4 +2084,20 @@ test('createUpdateController.setOwnAppUpdateChannel updates local ownApp immedia
     getOwnAppUpdates: () => ({ setChannel: async () => null }),
   })
   await assert.rejects(() => nullReturning.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
+
+  const undefinedReturning = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({ setChannel: async () => undefined }),
+  })
+  await assert.rejects(() => undefinedReturning.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
+
+  const unchangedReturning = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({ setChannel: async () => ({ phase: 'current', channel: 'alpha', autoUpdate: true }) }),
+  })
+  await assert.rejects(() => unchangedReturning.actions.setOwnAppUpdateChannel('stable'), /unchanged/i)
 })

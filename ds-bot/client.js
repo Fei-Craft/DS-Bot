@@ -42123,10 +42123,9 @@ function createUpdateController({
       const own = getOwnAppUpdates();
       if (typeof own?.setChannel !== "function") throw new Error("Update channel unavailable");
       const next = await own.setChannel(channel3);
-      if (next === null) throw new Error("Update channel unavailable");
-      if (next && typeof next === "object") {
-        update.set((previous) => ({ ...previous, ownApp: next }));
-      }
+      if (!next || typeof next !== "object") throw new Error("Update channel unavailable");
+      update.set((previous) => ({ ...previous, ownApp: next }));
+      if (next.channel !== channel3) throw new Error("Update channel unchanged");
       return next;
     }
   };
@@ -115597,6 +115596,8 @@ var FEATURE_ACTION_REGISTRY = Object.freeze({
     isAvailable: (ctx, actions) => (ctx?.updateChannel === "stable" || ctx?.updateChannel === "alpha") && typeof actions?.setOwnAppUpdateChannel === "function",
     canWrite: (ctx, actions) => (ctx?.updateChannel === "stable" || ctx?.updateChannel === "alpha") && typeof actions?.setOwnAppUpdateChannel === "function",
     write: (value, actions) => actions.setOwnAppUpdateChannel(value === "alpha" ? "alpha" : "stable"),
+    clearOnSettle: true,
+    isWriteAccepted: (result, expected2) => result === void 0 || typeof result === "object" && result !== null && result.channel === expected2,
     fallbackPreviewValue: "alpha",
     fallbackLink: true
   },
@@ -115991,10 +115992,19 @@ function FeatureCardSlide({ card, version: version2, changelogHref, active, leav
     setError("");
     setPending(commitToken);
     setSaving(true);
-    void Promise.resolve().then(() => binding.write(nextValue, actions)).then(() => {
+    void Promise.resolve().then(() => binding.write(nextValue, actions)).then((result) => {
       if (!mountedRef.current) return;
+      if (typeof binding.isWriteAccepted === "function" && !binding.isWriteAccepted(result, nextValue)) {
+        setPending(previousPending);
+        setSaving(false);
+        setError(t("Could not save. Try again."));
+        return;
+      }
       setSaving(false);
-      setPending((cur) => cur === commitToken ? { ...cur, settled: true } : cur);
+      setPending((cur) => {
+        if (cur !== commitToken) return cur;
+        return binding.clearOnSettle ? null : { ...cur, settled: true };
+      });
     }).catch(() => {
       if (!mountedRef.current) return;
       setPending(previousPending);

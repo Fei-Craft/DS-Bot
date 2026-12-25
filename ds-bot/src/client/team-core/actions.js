@@ -996,10 +996,9 @@ export function createUpdateController({
       const own = getOwnAppUpdates()
       if (typeof own?.setChannel !== 'function') throw new Error('Update channel unavailable')
       const next = await own.setChannel(channel)
-      if (next === null) throw new Error('Update channel unavailable')
-      if (next && typeof next === 'object') {
-        update.set(previous => ({ ...previous, ownApp: next }))
-      }
+      if (!next || typeof next !== 'object') throw new Error('Update channel unavailable')
+      update.set(previous => ({ ...previous, ownApp: next }))
+      if (next.channel !== channel) throw new Error('Update channel unchanged')
       return next
     },
   }

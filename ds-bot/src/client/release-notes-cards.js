@@ -34,6 +34,8 @@ export const FEATURE_ACTION_REGISTRY = Object.freeze({
       && typeof actions?.setOwnAppUpdateChannel === 'function'
     ),
     write: (value, actions) => actions.setOwnAppUpdateChannel(value === 'alpha' ? 'alpha' : 'stable'),
+    clearOnSettle: true,
+    isWriteAccepted: (result, expected) => result === undefined || (typeof result === 'object' && result !== null && result.channel === expected),
     fallbackPreviewValue: 'alpha',
     fallbackLink: true,
   },
@@ -332,10 +334,19 @@ function FeatureCardSlide({ card, version, changelogHref, active, leaving, prefs
     setSaving(true)
     void Promise.resolve()
       .then(() => binding.write(nextValue, actions))
-      .then(() => {
+      .then((result) => {
         if (!mountedRef.current) return
+        if (typeof binding.isWriteAccepted === 'function' && !binding.isWriteAccepted(result, nextValue)) {
+          setPending(previousPending)
+          setSaving(false)
+          setError(t('Could not save. Try again.'))
+          return
+        }
         setSaving(false)
-        setPending(cur => (cur === commitToken ? { ...cur, settled: true } : cur))
+        setPending((cur) => {
+          if (cur !== commitToken) return cur
+          return binding.clearOnSettle ? null : { ...cur, settled: true }
+        })
       })
       .catch(() => {
         if (!mountedRef.current) return
