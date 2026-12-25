@@ -528,16 +528,14 @@ export function install(rt) {
     typeof deliveryKey === 'string' && deliveryKey !== '' && deliveryEvidenceKeys(source).includes(deliveryKey)
   )
 
-  const releaseClaimRecord = (sessionId, claimRecord) => {
+  const releaseClaimRecord = (sessionId, claimRecord, { ignoreDeliveryKey } = {}) => {
     if (claimRecord === undefined || activeClaims.get(sessionId) !== claimRecord) return false
     activeClaims.delete(sessionId)
     if (activeWorkClaims.get(claimRecord.workId) === sessionId) {
       activeWorkClaims.delete(claimRecord.workId)
     }
     if (deferredReleaseSessions.has(sessionId)) {
-      if (!hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, undefined, { ignoreDeliveryKey: claimRecord.deliveryKey })) {
-        finalizeDeferredSessionRelease(sessionId)
-      }
+      maybeFinalizeDeferredSessionRelease(sessionId, { ignoreDeliveryKey })
       return true
     }
     retryHeldAdoptions(sessionId)
@@ -868,6 +866,9 @@ export function install(rt) {
       keys.push(source.coordDeliveryKey)
     }
     if (keys.length === 0) return
+    if (active !== undefined && active.preWakeAdoption === true && keys.includes(active.deliveryKey)) {
+      active.preWakeAdoption = false
+    }
     let byTurn = turnDeliveryEvidence.get(sessionId)
     if (byTurn === undefined) turnDeliveryEvidence.set(sessionId, byTurn = new Map())
     let evidence = byTurn.get(turn)
@@ -1525,12 +1526,15 @@ export function install(rt) {
     return evictedHeld
   }
 
-  function clearSessionLiveTurnAuxiliaryState(sessionId) {
+  function clearSessionLiveTurnAuxiliaryState(
+    sessionId,
+    { preserveRecentFallbackYield = false, preserveLatestObservedTurn = false } = {},
+  ) {
     fallbackYieldedSessions.delete(sessionId)
-    recentFallbackYieldTurns.delete(sessionId)
+    if (!preserveRecentFallbackYield) recentFallbackYieldTurns.delete(sessionId)
     pendingFallbackNoteAcks.delete(sessionId)
     turnObservedUserMessages.delete(sessionId)
-    latestObservedTurn.delete(sessionId)
+    if (!preserveLatestObservedTurn) latestObservedTurn.delete(sessionId)
     clearPreStepAcceptedContinuations(sessionId)
   }
 
@@ -1567,7 +1571,7 @@ export function install(rt) {
             const heldWork = entry?.work
             if (!heldWork || typeof heldWork.workId !== 'string' || heldWork.workId === '') continue
             const workId = heldWork.workId
-            if (isWorkDispatching(workId) || activeWorkClaims.has(workId) || adoptionRecoveryProtects(workId, coordDb) || stoppingWorkIds.has(workId)) continue
+            if (isWorkDispatching(workId) || activeWorkClaims.has(workId) || adoptionRecoveryProtects(workId, coordDb) || pendingAttachWorks.has(workId) || stoppingWorkIds.has(workId)) continue
 
             let current
             try {
@@ -1595,7 +1599,7 @@ export function install(rt) {
                 d2Status = undefined
               }
               if (disposed || token.cancelled || !hasDispatchLease(coordDb, dispatchLease)) return
-              if (isWorkDispatching(workId) || activeWorkClaims.has(workId) || adoptionRecoveryProtects(workId, coordDb) || stoppingWorkIds.has(workId)) continue
+              if (isWorkDispatching(workId) || activeWorkClaims.has(workId) || adoptionRecoveryProtects(workId, coordDb) || pendingAttachWorks.has(workId) || stoppingWorkIds.has(workId)) continue
             }
 
             const d2Dead = d2Status !== undefined && (
@@ -1609,7 +1613,7 @@ export function install(rt) {
               let reconciled
               try {
                 reconciled = coordDb.transaction(() => {
-                  if (token.cancelled) return { action: 'stale_snapshot' }
+                  if (token.cancelled || pendingAttachWorks.has(workId)) return { action: 'stale_snapshot' }
                   const latest = coordDb.getWork(workId)
                   if (!latest || latest.status !== 'running'
                     || latest.claimToken !== heldWork.claimToken
@@ -1639,7 +1643,7 @@ export function install(rt) {
             let paused
             try {
               paused = coordDb.transaction(() => {
-                if (token.cancelled) return undefined
+                if (token.cancelled || pendingAttachWorks.has(workId)) return undefined
                 const latest = coordDb.getWork(workId)
                 if (!latest || latest.status !== 'running'
                   || latest.claimToken !== heldWork.claimToken
@@ -1679,15 +1683,52 @@ export function install(rt) {
     })
   }
 
-  function finalizeDeferredSessionRelease(sessionId, { releaseReason = 'released' } = {}) {
+  function canFinalizeDeferredSessionRelease(sessionId, { endedTurn, ignoreDeliveryKey } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    if (!deferredReleaseSessions.has(sessionId)) return false
+    if (activeClaims.get(sessionId) !== undefined) return false
+    return !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, endedTurn, { ignoreDeliveryKey })
+  }
+
+  function maybeFinalizeDeferredSessionRelease(sessionId, options) {
+    if (!canFinalizeDeferredSessionRelease(sessionId, options)) return false
+    finalizeDeferredSessionRelease(sessionId, options)
+    return true
+  }
+
+  function finalizeDeferredSessionRelease(sessionId, { releaseReason = 'released', deferPostTurnCleanup = false } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     deferredReleaseSessions.delete(sessionId)
     clearSessionClaims(sessionId)
     const justEvicted = clearSessionSchedulingState(sessionId)
     const deferredEvicted = deferredEvictedHeldAdoptions.get(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
-    clearSessionLiveTurnAuxiliaryState(sessionId)
+    const preservedYieldTurn = deferPostTurnCleanup ? recentFallbackYieldTurns.get(sessionId) : undefined
+    const preservedObserved = deferPostTurnCleanup ? latestObservedTurn.get(sessionId) : undefined
+    const keepObserved = preservedObserved !== undefined && preservedObserved.active === false
+    clearSessionLiveTurnAuxiliaryState(sessionId, {
+      preserveRecentFallbackYield: preservedYieldTurn !== undefined,
+      preserveLatestObservedTurn: keepObserved,
+    })
     turnDeliveryEvidence.delete(sessionId)
+
+    if (preservedYieldTurn !== undefined || keepObserved) {
+      queueMicrotask(() => {
+        if (disposed) return
+        const currentObserved = latestObservedTurn.get(sessionId)
+        const newerTurnStarted = keepObserved
+          ? (currentObserved !== undefined && currentObserved !== preservedObserved)
+          : (currentObserved !== undefined)
+        if (preservedYieldTurn !== undefined
+          && !newerTurnStarted
+          && recentFallbackYieldTurns.get(sessionId) === preservedYieldTurn) {
+          recentFallbackYieldTurns.delete(sessionId)
+        }
+        if (keepObserved && currentObserved === preservedObserved) {
+          latestObservedTurn.delete(sessionId)
+        }
+      })
+    }
 
     const evictedByWork = new Map()
     if (deferredEvicted !== undefined) {
@@ -1733,11 +1774,13 @@ export function install(rt) {
     const activeClaim = activeClaims.get(sessionId)
     if (activeClaim !== undefined) {
       const verifyingSend = activeClaim.verifyingSend === true
+      const hasCommittedEvidence = hasOpenTurnDeliveryEvidence(sessionId, activeClaim.deliveryKey)
+      const unwokenPreWake = activeClaim.preWakeAdoption === true && !hasCommittedEvidence
       const queuedForLiveAgent = liveAgent !== undefined && (
         activeClaim.pendingDispatchedTurnBind === true
-        || (activeClaim.admitted === true && isDeliveryQueuedInLiveInbox(sessionId, activeClaim, liveAgent))
+        || (activeClaim.admitted === true && !unwokenPreWake && isDeliveryQueuedInLiveInbox(sessionId, activeClaim, liveAgent))
       )
-      if (verifyingSend || liveTurnActive || queuedForLiveAgent) {
+      if (verifyingSend || (liveTurnActive && !unwokenPreWake) || queuedForLiveAgent) {
         let claimWork
         let claimWorkReadable = false
         if (dbReadable) {
@@ -1752,8 +1795,7 @@ export function install(rt) {
         const isTerminalWork = claimWorkReadable
           && (claimWork === undefined || ['done', 'failed', 'stopped'].includes(claimWork.status))
         const claimStillRelevant = !isTerminalWork || stoppingWorkIds.has(activeClaim.workId)
-        const hasCommittedEvidence = hasOpenTurnDeliveryEvidence(sessionId, activeClaim.deliveryKey)
-        if (claimStillRelevant && (verifyingSend || queuedForLiveAgent || hasCommittedEvidence || activeClaim.admitted === true)) {
+        if (claimStillRelevant && (verifyingSend || queuedForLiveAgent || hasCommittedEvidence || (activeClaim.admitted === true && !unwokenPreWake))) {
           retainClaim = activeClaim
           retainTurnEvidence = true
         }
@@ -1940,8 +1982,10 @@ export function install(rt) {
           const bySession = coordDb.listWorksBySessionId(sessionId, { activeOnly: true, limit: null })
           const byId = new Map(bySession.map(w => [w.workId, w]))
           if (typeof coordDb.listWorks === 'function') {
-            for (const w of coordDb.listWorks({ statuses: ['needs_verification'], limit: null })) {
-              if (!byId.has(w.workId) && w.pauseDetail?.sessionId === sessionId) {
+            for (const w of coordDb.listWorks({ statuses: ['needs_verification', 'queued'], limit: null })) {
+              if (byId.has(w.workId)) continue
+              if (w.pauseDetail?.sessionId === sessionId
+                || (w.status === 'queued' && w.logicalAddress && rt.resolveLogicalSession?.(w.logicalAddress) === sessionId)) {
                 byId.set(w.workId, w)
               }
             }
@@ -1949,7 +1993,9 @@ export function install(rt) {
           works = [...byId.values()]
         } else {
           works = coordDb.listWorks({ statuses: ['running', 'needs_verification', 'queued'], limit: null })
-            .filter(w => w.sessionId === sessionId || w.pauseDetail?.sessionId === sessionId)
+            .filter(w => w.sessionId === sessionId
+              || w.pauseDetail?.sessionId === sessionId
+              || (w.status === 'queued' && w.logicalAddress && rt.resolveLogicalSession?.(w.logicalAddress) === sessionId))
         }
       } catch (error) {
         if (!isWriteLeaseLossError(error)) {
@@ -1963,7 +2009,7 @@ export function install(rt) {
         if (!sessionGuard.isValid()) return
         if (!work || isGroupRelayStrandedWork(work) || isExcludedStrandedWork(work)) continue
         if (work.status === 'running' && typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') {
-          if (isWorkDispatching(work.workId) || adoptionRecoveryProtects(work.workId, coordDb) || stoppingWorkIds.has(work.workId)) continue
+          if (isWorkDispatching(work.workId) || adoptionRecoveryProtects(work.workId, coordDb) || pendingAttachWorks.has(work.workId) || stoppingWorkIds.has(work.workId)) continue
           if (activeWorkClaims.get(work.workId) === sessionId && isSessionTurnLive(sessionId)) continue
           void adoptActiveDelivery(work, sessionId, { status: 'queued' }).catch((error) => {
             if (!disposed && !isWriteLeaseLossError(error)) {
@@ -2017,6 +2063,8 @@ export function install(rt) {
   const offAgentDisposed = ctx.on?.('agent/disposed', ({ agent } = {}) => {
     const sid = agent?.id ?? agent?.session?.id
     if (typeof sid === 'string' && sid !== '' && deferredReleaseSessions.has(sid)) {
+      const currentAgent = serviceOf(ctx, 'agents')?.get?.(sid)
+      if (currentAgent !== undefined && agent !== undefined && currentAgent !== agent) return
       finalizeDeferredSessionRelease(sid)
     }
   })
@@ -4059,7 +4107,7 @@ export function install(rt) {
         if (stoppingWorkIds.has(claim.workId)) return claim
         activeClaims.delete(sessionId)
         if (activeWorkClaims.get(claim.workId) === sessionId) activeWorkClaims.delete(claim.workId)
-        if (!turnEnded && deferredReleaseSessions.has(sessionId)) finalizeDeferredSessionRelease(sessionId)
+        if (!turnEnded) maybeFinalizeDeferredSessionRelease(sessionId)
         return undefined
       }
     }
@@ -4148,10 +4196,7 @@ export function install(rt) {
     if (deferredReleaseSessions.has(from)) {
       queueMicrotask(() => {
         if (disposed || rolledBack) return
-        if (!deferredReleaseSessions.has(from)) return
-        if (activeClaims.get(from) !== undefined) return
-        if (hasOpenDirectTurnEvidenceOnLiveAgent(from, undefined, { ignoreDeliveryKey: claim.deliveryKey })) return
-        finalizeDeferredSessionRelease(from)
+        maybeFinalizeDeferredSessionRelease(from)
       })
     }
     return () => {
@@ -7467,10 +7512,8 @@ export function install(rt) {
     try {
       notifyTurnLifecycleInner(event)
     } finally {
-      if (terminal && typeof sessionId === 'string' && sessionId !== '' && deferredReleaseSessions.has(sessionId)) {
-        if (activeClaims.get(sessionId) === undefined && !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, event?.turn)) {
-          finalizeDeferredSessionRelease(sessionId)
-        }
+      if (terminal && typeof sessionId === 'string' && sessionId !== '') {
+        maybeFinalizeDeferredSessionRelease(sessionId, { endedTurn: event?.turn, deferPostTurnCleanup: true })
       }
     }
   }
@@ -7629,14 +7672,15 @@ export function install(rt) {
             || (turnEvidence !== undefined && turnEvidence.size > 0)
             || turnHadObservedUserMessage
           const deliveryStillParked = isDeliveryQueuedInLiveInbox(sessionId, active)
-          if (!turnCommittedAny && !deliveryStillParked) {
+          const deliveryStillRunning = hasOpenTurnDeliveryEvidence(sessionId, active.deliveryKey)
+          if (!turnCommittedAny && !deliveryStillParked && !deliveryStillRunning) {
             // This turn never committed any user/message, carries zero exact delivery evidence,
-            // and the active delivery is no longer queued in the live inbox: release the claim
-            // immediately so it cannot corrupt `recordActiveTurn` or grant false cancellation
-            // authority over a newer unrelated turn on this session.
+            // and the active delivery is neither queued in the live inbox nor open on another
+            // still-running turn: release the claim immediately so it cannot corrupt
+            // `recordActiveTurn` or grant false cancellation authority over a newer unrelated turn.
             releaseClaimRecord(sessionId, active)
           }
-          if (event.type === 'turn/failed' && !turnCommittedAny && !deliveryStillParked && event.verifiedDeliveryKey === undefined) {
+          if (event.type === 'turn/failed' && !turnCommittedAny && !deliveryStillParked && !deliveryStillRunning && event.verifiedDeliveryKey === undefined) {
             // A pre-commit failure carries no user/message evidence yet. Prove ownership from D2
             // before attributing it; an unrelated user turn on the same session must never settle this work.
             const activeSnapshot = active
@@ -8334,6 +8378,7 @@ export function install(rt) {
 
     const key = work.activeDeliveryKey
     const snapshotStillMatches = () => {
+      if (pendingAttachWorks.has(work.workId)) return false
       const current = coordDb.getWork(work.workId)
       if (current === undefined
         || current.status !== 'running'
@@ -8376,6 +8421,7 @@ export function install(rt) {
       }
       if (deliveryStatus?.status !== 'queued') {
         occupying.admitted = true
+        occupying.preWakeAdoption = false
         seedAdoptedLiveTurnEvidence(sessionId, work.activeDeliveryKey, deliveryStatus, work.activeTurn)
         return { adopted: true, woken: false, alreadyActive: true }
       }
@@ -8389,7 +8435,12 @@ export function install(rt) {
       // Every delivery entering adoption was already reported by DSH as running or queued;
       // mark admitted before awaiting capabilities/hydration so a concurrent permanent release
       // never mistakes an already-running or hydrating adopted turn for an unadmitted dispatch.
+      // Tag unwoken `queued` adoptions with `preWakeAdoption = true` so `releaseSessionState`
+      // never retains an unwoken claim merely because an unrelated turn is live on `sessionId`.
       claimRecord.admitted = true
+      if (deliveryStatus?.status === 'queued') {
+        claimRecord.preWakeAdoption = true
+      }
       activeClaims.set(sessionId, claimRecord)
       activeWorkClaims.set(work.workId, sessionId)
     }
@@ -8408,9 +8459,12 @@ export function install(rt) {
     if (preWakeSet === undefined) inFlightPreWakeAdoptions.set(sessionId, preWakeSet = new Set())
     preWakeSet.add(preWakeRelease)
 
-    // Pre-wake permanent release while awaiting capabilities/hydration: if no live turn is
-    // actually executing on `sessionId`, release the unwoken claim (finalizing deferred
-    // release maps) and fail closed to `needs_verification` so running work never deadlocks.
+    // Pre-wake permanent release while awaiting capabilities/hydration: retain ONLY when
+    // THIS work provably owns a live turn on `sessionId` (committed delivery evidence or a
+    // live pending dispatched turn bind), never merely because an unrelated user turn is
+    // running. Otherwise release the unwoken claim, finalize deferred release if safe, and
+    // pause the work out of `running` (unless a completed answer is already staging in
+    // `finalizeDone` via `pendingAttachWorks`).
     const handlePreWakeSessionRelease = () => {
       if (disposed) return { adopted: false, woken: false }
       const currentClaimSession = activeWorkClaims.get(work.workId)
@@ -8418,19 +8472,33 @@ export function install(rt) {
         return { adopted: false, woken: false }
       }
       const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      if (isSessionTurnLive(sessionId) || (claimRecord.pendingDispatchedTurnBind === true && liveAgent !== undefined)) {
+      const ownsLiveTurn = hasOpenTurnDeliveryEvidence(sessionId, claimRecord.deliveryKey)
+        || (claimRecord.pendingDispatchedTurnBind === true && liveAgent !== undefined)
+      if (ownsLiveTurn) {
+        claimRecord.preWakeAdoption = false
+        if (activeClaims.get(sessionId) === undefined
+          && hasOpenTurnDeliveryEvidence(sessionId, claimRecord.deliveryKey)
+          && !isStopped(coordDb)
+          && hasDispatchLease(coordDb, dispatchLease)
+          && snapshotStillMatches()) {
+          claimRecord.admitted = true
+          activeClaims.set(sessionId, claimRecord)
+          activeWorkClaims.set(work.workId, sessionId)
+          if (!preWakeRelease.unarchivedAfterRelease) deferredReleaseSessions.add(sessionId)
+        }
         return { adopted: false, woken: false }
       }
       if (activeClaims.get(sessionId) === claimRecord) {
         claimRecord.admitted = false
+        claimRecord.preWakeAdoption = false
         releaseClaimRecord(sessionId, claimRecord)
       } else if (createdClaim) {
         claimRecord.admitted = false
+        claimRecord.preWakeAdoption = false
       }
-      if (deferredReleaseSessions.has(sessionId)
-        && activeClaims.get(sessionId) === undefined
-        && !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, undefined, { ignoreDeliveryKey: claimRecord.deliveryKey })) {
-        finalizeDeferredSessionRelease(sessionId)
+      maybeFinalizeDeferredSessionRelease(sessionId)
+      if (pendingAttachWorks.has(work.workId)) {
+        return { adopted: false, woken: false }
       }
       if (preWakeRelease.unarchivedAfterRelease) {
         if (!isStopped(coordDb) && hasDispatchLease(coordDb, dispatchLease)) {
@@ -8516,6 +8584,7 @@ export function install(rt) {
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
         }
         claimRecord.admitted = true
+        claimRecord.preWakeAdoption = false
         markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: false }
       }
@@ -8550,6 +8619,7 @@ export function install(rt) {
             else agent.followup(msg)
           }
           wakeEnqueued = true
+          claimRecord.preWakeAdoption = false
         } finally {
           if (wakeEnqueued) claimRecord.verifyingSend = false
         }
@@ -8627,6 +8697,7 @@ export function install(rt) {
         }
         const adoptedClaim = sameDelivery ? occupyingAfter : claimRecord
         adoptedClaim.admitted = true
+        adoptedClaim.preWakeAdoption = false
         activeClaims.set(sessionId, adoptedClaim)
         activeWorkClaims.set(work.workId, sessionId)
         seedAdoptedLiveTurnEvidence(sessionId, key, rechecked, work.activeTurn)
@@ -8734,6 +8805,7 @@ export function install(rt) {
         if (rechecked?.status === 'running' || rechecked?.status === 'queued') {
           if (sessionGuard.isValid() || isDeliveryStillAliveOnLiveAgent(sessionId, claimRecord, rechecked)) {
             claimRecord.admitted = true
+            claimRecord.preWakeAdoption = false
             activeClaims.set(sessionId, claimRecord)
             activeWorkClaims.set(work.workId, sessionId)
             seedAdoptedLiveTurnEvidence(sessionId, key, rechecked, work.activeTurn)
@@ -8800,8 +8872,9 @@ export function install(rt) {
         return { adopted: true, woken: false }
       }
       claimRecord.admitted = false
+      claimRecord.preWakeAdoption = false
       releaseClaimRecord(sessionId, claimRecord)
-      if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
+      if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error) || pendingAttachWorks.has(work.workId)) {
         return { adopted: false, woken: false }
       }
       if (isActivationClassDispatchError(error)) {
