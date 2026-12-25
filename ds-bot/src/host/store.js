@@ -457,6 +457,8 @@ export function install(rt) {
   const onSaved = savedRegistry.subscribe
   const storeSyncRegistry = createListenerRegistry('store sync')
   const onStoreSync = storeSyncRegistry.subscribe
+  const storeLoadedRegistry = createListenerRegistry('store loaded')
+  const onStoreLoaded = storeLoadedRegistry.subscribe
   const sessionsIndexedRegistry = createListenerRegistry('sessions indexed')
   const onSessionsIndexed = sessionsIndexedRegistry.subscribe
   const sessionForgottenRegistry = createListenerRegistry('session forgotten')
@@ -528,7 +530,6 @@ export function install(rt) {
     }
   }
   const loadHooks = new Set()
-  let initialStaleRooms = []
   const refreshHooks = new Set()
   const onRefresh = (hook) => {
     if (typeof hook !== 'function') return () => {}
@@ -1211,11 +1212,11 @@ export function install(rt) {
     claimLock()
     if (holder !== undefined) warn('ds-bot: %s', readOnly())
     const { migrated, stale } = adopt(readFileState())
-    initialStaleRooms = holder === undefined ? stale : []
     storeReady = true
-    notifyStoreSync({ reason: 'load', deferWarmup: holder === undefined })
+    notifyStoreSync({ reason: 'load', warmup: false })
     if (holder !== undefined) {
       queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+      if (!stopped) storeLoadedRegistry.emit({ readOnly: true, staleRooms: [] })
       return
     }
     if (teamWriteAccess() === 'locked') {
@@ -1244,13 +1245,14 @@ export function install(rt) {
     }
     // Warm externalized segment notes concurrently in the background without blocking startup.
     if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+    if (!stopped) storeLoadedRegistry.emit({ readOnly: false, staleRooms: stale })
   })()
 
   const runLoadHook = (entry) => {
     if (entry.done) return Promise.resolve()
     if (entry.inflight !== undefined) return entry.inflight
     const job = Promise.resolve()
-      .then(() => entry.hook({ staleRooms: initialStaleRooms }))
+      .then(() => entry.hook())
       .then(() => {
         entry.done = true
       })
@@ -1746,6 +1748,7 @@ export function install(rt) {
     adoptRegistry.clear()
     savedRegistry.clear()
     storeSyncRegistry.clear()
+    storeLoadedRegistry.clear()
     sessionsIndexedRegistry.clear()
     sessionForgottenRegistry.clear()
     roomMemberBeforeDropRegistry.clear()
@@ -2095,7 +2098,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
-    onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
+    onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
     registerAdoptMigration, registerStorageMigration, registerPartRetirementHook,
     closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,

@@ -1244,8 +1244,8 @@ test('store migration hooks, part retirement hooks, and onBeforeLockRelease run 
     rt.state.exchanges = []
     return true
   }, { preservesLegacyExchanges: true })
-  const offLoad = rt.onLoad(({ staleRooms }) => {
-    events.push(`onLoad:stale=${staleRooms.map(r => `${r.id}:${r.name}`).join(',')}`)
+  const offStoreLoaded = rt.onStoreLoaded(({ readOnly, staleRooms }) => {
+    events.push(`onStoreLoaded:ro=${readOnly}:stale=${staleRooms.map(r => `${r.id}:${r.name}`).join(',')}`)
   })
   const offRetire = rt.registerPartRetirementHook({
     isPending: () => false,
@@ -1255,7 +1255,21 @@ test('store migration hooks, part retirement hooks, and onBeforeLockRelease run 
     },
   })
 
+  // Early rt.load() caller (e.g. connectors.js) resolves on baseLoad() even if an async
+  // hydration hook registers via rt.onLoad() afterwards; onStoreLoaded must NOT populate
+  // loadHooks and force early callers to wait for later async hydration hooks.
+  const earlyLoad = rt.load()
+  let releaseLateHydration
+  const lateHydrationGate = new Promise((resolve) => { releaseLateHydration = resolve })
+  const offLateHydration = rt.onLoad(async () => {
+    await lateHydrationGate
+    events.push('late-hydration-done')
+  })
+  await earlyLoad
+  assert.ok(!events.includes('late-hydration-done'), 'early rt.load() must not block on late onLoad hydration hooks when only onStoreLoaded was registered')
+  releaseLateHydration()
   await rt.load()
+  assert.ok(events.includes('late-hydration-done'))
   await rt.retireParts()
 
   // Legacy exchange text was preserved intact through adopt for storage migration.
@@ -1263,7 +1277,7 @@ test('store migration hooks, part retirement hooks, and onBeforeLockRelease run 
   assert.equal(events[1], `storage-mig:exLen=${longText.length}`)
   assert.equal(rt.state.rooms.r1.migratedMarker, true)
   assert.equal(rt.state.rooms.r1.name, 'You, Chief, Writer')
-  assert.ok(events.includes('onLoad:stale=r1:You, Chief, Writer'))
+  assert.ok(events.includes('onStoreLoaded:ro=false:stale=r1:You, Chief, Writer'))
   assert.deepEqual(archived, ['b1-old'])
   const prepIdx = events.indexOf('retire-prepare:b1-old->b1-now')
   const finIdx = events.indexOf('retire-finish:b1-old')
@@ -1291,6 +1305,7 @@ test('store migration hooks, part retirement hooks, and onBeforeLockRelease run 
 
   offAdoptMig()
   offStorageMig()
-  offLoad()
+  offStoreLoaded()
+  offLateHydration()
   offRetire()
 })

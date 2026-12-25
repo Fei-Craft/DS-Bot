@@ -2527,22 +2527,13 @@ export function install(rt) {
       void Promise.resolve(ledger.preload(activeLedgerBooks())).catch(() => {})
     })
   }
-  let preloadDeferred = false
   const offAdopted = rt.onAdopted?.(() => {
     ledger.invalidateReadOnlyFreshness()
   })
-  const offStoreSync = rt.onStoreSync?.(({ deferWarmup = false, warmup = true } = {}) => {
-    if (deferWarmup) {
-      preloadDeferred = true
-      return
-    }
-    if (!warmup) return
-    preloadDeferred = false
-    scheduleLedgerPreload()
+  const offStoreSync = rt.onStoreSync?.(({ warmup = true } = {}) => {
+    if (warmup) scheduleLedgerPreload()
   })
-  const offLoad = rt.onLoad?.(() => {
-    if (!preloadDeferred) return
-    preloadDeferred = false
+  const offStoreLoaded = rt.onStoreLoaded?.(() => {
     scheduleLedgerPreload()
   })
   // What is still on its way to disk lands before the plugin goes.
@@ -2550,7 +2541,7 @@ export function install(rt) {
     disposed = true
     offAdopted?.()
     offStoreSync?.()
-    offLoad?.()
+    offStoreLoaded?.()
     return Promise.allSettled([flush(), ...Array.from(opening.values(), state => state.job)]).finally(() => {
       books.clear()
       opening.clear()

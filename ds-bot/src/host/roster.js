@@ -2428,7 +2428,8 @@ export function install(rt) {
   })
 
   // Not awaited: renaming a session must not hold up the first roster read.
-  rt.onLoad?.(({ staleRooms = [] } = {}) => {
+  rt.onStoreLoaded?.(({ readOnly = false, staleRooms = [] } = {}) => {
+    if (readOnly) return
     for (const room of staleRooms) void retitleRoom(room)
   })
 }

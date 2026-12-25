@@ -1245,6 +1245,8 @@ export interface HostRuntime {
   /** @owner src/host/session-lifecycle.js */
   onSessionUnarchiving: any
   /** @owner src/host/store.js */
+  onStoreLoaded: any
+  /** @owner src/host/store.js */
   onStoreSync: any
   /** @owner src/host/bot-tasks.js */
   onTaskEvent: any
