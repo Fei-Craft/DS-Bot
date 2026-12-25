@@ -88098,6 +88098,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
       showBody: open
     }, change);
   }
+  const blocked = proposal.approvalBlocked === true;
   const oldDetail = update && typeof proposal.previous?.description === "string" && proposal.previous.description !== proposal.description ? proposal.previous.description : void 0;
   return (0, import_react123.createElement)(DeepView, {
     wide: true,
@@ -88110,13 +88111,14 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
-    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
+    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
     footer: (0, import_react123.createElement)(DeepViewActions, {
       actions: [
         { key: "decline", label: t("Decline"), variant: "secondary", className: "bt-learning-decline", disabled: busy, onClick: () => void runAnswer(false) },
-        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy, onClick: () => void runAnswer(true) }
+        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy || blocked, onClick: () => void runAnswer(true) }
       ]
     })
   }, change);
