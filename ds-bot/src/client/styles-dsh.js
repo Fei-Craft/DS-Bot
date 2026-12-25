@@ -19,8 +19,11 @@ const FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar
 // DOM element level where DSH declares each token (CSS custom properties resolve var()
 // on the declaring element before inheritance), and adapts DSH's own shell frame.
 export const DSH_SHELL_CSS = `
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}
+@property --bt-top-clearance{syntax:"<length>";inherits:true;initial-value:0px}
+@property --bt-titlebar-h{syntax:"<length>";inherits:true;initial-value:0px}
 :root{--bt-left-inset:0px;--bt-host-chrome-top:0px;--bt-chrome-top:max(var(--dsh-frame-chrome-top,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-top-clearance:max(var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px)),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:max(var(--dsh-windows-titlebar-height,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
-html[data-fullscreen]{--bt-chrome-top:0px;--bt-titlebar-h:0px}
+html[data-fullscreen]{--bt-chrome-top:0px;--bt-top-clearance:0px;--bt-titlebar-h:0px}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
 [class*="_body"],[class*="_embeddedBody"]{--bt-chat-w:var(--dsh-chat-content-width,748px);--bt-composer-max-w:var(--dsh-composer-card-max-width,748px);--bt-composer-side:var(--dsh-composer-side-clearance,0px);--bt-composer-dock-inset:var(--dsh-composer-dock-inset,8px)}
 [class*="_composerStack"]{--bt-composer-gap:var(--dsh-composer-stack-gap,8px)}

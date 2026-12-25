@@ -63,7 +63,20 @@ function useWindowSize() {
 // always in one place; the whole window at phone width.
 function pagesBox({ width, height }, fit) {
   const style = getComputedStyle(document.body)
-  const read = name => Number.parseFloat(style.getPropertyValue(name)) || 0
+  const read = (name) => {
+    const raw = style.getPropertyValue(name).trim()
+    const parsed = Number.parseFloat(raw)
+    if (Number.isFinite(parsed)) return parsed
+    if (raw && typeof document.createElement === 'function') {
+      const probe = document.createElement('div')
+      probe.style.cssText = `position:fixed;visibility:hidden;pointer-events:none;height:var(${name},0px)`
+      document.body.appendChild(probe)
+      const resolved = Number.parseFloat(getComputedStyle(probe).height) || 0
+      probe.remove()
+      return resolved
+    }
+    return 0
+  }
   if (width <= PHONE) return { width, height: height - read('--bt-chrome-top'), y: 0, radius: 0 }
   const tall = Math.min(820, height - 2 * Math.max(32, read('--bt-overlay-top')))
   return { width: Math.min(1100, width - 48), height: fit === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit + 10)), y: Math.round((height - read('--bt-chrome-top') - tall) / 2), radius: 26 }

@@ -699,9 +699,10 @@ test('pinned Main Bot tile never shrinks and short viewports keep .bt-list usabl
   const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
   assert.match(css, /\.bt-tile-wrap\{[^}]*flex:none/)
   assert.match(css, /\.bt-rail-top\{[^}]*flex:none/)
-  assert.match(css, /\.bt-side\{[^}]*overflow-x:hidden;overflow-y:auto;scrollbar-width:none/)
+  assert.match(css, /\.bt-side\{[^}]*overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none/)
   assert.match(css, /\.bt-side::-webkit-scrollbar\{display:none\}/)
   assert.match(css, /\.bt-list\{[^}]*min-height:96px;flex:1 1 0%/)
+  assert.doesNotMatch(css, /\.bt-list\{[^}]*overscroll-behavior:contain/)
 })
 
 test('DSH_SHELL_CSS bridges env(titlebar-area-height) and --bt-host-chrome-top without double-offset or fullscreen bleed (#4585)', async () => {
@@ -719,7 +720,8 @@ test('DSH_SHELL_CSS bridges env(titlebar-area-height) and --bt-host-chrome-top w
     DSH_SHELL_CSS,
     /:root\{[^}]*--bt-titlebar-h:max\(var\(--dsh-windows-titlebar-height,0px\),env\(titlebar-area-height,0px\),var\(--bt-host-chrome-top,0px\)\)/,
   )
-  assert.match(DSH_SHELL_CSS, /html\[data-fullscreen\]\{--bt-chrome-top:0px;--bt-titlebar-h:0px\}/)
+  assert.match(DSH_SHELL_CSS, /@property --bt-chrome-top\{syntax:"<length>";inherits:true;initial-value:0px\}/)
+  assert.match(DSH_SHELL_CSS, /html\[data-fullscreen\]\{--bt-chrome-top:0px;--bt-top-clearance:0px;--bt-titlebar-h:0px\}/)
   assert.match(
     sharedCss,
     /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) :is\(\.bt-pane,\.bt-panel\)\{--bt-caption-band:max\(0px,calc\(var\(--bt-titlebar-h,0px\) - var\(--bt-chrome-top,0px\)\)\);padding-top:var\(--bt-caption-band\)\}/,

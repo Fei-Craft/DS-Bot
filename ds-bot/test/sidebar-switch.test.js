@@ -21,7 +21,7 @@ const { outputFiles } = await build({
     contents: [
       "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
       "export { DSH_SHELL_CSS } from './src/client/styles-dsh.js'",
-      "export { SIDEBAR_CSS, TeamSidebar, PluginsButton } from './src/client/sidebar.js'",
+      "export { SIDEBAR_CSS, TeamSidebar, PluginsButton, landingPlan } from './src/client/sidebar.js'",
       "export { dshCollapsed, hasOpenDshDrawer, hostChromeTop, installFrameWatch, isDshDrawerLayout, sidebarTrackWidth, chatRoom } from './src/client/frame-watch.js'",
       "export { orderedTeamEntries, primaryMainBotId } from './src/client/sidebar-order.js'",
       "export { installDshAdapter } from './src/client/adapter-dsh.js'",
@@ -68,7 +68,7 @@ const sandbox = {
   window: viewport,
 }
 runInNewContext(outputFiles[0].text, sandbox)
-const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, PluginsButton, dshCollapsed, hasOpenDshDrawer, hostChromeTop, installFrameWatch, isDshDrawerLayout, sidebarTrackWidth, chatRoom, installDshAdapter, orderedTeamEntries, primaryMainBotId } = module.exports
+const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, PluginsButton, landingPlan, dshCollapsed, hasOpenDshDrawer, hostChromeTop, installFrameWatch, isDshDrawerLayout, sidebarTrackWidth, chatRoom, installDshAdapter, orderedTeamEntries, primaryMainBotId } = module.exports
 
 function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name: 'Team', members: [], createdAt: 2 } } = {}) {
   const calls = []
@@ -2380,6 +2380,9 @@ test('wide TeamSidebar pins Main Bot outside .bt-list, avoids duplicates, and fa
   ]) {
     assert.equal(primaryMainBotId(roster), 'chief', `${label}: primaryMainBotId resolves chief`)
     assert.deepEqual([...orderedTeamEntries(roster, () => 0).map(e => e.item.id)], ['helper'], `${label}: orderedTeamEntries excludes primary Main Bot`)
+    const landed = landingPlan({ mainView: '', roster, last: null })
+    assert.equal(landed.kind, 'home', `${label}: landingPlan lands on home`)
+    assert.equal(landed.id, 'chief', `${label}: landingPlan resolves chief via primaryMainBotId`)
     const tree = TeamSidebar({
       wide: true,
       useRoster: pick => pick(roster),

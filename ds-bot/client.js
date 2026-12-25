@@ -44913,7 +44913,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-stack>*+*{margin-left:calc(var(--bt-stack-size) * -.3)}
 .bt-stack-more{font-size:11px;line-height:16px;color:var(--bt-ink-3);margin-left:3px!important}
 
-.bt-side{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;gap:2px;padding:0 12px 8px 0;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;color:var(--bt-ink);font-family:var(--bt-font);user-select:none;-webkit-user-select:none}
+.bt-side{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;gap:2px;padding:0 12px 8px 0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;color:var(--bt-ink);font-family:var(--bt-font);user-select:none;-webkit-user-select:none}
 .bt-side::-webkit-scrollbar{display:none}
 .bt-side :is(input,textarea){user-select:text;-webkit-user-select:text}
 .bt-side-top{display:flex;flex-wrap:nowrap;justify-content:flex-start;align-items:center;gap:2px;height:52px;box-sizing:border-box;flex:none;margin-right:-12px;padding:0 2px 0 4px}
@@ -44926,7 +44926,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
 @property --bt-sb-alpha{syntax:'<number>';inherits:true;initial-value:0}
-.bt-list{position:relative;display:flex;flex-direction:column;gap:3px;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:8px;min-height:96px;flex:1 1 0%}
+.bt-list{position:relative;display:flex;flex-direction:column;gap:3px;overflow-y:auto;overflow-anchor:none;padding-bottom:8px;min-height:96px;flex:1 1 0%}
 /* Chromium ignores ::-webkit-scrollbar when scrollbar-width or scrollbar-color (inherited) is non-auto. */
 .bt-side:not(.bt-rail)>.bt-list{margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;--bt-sb-alpha:0;transition:--bt-sb-alpha .32s ease}
 .bt-side:not(.bt-rail)>.bt-list[data-scrolling]{--bt-sb-alpha:.22;transition-duration:.08s}
@@ -51331,8 +51331,11 @@ var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
 var FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
 var FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])';
 var DSH_SHELL_CSS = `
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}
+@property --bt-top-clearance{syntax:"<length>";inherits:true;initial-value:0px}
+@property --bt-titlebar-h{syntax:"<length>";inherits:true;initial-value:0px}
 :root{--bt-left-inset:0px;--bt-host-chrome-top:0px;--bt-chrome-top:max(var(--dsh-frame-chrome-top,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-top-clearance:max(var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px)),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:max(var(--dsh-windows-titlebar-height,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
-html[data-fullscreen]{--bt-chrome-top:0px;--bt-titlebar-h:0px}
+html[data-fullscreen]{--bt-chrome-top:0px;--bt-top-clearance:0px;--bt-titlebar-h:0px}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
 [class*="_body"],[class*="_embeddedBody"]{--bt-chat-w:var(--dsh-chat-content-width,748px);--bt-composer-max-w:var(--dsh-composer-card-max-width,748px);--bt-composer-side:var(--dsh-composer-side-clearance,0px);--bt-composer-dock-inset:var(--dsh-composer-dock-inset,8px)}
 [class*="_composerStack"]{--bt-composer-gap:var(--dsh-composer-stack-gap,8px)}
@@ -87785,7 +87788,7 @@ function useReportReady(drawn, roster) {
         place = void 0;
       }
       if (place === void 0) return app.ready();
-      const mainId = roster.mainBotId;
+      const mainId = primaryMainBotId(roster);
       app.onHandoff?.((from) => {
         try {
           glideOnto(mainMarkOf(mainId), from);
@@ -87803,7 +87806,8 @@ function mainMarkOf(id) {
   return document.querySelector(`.bt-side [data-bot-id="${key}"] .bt-mark`);
 }
 function mainAvatarPlace(roster) {
-  const main = roster?.byId?.[roster.mainBotId];
+  const mainId = primaryMainBotId(roster);
+  const main = mainId ? roster?.byId?.[mainId] ?? (roster?.bots ?? []).find((bot) => bot.id === mainId) : void 0;
   if (main === void 0 || main.avatar?.image || typeof document === "undefined") return void 0;
   const look = lookOf(main);
   if (look.shape !== MAIN_LOOK.shape || look.color !== MAIN_LOOK.color) return void 0;
@@ -87855,7 +87859,8 @@ function glideOnto(mark2, from) {
   setTimeout(land, timing.delay + GLIDE_MS + 500);
 }
 function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }) {
-  if (!roster.ready || !roster.mainBotId) return { kind: "wait", key: "wait", nextLast: last };
+  const mainId = primaryMainBotId(roster);
+  if (!roster.ready || !mainId) return { kind: "wait", key: "wait", nextLast: last };
   const [id, blank3] = mainView.split("|");
   const bot = id === "" ? void 0 : roster.byId[id];
   if (bot !== void 0) {
@@ -87876,10 +87881,10 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
   const lastTarget = lastOwner === void 0 ? "" : last.kind === "room" ? lastOwner.sessionId ?? lastOwner.id : currentPart(lastOwner);
   return {
     kind: "home",
-    id: roster.mainBotId,
+    id: mainId,
     last,
     delay: last ? 0 : 400,
-    key: `home:${roster.mainBotId}:${last?.id ?? ""}:${last?.sessionId ?? ""}:${lastTarget}`,
+    key: `home:${mainId}:${last?.id ?? ""}:${last?.sessionId ?? ""}:${lastTarget}`,
     nextLast: last
   };
 }
@@ -111668,7 +111673,20 @@ function useWindowSize() {
 }
 function pagesBox({ width, height }, fit3) {
   const style = getComputedStyle(document.body);
-  const read = (name) => Number.parseFloat(style.getPropertyValue(name)) || 0;
+  const read = (name) => {
+    const raw = style.getPropertyValue(name).trim();
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed)) return parsed;
+    if (raw && typeof document.createElement === "function") {
+      const probe = document.createElement("div");
+      probe.style.cssText = `position:fixed;visibility:hidden;pointer-events:none;height:var(${name},0px)`;
+      document.body.appendChild(probe);
+      const resolved = Number.parseFloat(getComputedStyle(probe).height) || 0;
+      probe.remove();
+      return resolved;
+    }
+    return 0;
+  };
   if (width <= PHONE) return { width, height: height - read("--bt-chrome-top"), y: 0, radius: 0 };
   const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
   return { width: Math.min(1100, width - 48), height: fit3 === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit3 + 10)), y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
