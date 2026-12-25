@@ -1295,6 +1295,14 @@ export function install(rt) {
               list.push(item)
               carryByFolder.set(folder, list)
             }
+            const advanceCarryAgentsCursors = (items) => {
+              for (const item of items) {
+                if (item.sessionId && item.seq !== undefined) {
+                  const prev = store.agentsCursors[item.sessionId]
+                  if (prev === undefined || item.seq > prev) store.agentsCursors[item.sessionId] = item.seq
+                }
+              }
+            }
             const queuedCarryFolders = new Set()
             for (const entry of read) {
               const folder = resolvedFolders.get(entry.sessionId)
@@ -1309,7 +1317,10 @@ export function install(rt) {
               const toQueue = [...carryPrefix, ...freshWork]
               if (hasOwnerRecord(toQueue)) {
                 queueAgentsWork(folder, bot, toQueue)
-                if (carryPrefix.length > 0) queuedCarryFolders.add(folder)
+                if (carryPrefix.length > 0) {
+                  queuedCarryFolders.add(folder)
+                  advanceCarryAgentsCursors(carryPrefix)
+                }
               }
               if (entry.through !== undefined) store.agentsCursors[entry.sessionId] = entry.through
             }
@@ -1317,12 +1328,7 @@ export function install(rt) {
               if (queuedCarryFolders.has(folder)) continue
               if (hasOwnerRecord(carryItems)) {
                 queueAgentsWork(folder, bot, carryItems)
-                for (const item of carryItems) {
-                  if (item.sessionId && item.seq !== undefined) {
-                    const prev = store.agentsCursors[item.sessionId]
-                    if (prev === undefined || item.seq > prev) store.agentsCursors[item.sessionId] = item.seq
-                  }
-                }
+                advanceCarryAgentsCursors(carryItems)
               }
             }
           }
@@ -1884,10 +1890,9 @@ export function install(rt) {
             expectedUpdatedAt: proposal.baseUpdatedAt,
           })
           if (outcome.status === 'deleted') {
-            await removeLearned(proposal.name)
+            await removeLearned(proposal.name, { excludeProposalId: proposal.id, deferPersist: true })
           } else {
             store.learned[bot.id] = (store.learned[bot.id] ?? []).filter(entry => entry !== proposal.name)
-            await persist()
           }
           return
         }
@@ -1908,7 +1913,7 @@ export function install(rt) {
     throw new Error(`Unknown endpoint ${endpoint}`)
   }
 
-  async function removeLearned(name) {
+  async function removeLearned(name, { excludeProposalId, deferPersist = false } = {}) {
     const store = data()
     const learned = store.learned
     const deleted = String(name ?? '')
@@ -1921,13 +1926,16 @@ export function install(rt) {
     // recreated skill of the same name cannot be touched by a stale card.
     let droppedProposal = false
     for (const [id, proposal] of Object.entries(store.proposals ?? {})) {
+      if (id === excludeProposalId) continue
       if (proposal?.kind === 'skill' && proposal.name === deleted && (proposal.action === 'retire' || proposal.action === 'update')) {
         delete store.proposals[id]
         droppedProposal = true
       }
     }
-    await persist()
-    if (droppedProposal) rt.inboxChanged?.()
+    if (!deferPersist) {
+      await persist()
+      if (droppedProposal) rt.inboxChanged?.()
+    }
   }
 
   async function dropBot(botId) {
@@ -2009,7 +2017,7 @@ export function install(rt) {
     }
   }
   offBotDelete = rt.onBotDelete?.(dropBot)
-  offCapabilityDelete = rt.onCapabilityDelete?.(removeLearned)
+  offCapabilityDelete = rt.onCapabilityDelete?.(name => removeLearned(name))
 
   // Per Bot, its proposals waiting for the user.
   const learningView = () => {

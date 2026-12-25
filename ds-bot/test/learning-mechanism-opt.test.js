@@ -16,7 +16,7 @@ import {
   scanAgentsHygiene,
   skillProblem,
 } from '../src/host/learning.js'
-import { lineDiff } from '../src/client/learning-card-model.js'
+import { lineDiff } from '../src/shared/learning-card-model.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -1505,4 +1505,141 @@ test('deep review hardening: deleted/migrated private Bot isolation, locked-vaul
   assert.equal(fenceScan.needed, false, 'nested 4-backtick code fence must not trigger false hygiene alerts')
   assert.deepEqual(fenceScan.missingPaths, [])
   assert.deepEqual(fenceScan.oldDates, [])
+})
+
+test('cross-part signalCarry in the same folder advances prior part agentsCursors before Phase 3 retry', async t => {
+  const folder = projectFolder(t, { agents: '# Same Folder\n- Base rule.\n' })
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'First substantive steering turn PART1_CARRY_CONTEXT discussing release pipeline.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood part 1.' }] } } } },
+    ],
+    'b2-part2': [
+      { event: { seq: 20, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always verify PART2_SIGNAL_RULE before tagging.' }] } } },
+      { event: { seq: 21, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Verified part 2.' }] } } } },
+    ],
+  }
+  const env = start({
+    seed,
+    history,
+    replies: [
+      noneReply, // Pass 2 Phase 2: AGENTS.md review (receives part1 carry + part2 fresh)
+      new Error('transient 503 during skill review'), // Pass 2 Phase 3 fails -> preserves signalCarry
+      noneReply, // Pass 3 retry: ONLY Phase 3 skill review should run (no duplicate AGENTS.md review)
+    ],
+  })
+  t.after(() => env.stop())
+  env.rt.readSessionFolder = async () => folder
+  await env.call('state')
+
+  // Pass 1: Bot finishes a substantive non-signal turn in part 1 (`b2`) -> stored in signalCarry, agentsCursors.b2 unset.
+  await finishTurn(env.ctx, 'b2')
+  await env.rt.learningRun()
+  assert.equal(env.requests.length, 0)
+  assert.equal(env.learningState().agentsCursors?.b2, undefined)
+  assert.equal(env.learningState().signalCarry?.b2?.records?.some(r => r.sessionId === 'b2'), true)
+
+  // Switch Bot to part 2 (`b2-part2`) in the same folder and complete a signal turn.
+  const b2 = env.rt.botOf('b2')
+  b2.segments = [{ sessionId: 'b2', startedAt: 1, endedAt: 2 }]
+  b2.sessionId = 'b2-part2'
+  await env.rt.save()
+  assert.equal(env.rt.chatOwners.get('b2-part2'), 'b2', 'part 2 session must belong to b2')
+  await finishTurn(env.ctx, 'b2-part2')
+
+  // Pass 2: AGENTS.md review runs with both parts; Phase 3 throws transiently so signalCarry stays for retry.
+  await env.rt.learningRun()
+  assert.equal(env.requests.length, 2, 'pass 2 runs AGENTS.md review + failing Phase 3 skill review')
+  assert.match(env.requests[0].messages[0].content[0].text, /PART1_CARRY_CONTEXT/)
+  assert.match(env.requests[0].messages[0].content[0].text, /PART2_SIGNAL_RULE/)
+  const afterPass2 = env.learningState()
+  assert.equal(afterPass2.agentsCursors?.b2, 11, 'prior part agentsCursors must advance when carryPrefix is merged into same folder')
+  assert.equal(afterPass2.agentsCursors?.['b2-part2'], 21)
+  assert.ok(afterPass2.signalCarry?.b2, 'signalCarry remains until Phase 3 succeeds')
+
+  // Pass 3 (retry): must NOT re-queue part 1 into agentsPending or run a second AGENTS.md review.
+  await env.rt.learningRun()
+  assert.equal(env.requests.length, 3, 'retry must invoke only Phase 3 skill review, not a duplicate AGENTS.md review')
+  assert.equal(env.learningState().signalCarry?.b2, undefined)
+})
+
+test('approving an orphan skill retire transitions atomically to settled with a single inbox notification', async t => {
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.capabilities = ['obsolete-flow']
+  seed.capabilities.items['obsolete-flow'] = {
+    name: 'obsolete-flow',
+    kind: 'skill',
+    description: 'Superseded flow.',
+    content: 'Old manual steps.',
+    createdBy: 'b2',
+    createdAt: 100,
+    updatedAt: 200,
+  }
+  const env = start({
+    seed,
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Stop using obsolete-flow, we replaced it with AGENTS.md.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Noted.' }] } } } },
+      ],
+    },
+    learningSeed: {
+      learned: { b2: ['obsolete-flow'] },
+      learnedCatalog: ['obsolete-flow'],
+      proposals: {
+        'stale-other-update': {
+          id: 'stale-other-update',
+          kind: 'skill',
+          action: 'update',
+          botId: 'b3',
+          name: 'obsolete-flow',
+          description: 'Old update.',
+          content: 'Old update.',
+          why: 'Stale.',
+          at: 50,
+        },
+      },
+    },
+    replies: [
+      JSON.stringify({ action: 'retire', name: 'obsolete-flow', why: 'Replaced by AGENTS.md.' }),
+    ],
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+  await finishTurn(env.ctx, 'b2')
+  assert.equal(await env.rt.learningRun(), 1)
+
+  const retireProposal = Object.values(env.learningState().proposals).find(p => p.action === 'retire')
+  assert.ok(retireProposal)
+
+  const notifications = []
+  const origInboxChanged = env.rt.inboxChanged
+  env.rt.inboxChanged = () => {
+    const disk = env.learningState()
+    notifications.push({
+      hasPending: Object.hasOwn(disk.proposals ?? {}, retireProposal.id),
+      settledOutcome: disk.settled?.[retireProposal.id]?.outcome,
+      staleUpdateGone: !Object.hasOwn(disk.proposals ?? {}, 'stale-other-update'),
+      viewPending: (env.rt.learningView().b2 ?? []).some(p => p.id === retireProposal.id),
+      viewSettled: (env.rt.learningSettledView().b2 ?? []).find(p => p.id === retireProposal.id)?.outcome,
+    })
+    origInboxChanged?.()
+  }
+
+  const res = await env.call('learning-answer', { id: retireProposal.id, approve: true })
+  assert.equal(res.ok, true)
+  assert.equal(res.value.applied, true)
+  assert.equal(notifications.length, 1, 'orphan skill retire approval must emit exactly one inboxChanged notification')
+  assert.deepEqual(notifications[0], {
+    hasPending: false,
+    settledOutcome: 'approved',
+    staleUpdateGone: true,
+    viewPending: false,
+    viewSettled: 'approved',
+  })
+  assert.equal(env.teamState().capabilities.items['obsolete-flow'], undefined, 'orphan skill must be deleted from library')
+  assert.deepEqual(env.learningState().learned.b2 ?? [], [])
+  assert.deepEqual(env.learningState().learnedCatalog ?? [], [])
+  assert.equal(env.learningState().settled['stale-other-update'], undefined, 'dropped sibling stale proposal must not enter settled')
 })
