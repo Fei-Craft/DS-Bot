@@ -237,7 +237,7 @@ export function installReview(rt, memory) {
         pendingUsers.push({ trust, keepAnswers: true, line })
         continue
       }
-      if (pendingUsers.length > 0) yield* flushCluster()
+      if (pendingUsers.length > 0) yield* flushCluster(trust === 'external')
       if (entry.who === 'bot' && entry.keepAnswers) {
         if (trust === 'external') {
           // An external Watch event (or other untrusted bot-role trigger) opens its own

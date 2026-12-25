@@ -67,7 +67,9 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
   const keyGenerations = new Map()
   const invalidationWatermarks = new Map()
   const deferredKeyCounts = new Map()
+  const pinnedKeyCounts = new Map()
   const invalidationListeners = new Map()
+  const BASELINE_FP = Symbol('baseline')
   const MAX_KEY_GEN_ENTRIES = 2048
   const MAX_INVALIDATION_ENTRIES = 2048
   let tombstoneCount = 0
@@ -96,18 +98,18 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
   }
 
   const pruneKeyGenerations = (protectedKey) => {
-    // Active invalidation tombstones (fp === null) are never pruned so a late cold-load
-    // response captured at reqGen=0 can never resurrect a revoked key.
+    // Active invalidation tombstones (fp === null) are bounded by pruneInvalidations;
+    // live, deferred, and pinned keys are never evicted here.
     if (keyGenerations.size - entries.size - tombstoneCount <= MAX_KEY_GEN_ENTRIES) return
     let unpinned = 0
     for (const [candidate, record] of keyGenerations) {
-      if (record.fp !== null && !entries.has(candidate) && !deferredKeyCounts.has(candidate)) unpinned += 1
+      if (record.fp !== null && !entries.has(candidate) && !deferredKeyCounts.has(candidate) && !pinnedKeyCounts.has(candidate)) unpinned += 1
     }
     if (unpinned <= MAX_KEY_GEN_ENTRIES) return
     for (const [candidate, record] of keyGenerations) {
       if (unpinned <= MAX_KEY_GEN_ENTRIES) break
       if (candidate === protectedKey || record.fp === null) continue
-      if (entries.has(candidate) || deferredKeyCounts.has(candidate)) continue
+      if (entries.has(candidate) || deferredKeyCounts.has(candidate) || pinnedKeyCounts.has(candidate)) continue
       keyGenerations.delete(candidate)
       unpinned -= 1
     }
@@ -121,7 +123,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     if (invalidationWatermarks.size > MAX_INVALIDATION_ENTRIES) {
       for (const [candidate, gen] of invalidationWatermarks) {
         if (invalidationWatermarks.size <= MAX_INVALIDATION_ENTRIES) break
-        if (candidate === protectedKey || invalidationListeners.has(candidate)) continue
+        if (candidate === protectedKey || invalidationListeners.has(candidate) || pinnedKeyCounts.has(candidate)) continue
         invalidationWatermarks.delete(candidate)
         if (gen > invalidationFloorGen) invalidationFloorGen = gen
         const record = keyGenerations.get(candidate)
@@ -136,7 +138,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       for (const [candidate, record] of keyGenerations) {
         if (tombstoneCount <= MAX_INVALIDATION_ENTRIES) break
         if (candidate === protectedKey || record.fp !== null) continue
-        if (entries.has(candidate) || deferredKeyCounts.has(candidate) || invalidationListeners.has(candidate)) continue
+        if (entries.has(candidate) || deferredKeyCounts.has(candidate) || invalidationListeners.has(candidate) || pinnedKeyCounts.has(candidate)) continue
         keyGenerations.delete(candidate)
         tombstoneCount -= 1
         if (record.gen > invalidationFloorGen) invalidationFloorGen = record.gen
@@ -146,6 +148,37 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
           invalidationWatermarks.delete(candidate)
         }
       }
+    }
+  }
+
+  // Pins a stable baseline generation record for a mounted or in-flight key so
+  // unrelated evictions raising `invalidationFloorGen` never drift `getGen(key)` or
+  // `getInvalidatedGen(key)` underneath active callers. Releasing the last pin
+  // drops any synthetic baseline-only record and restores the steady-state bounds.
+  const pinKey = (key) => {
+    if (!key) return () => {}
+    pinnedKeyCounts.set(key, (pinnedKeyCounts.get(key) ?? 0) + 1)
+    if (!keyGenerations.has(key)) {
+      const wm = invalidationWatermarks.get(key)
+      const baseline = wm !== undefined ? wm : invalidationFloorGen
+      keyGenerations.set(key, { gen: baseline, fp: BASELINE_FP, rev: null, lastInvalidatedGen: baseline })
+    }
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (pinnedKeyCounts.get(key) ?? 1) - 1
+      if (next > 0) {
+        pinnedKeyCounts.set(key, next)
+        return
+      }
+      pinnedKeyCounts.delete(key)
+      const record = keyGenerations.get(key)
+      if (record && record.fp === BASELINE_FP) {
+        keyGenerations.delete(key)
+      }
+      pruneInvalidations()
+      pruneKeyGenerations()
     }
   }
 
@@ -282,14 +315,20 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       const entry = keyGenerations.get(key)
       return Boolean(entry && entry.fp === null)
     },
+    pinKey,
     subscribeInvalidation(key, listener) {
       if (!key || typeof listener !== 'function') return () => {}
+      const unpin = pinKey(key)
       let bucket = invalidationListeners.get(key)
       if (!bucket) { bucket = new Set(); invalidationListeners.set(key, bucket) }
       bucket.add(listener)
+      let unsubscribed = false
       return () => {
+        if (unsubscribed) return
+        unsubscribed = true
         bucket.delete(listener)
         if (bucket.size === 0 && invalidationListeners.get(key) === bucket) invalidationListeners.delete(key)
+        unpin()
       }
     },
     peekRev(key, url = null) {
@@ -411,6 +450,9 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       tombstoneCount = 0
       invalidationFloorGen = 0
       totalBytes = 0
+      for (const pinnedKey of pinnedKeyCounts.keys()) {
+        keyGenerations.set(pinnedKey, { gen: 0, fp: BASELINE_FP, rev: null, lastInvalidatedGen: 0 })
+      }
       for (const entry of stale) retire(entry)
     },
   }

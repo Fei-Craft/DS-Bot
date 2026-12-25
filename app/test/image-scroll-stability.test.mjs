@@ -2447,3 +2447,132 @@ test('createImageCache bounds invalidationWatermarks and tombstones while preser
   assert.equal(cache.getGen('evicted-0'), 0)
   assert.equal(cache.getInvalidatedGen('evicted-0'), 0)
 })
+
+test('steady-state 2048 invalidation cap keeps pinned cold loads stable and 403/404 revocations fail-closed', async () => {
+  // 1) Unit-level createImageCache pinKey invariants at steady-state cap.
+  const cache = createImageCache({ maxBytes: 4096 })
+  for (let i = 0; i < 2060; i += 1) cache.invalidate(`seed-${i}`)
+
+  const unpinCold = cache.pinKey('cold-unseen')
+  const coldReqGen = cache.getGen('cold-unseen')
+  assert.equal(cache.isInvalidated('cold-unseen'), false, 'baseline pin is not a tombstone')
+
+  // Unrelated invalidations bump the global floor past coldReqGen.
+  for (let i = 0; i < 5; i += 1) cache.invalidate(`unrelated-${i}`)
+  assert.equal(cache.getGen('cold-unseen'), coldReqGen, 'pinned cold key keeps stable getGen across unrelated floor bumps')
+  assert.ok(cache.getInvalidatedGen('cold-unseen') <= coldReqGen, 'pinned cold key keeps getInvalidatedGen <= reqGen')
+
+  // Sibling populates cold-unseen AFTER unrelated floor bump -> must inherit pinned baseline lastInvalidatedGen <= coldReqGen.
+  cache.set('cold-unseen', { url: 'blob:sib-1', bytes: 16, isBlob: false, rev: 'r1' })
+  assert.ok(
+    cache.getInvalidatedGen('cold-unseen') <= coldReqGen,
+    'sibling set inherits pinned baseline so original 403/404 cohort still fails closed',
+  )
+  unpinCold()
+
+  // Synthetic baseline-only pins are dropped on unpin so aborted loads never consume generation slots.
+  const unpinAborted = cache.pinKey('aborted-cold')
+  const abortedBaseline = cache.getGen('aborted-cold')
+  cache.invalidate('unrelated-after-abort')
+  assert.equal(cache.getGen('aborted-cold'), abortedBaseline)
+  unpinAborted()
+  assert.ok(cache.getGen('aborted-cold') > abortedBaseline, 'after unpin, unpopulated key falls back to raised global floor')
+
+  // 2) Real WorkspaceImage, DeliveredImage, and loadAttachmentImage at 2048 steady-state cap.
+  const prevCall = globalThis.__imgScrollCall
+  const prevCreateUrl = URL.createObjectURL
+  const prevRevoke = URL.revokeObjectURL
+  let blobCounter = 0
+  previewImageCache.clear()
+  imageSizeCache.clear()
+  URL.createObjectURL = () => `blob:http://localhost/cap-pin-${++blobCounter}`
+  URL.revokeObjectURL = () => {}
+
+  try {
+    // Fill global previewImageCache to the 2048 steady-state invalidation cap.
+    for (let i = 0; i < 2060; i += 1) previewImageCache.invalidate(`global-cap-${i}`)
+
+    // (a) MarkdownImage (WorkspaceImage) cold load survives unrelated invalidation at cap.
+    const mdKey = 'md-img:s-cap-md::img/cap.png'
+    let resolveMd
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveMd = resolve })
+    const mMd = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-cap-md' } },
+      h(MarkdownImage, { src: 'img/cap.png', alt: 'cap' })))
+    await flush()
+    previewImageCache.invalidate('global-unrelated-md')
+    resolveMd({ mime: 'image/png', bytes: PNG_B64, rev: 'cap-1' })
+    await flush()
+    assert.equal(previewImageCache.has(mdKey), true, 'WorkspaceImage cold load succeeds despite unrelated invalidation at cap')
+    assert.equal(mMd.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${PNG_B64}`)
+    mMd.unmount()
+
+    // (b) Sibling WorkspaceImage positive load + 403 revocation at cap MUST fail closed (never fail open).
+    const revKey = 'md-img:s-cap-rev::img/rev.png'
+    const revHandlers = []
+    globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { revHandlers.push({ resolve, reject }) })
+    const mRev1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-cap-rev' } },
+      h(MarkdownImage, { src: 'img/rev.png', alt: 'rev-1' })))
+    const mRev2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-cap-rev' } },
+      h(MarkdownImage, { src: 'img/rev.png', alt: 'rev-2' })))
+    await flush()
+    // Unrelated invalidation bumps global invalidationFloorGen while both siblings are in flight.
+    previewImageCache.invalidate('global-unrelated-rev')
+    // Sibling 1 resolves positively first, then sibling 2 gets 403 forbidden.
+    revHandlers[0].resolve({ mime: 'image/png', bytes: PNG_B64, rev: 'rev-1' })
+    await flush()
+    assert.ok(mRev1.host.querySelector('img'), 'sibling 1 renders initially before 403 arrives')
+    revHandlers[1].reject(Object.assign(new Error('forbidden'), { code: 'bot/forbidden' }))
+    await flush()
+    assert.equal(previewImageCache.has(revKey), false, '403 revocation must invalidate sibling-cached image at steady-state cap')
+    assert.equal(mRev1.host.querySelector('img'), null, 'sibling 1 must hide revoked image immediately (fail closed)')
+    assert.equal(mRev2.host.querySelector('img'), null, 'sibling 2 must not sync to revoked image')
+    mRev1.unmount()
+    mRev2.unmount()
+
+    // (c) DeliveredImage cold load survives unrelated invalidation at cap.
+    const delKey = 'delivered:s-cap-del:10:0'
+    let resolveDel
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveDel = resolve })
+    const mDel = mount(h(DeliveredImage, {
+      card: h('div', null, 'cap.png'),
+      actionUrl: 'present://file?sessionId=s-cap-del&seq=10&index=0',
+      name: 'cap.png',
+      description: '',
+    }))
+    await flush()
+    previewImageCache.invalidate('global-unrelated-del')
+    const pngSize = Buffer.from(PNG_B64, 'base64').byteLength
+    resolveDel({ name: 'cap.png', mime: 'image/png', bytes: PNG_B64, size: pngSize, offset: 0, nextOffset: pngSize, done: true, version: 'v1' })
+    await flush()
+    assert.equal(previewImageCache.has(delKey), true, 'DeliveredImage cold load succeeds despite unrelated invalidation at cap')
+    assert.ok(mDel.host.querySelector('img'), 'DeliveredImage renders image instead of settling blank')
+    mDel.unmount()
+
+    // (d) loadAttachmentImage cold load survives unrelated invalidation at cap and releases pin afterward.
+    const attKey = 's-cap-att::::a-cap:p'
+    let resolveAtt
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveAtt = resolve })
+    const attPromise = loadAttachmentImage('s-cap-att', 'a-cap')
+    previewImageCache.invalidate('global-unrelated-att')
+    resolveAtt({ mime: 'image/png', data: PNG_B64 })
+    const attUrl = await attPromise
+    assert.equal(attUrl, `data:image/png;base64,${PNG_B64}`, 'loadAttachmentImage succeeds despite unrelated invalidation at cap')
+    assert.equal(previewImageCache.has(attKey), true)
+
+    // (e) After all mounts/in-flight loads finish and unpin, total retained tombstones stay strictly <= 2048.
+    let retainedTombstones = 0
+    for (let i = 0; i < 2060; i += 1) {
+      if (previewImageCache.isInvalidated(`global-cap-${i}`)) retainedTombstones += 1
+    }
+    for (const extra of ['global-unrelated-md', 'global-unrelated-rev', 'global-unrelated-del', 'global-unrelated-att', revKey]) {
+      if (previewImageCache.isInvalidated(extra)) retainedTombstones += 1
+    }
+    assert.ok(retainedTombstones <= 2048, `expected <= 2048 retained tombstones after unpin, got ${retainedTombstones}`)
+  } finally {
+    URL.createObjectURL = prevCreateUrl
+    URL.revokeObjectURL = prevRevoke
+    globalThis.__imgScrollCall = prevCall
+    previewImageCache.clear()
+    imageSizeCache.clear()
+  }
+})

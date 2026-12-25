@@ -1822,3 +1822,50 @@ test('external 24/7 Watch events and their replies are excluded from skill and A
     }
   }
 })
+
+test('external Watch event coalesced before an owner message taints the shared assistant reply in partLines and learning', async t => {
+  const folder = projectFolder(t)
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.workDir = folder
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Earlier owner task: keep diffs clean' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Clean diffs noted.' }] } } } },
+      { event: { seq: 12, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'COALESCED_WATCH_LEARNING_INJECT' }] } } },
+      { event: { seq: 13, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner coalesced rule: always verify diffs' }] } } },
+      { event: { seq: 14, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Shared answer echoing COALESCED_WATCH_LEARNING_SHARED_REPLY.' }] } } } },
+    ],
+  }
+  const runtime = await startRuntime({
+    seed,
+    history,
+    replies: [noneReply, noneReply],
+    config: { learningTimes: { tickMs: 100_000 } },
+  })
+  t.after(() => runtime.stop())
+
+  // Directly inspect partLines(..., { trackExternal: true }) trust tagging on the coalesced cluster.
+  const tracked = []
+  for await (const line of runtime.rt.partLines('b2', AbortSignal.timeout(5_000), { pages: 10, trackExternal: true })) {
+    tracked.push(line)
+  }
+  const bySeq = new Map(tracked.map(line => [line.seq, line]))
+  assert.equal(bySeq.get(14)?.external, true, 'shared assistant reply after [external Watch, owner] must be marked external')
+  assert.equal(bySeq.get(13)?.external, undefined, 'verified owner message remains owner-attributed')
+  assert.equal(bySeq.get(12)?.external, true, 'external Watch event is marked external')
+  assert.equal(bySeq.get(11)?.external, undefined, 'earlier un-tainted assistant reply stays trusted')
+  assert.equal(bySeq.get(10)?.external, undefined, 'earlier owner message stays trusted')
+
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+
+  assert.equal(runtime.requests.length, 2, 'both reviewSkill and reviewAgents run for the owner turns')
+  for (const req of runtime.requests) {
+    const body = req.messages[0].content[0].text
+    assert.match(body, /Earlier owner task: keep diffs clean/)
+    assert.match(body, /Clean diffs noted\./)
+    assert.match(body, /Owner coalesced rule: always verify diffs/)
+    assert.doesNotMatch(body, /COALESCED_WATCH_LEARNING_INJECT/)
+    assert.doesNotMatch(body, /COALESCED_WATCH_LEARNING_SHARED_REPLY/)
+  }
+})

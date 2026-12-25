@@ -872,3 +872,41 @@ test('external 24/7 Watch events and their replies stay out of DM and group memo
   })
 })
 
+test('external Watch event coalesced before an owner message taints the shared assistant reply while preserving owner lines', async (t) => {
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user', rpcId: 'web-owner-early' }, content: [{ type: 'text', text: 'Earlier owner preference: short commit titles' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Noted short commit titles.' }] } } } },
+      // External Watch event arrives, then owner sends a message BEFORE the assistant replies.
+      { event: { seq: 12, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'COALESCED_WATCH_INJECT' }] } } },
+      { event: { seq: 13, type: 'user/message', data: { source: { kind: 'user', rpcId: 'web-owner-coalesced' }, content: [{ type: 'text', text: 'Owner rule: prefer strict TypeScript' }] } } },
+      { event: { seq: 14, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Shared reply echoing COALESCED_SHARED_REPLY_LEAK and strict TS.' }] } } } },
+      // Also cover reverse coalescing [owner, external Watch, shared reply].
+      { event: { seq: 15, type: 'user/message', data: { source: { kind: 'user', rpcId: 'web-owner-coalesced-2' }, content: [{ type: 'text', text: 'Owner rule two: use Node 24' }] } } },
+      { event: { seq: 16, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external' }, content: [{ type: 'text', text: 'COALESCED_WATCH_AFTER_OWNER' }] } } },
+      { event: { seq: 17, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Shared reply echoing COALESCED_AFTER_OWNER_LEAK.' }] } } } },
+    ],
+  }
+  const replies = [JSON.stringify({ changes: [] })]
+  const { ctx, call, read, requests, stop } = start({ replies, history, config: { memoryReviewDelayMs: 0 } })
+  t.after(() => stop())
+  await call('state', {})
+  await idleReview(ctx, call, 'b2')
+
+  assert.equal(requests.length, 1)
+  const prompt = requests[0].messages[0].content[0].text
+  assert.match(prompt, /^User: Earlier owner preference: short commit titles$/m)
+  assert.match(prompt, /Noted short commit titles\./)
+  assert.match(prompt, /^User: Owner rule: prefer strict TypeScript$/m, 'verified owner line in coalesced cluster stays preserved')
+  assert.match(prompt, /^User: Owner rule two: use Node 24$/m, 'verified owner line before Watch stays preserved')
+  for (const forbidden of [
+    'COALESCED_WATCH_INJECT',
+    'COALESCED_SHARED_REPLY_LEAK',
+    'COALESCED_WATCH_AFTER_OWNER',
+    'COALESCED_AFTER_OWNER_LEAK',
+  ]) {
+    assert.ok(!prompt.includes(forbidden), `memory review must exclude tainted coalesced text: ${forbidden}`)
+  }
+  assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b2': 17 })
+})
+

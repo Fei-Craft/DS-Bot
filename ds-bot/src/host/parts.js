@@ -1195,7 +1195,7 @@ export function install(rt) {
         continue
       }
       if (pendingUsers.length > 0) {
-        yield* flushCluster()
+        yield* flushCluster(external)
         if (atOrBeforeSince) break
       }
       if (entry.who === 'bot' && entry.keepAnswers) {
