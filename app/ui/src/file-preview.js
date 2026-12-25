@@ -9,7 +9,7 @@ import { createElement as h, Suspense, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { fileSizeText, MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon, QuoteIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, CloseIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon, QuoteIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
@@ -1299,7 +1299,7 @@ function PdfPreview({ file, onReload = null, onQuote = null }) {
   const [failure, setFailure] = useState(null)
   const [selection, setSelection] = useState(null)
   const [selectionUrl, setSelectionUrl] = useState(null)
-  useEffect(() => { setZoom(null); setSelection(null) }, [file?.path, file?.base64, file?.mediaUrl, blobUrl])
+  useEffect(() => { setZoom(null); setSelection(null); setFailure(null) }, [file?.path, file?.base64, file?.mediaUrl, blobUrl])
   const failed = Boolean(blobUrl && failure?.url === blobUrl)
   const canSelect = onQuote && blobUrl && !(failed && failure.blocked)
   const selecting = canSelect && selectionUrl === blobUrl
@@ -1343,7 +1343,12 @@ function PdfPreview({ file, onReload = null, onQuote = null }) {
     h('div', { className: 'dsb-pv-banner dsb-pv-pdf-bar' },
       h('div', { className: 'dsb-pv-pdf-left' },
         file.convertedFrom ? h('span', null, t('Converted from {ext}', { ext: file.convertedFrom.toUpperCase() })) : null,
-        failed ? h('span', { role: 'status' }, t('This view could not be shown.')) : null),
+        failed ? h('span', { role: 'status' }, failure.blocked ? t('This PDF does not allow copying text.') : t('This view could not be shown.')) : null,
+        failed ? h('button', {
+          type: 'button', className: 'bt-icon-btn',
+          'aria-label': t('Close'), title: t('Close'),
+          onClick: () => setFailure(null),
+        }, h(CloseIcon)) : null),
       blobUrl ? h(ZoomControls, { zoom, steps: PDF_ZOOM_STEPS, onChange: setZoom, allowFit: true, fitLabel: t('Fit to width') }) : null,
       canSelect ? h('button', {
         type: 'button', className: 'bt-soft bt-soft-sm',

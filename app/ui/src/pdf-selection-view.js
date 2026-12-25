@@ -8,12 +8,14 @@ const resources = import.meta.glob([
   '../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
   '../../node_modules/pdfjs-dist/cmaps/*.bcmap',
   '../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}',
-  '../../node_modules/pdfjs-dist/wasm/{jbig2,openjpeg}.wasm',
-  '../../node_modules/pdfjs-dist/wasm/{jbig2,openjpeg}_nowasm_fallback.js',
+  '../../node_modules/pdfjs-dist/wasm/*.wasm',
+  '../../node_modules/pdfjs-dist/wasm/*.js',
 ], { query: '?url&no-inline', import: 'default' })
 const resourceDirs = { cMapUrl: 'cmaps', standardFontDataUrl: 'standard_fonts', wasmUrl: 'wasm' }
 
-class PdfResources {
+// PDF.js routes CMap, standard font, and WASM byte requests here whenever useWorkerFetch is
+// false, so Vite's hashed asset URLs never need to match a public directory layout.
+export class PdfResources {
   async fetch({ kind, filename }) {
     const load = resources[`../../node_modules/pdfjs-dist/${resourceDirs[kind]}/${filename}`]
     if (!load) throw new Error('Unknown PDF resource')
@@ -51,17 +53,30 @@ export default function PdfSelectionView({ url, zoom, setSelection, onFailure })
         container: stage, eventBus, linkService, abortSignal: signal, enablePermissions: true,
         annotationMode: AnnotationMode.ENABLE,
       })
+      let initialScaleApplied = false
       const scale = () => {
-        if (stage.clientWidth > 0) viewer.current.currentScaleValue = zoomRef.current === null ? 'page-width' : String(zoomRef.current / 100)
+        if (stage.clientWidth <= 0 || !viewer.current) return
+        viewer.current.currentScaleValue = zoomRef.current === null ? 'page-width' : String(zoomRef.current / 100)
+        initialScaleApplied = true
       }
       eventBus.on('pagesinit', scale, { signal })
       const resize = new ResizeObserver(() => {
-        if (zoomRef.current === null && viewer.current?.pdfDocument) scale()
+        if ((zoomRef.current === null || !initialScaleApplied) && viewer.current?.pdfDocument) scale()
       })
       resize.observe(stage)
       signal.addEventListener('abort', () => resize.disconnect(), { once: true })
+      // Keep wasmUrl pointing at the emitted JS fallbacks for dynamic import(), while the
+      // binary factory serves .wasm, .bcmap, and font bytes through PdfResources.
       const wasmUrl = new URL('.', new URL(fallbackSrc, stage.ownerDocument.baseURI)).href
-      loading = getDocument({ url, wasmUrl, BinaryDataFactory: PdfResources })
+      loading = getDocument({
+        url,
+        cMapUrl: 'cmaps/',
+        cMapPacked: true,
+        standardFontDataUrl: 'standard_fonts/',
+        wasmUrl,
+        useWorkerFetch: false,
+        BinaryDataFactory: PdfResources,
+      })
       const document = await loading.promise
       const permissions = await document.getPermissions()
       if (signal.aborted) return

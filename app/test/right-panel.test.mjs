@@ -6,7 +6,11 @@ import { build } from 'esbuild'
 
 const stubs = {
   'pdf-selection-view.js': `
-    export default function PdfSelectionView({ url, setSelection }) {
+    import { useEffect } from 'react'
+    export default function PdfSelectionView({ url, setSelection, onFailure }) {
+      useEffect(() => {
+        if (globalThis.__blockPdfSelection) onFailure(url, true)
+      }, [url, onFailure])
       if (globalThis.__failPdfSelection) throw new Error('PDF selection failed')
       return { type: 'selectable-pdf', props: {
         select: text => setSelection({ url, text, first: 1, last: 1 }),
@@ -4584,6 +4588,41 @@ test('a failed PDF selection view keeps the iframe visible and can retry in plac
     view.unmount()
     delete sandbox.__failPdfSelection
     console.error = log
+  }
+})
+
+test('a PDF that forbids copying shows a specific notice that can be dismissed to retry', async () => {
+  const view = mount(FilePreview, {
+    file: { kind: 'pdf', name: 'protected.pdf', base64: 'Zg==' },
+    onQuote() {},
+  })
+  const button = (tree, name) => all(tree, n => n.type === 'button' && textOf(n) === name)[0]
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  sandbox.__blockPdfSelection = true
+  try {
+    view.render()
+    button(view.render(), 'Select text').props.onClick()
+    view.render()
+    await settle()
+    let tree = view.render()
+    assert.equal(all(tree, n => n.type === 'iframe').length, 1, 'iframe preview stays visible')
+    assert.match(textOf(tree), /This PDF does not allow copying text\./)
+    assert.doesNotMatch(textOf(tree), /This view could not be shown\./)
+
+    sandbox.__blockPdfSelection = false
+    const close = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Close')[0]
+    assert.ok(close, 'notice offers a dismiss control')
+    close.props.onClick()
+    tree = view.render()
+    assert.doesNotMatch(textOf(tree), /This PDF does not allow copying text\./)
+
+    button(tree, 'Select text').props.onClick()
+    view.render()
+    await settle()
+    assert.equal(all(view.render(), n => n.type === 'selectable-pdf').length, 1, 'Select text can be retried after dismissing')
+  } finally {
+    view.unmount()
+    delete sandbox.__blockPdfSelection
   }
 })
 
