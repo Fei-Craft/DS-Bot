@@ -804,3 +804,71 @@ test('HTTP feed stamps per-seq block ordinal on multi-block messages including i
     ],
   )
 })
+
+test('HTTP feed correlates attemptId onto settled bot messages across steer user/message races without mis-tagging later non-streamed replies', async (t) => {
+  const { ctx, call, stop, routes } = start()
+  t.after(stop)
+  await call('state')
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal }))
+  const next = reader(response)
+  assert.equal((await next()).event, 'hello')
+
+  const agent = { id: 'm1c' }
+  // 1. Attempt A starts & ends with committed outcome.seq BEFORE steer user/message commits,
+  //    then Attempt A's settled assistant/message arrives AFTER the steer user/message.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-a', turn: 10, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-a', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 99 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer to B', 100), seq: 100 })
+  const steerUser = await next()
+  assert.equal(steerUser.event, 'message')
+  assert.equal(steerUser.data.item.kind, 'user')
+  assert.equal(steerUser.data.item.attemptId, undefined)
+
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 99,
+    time: 101,
+    data: { turn: 10, step: 1, message: { content: [{ type: 'text', text: 'Stale reply A' }] } },
+  })
+  const staleA = await next()
+  assert.equal(staleA.event, 'message')
+  assert.equal(staleA.data.item.kind, 'bot')
+  assert.equal(staleA.data.item.attemptId, 'att-a')
+
+  // 2. Same race WITHOUT outcome.seq: matching (turn, step) still correlates attemptId across steer user/message.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-b', turn: 11, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-b' } })
+  assert.equal((await next()).data.phase, 'end')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer to C', 105), seq: 105 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 106,
+    time: 106,
+    data: { turn: 11, step: 1, message: { content: [{ type: 'text', text: 'Stale reply B' }] } },
+  })
+  const staleB = await next()
+  assert.equal(staleB.data.item.attemptId, 'att-b')
+
+  // 3. Abandoned attempt followed by steer user/message + non-streamed reply MUST NOT inherit abandoned attemptId.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-abandoned', turn: 12, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-abandoned', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('fresh question', 110), seq: 110 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 111,
+    time: 111,
+    data: { turn: 13, step: 1, message: { content: [{ type: 'text', text: 'Non-streamed answer' }] } },
+  })
+  const freshReply = await next()
+  assert.equal(freshReply.data.item.kind, 'bot')
+  assert.equal(freshReply.data.item.attemptId, undefined)
+})

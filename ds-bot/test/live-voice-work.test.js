@@ -4312,6 +4312,118 @@ test('R3 P2: Cascade syncRunning(false) keeps zero-text interrupted silence inta
       assert.deepEqual(spoken, [], 'trailing covered reply must still be swallowed via silencedCoverText')
       session.stop()
     }
+
+    // 6. Devin R3 P1: stream-start(A) -> submitSpoken(steer) -> stream-end(A) -> user-message(steer) -> settled-message(A)
+    //    swallows stale A and speaks B via ALL 3 correlation paths (feed-stamped attemptId, seq causality, and retired (turn, step)).
+    {
+      // 6a. Via feed.js / client/index.js correlated attemptId on settled bot item:
+      const { session, emit, spoken, speakUser } = await makeHarness('b-r3-race-att')
+      emit('stream', { sessionId: 'b-r3-race-att', attemptId: 'A', phase: 'start' })
+      await speakUser('Switch to plan B')
+      emit('stream', { sessionId: 'b-r3-race-att', attemptId: 'A', phase: 'end' })
+      emit('message', { sessionId: 'b-r3-race-att', item: { kind: 'user', seq: 100, text: 'Switch to plan B' } })
+      emit('message', { sessionId: 'b-r3-race-att', item: { kind: 'bot', seq: 101, attemptId: 'A', text: 'Stale reply A.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'stale A carrying correlated attemptId must be swallowed after steer user/message')
+      emit('stream', { sessionId: 'b-r3-race-att', attemptId: 'B', phase: 'start' })
+      emit('message', { sessionId: 'b-r3-race-att', item: { kind: 'bot', seq: 102, attemptId: 'B', text: 'Fresh plan B.' } })
+      await tick()
+      assert.deepEqual(spoken, ['Fresh plan B.'])
+      session.stop()
+    }
+    {
+      // 6b. Via seq causality (msgSeq < lastUserMessageSeq) when settled A lacks attemptId:
+      const { session, emit, spoken, speakUser } = await makeHarness('b-r3-race-seq')
+      emit('stream', { sessionId: 'b-r3-race-seq', attemptId: 'A', phase: 'start' })
+      await speakUser('Switch to plan B')
+      emit('stream', { sessionId: 'b-r3-race-seq', attemptId: 'A', phase: 'end' })
+      emit('message', { sessionId: 'b-r3-race-seq', item: { kind: 'user', seq: 100, text: 'Switch to plan B' } })
+      emit('message', { sessionId: 'b-r3-race-seq', item: { kind: 'bot', seq: 99, text: 'Out-of-order stale reply A.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'stale A with seq < lastUserMessageSeq must be swallowed')
+      emit('message', { sessionId: 'b-r3-race-seq', item: { kind: 'bot', seq: 101, text: 'Post-steer reply B.' } })
+      await tick()
+      assert.deepEqual(spoken, ['Post-steer reply B.'])
+      session.stop()
+    }
+    {
+      // 6c. Via retired (turn, step) correlation when settled A lacks attemptId and arrives after steer user/message:
+      const { session, emit, spoken, speakUser } = await makeHarness('b-r3-race-turn')
+      emit('stream', { sessionId: 'b-r3-race-turn', attemptId: 'A', phase: 'start', turn: 5, step: 1 })
+      await speakUser('Switch to plan B')
+      emit('stream', { sessionId: 'b-r3-race-turn', attemptId: 'A', phase: 'end', turn: 5, step: 1 })
+      emit('message', { sessionId: 'b-r3-race-turn', item: { kind: 'user', seq: 200, turn: 5, text: 'Switch to plan B' } })
+      emit('message', { sessionId: 'b-r3-race-turn', item: { kind: 'bot', seq: 201, turn: 5, step: 1, text: 'Stale step-1 reply A.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'stale A matching retired (turn, step) must be swallowed')
+      emit('message', { sessionId: 'b-r3-race-turn', item: { kind: 'bot', seq: 202, turn: 5, step: 2, text: 'Post-steer step-2 reply B.' } })
+      await tick()
+      assert.deepEqual(spoken, ['Post-steer step-2 reply B.'])
+      session.stop()
+    }
+    {
+      // 6d. End-to-end host feed.js -> Cascade Live: feed correlates attemptId across steer user/message race.
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-live-r3-'))
+      const team = {
+        version: 1,
+        mainBotIds: ['m1'],
+        revision: 1,
+        bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 } },
+        rooms: {},
+        exchanges: [],
+        exchangeTurns: {},
+        questions: {},
+      }
+      writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+      const ctx = fakeContext()
+      const routes = {}
+      const origReg = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (options) => { routes[options.path] = options; return origReg(options) }
+      const rt = apply(ctx, { home })
+      try {
+        await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }) }))
+        const spoken = []
+        const recBefore = recognizers.length
+        const session = createCascadeLiveSession({
+          sessionId: 'm1',
+          actions: {
+            send: async () => {},
+            synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+            watchStream: (_sid, fn) => rt.subscribeFeed((ev, data) => { if (data?.sessionId === 'm1') fn(ev, data) }),
+          },
+          getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+          getRunning: () => true,
+        })
+        await session.start()
+        const rec = recognizers[recBefore]
+        const emitFeedStream = (frame) => {
+          for (const listener of ctx.listeners.get('agent/assistant-stream') ?? []) {
+            if (listener.length < 2) listener({ agent: { id: 'm1' }, frame })
+          }
+        }
+        const onSessionEvent = (ctx.listeners.get('session/event') ?? []).find(fn => String(fn).includes("publish('message'"))
+        assert.ok(onSessionEvent, 'feed.js session/event listener registered')
+
+        emitFeedStream({ type: 'start', attemptId: 'e2e-A', turn: 1, step: 1 })
+        rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Switch to B' } }] })
+        await tick()
+        emitFeedStream({ type: 'end', attemptId: 'e2e-A', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 50 } })
+        onSessionEvent({ id: 'm1' }, { type: 'user/message', seq: 51, time: 100, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Switch to B' }] } })
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 50, time: 101, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Stale reply from A.' }] } } })
+        await tick()
+        assert.deepEqual(spoken, [], 'end-to-end feed.js -> Cascade must swallow stale A after steer user/message commit')
+
+        emitFeedStream({ type: 'start', attemptId: 'e2e-B', turn: 1, step: 2 })
+        emitFeedStream({ type: 'end', attemptId: 'e2e-B', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 52 } })
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 52, time: 102, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Fresh reply from B.' }] } } })
+        await tick()
+        assert.deepEqual(spoken, ['Fresh reply from B.'])
+        session.stop()
+      } finally {
+        await ctx.dispose()
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      }
+    }
   } finally {
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)

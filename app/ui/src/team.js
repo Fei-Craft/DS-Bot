@@ -816,7 +816,13 @@ export function createTeam({ onPluginsChange } = {}) {
               }
               skippedAttempts.delete(key)
               if (!isReplay) {
-                listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+                listener('stream', {
+                  sessionId,
+                  attemptId: data.attemptId,
+                  phase: 'start',
+                  ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+                  ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+                })
               }
               return
             }
@@ -824,7 +830,13 @@ export function createTeam({ onPluginsChange } = {}) {
               if (skippedAttempts.delete(key)) return
               if (!attemptBuffers.has(key)) return
               attemptBuffers.delete(key)
-              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'end' })
+              listener('stream', {
+                sessionId,
+                attemptId: data.attemptId,
+                phase: 'end',
+                ...(Number.isInteger(data.turn) ? { turn: data.turn } : {}),
+                ...(Number.isInteger(data.step) ? { step: data.step } : {}),
+              })
               return
             }
             if (typeof data.text === 'string' && data.text !== '') {

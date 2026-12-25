@@ -157,10 +157,83 @@ export function install(rt) {
   // Attempts being streamed, by id. A turn that answers another Bot is hidden from the
   // chat (turns.js marks it before the model is called), so its text is not streamed.
   const writing = new Map()
+  // Recently ended attempts per session (bounded) so `session/event` `assistant/message`
+  // items still carry their originating `attemptId` even when `agent/assistant-stream`
+  // `end` fires before the settled message commits (e.g. during a mid-work steer race).
+  const recentEndedAttempts = new Map()
+  const recordEndedAttempt = (sessionId, attemptId, entry, outcome) => {
+    if (!sessionId || typeof attemptId !== 'string' || attemptId === '') return
+    if (outcome?.kind === 'abandoned') return
+    if (outcome?.kind === 'committed' && outcome.eventType !== undefined && outcome.eventType !== 'assistant/message') return
+    const committedSeq = outcome?.kind === 'committed' && Number.isInteger(outcome.seq) ? outcome.seq : undefined
+    const list = recentEndedAttempts.get(sessionId) ?? []
+    const now = Date.now()
+    while (list.length > 0 && now - list[0].endedAt > WRITING_TTL_MS) list.shift()
+    list.push({
+      attemptId,
+      turn: entry.turn,
+      step: entry.step,
+      committedSeq,
+      matchedSeq: entry.matchedSeq,
+      afterUserMessage: false,
+      endedAt: now,
+    })
+    if (list.length > 8) list.shift()
+    recentEndedAttempts.set(sessionId, list)
+  }
+  const resolveBotAttemptId = (sessionId, event, raw) => {
+    const seq = Number.isInteger(event?.seq) ? event.seq : (Number.isInteger(raw?.seq) ? raw.seq : undefined)
+    const eventTurn = Number.isInteger(event?.data?.turn)
+      ? event.data.turn
+      : (Number.isInteger(raw?.turn) ? raw.turn : undefined)
+    const eventStep = Number.isInteger(event?.data?.step)
+      ? event.data.step
+      : (Number.isInteger(raw?.step) ? raw.step : undefined)
+    const compatible = entry => (
+      (eventTurn === undefined || entry.turn === undefined || entry.turn === eventTurn)
+      && (eventStep === undefined || entry.step === undefined || entry.step === eventStep)
+    )
+    const ended = recentEndedAttempts.get(sessionId)
+    if (ended && seq !== undefined) {
+      for (let i = ended.length - 1; i >= 0; i -= 1) {
+        if (ended[i].committedSeq === seq) {
+          ended[i].matchedSeq = seq
+          return ended[i].attemptId
+        }
+      }
+    }
+    let activeMatch = null
+    let activeEntry = null
+    for (const [id, entry] of writing) {
+      if (entry.sessionId === sessionId && compatible(entry) && (entry.matchedSeq === undefined || (seq !== undefined && entry.matchedSeq === seq))) {
+        activeMatch = id
+        activeEntry = entry
+      }
+    }
+    if (activeMatch !== null) {
+      if (seq !== undefined) activeEntry.matchedSeq = seq
+      return activeMatch
+    }
+    if (ended) {
+      const now = Date.now()
+      for (let i = ended.length - 1; i >= 0; i -= 1) {
+        const entry = ended[i]
+        if (now - entry.endedAt > WRITING_TTL_MS) continue
+        if (entry.committedSeq !== undefined && seq !== undefined && entry.committedSeq !== seq) continue
+        if (entry.matchedSeq !== undefined && (seq === undefined || entry.matchedSeq !== seq)) continue
+        if (!compatible(entry)) continue
+        if (entry.afterUserMessage && (eventTurn === undefined || entry.turn === undefined)) continue
+        if (seq !== undefined) entry.matchedSeq = seq
+        return entry.attemptId
+      }
+    }
+    return undefined
+  }
   // An attempt that goes away without its own `end` frame still has to say so: a client
   // that shows the text until `end` (the phone, the desktop) would keep it on screen.
-  const dropWriting = (id, entry) => {
+  const dropWriting = (id, entry, { recordEnded = true } = {}) => {
     writing.delete(id)
+    if (recordEnded) recordEndedAttempt(entry.sessionId, id, entry)
     publish('stream', { botId: entry.botId, sessionId: entry.sessionId, attemptId: id, phase: 'end' })
   }
   const pruneWriting = (now = Date.now()) => {
@@ -169,11 +242,12 @@ export function install(rt) {
       if (now - entry.updatedAt > WRITING_TTL_MS) dropWriting(id, entry)
     }
   }
-  const clearWritingFor = (sessionId) => {
+  const clearWritingFor = (sessionId, { dropRecent = false } = {}) => {
     if (sessionId === undefined) return
     for (const [id, entry] of writing) {
-      if (entry.sessionId === sessionId) dropWriting(id, entry)
+      if (entry.sessionId === sessionId) dropWriting(id, entry, { recordEnded: !dropRecent })
     }
+    if (dropRecent) recentEndedAttempts.delete(sessionId)
   }
 
   const feedHello = (extra = {}) => ({
@@ -184,7 +258,7 @@ export function install(rt) {
   // What a subscriber is told when it opens: `hello`, then every attempt still being
   // written. The attempts are read before the first callback runs, so a chunk that arrives
   // while `hello` is delivered is not both part of this snapshot and a live event.
-  const snapshot = () => [...writing].map(([attemptId, { text, updatedAt: _updatedAt, ...target }]) => ({ attemptId, target, text }))
+  const snapshot = () => [...writing].map(([attemptId, { botId, sessionId, text }]) => ({ attemptId, target: { botId, sessionId }, text }))
   const replay = (listener, attempts = snapshot()) => {
     listener('hello', feedHello())
     for (const { attemptId, target, text } of attempts) {
@@ -276,10 +350,10 @@ export function install(rt) {
     if (rt.selfOf(agent.id) !== undefined || rt.agentOf?.(agent.id) !== undefined) live()
   })
   ctx.on?.('agent/disposed', ({ agent }) => {
-    clearWritingFor(agent?.id)
+    clearWritingFor(agent?.id, { dropRecent: true })
   })
   rt.onSessionReleased?.((id) => {
-    clearWritingFor(id)
+    clearWritingFor(id, { dropRecent: true })
   })
 
   ctx.on('session/event', (session, event) => {
@@ -290,10 +364,19 @@ export function install(rt) {
     if (rt.taskOwners?.has(session.id)) return
     const botId = rt.chatOwners.get(session.id)
     if (botId === undefined) return
+    if (event?.type === 'user/message') {
+      const ended = recentEndedAttempts.get(session.id)
+      if (ended) for (const entry of ended) entry.afterUserMessage = true
+    }
     const items = rt.displayItems(session.id, [event], session)
+    const botItem = event?.type === 'assistant/message' ? items.find(entry => entry?.kind === 'bot') : undefined
+    const botAttemptId = botItem ? resolveBotAttemptId(session.id, event, botItem) : undefined
     for (let block = 0; block < items.length; block += 1) {
       const raw = items[block]
-      const item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
+      let item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
+      if (raw?.kind === 'bot' && botAttemptId !== undefined && item.attemptId === undefined) {
+        item = { ...item, attemptId: botAttemptId }
+      }
       publish('message', { botId, sessionId: session.id, item })
     }
     if (event.type === 'tool/call') live()
@@ -306,7 +389,15 @@ export function install(rt) {
       pruneWriting(now)
       const botId = rt.chatOwners.get(agent.id)
       if (botId === undefined || (state.exchangeTurns[agent.id] ?? []).includes(frame.turn)) return
-      writing.set(frame.attemptId, { botId, sessionId: agent.id, text: '', updatedAt: now })
+      writing.set(frame.attemptId, {
+        botId,
+        sessionId: agent.id,
+        text: '',
+        turn: Number.isInteger(frame.turn) ? frame.turn : undefined,
+        step: Number.isInteger(frame.step) ? frame.step : undefined,
+        matchedSeq: undefined,
+        updatedAt: now,
+      })
       publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start' })
       return
     }
@@ -321,6 +412,7 @@ export function install(rt) {
     }
     else if (frame.type === 'end') {
       writing.delete(frame.attemptId)
+      recordEndedAttempt(target.sessionId, frame.attemptId, target, frame.outcome)
       publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, phase: 'end' })
     }
   })
