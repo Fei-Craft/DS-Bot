@@ -649,6 +649,38 @@ export function install(rt) {
   // so an opt-out or terminal result rejected on the first hook cannot be re-registered on the second.
   /** @type {Map<string, Map<string, {ignored:boolean, childSessionId?:string}>>} */
   const settledCreateSessionCalls = new Map()
+  // Owning workId of PTC program calls (`run_code` / `cua_run_code`) per session so
+  // background/yielded scripts dispatching `create_session` after their parent turn ends
+  // retain their `#W` ownership (or stay foreground if started in a user turn) (#4620).
+  /** @type {Map<string, Map<string, {workId?:string, parentTurn?:number}>>} */
+  const ptcCallWorkOwner = new Map()
+
+  const rememberPtcCallWorkOwner = (sessionId, callId, owner) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof callId !== 'string' || callId === '') return
+    let map = ptcCallWorkOwner.get(sessionId)
+    if (map === undefined) ptcCallWorkOwner.set(sessionId, map = new Map())
+    map.set(callId, owner)
+    if (map.size > STOPPED_KEPT) map.delete(map.keys().next().value)
+  }
+
+  const lookupPtcCallWorkOwner = (sessionId, parentCallId, rootCallId) => {
+    const map = ptcCallWorkOwner.get(sessionId)
+    if (map === undefined) return undefined
+    if (typeof parentCallId === 'string' && parentCallId !== '' && map.has(parentCallId)) {
+      return map.get(parentCallId)
+    }
+    if (typeof rootCallId === 'string' && rootCallId !== '' && map.has(rootCallId)) {
+      return map.get(rootCallId)
+    }
+    return undefined
+  }
+
+  const isTerminalTrackedWork = (workId) => {
+    if (typeof workId !== 'string' || workId === '' || workId.startsWith('fg:')) return false
+    const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    const work = db && !db.isClosed?.() ? db.getWork?.(workId) : undefined
+    return work !== undefined && ['done', 'failed', 'stopped'].includes(work.status)
+  }
   // Bounded suppression set for stopped, cancelled, or timed-out dispatched child sessions
   // so queued or late receipts never escape into unowned user-visible DM turns (#4620).
   // Mirrored to `state.stoppedDispatchedSessions` with bounded TTL so suppression survives restarts.
@@ -1332,7 +1364,7 @@ export function install(rt) {
     return false
   }
 
-  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError }) => {
+  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError, parentCallId, rootCallId }) => {
     if (!isCreateSessionTool(name)) return
     const pendingMap = pendingCreateSessionCalls.get(parentSessionId)
     const pending = callId !== undefined ? pendingMap?.get(callId) : undefined
@@ -1377,7 +1409,19 @@ export function install(rt) {
     const existingSynthetic = callId !== undefined
       ? dispatchedSessionsByParent.get(parentSessionId)?.get(`call:${callId}`)
       : undefined
-    const workId = pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry)
+    const ptcOwner = pending?.ownerKnown === true
+      ? { workId: pending.workId, parentTurn: pending.parentTurn }
+      : lookupPtcCallWorkOwner(parentSessionId, parentCallId, rootCallId)
+    const workId = ptcOwner !== undefined
+      ? ptcOwner.workId
+      : (pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry))
+    if (typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:') && isTerminalTrackedWork(workId)) {
+      if (typeof childSessionId === 'string' && childSessionId !== '') {
+        suppressDispatchedChild(parentSessionId, childSessionId)
+      }
+      ignoreCall()
+      return
+    }
     if (typeof workId !== 'string' || workId === '' || workId.startsWith('fg:')) {
       if (typeof childSessionId === 'string' && childSessionId !== '') {
         forgetStoppedDispatched(childSessionId)
@@ -1392,7 +1436,7 @@ export function install(rt) {
       childSessionId,
       callId,
       workId,
-      parentTurn: pending?.parentTurn ?? parentEntry?.turn,
+      parentTurn: pending?.parentTurn ?? ptcOwner?.parentTurn ?? parentEntry?.turn,
       label,
       since: pending?.since ?? Date.now(),
     })
@@ -1503,6 +1547,13 @@ export function install(rt) {
 
   const moveDispatchedSessions = (fromSessionId, toSessionId) => {
     if (typeof fromSessionId !== 'string' || fromSessionId === '' || typeof toSessionId !== 'string' || toSessionId === '' || fromSessionId === toSessionId) return 0
+    const fromPtc = ptcCallWorkOwner.get(fromSessionId)
+    if (fromPtc !== undefined && fromPtc.size > 0) {
+      ptcCallWorkOwner.delete(fromSessionId)
+      let toPtc = ptcCallWorkOwner.get(toSessionId)
+      if (toPtc === undefined) ptcCallWorkOwner.set(toSessionId, toPtc = new Map())
+      for (const [k, v] of fromPtc) toPtc.set(k, v)
+    }
     const fromMap = dispatchedSessionsByParent.get(fromSessionId)
     if (fromMap === undefined || fromMap.size === 0) return 0
     dispatchedSessionsByParent.delete(fromSessionId)
@@ -1571,6 +1622,7 @@ export function install(rt) {
     pendingCreateSessionCalls.clear()
     pendingCloseSessionCalls.clear()
     settledCreateSessionCalls.clear()
+    ptcCallWorkOwner.clear()
   }
   ctx.effect?.(() => () => clearAllDispatchedSessions(), 'ds-bot: dispatched session cleanup')
   rt.activeRoomSubagentTurn = (id, { since, turn, afterSince } = {}) => {
@@ -4083,10 +4135,15 @@ export function install(rt) {
         const rawArgs = String(event.data?.arguments ?? '')
         startCall(id, entry, callId, name, rawArgs, event.seq, event.time)
         // A program is as quick as the tools it runs, so its sub-calls decide `worked`;
-        // still track `run_code` / `cua_run_code` in `pendingArgs` so repeated failing programs pause.
+        // still track `run_code` / `cua_run_code` in `pendingArgs` so repeated failing programs pause,
+        // and record its owning `#W` work so background PTC `create_session` calls keep ownership (#4620).
         if (PROGRAM_TOOLS.has(name)) {
           if (callId !== undefined) {
             guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: true })
+            rememberPtcCallWorkOwner(id, callId, {
+              workId: resolveActiveWorkId(id, entry),
+              parentTurn: entry.turn,
+            })
           }
           break
         }
@@ -4136,14 +4193,21 @@ export function install(rt) {
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (subCallId !== undefined) {
           guardOf(id).pendingArgs.set(subCallId, { name, sig: callSignatureOf(name, rawArgs) })
-          if (isCreateSessionTool(name)) {
+          const ptcOwner = lookupPtcCallWorkOwner(id, parentCallId, rootCallId)
+          if (PROGRAM_TOOLS.has(name)) {
+            rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? {
+              workId: resolveActiveWorkId(id, entry),
+              parentTurn: entry.turn,
+            })
+          } else if (isCreateSessionTool(name)) {
             let map = pendingCreateSessionCalls.get(id)
             if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
             map.set(subCallId, {
               name,
               args: safeParseJsonObject(event.data?.arguments ?? rawArgs),
-              workId: resolveActiveWorkId(id, entry),
-              parentTurn: entry.turn,
+              workId: ptcOwner !== undefined ? ptcOwner.workId : resolveActiveWorkId(id, entry),
+              ownerKnown: ptcOwner !== undefined,
+              parentTurn: ptcOwner?.parentTurn ?? entry.turn,
               since: event.time ?? Date.now(),
             })
           } else if (isCloseSessionTool(name)) {
@@ -4216,6 +4280,8 @@ export function install(rt) {
               name: ptcToolName,
               content: event.data?.content,
               isError: ptcIsError,
+              parentCallId: event.data?.parentCallId,
+              rootCallId: event.data?.rootCallId,
             })
           } else if (isCloseSessionTool(ptcToolName)) {
             recordCloseSessionResult(id, {

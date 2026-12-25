@@ -2546,3 +2546,120 @@ test('#4620-R25: persisted foreground helpers stay excluded after restart, and c
   assert.ok(cancelledApprovals.includes('idle-child-timeout'), 'idle child pending approvals must be cancelled on timeout')
   await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(w3Id).workRef, reason: 'cleanup' }, 'a')
 })
+
+test('#4620-R26: background PTC run_code retains #W ownership after parent turn ends, while foreground PTC stays isolated and cancelled #W tears down late PTC child', async (t) => {
+  const { rt, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
+
+  // Mock a background job keeping `#W1` waiting after Turn 1 ends.
+  let bgJobRunning = true
+  const origRunningJobs = rt.runningJobs
+  rt.runningJobs = sid => (sid === 'b' && bgJobRunning ? [{ id: 'ptc-job-1', status: 'running' }] : (origRunningJobs?.(sid) ?? []))
+
+  // 1) Bot A delegates `#W1` to Bot B; Bot B starts `run_code` (`ptc-bg-1`) in Turn 1,
+  //    then Turn 1 ends while `ptc-job-1` keeps `#W1` in `waiting` (clearing `entry.info` & activeClaims).
+  await tool('delegate_work', { to: 'Writer', goal: 'Background PTC create_session ownership', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'ptc-bg-1', name: 'run_code', arguments: '{"code":"spawnReview()"}' })
+  emit('b', 'assistant/message', assistantText('Running background script.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting', 'W1 waits on background run_code job')
+  assert.equal(rt.activeWorkIdOf('b'), undefined, 'active claim cleared after Turn 1 end')
+
+  // Background `ptc-bg-1` NOW dispatches `create_session` AFTER Turn 1 ended!
+  emit('b', 'tool/ptc-dispatch-start', {
+    subCallId: 'sub-bg-1',
+    parentCallId: 'ptc-bg-1',
+    rootCallId: 'ptc-bg-1',
+    name: 'create_session',
+    arguments: { title: 'bg-ptc-reviewer' },
+  })
+  emit('b', 'tool/ptc-dispatch', {
+    subCallId: 'sub-bg-1',
+    parentCallId: 'ptc-bg-1',
+    rootCallId: 'ptc-bg-1',
+    name: 'create_session',
+    content: [{ type: 'text', text: '{"session_id":"ptc-bg-child-1"}' }],
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true, 'background PTC create_session must retain #W1 ownership after parent turn end')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions?.[0]?.childSessionId, 'ptc-bg-child-1', 'must persist into #W1 meta.dispatchedSessions')
+  assert.equal(rt.state.foregroundDispatchedSessions?.['ptc-bg-child-1'], undefined, 'must NOT be misclassified as foreground helper')
+
+  // Even after the background `run_code` job finishes, `#W1` must stay `waiting` until `ptc-bg-child-1` sends its receipt.
+  bgJobRunning = false
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // Receipt from `ptc-bg-child-1` adopts Turn 2 and completes `#W1` cleanly.
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Background PTC review passed.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'ptc-bg-child-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'running')
+  emit('b', 'assistant/message', assistantText('Background PTC review completed and verified.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // 2) Opposite isolation: foreground user turn starts `run_code` (`ptc-fg-1`), which later
+  //    dispatches `create_session` DURING an unrelated `#W2` turn -> must stay foreground, NOT attach to `#W2`.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Run my foreground script' }], source: { kind: 'user' } })
+  emit('b', 'tool/call', { callId: 'ptc-fg-1', name: 'run_code', arguments: '{"code":"fgHelper()"}' })
+  emit('b', 'assistant/message', assistantText('Started foreground script.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+  await tool('delegate_work', { to: 'Writer', goal: 'Unrelated #W2 during foreground PTC', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id))
+  const w2Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id)
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/ptc-dispatch-start', {
+    subCallId: 'sub-fg-1',
+    parentCallId: 'ptc-fg-1',
+    rootCallId: 'ptc-fg-1',
+    name: 'create_session',
+    arguments: { title: 'fg-ptc-helper' },
+  })
+  emit('b', 'tool/ptc-dispatch', {
+    subCallId: 'sub-fg-1',
+    parentCallId: 'ptc-fg-1',
+    rootCallId: 'ptc-fg-1',
+    name: 'create_session',
+    content: [{ type: 'text', text: '{"session_id":"ptc-fg-child-1"}' }],
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), false, 'foreground PTC create_session must NOT hijack unrelated #W2')
+  assert.ok(rt.state.foregroundDispatchedSessions?.['ptc-fg-child-1'] > Date.now(), 'must be recorded as foreground helper')
+
+  // 3) Dying background `#W2` PTC script calling `create_session` AFTER `#W2` was cancelled
+  //    must tear down the late child instead of tracking it or leaking it as foreground.
+  emit('b', 'tool/call', { callId: 'ptc-w2-dying', name: 'run_code', arguments: '{"code":"lateSpawn()"}' })
+  emit('b', 'assistant/message', assistantText('Working on W2.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
+
+  const dyingChild = agentOf('ptc-dying-child-1')
+  dyingChild.status = 'running'
+  emit('b', 'tool/ptc-dispatch-start', {
+    subCallId: 'sub-dying-1',
+    parentCallId: 'ptc-w2-dying',
+    rootCallId: 'ptc-w2-dying',
+    name: 'create_session',
+    arguments: { title: 'dying-ptc-child' },
+  })
+  emit('b', 'tool/ptc-dispatch', {
+    subCallId: 'sub-dying-1',
+    parentCallId: 'ptc-w2-dying',
+    rootCallId: 'ptc-w2-dying',
+    name: 'create_session',
+    content: [{ type: 'text', text: '{"session_id":"ptc-dying-child-1"}' }],
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), false, 'terminal #W2 must NOT track late PTC child')
+  assert.ok(dyingChild.calls.some(([k]) => k === 'cancel'), 'late PTC child from terminal #W2 must be cancelled/suppressed')
+  assert.ok(rt.state.stoppedDispatchedSessions?.['ptc-dying-child-1'] > Date.now(), 'late PTC child must be tombstoned')
+})
