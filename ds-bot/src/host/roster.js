@@ -2248,8 +2248,14 @@ export function install(rt) {
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
     // Fence the deletion with the team write lease up front: a read-only host or one that
     // lost the state lock must fail before any turn is stopped or any Session archived.
+    // The captured lease is re-asserted before the irreversible state mutation and before
+    // the state.json commit: the cascade in between awaits hooks, work cancellation,
+    // memory archiving and session release, and a host that stalls past homeLock's stale
+    // window can lose the team to another dsh mid-flight, like deleteRoomInner.
+    let writeLease
     if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
-      rt.assertTeamWriteLease(rt.teamWriteLease(), 'deleteBot')
+      writeLease = rt.teamWriteLease()
+      rt.assertTeamWriteLease(writeLease, 'deleteBot')
     }
     deleting.add(id)
     try {
@@ -2284,6 +2290,7 @@ export function install(rt) {
         ? []
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
       try {
+        if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
@@ -2356,6 +2363,7 @@ export function install(rt) {
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
           delete closedArchive.archiving
         }
+        if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
         const failed = await saveForDelete()
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
