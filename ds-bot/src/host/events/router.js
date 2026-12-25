@@ -10,7 +10,7 @@
 //   dead-letter replay, and read-only host enforcement.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { writeFileFlushedSync } from '../files.js'
 import { within } from '../folders.js'
@@ -23,6 +23,50 @@ import {
   formatEventEnvelope,
 } from './envelope.js'
 import { TERMINAL_DECISION_OUTCOMES, monthKey, prevMonthKey } from './ledger.js'
+
+const nativeRealpathSync = realpathSync.native ?? realpathSync
+
+export function foldHostPath(p, platform = process.platform) {
+  return platform === 'win32' ? String(p).toLowerCase() : String(p)
+}
+
+export function sameHostPath(a, b, platform = process.platform) {
+  return foldHostPath(a, platform) === foldHostPath(b, platform)
+}
+
+export function resolveRealOrAncestor(p, realpathFn = nativeRealpathSync) {
+  const abs = resolve(String(p))
+  // Only genuine absence (ENOENT) or a non-directory ancestor segment (ENOTDIR)
+  // justifies climbing toward an existing ancestor. Permission errors (EACCES/EPERM),
+  // symlink loops (ELOOP), and every other failure must stop the climb immediately so
+  // they surface as the unresolved input instead of being silently masked as "missing".
+  const missing = err => err?.code === 'ENOENT' || err?.code === 'ENOTDIR'
+  try { return realpathFn(abs) } catch (err) {
+    if (!missing(err)) return abs
+  }
+  const tail = []
+  for (let at = abs; ;) {
+    const parent = dirname(at)
+    if (parent === at) return abs
+    tail.unshift(basename(at))
+    at = parent
+    try { return join(realpathFn(at), ...tail) } catch (err) {
+      if (!missing(err)) return abs
+    }
+  }
+}
+
+export function realOrResolve(p) {
+  return resolveRealOrAncestor(p, nativeRealpathSync)
+}
+
+export function pathsOverlap(a, b) {
+  const ra = realOrResolve(a)
+  const rb = realOrResolve(b)
+  const aa = resolve(String(a))
+  const ab = resolve(String(b))
+  return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
+}
 
 export const WATCH_KINDS = Object.freeze([
   'session',
@@ -818,19 +862,6 @@ export function createEventRouter(rt, eventLedger, {
     return watch?.config?.fastPath ?? watch?.fastPath ?? { maxPerHour: DEFAULT_MAX_PER_HOUR, coalesceMs: DEFAULT_COALESCE_MS }
   }
 
-  function realOrResolve(p) {
-    const abs = resolve(String(p))
-    try { return (realpathSync.native ?? realpathSync)(abs) } catch { return abs }
-  }
-
-  function pathsOverlap(a, b) {
-    const ra = realOrResolve(a)
-    const rb = realOrResolve(b)
-    const aa = resolve(String(a))
-    const ab = resolve(String(b))
-    return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
-  }
-
   function unwrapWorkRecord(raw, fallbackId) {
     if (!raw || typeof raw !== 'object') return null
     const inner = raw.dbWork ?? raw.work ?? raw
@@ -937,7 +968,7 @@ export function createEventRouter(rt, eventLedger, {
         if (roomDir) rawAllowed.push(roomDir)
       }
     }
-    const allowed = rawAllowed.filter(Boolean).map(realOrResolve)
+    const allowed = rawAllowed.filter(Boolean).map(dir => realOrResolve(dir))
     if (allowed.length === 0) return false
     const candidateReal = realOrResolve(folderPath)
     return allowed.some(root => within(candidateReal, root))
