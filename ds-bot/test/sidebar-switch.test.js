@@ -2473,4 +2473,36 @@ test('hostChromeTop and installFrameWatch measure Windows DSH top chrome and cle
     document.querySelector('.x_centerCol').getBoundingClientRect = () => ({ top: 44, bottom: 800, height: 756, width: 390 })
     assert.equal(hostChromeTop(document), 0)
   })
+
+  // 6. Lightweight mock document / documentElement without getAttribute, hasAttribute,
+  // querySelector, getBoundingClientRect, or style.removeProperty never throws during installFrameWatch.
+  assert.equal(hostChromeTop({
+    documentElement: { dataset: {}, style: { setProperty() {} } },
+    body: { dataset: {} },
+  }), 0)
+  assert.equal(hostChromeTop({
+    documentElement: { dataset: {}, hasAttribute: () => false },
+    body: { dataset: {} },
+    querySelector: () => ({}),
+  }), 0)
+  const prevDoc = sandbox.document
+  const prevWin = sandbox.window
+  const prevMO = sandbox.MutationObserver
+  try {
+    sandbox.document = {
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      body: { dataset: {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    sandbox.window = { innerWidth: 1280, addEventListener() {}, removeEventListener() {} }
+    sandbox.MutationObserver = class { observe() {} disconnect() {} }
+    const frame = createSource({ viewport: 1280, sidebarWidth: 280, collapsedWidth: 0, collapsed: false })
+    const stop = installFrameWatch(frame)
+    stop()
+  } finally {
+    sandbox.document = prevDoc
+    sandbox.window = prevWin
+    sandbox.MutationObserver = prevMO
+  }
 })

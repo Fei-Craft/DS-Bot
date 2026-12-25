@@ -112002,18 +112002,20 @@ function useWindowSize() {
   return size;
 }
 function pagesBox({ width, height }, fit3) {
-  const style = getComputedStyle(document.body);
+  const style = typeof getComputedStyle === "function" ? getComputedStyle(document.body) : null;
   const read = (name) => {
-    const raw = style.getPropertyValue(name).trim();
+    const raw = (typeof style?.getPropertyValue === "function" ? style.getPropertyValue(name) : "").trim();
     const parsed = Number.parseFloat(raw);
     if (Number.isFinite(parsed)) return parsed;
-    if (raw && typeof document.createElement === "function") {
+    if (raw && typeof document.createElement === "function" && typeof document.body?.appendChild === "function") {
       const probe = document.createElement("div");
-      probe.style.cssText = `position:fixed;visibility:hidden;pointer-events:none;height:var(${name},0px)`;
-      document.body.appendChild(probe);
-      const resolved = Number.parseFloat(getComputedStyle(probe).height) || 0;
-      probe.remove();
-      return resolved;
+      if (probe?.style) {
+        probe.style.cssText = `position:fixed;visibility:hidden;pointer-events:none;height:var(${name},0px)`;
+        document.body.appendChild(probe);
+        const resolved = Number.parseFloat(typeof getComputedStyle === "function" ? getComputedStyle(probe)?.height : "") || 0;
+        probe.remove?.();
+        return resolved;
+      }
     }
     return 0;
   };
@@ -115200,11 +115202,15 @@ function parseCssPx(value) {
 function validHostChrome(px) {
   return Number.isFinite(px) && px >= HOST_CHROME_MIN && px <= HOST_CHROME_MAX ? Math.round(px) : 0;
 }
+var hasAttr = (el, name) => typeof el?.hasAttribute === "function" && Boolean(el.hasAttribute(name));
+var getAttr = (el, name) => typeof el?.getAttribute === "function" ? el.getAttribute(name) : null;
+var queryOne = (node, selector) => typeof node?.querySelector === "function" ? node.querySelector(selector) : null;
+var cssVar = (style, name) => typeof style?.getPropertyValue === "function" ? style.getPropertyValue(name) : "";
 function hostChromeTop(doc = typeof document === "undefined" ? null : document) {
   if (!doc?.documentElement) return 0;
   const root = doc.documentElement;
-  if (root.hasAttribute("data-fullscreen") || root.getAttribute("data-dsh-app-layout") === "drawer") return 0;
-  const desktopPlatform = doc.querySelector?.("[data-desktop-platform]")?.getAttribute?.("data-desktop-platform") ?? "";
+  if (hasAttr(root, "data-fullscreen") || getAttr(root, "data-dsh-app-layout") === "drawer") return 0;
+  const desktopPlatform = getAttr(queryOne(doc, "[data-desktop-platform]"), "data-desktop-platform") ?? "";
   if (root.dataset?.platform === "darwin" || desktopPlatform === "darwin") return 0;
   const nav = doc.defaultView?.navigator ?? (typeof navigator !== "undefined" ? navigator : void 0);
   const wco = nav?.windowControlsOverlay;
@@ -115212,7 +115218,7 @@ function hostChromeTop(doc = typeof document === "undefined" ? null : document) 
     const height = validHostChrome(wco.getTitlebarAreaRect()?.height);
     if (height > 0) return height;
   }
-  const center = doc.querySelector?.(HOST_CENTER_SELECTOR);
+  const center = queryOne(doc, HOST_CENTER_SELECTOR);
   if (center && typeof center.getBoundingClientRect === "function") {
     const rect = center.getBoundingClientRect();
     if (rect && rect.height > 0) {
@@ -115220,28 +115226,29 @@ function hostChromeTop(doc = typeof document === "undefined" ? null : document) 
       if (top > 0) return top;
     }
   }
-  const getStyle = doc.defaultView?.getComputedStyle ?? (typeof getComputedStyle === "function" ? getComputedStyle : null);
-  if (getStyle) {
-    const rootStyle = getStyle(root);
-    const rootHasTitlebar = validHostChrome(parseCssPx(rootStyle?.getPropertyValue?.("--dsh-windows-titlebar-height"))) > 0 || validHostChrome(parseCssPx(rootStyle?.getPropertyValue?.("--dsh-frame-chrome-top"))) > 0;
+  const view = doc.defaultView;
+  const readStyle = typeof view?.getComputedStyle === "function" ? (el) => view.getComputedStyle(el) : typeof getComputedStyle === "function" ? (el) => getComputedStyle(el) : null;
+  if (readStyle) {
+    const rootStyle = readStyle(root);
+    const rootHasTitlebar = validHostChrome(parseCssPx(cssVar(rootStyle, "--dsh-windows-titlebar-height"))) > 0 || validHostChrome(parseCssPx(cssVar(rootStyle, "--dsh-frame-chrome-top"))) > 0;
     if (!rootHasTitlebar) {
-      const probe = center ?? doc.querySelector?.('.dshDesktopFrame,[class*="_frame"]') ?? doc.body;
+      const probe = center ?? queryOne(doc, '.dshDesktopFrame,[class*="_frame"]') ?? doc.body;
       if (probe && probe !== root) {
-        const probeStyle = getStyle(probe);
+        const probeStyle = readStyle(probe);
         const fromVar = Math.max(
-          validHostChrome(parseCssPx(probeStyle?.getPropertyValue?.("--dsh-frame-chrome-top"))),
-          validHostChrome(parseCssPx(probeStyle?.getPropertyValue?.("--dsh-windows-titlebar-height")))
+          validHostChrome(parseCssPx(cssVar(probeStyle, "--dsh-frame-chrome-top"))),
+          validHostChrome(parseCssPx(cssVar(probeStyle, "--dsh-windows-titlebar-height")))
         );
         if (fromVar > 0) return fromVar;
       }
     }
   }
-  const isWin = root.hasAttribute("data-windows-titlebar") || doc.body?.dataset?.btOs === "windows" || desktopPlatform === "win32" || nav?.userAgentData?.platform === "Windows" || String(nav?.platform ?? "").startsWith("Win");
+  const isWin = hasAttr(root, "data-windows-titlebar") || doc.body?.dataset?.btOs === "windows" || desktopPlatform === "win32" || nav?.userAgentData?.platform === "Windows" || String(nav?.platform ?? "").startsWith("Win");
   if (isWin && typeof doc.querySelectorAll === "function") {
     let best = 0;
     for (const el of doc.querySelectorAll(HOST_TITLEBAR_SELECTOR)) {
-      if (el.closest?.(".bt-leftcol,.bt-panel,.bt-pane,.bt-ui-dialog-mask")) continue;
-      if (typeof el.getBoundingClientRect !== "function") continue;
+      if (typeof el?.closest === "function" && el.closest(".bt-leftcol,.bt-panel,.bt-pane,.bt-ui-dialog-mask")) continue;
+      if (typeof el?.getBoundingClientRect !== "function") continue;
       const rect = el.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) continue;
       if (rect.top <= 4) {
@@ -115253,30 +115260,30 @@ function hostChromeTop(doc = typeof document === "undefined" ? null : document) 
   }
   return 0;
 }
-var isDshDrawerLayout = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
+var isDshDrawerLayout = (column = typeof document === "undefined" ? null : queryOne(document, '[class*="_sidebarCol"]')) => {
   if (typeof document === "undefined") return false;
-  if (document.documentElement?.getAttribute?.("data-dsh-app-layout") === "drawer") return true;
-  if (column) return Boolean(column.closest?.("[data-sidebar-drawer]"));
-  return Boolean(document.querySelector?.("[data-sidebar-drawer]"));
+  if (getAttr(document.documentElement, "data-dsh-app-layout") === "drawer") return true;
+  if (column) return typeof column.closest === "function" && Boolean(column.closest("[data-sidebar-drawer]"));
+  return Boolean(queryOne(document, "[data-sidebar-drawer]"));
 };
 var hasOpenDshDrawer = () => {
   if (typeof document === "undefined") return false;
-  if (document.documentElement?.getAttribute?.("data-dsh-app-layout") === "drawer") return false;
-  return Boolean(document.querySelector?.("[data-sidebar-drawer]:not([data-sidebar-collapsed])"));
+  if (getAttr(document.documentElement, "data-dsh-app-layout") === "drawer") return false;
+  return Boolean(queryOne(document, "[data-sidebar-drawer]:not([data-sidebar-collapsed])"));
 };
-var sidebarTrackWidth = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
+var sidebarTrackWidth = (column = typeof document === "undefined" ? null : queryOne(document, '[class*="_sidebarCol"]')) => {
   if (!column) return null;
-  const track = column.closest?.(DESKTOP_SIDEBAR_SURFACE) ?? column;
-  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
+  const track = (typeof column.closest === "function" ? column.closest(DESKTOP_SIDEBAR_SURFACE) : null) ?? column;
+  const position = typeof getComputedStyle === "function" ? getComputedStyle(track)?.position ?? "" : "";
   if (position === "absolute" || position === "fixed") return 0;
-  return trackRoom(track.getBoundingClientRect());
+  return typeof track.getBoundingClientRect === "function" ? trackRoom(track.getBoundingClientRect()) : null;
 };
-var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
+var dshCollapsed2 = (column = typeof document === "undefined" ? null : queryOne(document, '[class*="_sidebarCol"]')) => {
   if (typeof document === "undefined") return null;
   if (!column || isDshDrawerLayout(column)) return null;
-  return Boolean(column.closest?.("[data-sidebar-collapsed]"));
+  return typeof column.closest === "function" && Boolean(column.closest("[data-sidebar-collapsed]"));
 };
-var collapsedTrackWidth = () => document.documentElement.hasAttribute("data-windows-titlebar") || document.documentElement.dataset.platform === "darwin" ? 0 : 56;
+var collapsedTrackWidth = () => typeof document !== "undefined" && (hasAttr(document.documentElement, "data-windows-titlebar") || document.documentElement?.dataset?.platform === "darwin") ? 0 : 56;
 var COLUMNS = `[class*="_sidebarCol"],${HOST_CENTER_SELECTOR},${DESKTOP_SIDEBAR_SURFACE}`;
 function installFrameWatch(frame3) {
   const offCollapsed = registerHostCollapsed(() => dshCollapsed2());
@@ -115294,17 +115301,20 @@ function installFrameWatch(frame3) {
     lastHostChrome = next;
     const style = document.documentElement?.style;
     if (!style) return;
-    if (next > 0) style.setProperty("--bt-host-chrome-top", `${next}px`);
-    else style.removeProperty("--bt-host-chrome-top");
+    if (next > 0) {
+      if (typeof style.setProperty === "function") style.setProperty("--bt-host-chrome-top", `${next}px`);
+    } else if (typeof style.removeProperty === "function") {
+      style.removeProperty("--bt-host-chrome-top");
+    }
   };
   const read = () => {
     syncHostChrome();
-    const column = sidebarColumn?.isConnected ? sidebarColumn : sidebarColumn = document.querySelector('[class*="_sidebarCol"]');
+    const column = sidebarColumn?.isConnected ? sidebarColumn : sidebarColumn = queryOne(document, '[class*="_sidebarCol"]');
     const drawerLayout = isDshDrawerLayout(column);
     const hasDesktopSidebar = column !== null && !drawerLayout;
-    const animating = hasDesktopSidebar && column.closest?.("[data-animating]") != null;
+    const animating = hasDesktopSidebar && typeof column.closest === "function" && column.closest("[data-animating]") != null;
     const width = animating ? null : hasDesktopSidebar ? sidebarTrackWidth(column) : null;
-    const collapsed = hasDesktopSidebar ? Boolean(column.closest?.("[data-sidebar-collapsed]")) : null;
+    const collapsed = hasDesktopSidebar ? typeof column.closest === "function" && Boolean(column.closest("[data-sidebar-collapsed]")) : null;
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth });
     frame3.set((state) => {
       const next = {
@@ -115329,28 +115339,28 @@ function installFrameWatch(frame3) {
         scan = true;
       }
     }
-    if (scan) {
+    if (scan && typeof document.querySelectorAll === "function") {
       scanned = true;
       for (const column of document.querySelectorAll(COLUMNS)) {
         if (!watched.has(column)) {
           watched.add(column);
           observer2?.observe(column);
         }
-        if (column.matches?.('[class*="_centerCol"]') && !column.hasAttribute("data-bt-center")) {
-          column.setAttribute("data-bt-center", "");
+        if (typeof column.matches === "function" && column.matches('[class*="_centerCol"]') && !hasAttr(column, "data-bt-center")) {
+          if (typeof column.setAttribute === "function") column.setAttribute("data-bt-center", "");
         }
-        if (!sidebarColumn?.isConnected && column.matches?.('[class*="_sidebarCol"]')) sidebarColumn = column;
+        if (!sidebarColumn?.isConnected && typeof column.matches === "function" && column.matches('[class*="_sidebarCol"]')) sidebarColumn = column;
       }
     }
     read();
   };
   const schedule = () => {
-    if (raf === 0) raf = requestAnimationFrame(() => {
+    if (raf === 0 && typeof requestAnimationFrame === "function") raf = requestAnimationFrame(() => {
       raf = 0;
       measure();
     });
   };
-  const addsColumn = (record) => [...record.addedNodes].some((node) => node?.nodeType === 1 && (node.matches?.(COLUMNS) || node.querySelector?.(COLUMNS) !== null));
+  const addsColumn = (record) => [...record.addedNodes ?? []].some((node) => node?.nodeType === 1 && (typeof node.matches === "function" && node.matches(COLUMNS) || queryOne(node, COLUMNS) !== null));
   const relevant = (records) => {
     let hit = false;
     for (const record of records) {
@@ -115359,28 +115369,31 @@ function installFrameWatch(frame3) {
         continue;
       }
       const target = record.target;
-      if (target?.nodeType === 1 && target.closest?.("[data-chat-flow],[data-composer-card]")) continue;
+      if (target?.nodeType === 1 && typeof target.closest === "function" && target.closest("[data-chat-flow],[data-composer-card]")) continue;
       hit = true;
       if (!added && addsColumn(record)) added = true;
     }
     return hit;
   };
   measure();
-  const mutations = new MutationObserver((records) => {
+  const mutations = typeof MutationObserver === "function" ? new MutationObserver((records) => {
     if (relevant(records)) schedule();
-  });
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", "data-sidebar-drawer", "data-dsh-app-layout", "data-fullscreen", "data-windows-titlebar", "data-desktop-platform", "data-bt-os"] });
-  window.addEventListener("resize", schedule);
+  }) : null;
+  if (mutations && document.documentElement) {
+    mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", "data-sidebar-drawer", "data-dsh-app-layout", "data-fullscreen", "data-windows-titlebar", "data-desktop-platform", "data-bt-os"] });
+  }
+  window.addEventListener?.("resize", schedule);
   const wco = window.navigator?.windowControlsOverlay;
   wco?.addEventListener?.("geometrychange", schedule);
   return () => {
     offCollapsed();
-    cancelAnimationFrame(raf);
-    mutations.disconnect();
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+    mutations?.disconnect();
     observer2?.disconnect();
-    window.removeEventListener("resize", schedule);
+    window.removeEventListener?.("resize", schedule);
     wco?.removeEventListener?.("geometrychange", schedule);
-    document.documentElement?.style?.removeProperty("--bt-host-chrome-top");
+    const style = document.documentElement?.style;
+    if (typeof style?.removeProperty === "function") style.removeProperty("--bt-host-chrome-top");
   };
 }
 
