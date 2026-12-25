@@ -162,10 +162,11 @@ export function install(rt) {
   // Whether this turn belongs to what its Bot takes care of.
   const ownTurn = id => takesCare(ownChatOf(id)) && startedItself(id)
 
-  // Why such a turn sets no return and no watch: the user has switched it off meanwhile, or has
-  // not said yet what it is. What it left behind would wake a Bot that is to stay quiet.
-  const dutyOver = id => (startedItself(id) && !ownTurn(id)
-    ? 'You take care of nothing by yourself right now, so nothing may wake you here. Finish this turn.'
+  // Why such a turn sets no return and no watch: the user has stopped it or switched it off
+  // meanwhile, or has not said yet what it is. What it left behind would wake a Bot that is to
+  // stay quiet.
+  const dutyOver = id => (startedItself(id) && (!ownTurn(id) || ownChatOf(id).pace?.look?.held === true)
+    ? 'You do nothing by yourself right now: the user stopped it, switched it off, or has not said what it is. Nothing may wake you here. Finish this turn.'
     : undefined)
 
   // A watch set here goes with the duty: it stops when that does.
@@ -185,7 +186,7 @@ export function install(rt) {
       delete pace.look
       if (bot.duty === undefined) delete pace.done
     }
-    rt.dutyWatches?.(bot.id, bot.duty?.on === true ? 'on' : bot.duty === undefined ? 'drop' : 'off')
+    void rt.dutyWatches?.(bot, bot.duty?.on === true ? 'on' : bot.duty === undefined ? 'drop' : 'off')
   }
 
   // The user wrote in the Bot's chat. A turn the Bot started itself is theirs from here on.
@@ -200,6 +201,7 @@ export function install(rt) {
     if (pace.look?.held === true) {
       delete pace.look.held
       pace.look.at ??= now
+      void rt.dutyWatches?.(bot, 'on')
     }
     if (pace.turn === undefined || pace.turn.joined === true) return
     pace.turn.joined = true
@@ -242,8 +244,9 @@ export function install(rt) {
   }
 
   // `userTurn`: the user asked for it or wrote in it. `worked`: it used tools that do something.
-  // `silent`: it had nothing to tell. `byItself`: `startedItself`, read before the turn was over.
-  function initiativeTurnEnded({ id, info, userTurn, byItself, worked, silent, reply = '', tokens = 0, stoppedByUser, failed, hostStopped }) {
+  // `silent`: it had nothing to tell. `seen`: it left something else to see, as a question, a
+  // view or a changed file. `byItself`: `startedItself`, read before the turn was over.
+  function initiativeTurnEnded({ id, info, userTurn, byItself, worked, silent, seen, reply = '', tokens = 0, stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
     const now = Date.now()
@@ -270,15 +273,21 @@ export function install(rt) {
         const looked = info?.role === OWN_TIME
         // Answering a teammate hands nothing over.
         if (info?.role === 'ask_back') silent = true
-        count(pace, { tokens, done: !silent && !failed && !stoppedByUser }, now)
-        if (stoppedByUser) pace.look = { held: true }
-        else if (failed) { if (looked) rest(bot, look, now) }
-        else if (silent) {
-          // The time it named holds. A look that named none rests, longer each time.
-          if (looked && look.at === undefined) rest(bot, look, now)
+        const done = !silent && !failed && !stoppedByUser
+        count(pace, { tokens, done }, now)
+        if (done) handedOver(bot, reply, now)
+        if (stoppedByUser) {
+          pace.look = { held: true }
+          void rt.dutyWatches?.(bot, 'off')
+        } else if (look.held === true) {
+          // What it started before the user stopped it came back. It stays stopped.
+        } else if (failed) {
+          if (looked || look.at === undefined) rest(bot, look, now)
+        } else if (silent && !seen) {
+          // The time it named holds. One that names none rests, longer each time.
+          if (look.at === undefined) rest(bot, look, now)
         } else {
           delete look.idle
-          handedOver(bot, reply, now)
           const soonest = now + shortestWait(awayOf(bot, now), settings)
           if (look.for === undefined) look.at = Math.min(look.at ?? soonest, soonest)
         }
@@ -349,6 +358,8 @@ export function install(rt) {
     preparing.add(turn)
     if (back !== undefined) delete pace.next
     let delivered = false
+    // What stood there before the message went in, given back when it did not.
+    let before
     // Something else can start in the chat meanwhile. Then this is due again once that is over.
     let busy = false
     // The user may write, switch this off or delete the Bot while it is being prepared.
@@ -372,7 +383,8 @@ export function install(rt) {
               turn.at = Date.now()
               // From here on the look holds only what this turn plans.
               if (back === undefined) {
-                bot.pace.look = look?.idle === undefined ? {} : { idle: look.idle }
+                before = { alone: alone.has(bot.id) }
+                before.look = bot.pace.look = look?.idle === undefined ? {} : { idle: look.idle }
                 alone.add(bot.id)
               }
             }
@@ -383,15 +395,22 @@ export function install(rt) {
     } catch (error) {
       // Enqueued before it failed: the turn runs.
       delivered = error?.delivered === true
+      if (!delivered && before !== undefined) {
+        if (bot.pace?.look === before.look) bot.pace.look = look
+        if (!before.alone) alone.delete(bot.id)
+      }
       rt.warn('ds-bot: %s of %s not delivered: %s', kind, bot.name, error?.message ?? error)
     } finally {
       preparing.delete(turn)
       turn.at = Date.now()
     }
     if (!delivered) {
+      // Changed by the user meanwhile: what they said stands, and nothing went wrong.
+      const changed = back === undefined && bot.pace?.look !== look
       const failed = !busy && turn.joined !== true
       if (failed && look !== undefined) delete look.soon
-      putBack(bot, turn, failed ? turn.at + settings.quietMs : turn.at)
+      if (!changed) putBack(bot, turn, failed ? turn.at + settings.quietMs : turn.at)
+      else if (bot.pace?.turn === turn) delete bot.pace.turn
     }
     save()
   }

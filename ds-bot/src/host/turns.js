@@ -4003,6 +4003,7 @@ export function install(rt) {
         // changes, and deliverables; individual `[PASS]` sentinel blocks are
         // stripped per-block by host projections and the desktop renderer.
         const silentReply = replyText()
+        const asks = state.questions?.[id] !== undefined || state.views?.[id] !== undefined
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
           && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'own-time', 'come-back'].includes(info.role)
         const selfStarted = info?.kind === SOURCE_KIND && (info.role === 'own-time' || info.role === 'come-back')
@@ -4015,8 +4016,7 @@ export function install(rt) {
           && uiToolCount === 0
           // The user has to see that it changed something, also when it forgot to say so.
           && !(selfStarted && changedFiles)
-          && state.questions?.[id] === undefined
-          && state.views?.[id] === undefined
+          && !asks
           && isSilentTurnText(silentReply)) {
           const quiet = selfStarted && info.retried === true && tried !== undefined ? [tried, turn] : [turn]
           for (const each of quiet) markExchangeTurn(id, each)
@@ -4057,6 +4057,7 @@ export function install(rt) {
             byItself,
             worked,
             silent: isSilentTurnText(silentReply),
+            seen: uiToolCount > 0 || changedFiles || asks,
             reply: silentReply,
             tokens,
             failed: failure !== undefined || reasonKind === 'aborted',

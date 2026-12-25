@@ -35,6 +35,7 @@ export function cleanPace(value) {
   const look = lookOf(value.look)
   const turn = turnOf(value.turn)
   const done = (Array.isArray(value.done) ? value.done : []).filter(entry => record(entry) && time(entry.at) && word(entry.text)).map(({ at, text }) => ({ at, text }))
+  const resting = (Array.isArray(value.resting) ? value.resting : []).filter(word)
   const today = record(value.today) && word(value.today.day) ? { day: value.today.day, done: count(value.today.done) ? value.today.done : 0, tokens: count(value.today.tokens) ? value.today.tokens : 0 } : undefined
   return {
     ...(time(value.userAt) ? { userAt: value.userAt } : {}),
@@ -44,5 +45,6 @@ export function cleanPace(value) {
     ...(turn ? { turn } : {}),
     ...(done.length > 0 ? { done } : {}),
     ...(today ? { today } : {}),
+    ...(resting.length > 0 ? { resting } : {}),
   }
 }

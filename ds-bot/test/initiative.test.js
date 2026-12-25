@@ -242,6 +242,66 @@ test('a user who stops it has stopped it until they write, press Go on or say wh
   }
 })
 
+test('a Bot that was stopped is not woken by its watches either, until it goes on', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const { router } = host.rt.events
+  const watches = (from = router) => Object.fromEntries(from.listWatches({ isUser: true }).map(entry => [entry.name, entry.enabled]))
+  const watch = name => host.call('watch', { kind: 'session', name, config: { botId: 'a' } })
+  await host.look()
+  await watch('The checks'); await watch('The mail')
+  // One the user switched off stays off.
+  router.toggleWatch(router.listWatches({ isUser: true }).find(entry => entry.name === 'The mail').id, false, { isUser: true })
+  host.stop()
+  assert.deepEqual(watches(), { 'The checks': false, 'The mail': false })
+  host.worked('a')
+  await host.quiet()
+  // What it had started comes back: it says so, and sets nothing that wakes it.
+  host.open('b', { content: textBlock('The links are fixed'), source: { kind: SOURCE_KIND, role: 'reply', exchangeId: 'x1', senderSessionId: 'a' } })
+  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the links' }), /You do nothing by yourself right now/)
+  await assert.rejects(watch('The links'), /You do nothing by yourself right now/)
+  host.say('b', 'The links are fixed.'); host.end('b')
+  assert.deepEqual(host.bot().pace.look, { held: true })
+  await host.quiet()
+  // It is still so after a restart, and goes on with the user's next word.
+  await host.close()
+  const later = await start(t, { home: host.home })
+  await later.quiet()
+  later.worked()
+  await later.look()
+  assert.deepEqual(watches(later.rt.events.router), { 'The checks': true, 'The mail': false })
+  assert.equal(later.bot().pace.resting, undefined)
+})
+
+test('a question or a changed file without a word is no reason to rest', async (t) => {
+  const host = await start(t, { bot: CARES })
+  await host.look()
+  host.say('b', undefined, 'ask_user'); host.rt.state.questions.b = { id: 'q1', question: 'Release 1.2 now?', askedAt: 1 }
+  host.end('b')
+  assert.deepEqual([host.bot().pace.look.idle, host.bot().pace.done, host.bot().pace.today.done], [undefined, undefined, 0])
+  assert.match((await host.look()).content[0].text, /Leave it open/)
+  delete host.rt.state.questions.b
+  host.emit('b', 'workspace/changes', { turn: host.rt.live.get('b').turn }); host.end('b')
+  await host.look()
+  host.say('b', '[PASS]'); host.end('b')
+  assert.equal(host.bot().pace.look.idle, 1)
+  // An event that calls off the next look and comes to nothing leaves a rest, too.
+  host.open('b', { content: textBlock('A check ended'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', duty: true, exchangeId: 'e1' } })
+  await host.comeBack({ in_minutes: 5, for: 'Look again' })
+  await host.comeBack({ in_minutes: 0 })
+  host.say('b', '[PASS]'); host.end('b')
+  assert.ok(host.bot().pace.look.at > Date.now() + HOUR)
+  await host.quiet()
+})
+
+test('two changes at once both count', async (t) => {
+  const host = await start(t, { bot: CARES })
+  await Promise.all([
+    host.rt.updateBot('b', { name: 'Editor', duty: { on: false } }),
+    host.rt.updateBot('b', { duty: 'The mail' }),
+  ])
+  assert.deepEqual([host.bot().name, host.bot().duty], ['Editor', { text: 'The mail', on: false }])
+})
+
 test('a look that failed is tried after a rest, not at once', async (t) => {
   const host = await start(t, { bot: CARES })
   await host.look()
@@ -391,8 +451,8 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
 test('switched off in the middle of a turn of its own, the Bot leaves nothing behind that wakes it', async (t) => {
   const host = await start(t, { bot: CARES })
   const nothingLeft = async () => {
-    await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the checks' }), /take care of nothing by yourself/)
-    await assert.rejects(host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } }), /take care of nothing by yourself/)
+    await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the checks' }), /You do nothing by yourself right now/)
+    await assert.rejects(host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } }), /You do nothing by yourself right now/)
     assert.deepEqual([host.bot().pace.look, host.bot().pace.next, host.rt.events.router.listWatches({ isUser: true })], [undefined, undefined, []])
   }
   const event = { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'gone', duty: true, exchangeId: 'e1' } }
@@ -524,7 +584,8 @@ test('a user who writes, or switches it off, while the Bot is being woken gets n
     ['changes it', host => host.rt.updateBot('b', { duty: 'The release notes' })],
   ]) {
     await t.test(name, async (t) => {
-      const host = await start(t, { bot: CARES })
+      // What the user changes is looked at once, not after the time a failed try waits.
+      const host = await start(t, { bot: CARES, times: name === 'changes it' ? { quietMs: 60_000 } : {} })
       const { deliver } = host.rt
       let open
       let waking = false
@@ -534,6 +595,7 @@ test('a user who writes, or switches it off, while the Bot is being woken gets n
         host.rt.deliver = deliver
         return deliver(options)
       }
+      if (name === 'changes it') await host.rt.updateBot('b', { duty: { on: true } })
       await host.until(() => waking, 'the Bot being woken')
       await act(host)
       host.gate.wait = undefined
@@ -921,8 +983,10 @@ test('a look that could not start is tried again later, not lost and not at once
   const { deliver } = host.rt
   let tries = 0
   host.rt.deliver = (options) => { tries += 1; return deliver(options) }
+  host.bot().pace = { look: { at: Date.now(), for: 'Read the review' } }
   await host.until(() => tries > 0 && host.bot().pace.turn === undefined, 'a first try')
   assert.ok(host.bot().pace.look.at > Date.now() - 20)
+  assert.equal(host.bot().pace.look.for, 'Read the review')
   await host.until(() => tries === 2, 'another try')
 })
 
@@ -943,10 +1007,10 @@ test('what is saved is read back, and what cannot be read is dropped', () => {
   assert.deepEqual(cleanDuty({ text: 'x', on: 'yes', more: 1 }), { text: 'x', on: false })
   assert.equal(cleanPace('x'), undefined)
   assert.equal(cleanPace([]), undefined)
-  assert.deepEqual(cleanPace({ userAt: 'x', next: { at: 1 }, look: 4, turn: { kind: 'other' }, done: 'x', today: { done: 1 } }), {})
+  assert.deepEqual(cleanPace({ userAt: 'x', next: { at: 1 }, look: 4, turn: { kind: 'other' }, done: 'x', today: { done: 1 }, resting: 'x' }), {})
   const pace = {
     userAt: 1, next: { at: 9, for: 'x', setAt: 2, by: 'e' }, look: { at: 5, for: 'y', soon: true, held: true, idle: 2 }, turn: { kind: 'own-time', exchangeId: 'x', at: 3, joined: true },
-    done: [{ at: 4, text: 'z' }], today: { day: '2026-12-24', done: 1, tokens: 5 },
+    done: [{ at: 4, text: 'z' }], today: { day: '2026-12-24', done: 1, tokens: 5 }, resting: ['wch_1'],
   }
   assert.deepEqual(cleanPace(structuredClone(pace)), pace)
   const turn = { kind: 'come-back', exchangeId: 'x', at: 3, back: { at: 9, for: 'x', setAt: 2 } }

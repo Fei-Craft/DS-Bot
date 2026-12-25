@@ -942,7 +942,7 @@ export function install(rt) {
     if (patch.codeMode !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
-    const duty = dutyFrom(patch.duty, bot.duty)
+    dutyFrom(patch.duty, bot.duty)
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
       : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
@@ -1140,6 +1140,8 @@ export function install(rt) {
       else bot.codeMode = codeModePick
     }
     if (patch.duty !== undefined) {
+      // Over what it is by now, not what it was before the waits above.
+      const duty = dutyFrom(patch.duty, bot.duty)
       const resumed = duty?.on === true && (typeof patch.duty === 'string' || patch.duty.on === true || duty.text !== bot.duty?.text)
       if (duty === undefined) delete bot.duty
       else bot.duty = duty

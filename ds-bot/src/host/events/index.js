@@ -1254,23 +1254,33 @@ export function install(rt) {
   }, 'ds-bot: events')
 
   // The watches a Bot set for what it takes care of by itself go on, rest, or end with that.
-  async function dutyWatches(botId, state) {
+  // `pace.resting` names those that rest for it: one the user switched off themselves stays off.
+  async function dutyWatches(bot, state) {
     if (rt.readOnly?.() !== undefined) return
-    for (const { id } of router.listWatches({ isUser: true }).filter(entry => entry.duty === true && entry.createdBy === botId)) {
+    const pace = bot.pace ??= {}
+    const own = router.listWatches({ isUser: true }).filter(watch => watch.duty === true && watch.createdBy === bot.id)
+    const resting = new Set((pace.resting ?? []).filter(id => own.some(watch => watch.id === id)))
+    const keep = () => { if (resting.size > 0) pace.resting = [...resting]; else delete pace.resting }
+    for (const { id, enabled } of own) {
       try {
-        if (state === 'on') {
+        if (state === 'drop') deleteWatch(id, { isUser: true })
+        else if (state === 'off' && enabled) {
+          router.toggleWatch(id, false, { isUser: true })
+          resting.add(id)
+        } else if (state === 'on' && resting.has(id)) {
           await loadSecretsForWatch(id)
-          if (rt.botOf(botId)?.duty?.on !== true) return
+          // Stopped or switched off again meanwhile.
+          if (bot.duty?.on !== true || pace.look?.held === true) return
+          router.toggleWatch(id, true, { isUser: true })
+          resting.delete(id)
         }
-        const watch = router.getWatch(id)
-        if (watch === undefined) continue
-        if (state === 'drop') deleteWatch(watch.id, { isUser: true })
-        else if (state === 'off' && watch.enabled) router.toggleWatch(watch.id, false, { isUser: true })
-        else if (state === 'on' && watch.status === 'disabled') router.toggleWatch(watch.id, true, { isUser: true })
       } catch (error) {
-        rt.warn('ds-bot: the watch %s of %s was not switched: %s', id, botId, error?.message ?? error)
+        rt.warn('ds-bot: the watch %s of %s was not switched: %s', id, bot.id, error?.message ?? error)
       }
+      keep()
     }
+    if (state === 'drop') delete pace.resting
+    if (state === 'on') void rt.save().catch(() => {})
   }
 
   Object.assign(rt, {
