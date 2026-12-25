@@ -613,6 +613,9 @@ export function install(rt) {
   // so an opt-out or terminal result rejected on the first hook cannot be re-registered on the second.
   /** @type {Map<string, Map<string, {ignored:boolean, childSessionId?:string}>>} */
   const settledCreateSessionCalls = new Map()
+  // Bounded suppression set for stopped, cancelled, or timed-out dispatched child sessions
+  // so queued or late receipts never escape into unowned user-visible DM turns (#4620).
+  const stoppedDispatchedSessions = new Set()
   let dispatchedSessionTimeoutMs = DISPATCHED_SESSION_TIMEOUT_MS
   let dispatchedSessionSettleGraceMs = DISPATCHED_SESSION_SETTLE_GRACE_MS
 
@@ -699,6 +702,31 @@ export function install(rt) {
     return record
   }
 
+  const suppressDispatchedChild = (parentSessionId, childSessionId, { cancelLive = true } = {}) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return
+    rememberStopped(stoppedDispatchedSessions, childSessionId)
+    if (cancelLive) {
+      const childAgent = ctx.get?.('agents')?.get?.(childSessionId)
+      if (childAgent?.status === 'running' && typeof childAgent.cancel === 'function') {
+        try {
+          childAgent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
+        } catch {}
+      }
+    }
+    const parentAgent = liveAgentInMemory(parentSessionId)
+    if (parentAgent?.inbox !== undefined && typeof parentAgent.inbox.remove === 'function') {
+      let removed = false
+      for (const list of [parentAgent.inbox.nextStep ?? [], parentAgent.inbox.nextTurn ?? []]) {
+        for (const msg of [...list]) {
+          if (extractReceiptSenderId(msg?.source) === childSessionId) {
+            if (parentAgent.inbox.remove(msg.id)) removed = true
+          }
+        }
+      }
+      if (removed) markSessionInboxDirty(parentAgent.session)
+    }
+  }
+
   const armDispatchedTimeout = (record, explicitDelayMs) => {
     if (record.timer) {
       clearTimeout(record.timer)
@@ -717,6 +745,7 @@ export function install(rt) {
       record.timer = null
       const removed = removeDispatchedRecord(record.parentSessionId, record.childKey)
       if (removed === undefined) return
+      suppressDispatchedChild(removed.parentSessionId, removed.childSessionId)
       rt.onDispatchedSessionEnded?.(removed.parentSessionId, {
         workId: removed.workId,
         childSessionId: removed.childSessionId,
@@ -787,6 +816,7 @@ export function install(rt) {
       : undefined
     const childKey = cleanChildId ?? (rawChildId === undefined && typeof callId === 'string' && callId !== '' ? `call:${callId}` : undefined)
     if (childKey === undefined) return undefined
+    if (cleanChildId !== undefined) stoppedDispatchedSessions.delete(cleanChildId)
     // Check if a local DSH child already finished between `tool/call` and `tool/result`.
     const earlyOutcome = detectEndedLocalChildOutcome(cleanChildId, since)
     if (earlyOutcome === 'error' || earlyOutcome === 'aborted') {
@@ -1087,6 +1117,7 @@ export function install(rt) {
     if (targetId === undefined) return
     const map = dispatchedSessionsByParent.get(parentSessionId)
     if (map?.has(targetId)) {
+      suppressDispatchedChild(parentSessionId, targetId, { cancelLive: false })
       // Only wake the owning work if it is already `waiting` (a cancellation during the
       // same running turn is already visible to that turn as its own tool result).
       settleDispatchedSession(parentSessionId, targetId, { outcome: 'aborted', notify: true, onlyWhenWaiting: true })
@@ -1101,7 +1132,18 @@ export function install(rt) {
     if (typeof kind !== 'string' || DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(kind)) return undefined
     const senderSid = extractReceiptSenderId(source)
     if (senderSid !== undefined) {
-      return map.get(senderSid)
+      const direct = map.get(senderSid)
+      if (direct !== undefined) return direct
+      if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
+      // Never let a known team Bot, group room, or tracked DSH subagent match a synthetic wait,
+      // and never fall through to body-text matching against a DIFFERENT concrete childSessionId.
+      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid)) {
+        return undefined
+      }
+      for (const record of map.values()) {
+        if (record.childSessionId === undefined) return record
+      }
+      return undefined
     }
     if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
     const messageText = textOf(content)
@@ -1171,12 +1213,7 @@ export function install(rt) {
     for (const record of removed) {
       stopped.push(record.childSessionId ?? record.childKey)
       if (record.childSessionId !== undefined) {
-        const childAgent = ctx.get?.('agents')?.get?.(record.childSessionId)
-        if (childAgent?.status === 'running' && typeof childAgent.cancel === 'function') {
-          try {
-            childAgent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
-          } catch {}
-        }
+        suppressDispatchedChild(sessionId, record.childSessionId)
       }
     }
     if (notify) {
@@ -4087,6 +4124,19 @@ export function install(rt) {
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
         const matchedDispatched = matchDispatchedReceipt(id, source, event.data?.content, ownerComposer)
         let dispatchedReceiptAdopted = false
+        if (matchedDispatched === undefined) {
+          const stoppedSender = extractReceiptSenderId(source)
+          if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
+            if (entry.turn === undefined) {
+              entry.pendingSuppressedDispatchedReceipt = true
+            } else {
+              entry.suppressedSubagent = true
+              markExchangeTurn(id, entry.turn)
+              cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
+            }
+            break
+          }
+        }
         if (matchedDispatched !== undefined) {
           const receiptBody = textOf(event.data?.content)
           const settledRecord = settleDispatchedSession(id, matchedDispatched.childKey, { outcome: 'receipt', notify: false })
@@ -4449,6 +4499,13 @@ export function install(rt) {
           }
         }
         for (const inserted of insertedList) {
+          const stoppedSender = extractReceiptSenderId(inserted?.source)
+          if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
+            const liveAgent = liveAgentInMemory(id)
+            if (liveAgent !== undefined) liveAgent.inbox?.remove(inserted.id)
+            else void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})
+            continue
+          }
           if (inserted?.source?.kind === 'tool-jobs' && isToolJobSuppressed(id, inserted.source, inserted.content)) {
             const liveAgent = liveAgentInMemory(id)
             if (liveAgent !== undefined) {

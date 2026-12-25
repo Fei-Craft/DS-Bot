@@ -1206,3 +1206,66 @@ test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching s
   assert.equal(hostP2.rt.hasDispatchedSessions('b', pId), true, 'needs_verification work must rehydrate live dispatchedSessions across restart')
   assert.equal(hostP2.rt.coordDb.getWork(pId).status, 'needs_verification')
 })
+
+test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user-visible turns, and synthetic call:callId matches receipts with senderSessionId', async (t) => {
+  const { rt, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // R8-P1-2: create_session result omits session_id -> tracked under synthetic `call:c-syn` -> receipt carrying senderSessionId must match & settle #W1.
+  await tool('delegate_work', { to: 'Writer', goal: 'Synthetic callId fallback', deliver_to: 'me' }, 'a')
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-syn', name: 'create_session', arguments: '{"title":"opaque-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-syn', content: [{ type: 'text', text: 'Started work session.' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on opaque child.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w1Id), ['call:c-syn'])
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Opaque child review passed.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'opaque-child-42' },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'receipt with senderSessionId must match synthetic call:c-syn entry')
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'running')
+  emit('b', 'assistant/message', assistantText('Settled synthetic child work.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // R8-P1-1: cancel_work removes queued child receipt from inbox AND suppresses any late receipt from escaping into user-visible DM chat.
+  await tool('delegate_work', { to: 'Writer', goal: 'Suppress late cancelled receipt', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 2)
+  const w2Msg = followupsOf('b')[1]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-sup', name: 'create_session', arguments: '{"title":"sup-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-sup', content: [{ type: 'text', text: '{"session_id":"sup-child"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on sup-child.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+  // Queue a receipt in Writer's live inbox right before cancel_work runs.
+  agentOf('b').inbox.nextTurn.push({
+    id: 'queued-rcpt-1',
+    content: [{ type: 'text', text: 'queued receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'sup-child' },
+  })
+  await tool('cancel_work', { target: 'W2', reason: 'cancelled before receipt' }, 'a')
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'stopped')
+  assert.equal(agentOf('b').inbox.nextTurn.length, 0, 'cancel_work must purge queued receipt from parent inbox')
+
+  // Even if another late receipt arrives afterwards, it must be hidden and cancelled (not run visibly).
+  const cancelsBefore = agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'late receipt after cancel' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'sup-child' },
+  })
+  assert.ok((rt.state.exchangeTurns?.b ?? []).includes(4), 'late receipt from cancelled child must be marked hidden')
+  assert.ok(agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBefore, 'late receipt from cancelled child must be cancelled')
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'aborted' } })
+})
