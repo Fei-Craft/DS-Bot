@@ -416,3 +416,81 @@ test('Issue #4576 controls: explicit workId fallback resolves unmapped session o
   assert.equal(host.rt.coordDb.getWork(work.workId)?.status, 'done')
   assert.equal(host.rt.roomOf('r1').log.filter(line => line.botId === 'b' && line.text.includes('Recovered via work row')).length, 1)
 })
+
+test('Issue #4576 (M1): bare handoff ack or failure sharing an active room exchangeId does not finish it early', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await startHost(t)
+  const filesDir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-m1-'))
+  t.after(() => rmSync(filesDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const artifactPath = join(filesDir, 'shared-ex.txt')
+  writeFileSync(artifactPath, 'shared exchange artifact')
+
+  const inviteText = '@Writer investigate shared exchangeId'
+  const first = host.round('c-m1', host.say(inviteText))
+  await settle(() => host.agentOf('gb').calls.length === 1, 3000, 'writer received invite')
+  const inviteMessage = host.begin('gb')
+  const sharedExchangeId = inviteMessage.source.exchangeId
+  assert.ok(typeof sharedExchangeId === 'string' && sharedExchangeId !== '')
+  host.emit('gb', 'tool/call', { callId: 'm1-k1', name: 'read', arguments: '{}' })
+  host.emit('gb', 'deliverables/presented', { files: [{ path: artifactPath, description: 'Shared artifact' }] })
+
+  // Switch Writer to a fresh part while the invite turn is still live (runtimeLost + unread
+  // emits a bare non-resuming handoff turn that reuses the original room exchangeId).
+  await switchWriterPart(host, 'gb', 'gb-2')
+  const sharedBareHandoff = {
+    kind: SOURCE_KIND,
+    form: 'relay',
+    role: 'handoff',
+    senderName: 'DS Bot',
+    exchangeId: sharedExchangeId,
+    handoff: true,
+    handoffFrom: 'gb',
+  }
+
+  // Case A: bare handoff ack lands BEFORE ROOM_WORK_GRACE_MS defers the invite.
+  // It must not record sharedExchangeId in endedLateRoomExchanges.
+  host.beginWithSource('gb-2', sharedBareHandoff, '[Handoff]')
+  host.finish('gb-2', HANDOFF_ACK)
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+
+  t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+  await settle(() => first() !== undefined, 3000, 'invite round yielded on work grace')
+  assert.ok(
+    host.rt.scanGroupInvites('b').some(item => item.text.includes('investigate shared exchangeId')),
+    'bare handoff ack before deferral must not mark the shared exchangeId ended',
+  )
+
+  // Case B: bare handoff ack AND bare handoff failure land AFTER deferral.
+  // Neither may consume pendingLateTurnInvites, clear presented files, or post a failure line.
+  await host.rt.lateRoomReply('gb-2', sharedBareHandoff, HANDOFF_ACK)
+  await host.rt.lateRoomFailure('gb-2', sharedBareHandoff, { code: 'SERVER', message: 'transient' })
+  assert.ok(
+    host.rt.scanGroupInvites('b').some(item => item.text.includes('investigate shared exchangeId')),
+    'bare handoff ack/failure after deferral must not consume the shared exchangeId invite',
+  )
+  assert.equal(host.rt.roomOf('r1').log.filter(line => line.botId === 'b').length, 0)
+
+  // Real forwarded room turn finishes with the shared exchangeId: posts once with the
+  // presented file and only then retires the invite.
+  host.beginWithSource('gb-2', inviteMessage.source, 'forwarded invite turn')
+  host.finish('gb-2', 'Final answer for shared exchange')
+  await settle(() => host.agentOf('r1').calls.length > 0, 3000, 'forwarded invite post queued on room')
+  const relayPost = host.takePost()
+  assert.ok(relayPost.source.presented?.some(file => file.path === artifactPath), 'buffered presented file must survive bare handoff failure')
+  const relayRound = host.round('c-m1-relay', relayPost)
+  await settle(
+    () => host.rt.roomOf('r1').log.some(line => line.botId === 'b' && line.text.includes('Final answer for shared exchange')),
+    3000,
+    'forwarded invite reply posted',
+  )
+  await settle(() => relayRound() !== undefined, 3000, 'relay round finished')
+  const writerLines = host.rt.roomOf('r1').log.filter(line => line.botId === 'b' && line.text.includes('Final answer for shared exchange'))
+  assert.equal(writerLines.length, 1)
+  assert.ok(writerLines[0].presented?.some(file => file.path === artifactPath), 'buffered presented file must survive bare handoff failure')
+  await settle(
+    () => !host.rt.scanGroupInvites('b').some(item => item.text.includes('investigate shared exchangeId')),
+    3000,
+    'invite consumed after real reply finished',
+  )
+})

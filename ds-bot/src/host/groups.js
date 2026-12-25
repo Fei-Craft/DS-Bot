@@ -5600,17 +5600,15 @@ export function install(rt) {
   const resolveGroupMemberOwner = (sessionId, info) => {
     const direct = rt.groupOwners.get(sessionId)
     if (direct !== undefined) {
-      return { owner: direct, ownerSessionId: sessionId, source: 'groupOwners' }
+      return { owner: direct, source: 'groupOwners' }
     }
     const past = rt.pastOwners?.get?.(sessionId)
     if (past?.botId !== undefined && past?.roomId !== undefined) {
       const pastRoom = rt.roomOf(past.roomId)
       const isMemberPart = pastRoom?.segments?.[past.botId]?.some(seg => seg?.sessionId === sessionId) === true
       if (isMemberPart) {
-        const successor = pastRoom.sessions?.[past.botId]
         return {
           owner: { botId: past.botId, roomId: past.roomId },
-          ownerSessionId: typeof successor === 'string' && successor !== '' ? successor : sessionId,
           source: 'pastOwners',
         }
       }
@@ -5630,10 +5628,8 @@ export function install(rt) {
           || workRoom?.sessions?.[work.botId] === work.sessionId
           || workRoom?.segments?.[work.botId]?.some(seg => seg?.sessionId === work.sessionId) === true
         if (sameBot && sameWorkSession) {
-          const successor = workRoom?.sessions?.[work.botId]
           return {
             owner: { botId: work.botId, roomId: work.roomId },
-            ownerSessionId: typeof successor === 'string' && successor !== '' ? successor : sessionId,
             source: 'work',
           }
         }
@@ -10879,18 +10875,20 @@ export function install(rt) {
         info?.workId ?? info?.work ?? info?.batchKey ?? '',
         reason,
       )
-      if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
+      if (!(info?.handoff === true && info.resume !== true) && info?.exchangeId !== undefined) {
+        finishLateRoomExchange(info.exchangeId)
+      }
       return
     }
     const text = stripOwnName(member.name, reply)
     // Short-circuit bare non-resuming handoff acks before `takePresented` or work lookup
-    // so they never steal buffered deliverables or settle an active room call.
+    // so they never steal buffered deliverables, settle an active room call, or finish a
+    // shared room exchangeId (runtimeLost + unread reuses job.info.exchangeId).
     const isBareHandoffAck = info?.handoff === true && info.resume !== true
       && (isPass(text) || text.trim() === HANDOFF_ACK)
       && !shown && steps === '' && toolCount === 0
       && rt.state.questions[sessionId] === undefined && rt.state.views[sessionId] === undefined
     if (isBareHandoffAck) {
-      if (info?.role === 'handoff' && info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       return
     }
     finalizeLateTurnDelivery(info?.exchangeId)
@@ -12586,10 +12584,10 @@ export function install(rt) {
   })
 
   async function lateRoomFailure(sessionId, info, failure) {
-    // A bare non-resuming handoff turn must not drop deliveries, clear buffered files,
-    // or settle an active room call as failed.
+    // A bare non-resuming handoff turn owns no room exchange, deliverables, or work:
+    // never drop deliveries, clear buffered files, finish a shared exchangeId, or fail
+    // an active room call.
     if (info?.handoff === true && info.resume !== true) {
-      if (info?.role === 'handoff' && info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       return
     }
     dropLateTurnDelivery(info?.exchangeId)
