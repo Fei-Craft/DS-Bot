@@ -458,6 +458,23 @@ test('delete_bot removes a Bot and takes it out of every group, Main Bot only', 
   assert.equal(rt.state.rooms.r1.members.includes('b'), false)
 })
 
+test('deleteBot re-asserts the captured lease before the irreversible mutation', async (t) => {
+  const { rt, stop } = await start(team())
+  t.after(stop)
+  const origAssert = rt.assertTeamWriteLease
+  let deleteBotAsserts = 0
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'deleteBot') {
+      deleteBotAsserts += 1
+      if (deleteBotAsserts >= 2) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    }
+    return origAssert(lease, context)
+  }
+  await assert.rejects(rt.deleteBot('b'), { code: 'ELOCKLOST' })
+  assert.ok(deleteBotAsserts >= 2, 'the lease is re-asserted after the entry fence')
+  assert.equal(rt.findBot('b') !== undefined, true, 'the mid-flight lease loss aborts with the Bot intact')
+})
+
 test('delete_bot asks the user first and refuses a private Bot', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)
