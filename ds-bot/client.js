@@ -69462,8 +69462,20 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+var CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === "string" ? phone.error : "";
+  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
+  return hostText(raw);
+}
 function statusText3(phone, mode) {
-  if (phone.error) return hostText(phone.error);
+  if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
@@ -94478,13 +94490,14 @@ var NOOP = () => {
 var isTeamSession = (snap, sessionId) => Boolean(
   sessionId !== void 0 && (snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0)
 );
-function installBotConversationActive({ uiConversation, sessions: sessions2, roster }) {
+function installBotConversationActive({ uiConversation, sessions: sessions2, uiSession, roster }) {
   if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function" || typeof sessions2?.binding !== "function") {
     return NOOP;
   }
   let disposed = false;
   const activated = /* @__PURE__ */ new WeakSet();
   const sessionUnsubs = /* @__PURE__ */ new Map();
+  const retainUnsubs = /* @__PURE__ */ new Map();
   const disposeView = uiConversation.views.register({
     target: BOT_ACTIVE_VIEW_TARGET,
     create: () => ({
@@ -94499,6 +94512,13 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (entry !== void 0) {
       sessionUnsubs.delete(sessionId);
       entry.off();
+    }
+  };
+  const stopWatchingRetain = (sessionId) => {
+    const off = retainUnsubs.get(sessionId);
+    if (off !== void 0) {
+      retainUnsubs.delete(sessionId);
+      off();
     }
   };
   const activateIfBlank = (sessionId, row) => {
@@ -94551,18 +94571,29 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (!rosterSnap?.ready) return;
     const byId = sessions2.list?.getSnapshot?.()?.byId ?? {};
     const candidateIds = /* @__PURE__ */ new Set();
+    const retainCandidateIds = /* @__PURE__ */ new Set();
     for (const row of Object.values(byId)) {
-      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id);
+      if (isTeamSession(rosterSnap, row?.id)) {
+        candidateIds.add(row.id);
+        if (row.blank === true) retainCandidateIds.add(row.id);
+      }
     }
     for (const bot of rosterSnap.bots ?? []) {
       const id = currentPart(bot);
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     for (const room2 of rosterSnap.rooms ?? []) {
       const id = room2?.sessionId ?? room2?.id;
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     const activeIds = /* @__PURE__ */ new Set();
+    const wantedRetainIds = /* @__PURE__ */ new Set();
     for (const id of candidateIds) {
       let binding;
       try {
@@ -94570,9 +94601,25 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       } catch {
         continue;
       }
-      if (binding === void 0) continue;
+      if (binding === void 0) {
+        if (retainCandidateIds.has(id) && typeof sessions2.retainInfo === "function") {
+          wantedRetainIds.add(id);
+          if (!retainUnsubs.has(id)) {
+            try {
+              const off = sessions2.retainInfo(id)?.subscribe?.(sync2);
+              if (typeof off === "function") retainUnsubs.set(id, off);
+            } catch {
+            }
+          }
+        }
+        continue;
+      }
+      stopWatchingRetain(id);
       activeIds.add(id);
       activateIfBlank(id, byId[id]);
+    }
+    for (const id of Array.from(retainUnsubs.keys())) {
+      if (!wantedRetainIds.has(id)) stopWatchingRetain(id);
     }
     for (const id of Array.from(sessionUnsubs.keys())) {
       if (!activeIds.has(id)) stopWatchingSession(id);
@@ -94580,12 +94627,15 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
   };
   const offList = sessions2.list?.subscribe?.(sync2) ?? NOOP;
   const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync2) ?? NOOP;
   sync2();
   return () => {
     if (disposed) return;
     disposed = true;
     offList();
     offRoster();
+    offCurrent();
+    for (const id of Array.from(retainUnsubs.keys())) stopWatchingRetain(id);
     for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id);
     disposeView();
   };
@@ -105883,7 +105933,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installCompiledStyles(ANNOTATION_CSS, "text-annotation"),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
