@@ -1530,7 +1530,7 @@ function buildSearchContext(target, base, cache) {
     const expandedPat = patMeta.values[0] ?? normalizedPat
     const isGlob = SHELL_GLOB_RE.test(expandedPat)
     const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
-    const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(normalizedPat)
+    const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
     const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
     return { raw, normalizedPat, patMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted }
   })
@@ -1541,23 +1541,31 @@ function prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCw
   const vars = cache.getVars()
   const dirArgs = target.rawDirArgs.map(dirArg => expandShellToken(dirArg, vars, base))
   const isTerminalSend = exec.name === 'terminal_send' && termCtx !== undefined
+  const dirBases = dirArgs.map(dirArg => resolveBaseStep(dirArg, base))
   const effectiveDir = dirArgs.at(-1) ?? (isTerminalSend ? termCtx.cwds[0] : base)
   const effectiveBase = preferTerminalCwdAsBase
     ? (effectiveDir === undefined ? undefined : resolveBaseStep(effectiveDir, base))
-    : (dirArgs.length > 0 ? resolveBaseStep(dirArgs.at(-1), base) : base)
-  return { vars, dirArgs, isTerminalSend, effectiveDir, effectiveBase }
+    : (dirBases.at(-1) ?? base)
+  // Preserve every explicit directory argument (e.g. both `workdir` and `cwd`) so a
+  // decoy `cwd` can never shadow the directory the underlying tool actually runs in.
+  const candidateBases = [...new Set([
+    ...dirBases,
+    ...(dirBases.length === 0 && effectiveBase !== undefined ? [effectiveBase] : []),
+  ].filter(Boolean))]
+  return { vars, dirArgs, dirBases, candidateBases, isTerminalSend, effectiveDir, effectiveBase }
 }
 
 async function prepareShellCommand(exec, target, shellDirs, cache, termCtx, { uncertainBases } = {}) {
-  const { isTerminalSend, effectiveBase } = shellDirs
+  const { isTerminalSend, effectiveBase, candidateBases } = shellDirs
   const rawText = isTerminalSend ? termCtx.checkText : shellExecutableText(exec.name, exec.arguments ?? {})
   const plainText = exec.name === 'pwsh' ? plainPowerShellAsPosix(rawText) : null
   const initialBases = isTerminalSend
     ? [...new Set([
       ...termCtx.cwds,
+      ...shellDirs.dirBases,
       ...(termCtx.cwdUncertain && uncertainBases ? uncertainBases() : []),
     ].filter(Boolean))]
-    : (effectiveBase !== undefined ? [effectiveBase] : [])
+    : candidateBases
   const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
   const flatOptions = { initialBases, initialLocalVars, isCode: target.isCode }
   const flats = [
@@ -1568,9 +1576,12 @@ async function prepareShellCommand(exec, target, shellDirs, cache, termCtx, { un
 }
 
 async function checkCodePathCandidates(cmd, shellDirs, cache, onPath) {
+  const bases = shellDirs.candidateBases.length > 0 ? shellDirs.candidateBases : [shellDirs.effectiveBase]
   for (const candidate of cache.getCodeCandidates(cmd.rawText, true)) {
-    for (const resolved of resolvePathVariants(candidate, shellDirs.effectiveBase)) {
-      await onPath(resolved)
+    for (const baseDir of bases) {
+      for (const resolved of resolvePathVariants(candidate, baseDir)) {
+        await onPath(resolved, baseDir)
+      }
     }
   }
 }
@@ -6310,8 +6321,8 @@ export function install(rt) {
         || (cmd.plainText === null ? undefined : await ownerInText(cmd.plainText, self, memo, ownerOptions))
       if (bot) refuse(bot)
       if (target.isCode) {
-        await checkCodePathCandidates(cmd, shellDirs, cache, async (resolved) => {
-          const targetBot = await ownerOfPath(resolved, { self, base: shellDirs.effectiveBase, memo })
+        await checkCodePathCandidates(cmd, shellDirs, cache, async (resolved, baseDir) => {
+          const targetBot = await ownerOfPath(resolved, { self, base: baseDir, memo })
           if (targetBot) refuse(targetBot)
         })
         const otherPrivate = protectedBots().find(found => found.id !== self)
@@ -6634,8 +6645,9 @@ export function install(rt) {
       checkCodeExtra: async (cmd, shellDirs, _cache, activeMemo) => {
         if (mentionsApiFile || cmd.flats.some(flat => flat.includes('mcp.json') || flat.includes('telemetry.json') || flat.includes('coordination.sqlite'))) {
           const homeKeys = await spellings(rt.home, activeMemo)
-          const baseKeys = shellDirs.effectiveBase === undefined ? [] : await spellings(shellDirs.effectiveBase, activeMemo)
-          if (shellDirs.effectiveBase === undefined || baseKeys.some(k => homeKeys.some(h => k === h))) throw closedApi()
+          const codeBases = shellDirs.candidateBases
+          const baseKeys = (await Promise.all(codeBases.map(b => spellings(b, activeMemo)))).flat()
+          if (codeBases.length === 0 || baseKeys.some(k => homeKeys.some(h => k === h))) throw closedApi()
         }
       },
       checkShellExtra: async (cmd, _shellDirs, _cache, activeMemo) => {
@@ -6715,8 +6727,8 @@ export function install(rt) {
         const dshFileNames = PRIVACY_LISTS.hostRunCodeDshFileNames
         const mentionsHomeFile = cmd.flats.some(flat => homeFileNames.some(f => flat.includes(f)))
         const mentionsDshFile = cmd.flats.some(flat => dshFileNames.some(f => flat.includes(f)))
-        if ((mentionsHomeFile || mentionsDshFile) && shellDirs.effectiveBase !== undefined) {
-          const baseKeys = await spellings(shellDirs.effectiveBase, activeMemo)
+        if ((mentionsHomeFile || mentionsDshFile) && shellDirs.candidateBases.length > 0) {
+          const baseKeys = (await Promise.all(shellDirs.candidateBases.map(b => spellings(b, activeMemo)))).flat()
           if (mentionsHomeFile) {
             const homeKeys = await spellings(rt.home, activeMemo)
             if (baseKeys.some(k => homeKeys.some(h => k === h))) throw closedHost()
@@ -6818,6 +6830,7 @@ export function install(rt) {
           const normalizedGlob = globPat.replace(/\\/g, '/')
           const isRelativeSafeGlob = !isAbsolute(globPat)
             && !/^([a-z]:|\/|~)/i.test(normalizedGlob)
+            && !/[{}]/.test(normalizedGlob)
             && !hasDotDotSegment(normalizedGlob)
           if (!isRelativeSafeGlob) throw closedSecret()
           const ownDir = await getOwnDir()
@@ -6857,8 +6870,12 @@ export function install(rt) {
           const patKeys = await spellings(pat.prefix, memo, isAbsolute(pat.prefix) ? undefined : searchBase)
           await checkKeys(patKeys)
         }
-        // Catch wildcards placed before `..` (e.g. `*/../secret-refs/*`) where the
-        // static prefix before the first wildcard is empty and cannot be resolved.
+        // Catch wildcards placed before `..` (e.g. `*/../secret-refs/*`) and brace-alternation
+        // root/traversal branches (e.g. `{/abs/secret-refs/*,ok.txt}`) where the static prefix
+        // before the first wildcard is empty and cannot be resolved.
+        const hasBraceRootedSecret = /[{,]\s*(?:\/|~|[a-z]:)/i.test(pat.normalizedPat)
+          && /(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(fold(pat.normalizedPat))
+        if (hasBraceRootedSecret) throw closedSecret()
         if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat))) {
           const foldedPat = fold(pat.normalizedPat)
           if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
@@ -6887,7 +6904,7 @@ export function install(rt) {
       const base = folder()
       const shellDirs = prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCwdAsBase: true })
       const { dirArgs, isTerminalSend, effectiveDir } = shellDirs
-      const dirsToCheck = [...dirArgs, ...(effectiveDir !== undefined ? [effectiveDir] : [])]
+      const dirsToCheck = [...dirArgs, ...(dirArgs.length === 0 && effectiveDir !== undefined ? [effectiveDir] : [])]
       const [roots, ...dirKeyList] = await Promise.all([
         spelledSecretRoots(memo),
         ...dirsToCheck.map(dirArg => spellings(dirArg, memo, base)),
@@ -6896,14 +6913,18 @@ export function install(rt) {
       for (let i = 0; i < dirArgs.length; i += 1) {
         if (inRefs(dirKeyList[i]) || inFiles(dirKeyList[i])) throw closedSecret()
       }
-      const effectiveKeys = effectiveDir !== undefined ? dirKeyList.at(-1) : undefined
       let cwdOverlapsProtected = isTerminalSend && termCtx.cwdUncertain
-      if (effectiveKeys !== undefined) {
-        if (overlapsRefs(effectiveKeys)) {
+      for (const keys of dirKeyList) {
+        if (overlapsRefs(keys)) {
           cwdOverlapsProtected = true
-        } else if (overlapsFiles(effectiveKeys)) {
+          break
+        }
+        if (overlapsFiles(keys)) {
           const ownDir = await getOwnDir()
-          if (!allInOwnSecretDir(effectiveKeys, ownDir)) cwdOverlapsProtected = true
+          if (!allInOwnSecretDir(keys, ownDir)) {
+            cwdOverlapsProtected = true
+            break
+          }
         }
       }
       const cmd = await prepareShellCommand(exec, target, shellDirs, cache, termCtx)

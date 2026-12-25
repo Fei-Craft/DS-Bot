@@ -4759,12 +4759,27 @@ test('guardSecretFiles blocks rooted, traversal, and escaping-symlink globs even
     ['grep', { path: ownDir, pattern: 'secret', include: `${posixHome}/secret-file*/**` }],
     ['glob', { path: ownDir, pattern: '../other-bot/*' }],
     ['glob', { path: ownDir, pattern: 'sub/../../_op/*' }],
+    ['glob', { path: ownDir, pattern: '{../other-bot/*,own.txt}' }],
+    ['glob', { path: ownDir, pattern: '{own.txt,../../secret-refs/*}' }],
+    ['glob', { path: ownDir, pattern: `{${posixHome}/secret-files/other-bot/*,own.txt}` }],
+    ['grep', { path: ownDir, pattern: 'secret', glob: '{../other-bot/*,own.txt}' }],
     ['glob', { path: ownDir, pattern: '$DS_BOT_HOME/secret-file*/**' }],
   ]
   for (const [toolName, args] of escaping) {
     const res = await run(toolName, args, 'b', agent)
     assert.equal(res.ran, false, `expected blocked: ${toolName} ${JSON.stringify(args)}`)
     assert.match(res.error, SECRET_CLOSED, `expected closedSecret for ${toolName} ${JSON.stringify(args)}`)
+  }
+  // Brace-alternation traversal/rooted secret paths are also blocked outside ownDir.
+  const outside = join(home, 'workspace')
+  mkdirSync(outside, { recursive: true })
+  for (const [toolName, args] of [
+    ['glob', { path: outside, pattern: '{../secret-refs/*,ok.txt}' }],
+    ['glob', { path: outside, pattern: `{${posixHome}/secret-refs/*,ok.txt}` }],
+  ]) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked outside ownDir: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, SECRET_CLOSED)
   }
   // Wildcards broad enough to also cover api-protected files are blocked before or at guardSecretFiles.
   for (const [toolName, args] of [
@@ -4784,10 +4799,41 @@ test('guardSecretFiles blocks rooted, traversal, and escaping-symlink globs even
       ['glob', { path: ownDir, pattern: 'escape-dir/*' }],
       ['glob', { path: ownDir, pattern: '**/*' }],
       ['glob', { path: ownDir, pattern: '*.secret' }],
+      ['glob', { path: ownDir, pattern: '{escape-dir,own}/*' }],
     ]) {
       const res = await run(toolName, args, 'b', agent)
       assert.equal(res.ran, false, `expected symlink escape blocked: ${toolName} ${JSON.stringify(args)}`)
       assert.match(res.error, SECRET_CLOSED)
     }
   }
+})
+
+test('shell guards validate both workdir and cwd when a decoy cwd accompanies workdir', async (t) => {
+  const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(dsh, 'credentials'), { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'telemetry.json'), '{"consent":true}')
+  writeFileSync(join(dsh, 'credentials', 'auth.json'), '{"tok":"x"}')
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+
+  // workdir points to root (ancestor of dsh/bot), decoy cwd points to project (unrelated dir).
+  const cases = [
+    ['bash', { workdir: root, cwd: project, command: 'cat dsh/bot/secrets.json' }, /host state, secret store, credential, or database/],
+    ['bash', { workdir: root, cwd: project, command: 'cat dsh/credentials/auth.json' }, /host state, secret store, credential, or database/],
+    ['bash', { workdir: root, cwd: project, command: 'cat dsh/bot/telemetry.json' }, /API token, audit, or telemetry consent/],
+    ['pwsh', { workdir: root, cwd: project, command: 'Get-Content dsh/bot/secrets.json' }, /host state, secret store, credential, or database/],
+    ['bash', { workdir: home, cwd: project, command: 'grep secret-refs foo' }, /secret reference files/],
+    ['run_code', { workdir: home, cwd: project, code: 'fs.readFileSync("secrets.json")' }, /host state, secret store, credential, or database/],
+    ['run_code', { workdir: home, cwd: project, code: 'fs.readFileSync("telemetry.json")' }, /API token, audit, or telemetry consent/],
+  ]
+  for (const [toolName, args, expected] of cases) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected decoy-cwd bypass blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, expected, `unexpected error for ${toolName}: ${res.error}`)
+  }
+
+  // Safe relative command with both workdir and cwd pointing outside protected trees stays allowed.
+  assert.deepEqual(await run('bash', { workdir: project, cwd: root, command: 'cat README.md' }, 'b', agent), { ran: true })
 })
