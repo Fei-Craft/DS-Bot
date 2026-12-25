@@ -2224,7 +2224,7 @@ test('feature catalog freezes across a committed compaction window, emits exact 
 
   await rt.capabilitySave(mcp('alpha'), { ui: true })
   await rt.capabilitySave(mcp('beta'), { ui: true })
-  await rt.capabilitySave(mcp('gamma'), { ui: true })
+  await rt.capabilitySave(mcp('omega'), { ui: true })
   rt.state.bots.chief.packs = ['alpha']
 
   const initial = render()
@@ -2232,7 +2232,7 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   commitHead(initial)
 
   // 1. Add-then-remove before delivery cancels out cleanly with zero phantom notice.
-  rt.state.bots.chief.packs = ['alpha', 'gamma']
+  rt.state.bots.chief.packs = ['alpha', 'omega']
   await finish(committedSession, { type: 'turn/end' })
   rt.state.bots.chief.packs = ['alpha']
   await finish(committedSession, { type: 'turn/start' })
@@ -2884,10 +2884,10 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
     items: {
       alpha: { ...mcp('alpha'), approved: true },
       beta: { ...mcp('beta'), approved: true },
-      gamma: { ...mcp('gamma'), approved: true },
+      omega: { ...mcp('omega'), approved: true },
     },
   }
-  restartState3.bots.chief.packs = ['alpha', 'beta', 'gamma']
+  restartState3.bots.chief.packs = ['alpha', 'beta', 'omega']
   const restartEnv3 = await setup({ state: restartState3, beforeLoad: ({ rt }) => makePersistedRt(rt) })
   t.after(() => restartEnv3.dispose())
   assert.equal(

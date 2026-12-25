@@ -3656,6 +3656,10 @@ test('catalog only ships one-click connectors: manual-only OAuth apps are remove
     assert.equal(row.auth?.allowlist, undefined, `${row.id} should not be allowlist-blocked in built-in catalog`)
     assert.equal(row.auth?.clientSetup, undefined, `${row.id} should not require manual OAuth app setup in built-in catalog`)
   }
+  const { entryOf } = await import('../src/host/connectors/catalog.js')
+  assert.equal(entryOf('firecrawl')?.remote?.url, 'https://mcp.firecrawl.dev/v2/mcp-oauth')
+  assert.equal(entryOf('firecrawl')?.auth?.kind, 'oauth')
+  assert.equal(view.connectors.find(c => c.id === 'firecrawl')?.auth?.kind, 'oauth')
 
   // Every built-in catalog entry must have a dedicated brand mark.
   const { MARKS } = await import('../src/client/connector-marks.js')
@@ -3682,8 +3686,8 @@ test('retired catalog OAuth connections (including allowlisted Figma) migrate in
   const seedCtx = fakeContext()
   const seedRt = createRuntime(seedCtx, { home, github: false })
   await seedRt.load()
-  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'xoxp-legacy-slack', scope: [] })
-  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_REFRESH', value: 'xoxe-legacy-slack', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'xoxp-TEST-legacy-slack', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_REFRESH', value: 'xoxe-TEST-legacy-slack', scope: [] })
   await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_CLIENT_SECRET', value: 'secret-legacy-slack', scope: [] })
   await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'fig-allowlisted-token', scope: [] })
   await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_REFRESH', value: 'fig-allowlisted-refresh', scope: [] })
@@ -3732,7 +3736,7 @@ test('retired catalog OAuth connections (including allowlisted Figma) migrate in
   assert.deepEqual(preSlack?.offFor, ['m1'])
   assert.deepEqual(rt.connectorsInternals.upstreamOf('slack'), {
     url: 'https://mcp.slack.com/mcp',
-    headers: { Authorization: 'Bearer xoxp-legacy-slack' },
+    headers: { Authorization: 'Bearer xoxp-TEST-legacy-slack' },
   })
   assert.deepEqual(rt.connectorsInternals.upstreamOf('figma'), {
     url: 'https://mcp.figma.com/mcp',
@@ -3819,7 +3823,7 @@ test('existing user Custom connector wins over a newly added built-in catalog en
   const seedCtx = fakeContext()
   const seedRt = createRuntime(seedCtx, { home, github: false })
   await seedRt.load()
-  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_GITLAB_TOKEN', value: 'corp-private-gitlab-token', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_GITLAB_TOKEN', value: 'TEST-corp-private-gitlab-token', scope: [] })
   await seedCtx.dispose()
 
   const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
@@ -3851,7 +3855,7 @@ test('existing user Custom connector wins over a newly added built-in catalog en
   assert.equal(gitlabRows[0].custom, true)
   assert.deepEqual(rt.connectorsInternals.upstreamOf('gitlab'), {
     url: 'https://gitlab.corp.internal/api/v4/mcp',
-    headers: { Authorization: 'Bearer corp-private-gitlab-token' },
+    headers: { Authorization: 'Bearer TEST-corp-private-gitlab-token' },
   }, 'private custom GitLab token must stay pinned to the custom server and never route to gitlab.com')
 
   // Removing the custom server cancels its pending requests, clears its secret,
@@ -3871,7 +3875,7 @@ test('retired catalog migration survives concurrent shallow-copy updates to stat
   const seedCtx = fakeContext()
   const seedRt = createRuntime(seedCtx, { home, github: false })
   await seedRt.load()
-  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'xoxp-concurrent', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'xoxp-TEST-concurrent', scope: [] })
   await seedCtx.dispose()
 
   const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))

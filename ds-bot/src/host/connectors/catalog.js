@@ -70,7 +70,7 @@ export const CATALOG = [
   { id: 'huggingface', name: 'Hugging Face', category: 'data', about: 'Models, datasets, and Spaces', remote: { url: 'https://huggingface.co/mcp' }, auth: { kind: 'none' } },
   { id: 'exa', name: 'Exa', category: 'search', about: 'Web search for agents', remote: { url: 'https://mcp.exa.ai/mcp' }, auth: { kind: 'none' } },
   { id: 'tavily', name: 'Tavily', category: 'search', about: 'Web search and research for agents', ...oauth('https://mcp.tavily.com/mcp/') },
-  { id: 'firecrawl', name: 'Firecrawl', category: 'search', about: 'Web scraping, crawling, and parsing', remote: { url: 'https://mcp.firecrawl.dev/mcp' }, auth: { kind: 'none' } },
+  { id: 'firecrawl', name: 'Firecrawl', category: 'search', about: 'Web scraping, crawling, and parsing', ...oauth('https://mcp.firecrawl.dev/v2/mcp-oauth') },
   { id: 'jina', name: 'Jina AI', category: 'search', about: 'URL reading, web search, and academic papers', remote: { url: 'https://mcp.jina.ai/v1' }, auth: { kind: 'none' } },
   { id: 'deepwiki', name: 'DeepWiki', category: 'docs', about: 'Documentation for public code repositories', remote: { url: 'https://mcp.deepwiki.com/mcp' }, auth: { kind: 'none' } },
   { id: 'context7', name: 'Context7', category: 'docs', about: 'Library documentation and code examples', remote: { url: 'https://mcp.context7.com/mcp' }, auth: { kind: 'none' } },
