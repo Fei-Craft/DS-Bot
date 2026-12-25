@@ -312,6 +312,7 @@ var init_bots = __esm({
       "The task just changed. Try again.": "任务刚被改过，再试一次。",
       "The update did not finish: {reason}": "更新没有完成：{reason}",
       "Thinking…": "思考中…",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "此 Bot 当前无权修改该技能。可拒绝更新，或在权限恢复后重试。",
       "This host keeps no Bot data folder, so it has no avatar library.": "这台主机没有保存 Bot 数据文件夹，因此没有头像库。",
       "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
       "This task is due now and can’t be paused.": "这个任务已经到点，不能暂停。",
@@ -4696,6 +4697,7 @@ var init_bots2 = __esm({
       "The task just changed. Try again.": "タスクが変更されたところです。もう一度お試しください。",
       "The update did not finish: {reason}": "アップデートが完了しませんでした: {reason}",
       "Thinking…": "思考中…",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。",
       "This host keeps no Bot data folder, so it has no avatar library.": "このホストには Bot データフォルダがないため、アバターライブラリはありません。",
       "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
       "This task is due now and can’t be paused.": "このタスクは実行時刻になったため一時停止できません。",
@@ -9537,6 +9539,7 @@ var init_bots3 = __esm({
       "The task just changed. Try again.": "작업이 방금 변경되었습니다. 다시 시도하세요.",
       "The update did not finish: {reason}": "업데이트를 완료하지 못했습니다: {reason}",
       "Thinking…": "생각 중…",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "이 Bot은 이 스킬을 수정할 수 없습니다. 업데이트를 거절하거나 권한이 복원되면 다시 시도하세요.",
       "This host keeps no Bot data folder, so it has no avatar library.": "이 호스트에는 Bot 데이터 폴더가 없어 아바타 라이브러리가 없습니다.",
       "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
       "This task is due now and can’t be paused.": "이 작업은 이미 실행 시간이 되어 일시 중지할 수 없습니다.",
@@ -14379,6 +14382,7 @@ var init_bots4 = __esm({
       "The task just changed. Try again.": "La tarea acaba de cambiar. Inténtalo de nuevo.",
       "The update did not finish: {reason}": "La actualización no terminó: {reason}",
       "Thinking…": "Pensando…",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Este Bot no puede editar esta habilidad. Rechaza la actualización o vuelve a intentarlo cuando se restablezca el acceso.",
       "This host keeps no Bot data folder, so it has no avatar library.": "Este host no guarda ninguna carpeta de datos de Bots, por lo que no tiene biblioteca de avatares.",
       "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
       "This task is due now and can’t be paused.": "Esta tarea ya toca y no se puede pausar.",
@@ -19221,6 +19225,7 @@ var init_bots5 = __esm({
       "The task just changed. Try again.": "La tâche vient de changer. Réessayez.",
       "The update did not finish: {reason}": "La mise à jour n’a pas abouti : {reason}",
       "Thinking…": "Réflexion…",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.",
       "This host keeps no Bot data folder, so it has no avatar library.": "Cet hôte ne conserve aucun dossier de données Bot et n’a donc pas de bibliothèque d’avatars.",
       "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
       "This task is due now and can’t be paused.": "Cette tâche arrive à échéance et ne peut pas être mise en pause.",
@@ -24062,6 +24067,7 @@ var init_bots6 = __esm({
       "The task just changed. Try again.": "Die Aufgabe wurde gerade geändert. Versuche es erneut.",
       "The update did not finish: {reason}": "Das Update wurde nicht abgeschlossen: {reason}",
       "Thinking…": "Denkt nach…",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.",
       "This host keeps no Bot data folder, so it has no avatar library.": "Dieser Host führt keinen Bot-Datenordner und hat daher keine Mediathek.",
       "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
       "This task is due now and can’t be paused.": "Diese Aufgabe ist jetzt fällig und kann nicht pausiert werden.",
@@ -116494,6 +116500,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
       showBody: open
     }, change);
   }
+  const blocked = proposal.approvalBlocked === true;
   const oldDetail = update && typeof proposal.previous?.description === "string" && proposal.previous.description !== proposal.description ? proposal.previous.description : void 0;
   return (0, import_react123.createElement)(DeepView, {
     wide: true,
@@ -116506,13 +116513,14 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
-    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
+    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
     footer: (0, import_react123.createElement)(DeepViewActions, {
       actions: [
         { key: "decline", label: t("Decline"), variant: "secondary", className: "bt-learning-decline", disabled: busy, onClick: () => void runAnswer(false) },
-        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy, onClick: () => void runAnswer(true) }
+        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy || blocked, onClick: () => void runAnswer(true) }
       ]
     })
   }, change);

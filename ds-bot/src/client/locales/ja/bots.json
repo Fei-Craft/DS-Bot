@@ -267,6 +267,7 @@
   "The task just changed. Try again.": "タスクが変更されたところです。もう一度お試しください。",
   "The update did not finish: {reason}": "アップデートが完了しませんでした: {reason}",
   "Thinking…": "思考中…",
+  "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。",
   "This host keeps no Bot data folder, so it has no avatar library.": "このホストには Bot データフォルダがないため、アバターライブラリはありません。",
   "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
   "This task is due now and can’t be paused.": "このタスクは実行時刻になったため一時停止できません。",

@@ -267,6 +267,7 @@
   "The task just changed. Try again.": "Die Aufgabe wurde gerade geändert. Versuche es erneut.",
   "The update did not finish: {reason}": "Das Update wurde nicht abgeschlossen: {reason}",
   "Thinking…": "Denkt nach…",
+  "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.",
   "This host keeps no Bot data folder, so it has no avatar library.": "Dieser Host führt keinen Bot-Datenordner und hat daher keine Mediathek.",
   "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
   "This task is due now and can’t be paused.": "Diese Aufgabe ist jetzt fällig und kann nicht pausiert werden.",

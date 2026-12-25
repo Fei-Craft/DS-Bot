@@ -267,6 +267,7 @@
   "The task just changed. Try again.": "La tâche vient de changer. Réessayez.",
   "The update did not finish: {reason}": "La mise à jour n’a pas abouti : {reason}",
   "Thinking…": "Réflexion…",
+  "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.",
   "This host keeps no Bot data folder, so it has no avatar library.": "Cet hôte ne conserve aucun dossier de données Bot et n’a donc pas de bibliothèque d’avatars.",
   "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
   "This task is due now and can’t be paused.": "Cette tâche arrive à échéance et ne peut pas être mise en pause.",
