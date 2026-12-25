@@ -3486,13 +3486,20 @@ test('P2-19: Cascade clears stale zero-text replySilenced on user message & sync
     FakeAudio.all.at(-1).end()
     await tick()
 
-    // 2. Interrupt zero-text stream -> stream end -> syncRunning(false) clears stale replySilenced when !streamInFlight.
+    // 2. Interrupt zero-text stream -> stream end -> syncRunning(false) MUST keep
+    //    replySilenced intact so the interrupted turn's trailing settled message is
+    //    swallowed, and then a fresh user turn clears it for the next reply.
     session.syncRunning(true)
     emit('stream', { sessionId: 'b-p219', attemptId: 'z2', phase: 'start' })
     session.interrupt()
     emit('stream', { sessionId: 'b-p219', attemptId: 'z2', phase: 'end' })
     session.syncRunning(false)
-    emit('message', { sessionId: 'b-p219', item: { kind: 'bot', seq: 3, text: 'The unit tests passed cleanly.' } })
+    emit('message', { sessionId: 'b-p219', item: { kind: 'bot', seq: 3, text: 'Interrupted z2 trailing reply.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Non-streamed answer one.', 'trailing settled message of interrupted zero-text stream must stay silenced across syncRunning(false)')
+
+    emit('message', { sessionId: 'b-p219', item: { kind: 'user', seq: 4, text: 'Run tests' } })
+    emit('message', { sessionId: 'b-p219', item: { kind: 'bot', seq: 5, text: 'The unit tests passed cleanly.' } })
     await tick()
     assert.equal(spoken.at(-1), 'The unit tests passed cleanly.')
     // TTS finishes at fakeNow = 50_000 -> phase returns to 'listening' (so fromBargeIn will be false!).
@@ -3969,6 +3976,345 @@ test('R2 P2: stopPlayback() does not overwrite lastSpokeAt past utteranceStart w
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('R3 P1-1: collectWorkspaceContext rejects range selections spanning inline .dsb-secret or blocked descendants while allowing non-intersecting siblings', () => {
+  const matchesSimple = (el, rawSel) => {
+    const sel = rawSel.trim()
+    if (!sel) return false
+    const tokens = sel.match(/(?:^[a-zA-Z0-9-]+|\.[a-zA-Z0-9_-]+|\[[^\]]+\])/g)
+    if (!tokens || tokens.join('') !== sel) return false
+    for (const tok of tokens) {
+      if (tok.startsWith('.')) {
+        if (!el.classes.has(tok.slice(1))) return false
+      } else if (tok.startsWith('[')) {
+        const inner = tok.slice(1, -1)
+        const eq = inner.indexOf('=')
+        if (eq === -1) {
+          if (!(inner in el.attrs) || el.attrs[inner] === null || el.attrs[inner] === undefined) return false
+        } else {
+          const k = inner.slice(0, eq)
+          const v = inner.slice(eq + 1).replace(/^["']|["']$/g, '')
+          if (el.attrs[k] !== v) return false
+        }
+      } else if (el.tag !== tok.toLowerCase()) {
+        return false
+      }
+    }
+    return true
+  }
+  const makeEl = ({ tag = 'div', classes = [], attrs = {}, parent = null } = {}) => {
+    const el = {
+      tag: tag.toLowerCase(),
+      classes: new Set(classes),
+      attrs: { ...attrs },
+      parentElement: parent,
+      children: [],
+      getAttribute(name) { return name in this.attrs ? this.attrs[name] : null },
+      closest(selector) {
+        const parts = selector.split(',')
+        let cur = this
+        while (cur) {
+          if (parts.some(p => matchesSimple(cur, p))) return cur
+          cur = cur.parentElement
+        }
+        return null
+      },
+      querySelector(selector) {
+        const parts = selector.split(',')
+        const stack = [...this.children]
+        while (stack.length > 0) {
+          const node = stack.shift()
+          if (parts.some(p => matchesSimple(node, p))) return node
+          stack.push(...node.children)
+        }
+        return null
+      },
+      querySelectorAll(selector) {
+        const parts = selector.split(',')
+        const out = []
+        const stack = [...this.children]
+        while (stack.length > 0) {
+          const node = stack.shift()
+          if (parts.some(p => matchesSimple(node, p))) out.push(node)
+          stack.push(...node.children)
+        }
+        return out
+      },
+    }
+    if (parent) parent.children.push(el)
+    return el
+  }
+
+  const roster = {
+    bots: [
+      { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub:part1', parts: ['bot-pub:part1'], private: false, workDir: '/work/public' },
+      { id: 'bot-priv', name: 'Secret', sessionId: 'bot-priv:part1', parts: ['bot-priv:part1'], private: true, workDir: '/work/private' },
+    ],
+    byId: {},
+  }
+  for (const b of roster.bots) {
+    roster.byId[b.id] = b
+    for (const p of b.parts) roster.byId[p] = b
+  }
+
+  const ownChat = makeEl({ classes: ['dsb-chat'], attrs: { 'data-bt-session': 'bot-pub:part1' } })
+  const ownMsg = makeEl({ attrs: { 'data-bt-message-session': 'bot-pub:part1' }, parent: ownChat })
+  const ubody = makeEl({ classes: ['bt-ubody'], parent: ownMsg })
+  const secretSpan = makeEl({ tag: 'span', classes: ['dsb-secret', 'is-revealed'], parent: ubody })
+  const ariaHiddenSpan = makeEl({ tag: 'span', attrs: { 'aria-hidden': 'true' }, parent: ubody })
+  const beforeText = { parentElement: ubody }
+  const afterText = { parentElement: ubody }
+
+  const prevWin = globalThis.window
+  let curSel = null
+  globalThis.window = { getSelection: () => curSel }
+
+  try {
+    // 1. Sentence selection spanning inline revealed .dsb-secret (anchor & focus on surrounding text nodes inside .bt-ubody) -> REJECTED.
+    curSel = {
+      isCollapsed: false,
+      anchorNode: beforeText,
+      focusNode: afterText,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: beforeText,
+        endContainer: afterText,
+        commonAncestorContainer: ubody,
+        intersectsNode: node => node === secretSpan,
+      }),
+      toString: () => 'Use key sk-live-secret-1234 to connect',
+    }
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part1', roster, ui: { details: null } }), null)
+
+    // 2. Selection spanning an [aria-hidden="true"] descendant inside .bt-ubody -> REJECTED.
+    curSel = {
+      isCollapsed: false,
+      anchorNode: beforeText,
+      focusNode: afterText,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: beforeText,
+        endContainer: afterText,
+        commonAncestorContainer: ubody,
+        intersectsNode: node => node === ariaHiddenSpan,
+      }),
+      toString: () => 'Text spanning hidden decorative node',
+    }
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part1', roster, ui: { details: null } }), null)
+
+    // 3. Partial DOM without intersectsNode: cloneContents() catches the spanned .dsb-secret -> REJECTED.
+    const clonedFragWithSecret = makeEl({ tag: 'div' })
+    makeEl({ tag: 'span', classes: ['dsb-secret'], parent: clonedFragWithSecret })
+    curSel = {
+      isCollapsed: false,
+      anchorNode: beforeText,
+      focusNode: afterText,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: beforeText,
+        endContainer: afterText,
+        commonAncestorContainer: ubody,
+        cloneContents: () => clonedFragWithSecret,
+      }),
+      toString: () => 'Use key sk-live-secret-1234 to connect',
+    }
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part1', roster, ui: { details: null } }), null)
+
+    // 4. Normal selection NEXT TO (NOT intersecting) .dsb-secret inside the same .bt-ubody -> ALLOWED!
+    const cleanFrag = makeEl({ tag: 'div' })
+    curSel = {
+      isCollapsed: false,
+      anchorNode: beforeText,
+      focusNode: beforeText,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: beforeText,
+        endContainer: beforeText,
+        commonAncestorContainer: ubody,
+        intersectsNode: () => false,
+        cloneContents: () => cleanFrag,
+      }),
+      toString: () => 'Error: connection refused',
+    }
+    assert.equal(
+      collectWorkspaceContext({ sessionId: 'bot-pub:part1', roster, ui: { details: null } })?.selection,
+      'Error: connection refused',
+    )
+
+    // 5. Partial DOM with cloneContents() only (no intersectsNode) and non-intersecting selection -> ALLOWED!
+    curSel = {
+      isCollapsed: false,
+      anchorNode: beforeText,
+      focusNode: beforeText,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: beforeText,
+        endContainer: beforeText,
+        commonAncestorContainer: ubody,
+        cloneContents: () => cleanFrag,
+      }),
+      toString: () => 'Error: connection refused',
+    }
+    assert.equal(
+      collectWorkspaceContext({ sessionId: 'bot-pub:part1', roster, ui: { details: null } })?.selection,
+      'Error: connection refused',
+    )
+
+    // 6. Multi-range selection where range 0 is own chat and range 1 is foreign Bot chat -> REJECTED.
+    const foreignChat = makeEl({ classes: ['dsb-chat'], attrs: { 'data-bt-session': 'bot-priv:part1' } })
+    const foreignText = { parentElement: makeEl({ attrs: { 'data-bt-message-session': 'bot-priv:part1' }, parent: foreignChat }) }
+    curSel = {
+      isCollapsed: false,
+      anchorNode: beforeText,
+      focusNode: beforeText,
+      rangeCount: 2,
+      getRangeAt: i => (i === 0
+        ? { startContainer: beforeText, endContainer: beforeText, commonAncestorContainer: ubody, intersectsNode: () => false }
+        : { startContainer: foreignText, endContainer: foreignText, commonAncestorContainer: foreignChat, intersectsNode: () => false }),
+      toString: () => 'Public text + Private secret',
+    }
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part1', roster, ui: { details: null } }), null)
+  } finally {
+    globalThis.window = prevWin
+  }
+})
+
+test('R3 P2: Cascade syncRunning(false) keeps zero-text interrupted silence intact until settled message, new user message, or fresh attemptId', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognition {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  const makeHarness = async (sid) => {
+    const streamListeners = new Set()
+    const spoken = []
+    const recBefore = recognizers.length
+    const session = createCascadeLiveSession({
+      sessionId: sid,
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+    const rec = recognizers[recBefore]
+    const speakUser = async (text) => {
+      rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: text } }] })
+      await tick()
+    }
+    return { session, emit, spoken, speakUser }
+  }
+
+  try {
+    // 1. Explicit interrupt() on zero-text stream -> stream end -> syncRunning(false) ->
+    //    trailing settled message of interrupted attempt MUST be swallowed.
+    {
+      const { session, emit, spoken } = await makeHarness('b-r3-int')
+      session.syncRunning(true)
+      emit('stream', { sessionId: 'b-r3-int', attemptId: 'z1', phase: 'start' })
+      session.interrupt()
+      emit('stream', { sessionId: 'b-r3-int', attemptId: 'z1', phase: 'end' })
+      session.syncRunning(false)
+      emit('message', { sessionId: 'b-r3-int', item: { kind: 'bot', seq: 11, text: 'Stale interrupted reply.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'trailing settled message after syncRunning(false) must be swallowed')
+      session.stop()
+    }
+
+    // 2. Steered zero-text stream -> stream end sets pendingZeroTextSilence -> syncRunning(false)
+    //    fires BEFORE stale settled message -> stale settled message MUST still be swallowed.
+    {
+      const { session, emit, spoken, speakUser } = await makeHarness('b-r3-steer')
+      session.syncRunning(true)
+      emit('stream', { sessionId: 'b-r3-steer', attemptId: 'A', phase: 'start' })
+      await speakUser('Stop that')
+      emit('stream', { sessionId: 'b-r3-steer', attemptId: 'A', phase: 'end' })
+      session.syncRunning(false)
+      emit('message', { sessionId: 'b-r3-steer', item: { kind: 'bot', seq: 21, text: 'Stale steered reply A.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'pendingZeroTextSilence must survive syncRunning(false) until settled A arrives')
+      // Fresh attempt B speaks cleanly afterward.
+      emit('stream', { sessionId: 'b-r3-steer', attemptId: 'B', phase: 'start' })
+      emit('message', { sessionId: 'b-r3-steer', item: { kind: 'bot', seq: 22, text: 'Fresh reply B.' } })
+      await tick()
+      assert.deepEqual(spoken, ['Fresh reply B.'])
+      session.stop()
+    }
+
+    // 3. Interrupted zero-text stream that never emits a settled message -> syncRunning(false) ->
+    //    later new user message clears silence latch so subsequent non-streamed reply speaks.
+    {
+      const { session, emit, spoken } = await makeHarness('b-r3-usr')
+      session.syncRunning(true)
+      emit('stream', { sessionId: 'b-r3-usr', attemptId: 'z2', phase: 'start' })
+      session.interrupt()
+      emit('stream', { sessionId: 'b-r3-usr', attemptId: 'z2', phase: 'end' })
+      session.syncRunning(false)
+      emit('message', { sessionId: 'b-r3-usr', item: { kind: 'user', seq: 30, text: 'New question' } })
+      emit('message', { sessionId: 'b-r3-usr', item: { kind: 'bot', seq: 31, text: 'New non-streamed answer.' } })
+      await tick()
+      assert.deepEqual(spoken, ['New non-streamed answer.'])
+      session.stop()
+    }
+
+    // 4. Interrupted zero-text stream that never emits a settled message -> syncRunning(false) ->
+    //    fresh stream-start(B) clears silence latch so B speaks cleanly.
+    {
+      const { session, emit, spoken } = await makeHarness('b-r3-att')
+      session.syncRunning(true)
+      emit('stream', { sessionId: 'b-r3-att', attemptId: 'z3', phase: 'start' })
+      session.interrupt()
+      emit('stream', { sessionId: 'b-r3-att', attemptId: 'z3', phase: 'end' })
+      session.syncRunning(false)
+      emit('stream', { sessionId: 'b-r3-att', attemptId: 'B', phase: 'start' })
+      emit('message', { sessionId: 'b-r3-att', item: { kind: 'bot', seq: 41, text: 'Fresh streamed attempt B.' } })
+      await tick()
+      assert.deepEqual(spoken, ['Fresh streamed attempt B.'])
+      session.stop()
+    }
+
+    // 5. Interrupted stream WITH cover text -> syncRunning(false) clears replySilenced while
+    //    silencedCoverText still swallows the trailing covered reply.
+    {
+      const { session, emit, spoken } = await makeHarness('b-r3-cov')
+      session.syncRunning(true)
+      emit('stream', { sessionId: 'b-r3-cov', attemptId: 'c1', phase: 'start' })
+      emit('stream', { sessionId: 'b-r3-cov', attemptId: 'c1', text: 'This partial sentence was already started.' })
+      await tick()
+      spoken.length = 0
+      session.interrupt()
+      emit('stream', { sessionId: 'b-r3-cov', attemptId: 'c1', phase: 'end' })
+      session.syncRunning(false)
+      emit('message', { sessionId: 'b-r3-cov', item: { kind: 'bot', seq: 51, text: 'This partial sentence was already started. And finished.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'trailing covered reply must still be swallowed via silencedCoverText')
+      session.stop()
+    }
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

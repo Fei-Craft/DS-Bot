@@ -1000,17 +1000,19 @@ export function createCascadeLiveSession({
         // trailing settled messages from an interrupted or streaming turn are never
         // replayed if running flips false right before message delivery.
         if (replySilenced) {
-          const wasInFlight = streamInFlight
           streamInFlight = false
           activeReplyTurn = false
-          if (silencedCoverText || !wasInFlight) {
+          // Only clear replySilenced when silencedCoverText can still identify the
+          // interrupted turn's trailing settled message; zero-text interrupted turns
+          // must stay silenced across running=false until their settled message, a
+          // new user message, or a fresh attemptId arrives.
+          if (silencedCoverText) {
             replySilenced = false
             pendingZeroTextSilence = false
           }
           awaitingNewAttempt = false
         } else if (!streamInFlight) {
           awaitingNewAttempt = false
-          pendingZeroTextSilence = false
         }
         if (phase === 'thinking' || phase === 'speaking') {
           emitPhase(muted ? 'muted' : 'listening')

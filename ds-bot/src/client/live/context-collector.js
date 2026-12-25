@@ -340,6 +340,92 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
     return Boolean(anchorMsgSession && focusMsgSession)
   }
 
+  const isAllowedPair = (elA, elB, expectedRegion = null) => {
+    if (
+      !elA || !elB
+      || elA.closest(BLOCKED_SELECTION_SELECTOR)
+      || elB.closest(BLOCKED_SELECTION_SELECTOR)
+    ) {
+      return null
+    }
+    const panelA = elA.closest('.bt-panel')
+    const panelB = elB.closest('.bt-panel')
+    if (panelA || panelB) {
+      if (
+        panelA && panelA === panelB
+        && (!expectedRegion || (expectedRegion.kind === 'panel' && expectedRegion.el === panelA))
+        && isPanelEndpointAllowed(elA, panelA)
+        && isPanelEndpointAllowed(elB, panelB)
+      ) {
+        return { kind: 'panel', el: panelA }
+      }
+      return null
+    }
+    const chatA = elA.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]')
+    const chatB = elB.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]')
+    if (chatA || chatB) {
+      if (
+        chatA && chatA === chatB
+        && (!expectedRegion || (expectedRegion.kind === 'chat' && expectedRegion.el === chatA))
+        && isChatSelectionAllowed(elA, elB, chatA)
+      ) {
+        return { kind: 'chat', el: chatA }
+      }
+      return null
+    }
+    if (
+      (!expectedRegion || expectedRegion.kind === 'message')
+      && isChatSelectionAllowed(elA, elB, null)
+    ) {
+      return { kind: 'message', el: null }
+    }
+    return null
+  }
+
+  const selectionRangesAllowed = (selection, region) => {
+    if (
+      typeof selection?.rangeCount !== 'number'
+      || selection.rangeCount <= 0
+      || typeof selection.getRangeAt !== 'function'
+    ) {
+      return true
+    }
+    for (let i = 0; i < selection.rangeCount; i += 1) {
+      let range = null
+      try { range = selection.getRangeAt(i) } catch { return false }
+      if (!range || typeof range !== 'object') return false
+      const startEl = toElement(range.startContainer)
+      const endEl = toElement(range.endContainer)
+      const commonEl = toElement(range.commonAncestorContainer)
+      if (!startEl || !endEl) return false
+      if (!isAllowedPair(startEl, endEl, region)) return false
+      if (commonEl?.closest?.(BLOCKED_SELECTION_SELECTOR)) return false
+      if (commonEl && typeof commonEl.querySelectorAll === 'function') {
+        const blockedNodes = commonEl.querySelectorAll(BLOCKED_SELECTION_SELECTOR)
+        if (blockedNodes && blockedNodes.length > 0) {
+          for (const node of blockedNodes) {
+            if (typeof range.intersectsNode === 'function') {
+              let hits = true
+              try { hits = Boolean(range.intersectsNode(node)) } catch { hits = true }
+              if (hits) return false
+            } else if (typeof range.cloneContents !== 'function') {
+              return false
+            }
+          }
+        }
+      }
+      if (typeof range.cloneContents === 'function') {
+        try {
+          const frag = range.cloneContents()
+          if (frag?.querySelector?.(BLOCKED_SELECTION_SELECTOR)) return false
+        } catch {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
   if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
     const selection = window.getSelection()
     if (selection && selection.isCollapsed !== true) {
@@ -348,32 +434,9 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       if (sel.length >= 2) {
         const anchorEl = toElement(selection.anchorNode)
         const focusEl = toElement(selection.focusNode)
-        if (
-          anchorEl && focusEl
-          && !anchorEl.closest(BLOCKED_SELECTION_SELECTOR)
-          && !focusEl.closest(BLOCKED_SELECTION_SELECTOR)
-        ) {
-          const anchorPanel = anchorEl.closest('.bt-panel')
-          const focusPanel = focusEl.closest('.bt-panel')
-          if (anchorPanel || focusPanel) {
-            if (
-              anchorPanel && anchorPanel === focusPanel
-              && isPanelEndpointAllowed(anchorEl, anchorPanel)
-              && isPanelEndpointAllowed(focusEl, focusPanel)
-            ) {
-              context.selection = sel
-            }
-          } else {
-            const anchorChat = anchorEl.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]')
-            const focusChat = focusEl.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]')
-            if (anchorChat || focusChat) {
-              if (anchorChat && anchorChat === focusChat && isChatSelectionAllowed(anchorEl, focusEl, anchorChat)) {
-                context.selection = sel
-              }
-            } else if (isChatSelectionAllowed(anchorEl, focusEl, null)) {
-              context.selection = sel
-            }
-          }
+        const region = isAllowedPair(anchorEl, focusEl)
+        if (region && selectionRangesAllowed(selection, region)) {
+          context.selection = sel
         }
       }
     }
