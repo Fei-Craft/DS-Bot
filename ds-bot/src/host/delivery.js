@@ -447,6 +447,7 @@ export function install(rt) {
     eventMeta,
     duty,
     forDuty,
+    onBehalf,
     byUser,
     onFlushSettled,
   }) {
@@ -528,6 +529,7 @@ export function install(rt) {
       ...(audience === 'user' ? { audience } : {}),
       ...(duty ? { duty: true } : {}),
       ...(forDuty ? { forDuty: true } : {}),
+      ...(onBehalf ? { onBehalf } : {}),
       ...(byUser ? { byUser: true } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),

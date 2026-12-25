@@ -1060,14 +1060,15 @@ test('B18: crash between pointer flip and handoff flush #1 recovers missing hand
   assert.deepEqual(second.state().switching, {})
 })
 
-test('a turn that moves to a new part stays the Bot\'s own or the user\'s, also after a crash in between', async (t) => {
-  for (const [crash, whose, mark] of [[false, 'startedItself', 'duty'], [true, 'startedItself', 'duty'], [false, 'userSaidIn', 'byUser'], [true, 'userSaidIn', 'byUser']]) {
+test('a turn that moves to a new part still works for the same one, also after a crash in between', async (t) => {
+  const whom = [['givenBy', { duty: true }], ['givenBy', { forDuty: true, onBehalf: 'w1' }], ['userSaidIn', { byUser: true }]]
+  for (const [crash, [asked, marks]] of [false, true].flatMap(crash => whom.map(entry => [crash, entry]))) {
     const host = makeSwitchFixture(crash ? { fail: { flush: 2 } } : {})
     await host.rt.load()
     const bot = host.rt.botOf('b')
     Object.assign(bot, { duty: { text: 'The checks', on: true }, pace: { userAt: 1, look: { at: Date.now() + 3_600_000 } } })
     host.rt.liveOf('b').turn = 1
-    host.rt[whose] = id => id === 'b'
+    host.rt[asked] = id => (id !== 'b' ? undefined : asked === 'userSaidIn' ? true : marks)
     host.agentOf('b').status = 'running'
     await host.preStep('b', [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'job ended' }], source: { kind: 'tool-jobs', form: 'notice' } }], 2)
     assert.equal(await waitFor(() => host.state().bots.b.sessionId === 's1'), true)
@@ -1083,8 +1084,8 @@ test('a turn that moves to a new part stays the Bot\'s own or the user\'s, also 
     }
     t.after(at.stop)
     const [, handoff] = at.agentOf('s1').calls.find(([kind, message]) => kind === 'followup' && message.source?.handoff === true)
-    const { resume, duty, byUser } = handoff.source
-    assert.deepEqual({ resume, duty, byUser }, { resume: true, duty: undefined, byUser: undefined, [mark]: true }, `${whose} ${crash ? 'after a crash' : 'at once'}`)
+    const { resume, duty, forDuty, onBehalf, byUser } = handoff.source
+    assert.deepEqual({ resume, duty, forDuty, onBehalf, byUser }, { resume: true, duty: undefined, forDuty: undefined, onBehalf: undefined, byUser: undefined, ...marks }, `${JSON.stringify(marks)} ${crash ? 'after a crash' : 'at once'}`)
   }
 })
 

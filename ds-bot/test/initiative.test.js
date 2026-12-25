@@ -728,7 +728,7 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
   for (const [own, rest] of [[true, {}], [true, { deliver_to: 'user' }], [false, {}], [false, { deliver_to: 'user' }]]) {
     const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
     const { id: third } = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it' })
-    const refused = id => host.ctx.guards.map(check => check({ name: 'schedule_edit', arguments: { action: 'update', id: 't1' }, agent: { id } })).some(reason => /for the user to decide/.test(reason))
+    const refused = (id, at = host) => at.ctx.guards.map(check => check({ name: 'schedule_edit', arguments: { action: 'update', id: 't1' }, agent: { id } })).some(reason => /for the user to decide/.test(reason))
     const next = async (what, id, act) => {
       const before = host.steps.length
       await act()
@@ -750,6 +750,9 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
     host.end('a')
     host.open('a', job)
     assert.equal(refused('a'), own)
+    host.say('a', UNFINISHED_CALL)
+    host.open('a', await next('the second try of that', 'a', () => host.end('a')))
+    assert.equal(refused('a'), own)
     // Nor through one more.
     const second = await given('a', 'Tester', third)
     host.end('a')
@@ -759,10 +762,16 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
     host.joins(third, 'Yes, every morning')
     assert.equal(refused(third), false)
     host.end(third)
-    host.rt.botOf('a').pace.next.at = Date.now()
-    host.open('a', (await host.until(() => host.started('come-back')[0], 'its return')).message)
-    assert.equal(refused('a'), own)
-    host.end('a')
+    // A return keeps that, also over a restart.
+    await host.rt.save()
+    await host.close()
+    const saved = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+    saved.bots.a.pace.next.at = Date.now()
+    writeFileSync(join(host.home, 'state.json'), JSON.stringify(saved))
+    const later = await start(t, { home: host.home, times: { minWaitMs: 60_000 } })
+    later.open('a', (await later.until(() => later.started('come-back')[0], 'its return')).message)
+    assert.equal(refused('a', later), own)
+    later.end('a')
   }
 })
 
@@ -1089,36 +1098,74 @@ test('what a page or a mail says, or a reminder is about, does not undo a return
 })
 
 test('nor does anything that comes back for what a teammate asked', async (t) => {
+  // Also when the user is to see the answer.
+  for (const rest of [{}, { deliver_to: 'user' }]) {
+    const host = await start(t)
+    const { id: third } = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it' })
+    const next = async (what, id, act) => {
+      const before = host.steps.length
+      await act()
+      return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), what)).message
+    }
+    const stands = async () => {
+      await assert.rejects(host.comeBack({ in_minutes: 0 }), /and that stands/)
+      await assert.rejects(host.comeBack({ in_minutes: 10, for: 'Ask Tester' }), /and that stands/)
+    }
+    host.open('b', host.userWrites('b', 'Tell me when the build is done'))
+    await host.comeBack({ in_minutes: 30, for: 'See the build' }); host.end('b')
+    const set = structuredClone(host.bot().pace.next)
+    host.open('a', host.userWrites('a', 'Have the links fixed'))
+    const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', goal: 'Fix the links', ...rest }, 'a'))
+    host.end('a')
+    host.open('b', asked)
+    await stands()
+    const job = host.runs()
+    const passed = await next('the rest of it', third, () => host.call('delegate_work', { to: 'Tester', goal: 'Check the links' }))
+    host.end('b')
+    host.open('b', job); await stands()
+    host.say('b', UNFINISHED_CALL)
+    host.open('b', await next('its second try', 'b', () => host.end('b'))); await stands(); host.end('b')
+    // The teammate it gave a part of it to asks back, and then answers.
+    host.open(third, passed)
+    const question = await next('the question', 'b', async () => { await host.call('ask_back', { question: 'Which links?' }, third); host.end(third) })
+    assert.equal(question.source.role, 'ask_back')
+    host.open('b', question); await stands(); host.end('b')
+    assert.deepEqual(host.bot().pace.next, set)
+    // The user writes there: then it is about them.
+    host.open('b', question); host.joins('b', 'Forget the build')
+    assert.match(await host.comeBack({ in_minutes: 0 }), /Called off/); host.end('b')
+  }
+})
+
+test('a look that ran into what the user wrote is not made twice', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  const { message } = await host.until(() => host.started('own-time')[0], 'a look')
+  // The user's message came first.
+  host.worked()
+  assert.ok(host.bot().pace.look.at <= Date.now())
+  host.open('b', message); host.say('b', '[PASS]'); host.end('b')
+  assert.ok(host.bot().pace.look.at > Date.now() + 30_000)
+  await host.quiet()
+})
+
+test('a return set for a teammate\'s work can still be called off once the teammate has answered', async (t) => {
   const host = await start(t)
-  const { id: third } = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it' })
   const next = async (what, id, act) => {
     const before = host.steps.length
     await act()
     return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), what)).message
   }
-  const stands = async () => {
-    await assert.rejects(host.comeBack({ in_minutes: 0 }), /and that stands/)
-    await assert.rejects(host.comeBack({ in_minutes: 10, for: 'Ask Tester' }), /and that stands/)
-  }
-  host.open('b', host.userWrites('b', 'Tell me when the build is done'))
-  await host.comeBack({ in_minutes: 30, for: 'See the build' }); host.end('b')
-  const set = structuredClone(host.bot().pace.next)
   host.open('a', host.userWrites('a', 'Have the links fixed'))
   const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', goal: 'Fix the links' }, 'a'))
   host.end('a')
   host.open('b', asked)
-  await stands()
-  const job = host.runs()
-  const passed = await next('the rest of it', third, () => host.call('delegate_work', { to: 'Tester', goal: 'Check the links' }))
-  host.end('b')
-  host.open('b', job); await stands(); host.end('b')
-  host.open(third, passed); host.say(third, 'They work')
-  const answer = await next('the answer', 'b', () => host.end(third))
-  assert.equal(answer.source.role, 'reply')
-  host.open('b', answer); await stands()
-  assert.deepEqual(host.bot().pace.next, set)
-  // The user writes there: then it is about them.
-  host.joins('b', 'Forget the build')
+  await host.comeBack({ in_minutes: 30, for: 'See the links' })
+  const question = await next('the question', 'a', async () => { await host.call('ask_back', { question: 'Which links?' }); host.end('b') })
+  host.open('a', question)
+  const answer = await next('the answer', 'b', async () => { await host.call('answer_work', { answer: 'Those on the first page' }, 'a'); host.end('a') })
+  assert.equal(answer.source.role, 'answer')
+  host.open('b', answer)
+  // It goes on with the same work.
   assert.match(await host.comeBack({ in_minutes: 0 }), /Called off/); host.end('b')
 })
 

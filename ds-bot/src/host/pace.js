@@ -20,7 +20,7 @@ export function cleanDuty(value) {
 export function cleanPace(value) {
   if (!record(value)) return undefined
   const returnOf = entry => (record(entry) && time(entry.at) && word(entry.for)
-    ? { at: entry.at, for: entry.for, setAt: time(entry.setAt) ? entry.setAt : entry.at, ...(word(entry.by) ? { by: entry.by } : {}), ...(entry.imOrigin ? { imOrigin: entry.imOrigin } : {}) }
+    ? { at: entry.at, for: entry.for, setAt: time(entry.setAt) ? entry.setAt : entry.at, ...(word(entry.by) ? { by: entry.by } : {}), ...(entry.forDuty === true ? { forDuty: true } : {}), ...(entry.imOrigin ? { imOrigin: entry.imOrigin } : {}) }
     : undefined)
   const lookOf = entry => (record(entry)
     ? { ...(time(entry.at) ? { at: entry.at } : {}), ...(word(entry.for) ? { for: entry.for } : {}), ...(entry.soon === true ? { soon: true } : {}), ...(entry.held === true ? { held: true } : {}), ...(count(entry.idle) ? { idle: entry.idle } : {}) }

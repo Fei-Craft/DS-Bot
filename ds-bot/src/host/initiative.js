@@ -140,7 +140,7 @@ export function install(rt) {
   // The turn during which what it takes care of was changed, by Session.
   const changedIn = new Map()
   // The background commands and helpers a turn started, until they have ended, and whom it worked
-  // for where that is not the user (`launches`). They end with this process, so they are not saved.
+  // for where that is not the user (`givenBy`). They end with this process, so they are not saved.
   const launched = new Map()
   // The same for the turn that such an ending opened, by Session.
   const openedFor = new Map()
@@ -185,9 +185,14 @@ export function install(rt) {
       .map(workOf).some(work => work?.meta?.duty === true || work?.meta?.forDuty === true)
   }
 
-  // What goes with everything a turn gives to a teammate or a group: whether that turn was the
-  // Bot's own, or did what another one asked for in its own time.
-  const givenBy = id => (startedItself(id) ? { duty: true } : askedByOwn(id) ? { forDuty: true } : {})
+  // Whom a turn works for where that is not the user. It goes with all that the turn starts, gives
+  // to a teammate or a group, or goes on in: `duty` where the turn is the Bot's own, `forDuty`
+  // where it does what another one asked for in its own time, `onBehalf` what it is about.
+  const givenBy = (id) => {
+    const mark = startedItself(id) ? { duty: true } : askedByOwn(id) ? { forDuty: true } : undefined
+    const onBehalf = askedBy(id)
+    return onBehalf === undefined ? mark : { ...mark, onBehalf }
+  }
   const forDuty = id => startedItself(id) || askedByOwn(id)
   function workOf(workId) {
     if (typeof workId !== 'string') return undefined
@@ -202,15 +207,16 @@ export function install(rt) {
     const entry = rt.live?.get(id)
     if (entry?.turn === undefined || rt.userInTurn?.(id) === true) return undefined
     const { info } = entry
-    if (info === undefined) return entry.opened === true ? `turn ${entry.turn}` : openedFor.get(id)?.by
+    if (info === undefined) return entry.opened === true ? `turn ${entry.turn}` : openedFor.get(id)?.onBehalf
+    if (info.onBehalf !== undefined) return info.onBehalf
     if ((workOf(info.coordWorkId)?.kind ?? 'foreground') !== 'foreground') return info.coordWorkId
+    if (RETURNS.has(info.role)) return workOf(info.askWork ?? info.replyTo)?.meta?.onBehalf
     return info.role === 'request' || info.role === 'event' ? info.exchangeId : undefined
   }
   const launches = (id, key) => {
-    const by = askedBy(id)
-    const whom = { ...givenBy(id), ...(by === undefined ? {} : { by }) }
-    if (Object.keys(whom).length > 0) launched.set(key, whom)
-    else launched.delete(key)
+    const whom = givenBy(id)
+    if (whom === undefined) launched.delete(key)
+    else launched.set(key, whom)
   }
 
   ctx.on('session/event', ({ id }, { type, data }) => {
@@ -363,7 +369,7 @@ export function install(rt) {
     const ours = pace.turn !== undefined && info?.exchangeId === pace.turn.exchangeId
     if (ours) delete pace.turn
     // Stopping what the Bot came back for also calls off what it planned from there.
-    if (stoppedByUser && !userTurn && pace.next?.by !== undefined && [info?.exchangeId, info?.coordWorkId].includes(pace.next.by)) delete pace.next
+    if (stoppedByUser && !userTurn && pace.next?.by !== undefined && [info?.exchangeId, info?.coordWorkId, info?.onBehalf].includes(pace.next.by)) delete pace.next
     if (userTurn) {
       // A user who talks to the Bot from a messaging app gets its results there too.
       const imOrigin = rt.captureImOrigin?.(id)
@@ -391,8 +397,9 @@ export function install(rt) {
           if (looked || look.at === undefined) rest(bot, look, now)
         } else if (passed || (silent && !seen)) {
           // The time it named holds. One that names none rests, longer each time: also when
-          // looking opened a page or left a file, or it would never come to rest.
-          if (look.at === undefined) rest(bot, look, now)
+          // looking opened a page or left a file, or it would never come to rest. A look that was
+          // due before this one ended is this one.
+          if (look.at === undefined || (looked && look.for === undefined && look.at <= now)) rest(bot, look, now)
         } else {
           delete look.idle
           const soonest = now + shortestWait(awayOf(bot, now), settings)

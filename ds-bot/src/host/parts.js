@@ -3017,7 +3017,7 @@ export function install(rt) {
       handoff: true,
       handoffFrom: from,
       ...(resume ? { resume: true } : {}),
-      ...(job.whose === 'bot' ? { duty: true } : job.whose === 'user' ? { byUser: true } : {}),
+      ...job.whose,
       ...(resume && job.joined?.length ? { joined: job.joined } : {}),
     }
     if (omitOrigin) {
@@ -5143,7 +5143,7 @@ export function install(rt) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
     // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
-    const whose = !resume ? undefined : rt.startedItself?.(agent.id) === true ? 'bot' : rt.userSaidIn?.(agent.id) === true ? 'user' : undefined
+    const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
     const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
