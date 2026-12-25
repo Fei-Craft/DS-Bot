@@ -1977,3 +1977,27 @@ test('a restored Session heals immediately on forced model change and on same-ca
     assert.equal(listCalls, 1)
   }
 })
+
+test('a burst of settings events reconciles learned ceilings once on the next microtask', async () => {
+  const { rt, listeners } = bench()
+  const runs = []
+  const cleared = []
+  rt.contextRuntime = {
+    reconcileLearnedCeilings: payload => runs.push(payload),
+    clearWindowCache: () => cleared.push('clear'),
+  }
+  const settingsUpdated = listeners.get('settings/document-updated')
+  await Promise.all(Array.from({ length: 100 }, () => settingsUpdated('llm-pi-ai')))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(runs.length, 1, 'one hundred same-kind settings events must reconcile once')
+  assert.deepEqual(runs[0], { namespace: 'llm-pi-ai' })
+  assert.equal(cleared.length, 100, 'each event still clears the window cache')
+
+  // A later burst after the coalesced run completes schedules a fresh reconcile,
+  // and mixing adapters (which reconcile all providers) upgrades the payload.
+  listeners.get('settings/document-updated')('llm-deepseek')
+  listeners.get('llm/adapters-updated')()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(runs.length, 2)
+  assert.deepEqual(runs[1], { adaptersUpdated: true })
+})

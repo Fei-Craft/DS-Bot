@@ -535,7 +535,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     if (found === undefined) throw invalid('This DSH cannot set up model providers')
     return found
   }
-  const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
+  // Share the context-runtime snapshot for the current config epoch so a repair round,
+  // keyRefs and route capture all see one read while every write/event bumps the epoch.
+  const sections = settings => {
+    const shared = rt.contextRuntime?.settingsSections?.()
+    const described = Array.isArray(shared) ? shared : settings.describe({ redactSecrets: true })
+    return new Map(described.map(section => [section.ns, section]))
+  }
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
   const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
   const entryOf = provider => ctx.llm.listConfigurableProviders().find(entry => entry.provider === provider)
@@ -586,11 +592,17 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // before expansion; when it is unavailable there is no way to distinguish provenance, so
   // the schema-expanded base must stand as the conservative fallback.
   const rawPiAiInherited = () => {
-    if (typeof ctx?.get !== 'function') return undefined
     try {
-      const rows = ctx.get('configEditor')?.configuration?.()
-      const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === PI_AI) : undefined
-      const inherited = row?.inherited
+      let inherited
+      const shared = rt.contextRuntime?.rawPiAiInherited
+      if (typeof shared === 'function') {
+        inherited = shared()
+      } else {
+        if (typeof ctx?.get !== 'function') return undefined
+        const rows = ctx.get('configEditor')?.configuration?.()
+        const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === PI_AI) : undefined
+        inherited = row?.inherited
+      }
       // Anything structurally abnormal cannot prove provenance: an array
       // `inherited`, a non-object `providers`, or a non-object provider entry
       // all mean the raw layer is unreadable. Falling through to `undefined`
@@ -615,12 +627,18 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // `baseForEffective`/`userForEffective` may carry schema-expanded endpoint/protocol values;
   // `baseExplicit`/`userExplicit` are the raw layers used solely to decide whether a human
   // already chose `requestImageMaxBytes`.
-  const piAiRouteLayers = (id, { userProfile = {}, baseProfile } = {}) => {
+  const NOT_READ_RAW = Symbol('pi-ai-raw-not-read')
+  // An explicit `undefined` would re-trigger the destructuring default below, so a
+  // round that proved the raw layer absent passes this distinct sentinel instead.
+  const RAW_ABSENT = Symbol('pi-ai-raw-absent')
+  const piAiRouteLayers = (id, { userProfile = {}, baseProfile, rawInherited = NOT_READ_RAW } = {}) => {
     const user = isRecord(userProfile) ? userProfile : {}
     const expandedBase = isRecord(baseProfile) ? baseProfile : {}
-    const rawInherited = rawPiAiInherited()
-    const rawBase = rawInherited?.providers?.[id]
-    const explicitBase = rawInherited !== undefined ? (isRecord(rawBase) ? rawBase : {}) : expandedBase
+    const inherited = rawInherited === NOT_READ_RAW
+      ? rawPiAiInherited()
+      : rawInherited === RAW_ABSENT ? undefined : rawInherited
+    const rawBase = inherited?.providers?.[id]
+    const explicitBase = inherited !== undefined ? (isRecord(rawBase) ? rawBase : {}) : expandedBase
     return {
       baseForEffective: expandedBase,
       userForEffective: user,
@@ -629,13 +647,45 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     }
   }
 
-  let repairing = Promise.resolve()
+  let repairInFlight
+  let repairRerun = false
+  let repairActive = false
+  let repairSelfWriteNs
+  let repairSelfWriteSawEvent = false
+  const markRepairNeeded = (ns) => {
+    if (!repairActive) return
+    // During our own mutate, an event for the namespace we are writing is
+    // ambiguous: our write may have emitted it, or a concurrent writer may
+    // have. Remember it and let a failed (stale-revision) mutate request the
+    // trailing rerun; a successful self-write stays quiet. Events for other
+    // namespaces (or adapters) are external and request a rerun right away.
+    if (repairSelfWriteNs !== undefined && (ns === undefined || ns === repairSelfWriteNs)) {
+      repairSelfWriteSawEvent = true
+      return
+    }
+    repairRerun = true
+  }
+  ctx.on?.('settings/document-updated', (ns) => {
+    if (ns === undefined || ns === PI_AI || ns === DEEPSEEK || String(ns).startsWith('llm-')) markRepairNeeded(ns)
+  })
+  ctx.on?.('llm/adapters-updated', () => markRepairNeeded())
   async function repairStoredRoutes() {
     const found = seams()
     if (found === undefined || found.settings.writable === false) return
     const map = sections(found.settings)
     const section = map.get(PI_AI)
     const userProviders = section?.user?.providers
+    // One raw inherited read per round, handed to every provider row: the
+    // number of configEditor reads no longer grows with the provider count.
+    let rawInherited
+    let rawRead = false
+    const rawForRepair = () => {
+      if (!rawRead) {
+        rawRead = true
+        rawInherited = rawPiAiInherited()
+      }
+      return rawInherited === undefined ? RAW_ABSENT : rawInherited
+    }
     let changed = false
     try {
       if (isRecord(userProviders)) {
@@ -651,7 +701,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           // must never silently overwrite it. The explicit side reads the raw
           // inherited config before PiAiConfig expands schema defaults, so the
           // schema's own 1 MiB is never mistaken for a hand-set value.
-          const layers = piAiRouteLayers(id, { userProfile: profile, baseProfile: baseProviders[id] })
+          const layers = piAiRouteLayers(id, { userProfile: profile, baseProfile: baseProviders[id], rawInherited: rawForRepair() })
           const effective = { ...layers.baseForEffective, ...layers.userForEffective }
           const budget = imageBudgetForRoute(id, effective, [layers.explicitBase, layers.explicitUser])
           if (budget !== undefined) {
@@ -710,7 +760,20 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           }
         }
         if (ops.length > 0) {
-          await found.settings.mutate(PI_AI, ops, section.revision)
+          repairSelfWriteNs = PI_AI
+          repairSelfWriteSawEvent = false
+          try {
+            await found.settings.mutate(PI_AI, ops, section.revision)
+          } catch (error) {
+            if (repairSelfWriteSawEvent) {
+              repairRerun = true
+              changed = true
+            }
+            throw error
+          } finally {
+            repairSelfWriteNs = undefined
+            repairSelfWriteSawEvent = false
+          }
           changed = true
         }
       }
@@ -728,7 +791,20 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           return rest
         })
         if (dsChanged) {
-          await found.settings.mutate(DEEPSEEK, [{ op: 'set', path: ['models'], value: nextDsModels }], dsSection.revision)
+          repairSelfWriteNs = DEEPSEEK
+          repairSelfWriteSawEvent = false
+          try {
+            await found.settings.mutate(DEEPSEEK, [{ op: 'set', path: ['models'], value: nextDsModels }], dsSection.revision)
+          } catch (error) {
+            if (repairSelfWriteSawEvent) {
+              repairRerun = true
+              changed = true
+            }
+            throw error
+          } finally {
+            repairSelfWriteNs = undefined
+            repairSelfWriteSawEvent = false
+          }
           changed = true
         }
       }
@@ -740,8 +816,31 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     }
   }
   function repairRoutes() {
-    repairing = repairing.then(repairStoredRoutes, repairStoredRoutes).catch(() => {})
-    return repairing
+    if (repairInFlight !== undefined) {
+      // Running repair: this request shares the promise; if a round is actually
+      // in flight, a trailing pass catches config written during this round.
+      if (repairActive) repairRerun = true
+      return repairInFlight
+    }
+    // Start on the next microtask, matching the previous deferred queue:
+    // plugins installing the host finish wiring seams before the first scan.
+    const run = Promise.resolve().then(async () => {
+      repairActive = true
+      try {
+        do {
+          repairRerun = false
+          try {
+            await repairStoredRoutes()
+          } catch {}
+        } while (repairRerun)
+      } finally {
+        repairActive = false
+        repairInFlight = undefined
+        repairRerun = false
+      }
+    })
+    repairInFlight = run
+    return run
   }
   repairRoutes()
 
@@ -762,7 +861,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   }
 
   async function missingKeys(providers) {
-    await repairRoutes()
+    // keyRefs reads its own epoch snapshot, so only wait for a repair already
+    // running instead of starting another full scan per catalog read.
+    if (repairInFlight !== undefined) await repairInFlight
     let refs
     try { refs = keyRefs() } catch { return new Set() }
     const missing = new Set()
@@ -781,7 +882,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const found = seams()
     if (found === undefined) return { available: false }
     const map = sections(found.settings)
-    const catalog = await rt.catalog({ fresh: true })
+    const catalog = await rt.catalog()
     const providers = []
     const addable = []
     const configuredIds = new Set()
@@ -915,7 +1016,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // key, as DSH's own Models page does it: a failed key write leaves a provider that asks
   // for one.
   async function addProvider(body) {
-    await repairing
+    await repairRoutes()
     const { settings, credentials } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in to add this connection.')
@@ -1851,7 +1952,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // names fields the page edits; null puts a field back to what it inherits. `key` is a
   // new key, or null to remove the stored one. Nothing outside the named fields changes.
   async function saveProvider(body) {
-    await repairing
+    await repairRoutes()
     const { settings, credentials } = usable()
     const provider = String(body?.provider ?? '').trim()
     const entry = entryOf(provider)
@@ -2053,7 +2154,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // reference, headers and compatibility settings stay as they are; a Bot's model
   // choice is not touched here.
   async function saveProviderModels(body) {
-    await repairing
+    await repairRoutes()
     const { settings } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === '') throw invalid('Choose a provider')
@@ -2120,7 +2221,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   async function removeProvider(provider) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-out to disconnect this connection; its model route is retained.')
     if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-out to disconnect this connection; its model route is retained.')
-    await repairing
+    await repairRoutes()
     const { settings, credentials } = usable()
     const map = sections(settings)
     const entry = entryOf(provider)

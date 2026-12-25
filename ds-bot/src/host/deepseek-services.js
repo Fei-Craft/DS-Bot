@@ -72,10 +72,21 @@ export function install(rt) {
   // it happens to be named DEEPSEEK_API_KEY. `route` answers {ref} or {blocked} when
   // the same name would leak it.
   const BASE_URL_ENV = 'DEEPSEEK_BASE_URL'
+  // The current DeepSeek route names the settings document and credential ref
+  // that can change ASR readiness; cache them so unrelated updates are ignored
+  // without a config read on the event path.
+  let asrSettingsNs = 'llm-deepseek'
+  let asrKeyRef = DEFAULT_REF
   function keyRoute() {
+    const route = resolveKeyRoute()
+    asrKeyRef = route.ref ?? DEFAULT_REF
+    return route
+  }
+  function resolveKeyRoute() {
     let ref = DEFAULT_REF
     const entry = ctx.llm?.listConfigurableProviders?.().find(candidate => candidate.provider === PROVIDER)
     if (entry === undefined) {
+      asrSettingsNs = 'llm-deepseek'
       const rawEnvURL = ctx.get?.('launchEnvironment')?.get?.(BASE_URL_ENV)?.value
       const envURL = typeof rawEnvURL === 'string' && rawEnvURL.trim() !== '' ? rawEnvURL : undefined
       let envOrigin
@@ -87,7 +98,12 @@ export function install(rt) {
       if (envOrigin !== undefined && envOrigin !== OFFICIAL_ORIGIN) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
       return { ref: DEFAULT_REF }
     }
-    const section = ctx.get?.('settings')?.describe?.({ redactSecrets: true })?.find(section => section.ns === entry.settingsNs)
+    asrSettingsNs = entry.settingsNs
+    const shared = rt.contextRuntime?.settingsSections?.()
+    const described = Array.isArray(shared)
+      ? shared
+      : ctx.get?.('settings')?.describe?.({ redactSecrets: true })
+    const section = described?.find(section => section.ns === entry.settingsNs)
     const profile = entry.settingsPath.reduce((value, key) => value?.[key], section?.value)
     if (typeof profile?.apiKeyEnv === 'string' && isRef(profile.apiKeyEnv)) ref = profile.apiKeyEnv
     // The adapter's real endpoint: the profile's baseURL, then the env override
@@ -420,9 +436,15 @@ export function install(rt) {
       // Readiness re-reads on key changes, on the route's settings document
       // (baseURL/apiKeyEnv may move the effective endpoint), and on the provider
       // directory changing — each can change what the key means.
+      const onReferenceUpdated = (ref) => {
+        if (ref === undefined || ref === asrKeyRef) scheduleAsrRefresh()
+      }
+      const onSettingsUpdated = (ns) => {
+        if (ns === undefined || ns === 'llm-deepseek' || ns === 'llm-pi-ai' || ns === asrSettingsNs) scheduleAsrRefresh()
+      }
       const offs = [
-        ctx.on?.('credentials/reference-updated', scheduleAsrRefresh),
-        ctx.on?.('settings/document-updated', scheduleAsrRefresh),
+        ctx.on?.('credentials/reference-updated', onReferenceUpdated),
+        ctx.on?.('settings/document-updated', onSettingsUpdated),
         ctx.on?.('llm/adapters-updated', scheduleAsrRefresh),
       ]
       return async () => {

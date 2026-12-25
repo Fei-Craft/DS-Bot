@@ -885,6 +885,41 @@ export function install(rt) {
   // once after the burst of registrations a start makes, not once per registration,
   // and without a timer that keeps running (#1937).
   let adaptersSyncTimer
+  // A single save or provider registration fires several settings/adapters events
+  // back to back; each reconcile reads settings and hashes every provider snapshot.
+  // Coalesce the burst into one reconcile on the next microtask so the final state
+  // is still reconciled exactly once.
+  let pendingReconcile
+  const scheduleReconcile = (kind, namespace) => {
+    if (pendingReconcile === undefined) {
+      let settle
+      const state = { namespaces: new Set(), all: false, adaptersUpdated: false, promise: new Promise(resolve => { settle = resolve }) }
+      pendingReconcile = state
+      queueMicrotask(() => {
+        pendingReconcile = undefined
+        const payload = state.adaptersUpdated
+          ? { adaptersUpdated: true }
+          : { namespace: state.all || state.namespaces.size !== 1 ? undefined : [...state.namespaces][0] }
+        try {
+          if (typeof rt.contextRuntime?.reconcileLearnedCeilings === 'function') {
+            rt.contextRuntime.reconcileLearnedCeilings(payload)
+          } else {
+            rt.contextRuntime?.clearLearnedCeiling?.()
+          }
+        } catch {}
+        settle()
+      })
+    }
+    if (kind === 'adapters') {
+      pendingReconcile.adaptersUpdated = true
+      pendingReconcile.all = true
+    } else if (namespace === undefined) {
+      pendingReconcile.all = true
+    } else {
+      pendingReconcile.namespaces.add(namespace)
+    }
+    return pendingReconcile.promise
+  }
   const syncAfterAdapters = () => {
     if (closing || readOnly() || !storeLoaded()) return
     if (adaptersSyncTimer !== undefined) clearTimeout(adaptersSyncTimer)
@@ -898,11 +933,7 @@ export function install(rt) {
   ctx.on?.('llm/adapters-updated', async () => {
     dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
-    if (typeof rt.contextRuntime?.reconcileLearnedCeilings === 'function') {
-      rt.contextRuntime.reconcileLearnedCeilings({ adaptersUpdated: true })
-    } else {
-      rt.contextRuntime?.clearLearnedCeiling?.()
-    }
+    await scheduleReconcile('adapters')
     syncedKey = undefined
     await forgetChangedRefusals()
     syncAfterAdapters()
@@ -919,15 +950,11 @@ export function install(rt) {
     if (String(key) !== ACCOUNT_RECORD) return
     if (await inPlace(credentials => credentials.describeRecord(key))) rt.unblockBots?.({ signedIn: true })
   })
-  ctx.on?.('settings/document-updated', (ns) => {
+  ctx.on?.('settings/document-updated', async (ns) => {
     dropCatalog()
     if (ns === undefined || ns === 'llm-pi-ai' || ns === 'llm-deepseek' || String(ns).startsWith('llm-')) {
       rt.contextRuntime?.clearWindowCache?.()
-      if (typeof rt.contextRuntime?.reconcileLearnedCeilings === 'function') {
-        rt.contextRuntime.reconcileLearnedCeilings({ namespace: ns })
-      } else {
-        rt.contextRuntime?.clearLearnedCeiling?.()
-      }
+      await scheduleReconcile('settings', ns)
     }
   })
 

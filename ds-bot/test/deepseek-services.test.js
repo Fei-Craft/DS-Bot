@@ -9,17 +9,20 @@ import { install, normalizeServices } from '../src/host/deepseek-services.js'
 // `profile` the deepseek-official route's settings section, `env` the launch
 // environment (DEEPSEEK_BASE_URL overrides the route's endpoint the same way
 // the adapter reads it), and `calls.fetch` records every api.deepseek.com hit.
-function setup({ keys = {}, profile, directory, env, fs, attachments, speechToText, spillStore, inject, prefs = {}, sessions = {}, bots = {} } = {}) {
+function setup({ keys = {}, profile, directory, env, fs, attachments, speechToText, spillStore, inject, on, count, prefs = {}, sessions = {}, bots = {} } = {}) {
   const calls = { fetch: [] }
   const values = { ...keys }
   const ctx = {
     get: name => ({
       credentials: {
-        describe: async ref => values[ref] === undefined ? { configured: false, writable: true } : { configured: true, writable: true },
+        describe: async ref => {
+          if (count !== undefined) count.describes += 1
+          return values[ref] === undefined ? { configured: false, writable: true } : { configured: true, writable: true }
+        },
         resolve: async ref => values[ref] === undefined ? undefined : { value: values[ref], source: 'test' },
       },
       settings: {
-        describe: () => profile === undefined ? [] : [{ ns: 'llm-deepseek-api-key', value: profile }],
+        describe: () => profile === undefined ? [] : [{ ns: directory?.[0]?.settingsNs ?? 'llm-deepseek-api-key', value: profile }],
       },
       launchEnvironment: { get: name => (env?.[name] === undefined ? undefined : { value: env[name] }) },
       fs,
@@ -34,7 +37,7 @@ function setup({ keys = {}, profile, directory, env, fs, attachments, speechToTe
       // shipped endpoint is the adapter's own default.
       listConfigurableProviders: () => directory ?? [{ provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek-api-key', settingsPath: [] }],
     },
-    on: () => () => {},
+    on: on ?? (() => () => {}),
     effect: execute => execute(),
     inject,
   }
@@ -1048,4 +1051,65 @@ test('servicesStatus keeps speech.ready synchronized with key changes and pre-ab
   ctl.abort(new Error('cancelled'))
   await assert.rejects(() => rt.deepseekEndpoint('deepseek-synthesize', { text: 'hi' }, ctl.signal), /cancelled/)
   assert.equal(calls.length, 0)
+})
+
+test('ASR readiness listens only to the current route settings namespace and credential ref', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const listeners = new Map()
+  const on = (name, listener) => {
+    const list = listeners.get(name) ?? []
+    list.push(listener)
+    listeners.set(name, list)
+    return () => {
+      const at = list.indexOf(listener)
+      if (at !== -1) list.splice(at, 1)
+    }
+  }
+  const emit = (name, ...args) => { for (const listener of listeners.get(name) ?? []) listener(...args) }
+  const count = { describes: 0 }
+  const inject = (_deps, fn) => fn({ effect: execute => execute() })
+  const speechToText = { register: () => () => {} }
+  const directory = [{ provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-custom-route', settingsPath: [] }]
+  setup({
+    keys: { CUSTOM_DS_KEY: 'sk-custom' },
+    profile: { apiKeyEnv: 'CUSTOM_DS_KEY' },
+    directory,
+    speechToText,
+    inject,
+    on,
+    count,
+    prefs: { deepseekServices: { asr: true } },
+  })
+  const settle = async () => { await new Promise(resolve => setImmediate(resolve)) }
+
+  // The initial 100 ms check resolves the route's current namespace and ref.
+  t.mock.timers.tick(100)
+  await settle()
+  assert.equal(count.describes, 1)
+  count.describes = 0
+
+  // Unrelated settings and credential events schedule no check.
+  emit('settings/document-updated', 'llm-unrelated')
+  emit('credentials/reference-updated', 'OTHER_KEY')
+  emit('credentials/reference-updated', 'DEEPSEEK_API_KEY')
+  t.mock.timers.tick(100)
+  await settle()
+  assert.equal(count.describes, 0)
+
+  // The route's own namespace, the current ref, and unknown/global events wake it.
+  for (const [event, arg] of [
+    ['settings/document-updated', 'llm-custom-route'],
+    ['settings/document-updated', 'llm-deepseek'],
+    ['settings/document-updated', 'llm-pi-ai'],
+    ['settings/document-updated', undefined],
+    ['credentials/reference-updated', 'CUSTOM_DS_KEY'],
+    ['credentials/reference-updated', undefined],
+    ['llm/adapters-updated', undefined],
+  ]) {
+    count.describes = 0
+    emit(event, arg)
+    t.mock.timers.tick(100)
+    await settle()
+    assert.equal(count.describes, 1, `${event} ${String(arg)} should refresh readiness`)
+  }
 })
