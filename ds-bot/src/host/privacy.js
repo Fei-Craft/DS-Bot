@@ -63,6 +63,19 @@ const SHELL_METADATA_FIELDS = new Set([
   'description', 'justification', 'title', 'name', 'label', 'reason',
   'sessionId', 'session_id', 'sandbox_permissions', 'type', 'cwd', 'workdir',
 ])
+const DIR_TOOL_FIELDS = Object.freeze({
+  subagent: 'cwd',
+  subagent_fork: 'cwd',
+  subagent_codex: 'cwd',
+  subagent_claude_code: 'cwd',
+  working_directory: 'cd',
+})
+const SHELL_DIR_FIELD = Object.freeze({
+  bash: 'workdir',
+  pwsh: 'workdir',
+  [VAULT_SHELL_TOOL]: 'workdir',
+  terminal_open: 'cwd',
+})
 const SESSION_TOOLS = ['session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read']
 const SECRET_GUARDED_TOOLS = new Set([
   ...Object.keys(FILE_TOOLS),
@@ -70,9 +83,7 @@ const SECRET_GUARDED_TOOLS = new Set([
   'present',
   ...SEARCH_TOOLS,
   ...SHELL_TOOLS,
-  'subagent',
-  'subagent_fork',
-  'working_directory',
+  ...Object.keys(DIR_TOOL_FIELDS),
 ])
 const SEARCH_SHELL_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'select-string', 'sls'])
 const GREP_PATTERN_FLAGS = new Set(['-e', '--regexp'])
@@ -684,6 +695,33 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   if (pattern === '' || pattern === '*' || pattern === '**') return true
   if (allowFilePrefix && (pattern.startsWith(value) || matchGlobSegment(pattern, `${value}x`))) return true
   if (allowFileSuffix && (pattern.startsWith(`${value}.`) || pattern.startsWith(`${value}-`))) return true
+  // Characters before an unexpanded `}` may come from another brace branch, so check
+  // the static suffix after the last `}` (or the prefix before `}` for standalone closing
+  // braces like `secrets.json}` without `{`).
+  if (pattern.includes('}')) {
+    const lastClose = pattern.lastIndexOf('}')
+    const afterBrace = pattern.slice(lastClose + 1)
+    if (afterBrace !== '') {
+      if (/[*?[{`$]/.test(afterBrace)) return true
+      if (allowFilePrefix) {
+        if (afterBrace.includes(value) || value.includes(afterBrace)) return true
+        for (let k = Math.min(afterBrace.length, value.length); k >= 1; k -= 1) {
+          if (value.endsWith(afterBrace.slice(0, k))) return true
+        }
+        if (/^[a-z0-9_.-]+$/i.test(afterBrace) && pattern.slice(0, lastClose).includes(value)) return true
+      }
+      if (allowFileSuffix) {
+        if (afterBrace.startsWith('.') || afterBrace.startsWith('-')) return true
+        for (let k = 1; k < afterBrace.length; k += 1) {
+          if ((afterBrace[k] === '.' || afterBrace[k] === '-') && value.endsWith(afterBrace.slice(0, k))) return true
+        }
+      }
+      if (value.endsWith(afterBrace) || afterBrace.endsWith(value)) return true
+    } else if (!/[{$`]/.test(pattern)) {
+      const beforeBrace = pattern.slice(0, pattern.indexOf('}'))
+      if (beforeBrace === '' || value.startsWith(beforeBrace) || beforeBrace.startsWith(value)) return true
+    }
+  }
   if (/[{$`]/.test(pattern)) {
     const idx = pattern.search(SHELL_GLOB_RE)
     const staticPrefix = idx === -1 ? pattern : pattern.slice(0, idx)
@@ -696,8 +734,90 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   return false
 }
 
+const isDotDotSegment = seg => seg === '..' || /(?:^|[{,$])\.\.(?:$|[},])/.test(seg)
+const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
+const segCanExplicitlyMatchDot = seg => seg === '.' || ((seg.startsWith('.') || seg.startsWith('[')) && seg !== '..' && globSegmentCouldMatch(seg, '.'))
+const segCanExplicitlyMatchDotDot = seg => isDotDotSegment(seg)
+  || ((seg.startsWith('.') || seg.startsWith('[')) && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+const isExplicitDotDotGlob = seg => !isDotDotSegment(seg) && segCanExplicitlyMatchDotDot(seg)
+const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+const findLastDotDotIndex = (segs) => {
+  for (let i = segs.length - 1; i >= 0; i -= 1) {
+    if (segCanExplicitlyMatchDotDot(segs[i])) return i
+  }
+  return -1
+}
+
+function extractTraversalTailVariants(allSegs) {
+  const clean = allSegs.filter(seg => seg !== '.')
+  const variants = []
+  const seen = new Set()
+  const add = (segs) => {
+    const trimmed = segs.filter(seg => seg !== '.')
+    if (trimmed.length === 0) return
+    const key = trimmed.join('\0')
+    if (seen.has(key)) return
+    seen.add(key)
+    variants.push(trimmed)
+  }
+  const MAX_COLLAPSE_STATES = 64
+  let collapseOverflow = false
+  const collapse = (segs) => {
+    let states = [[]]
+    let seenStates = new Set([''])
+    for (const seg of segs) {
+      const canPop = segCanExplicitlyMatchDotDot(seg)
+      const canNoop = !isDotDotSegment(seg) && segCanExplicitlyMatchDot(seg)
+      const canPush = !isDotDotSegment(seg) && seg !== '.[.]' && seg !== '[.][.]'
+      const next = []
+      const nextSeen = new Set()
+      const pushState = (stack) => {
+        const key = stack.join('\0')
+        if (nextSeen.has(key)) return true
+        if (next.length >= MAX_COLLAPSE_STATES) {
+          collapseOverflow = true
+          return false
+        }
+        nextSeen.add(key)
+        next.push(stack)
+        return true
+      }
+      for (const stack of states) {
+        if (canPop && stack.length > 0 && !pushState(stack.slice(0, -1))) return next
+        if (canNoop && !pushState(stack)) return next
+        if (canPush && !pushState([...stack, seg])) return next
+      }
+      states = next
+      seenStates = nextSeen
+      if (states.length === 0 || seenStates.size === 0) break
+    }
+    return states
+  }
+  // Evaluate segments after every `..` (or glob matching `..`):
+  // 1) contiguous non-`..` run before any following `..` (catches `*/../../../.ds-bot/connectors/..`)
+  // 2) NFA-collapsed suffixes through end (handles dual dot/dotdot globs like `workspace/.*/..`)
+  for (let i = 0; i < clean.length; i += 1) {
+    if (!segCanMatchDotDot(clean[i])) continue
+    const run = []
+    for (let j = i + 1; j < clean.length && !segCanExplicitlyMatchDotDot(clean[j]); j += 1) {
+      run.push(clean[j])
+    }
+    if (run.length > 0) add(run)
+    const rest = clean.slice(i + 1)
+    if (rest.some(segCanExplicitlyMatchDotDot)) {
+      for (const collapsed of collapse(rest)) {
+        if (collapsed.length > 0) add(collapsed)
+      }
+    }
+  }
+  const lastDotDot = findLastDotDotIndex(clean)
+  const dotDotCount = Math.max(1, clean.filter(segCanExplicitlyMatchDotDot).length)
+  const hasEmptyTail = lastDotDot === clean.length - 1 || variants.length === 0
+  return { variants, dotDotCount, hasEmptyTail, collapseOverflow }
+}
+
 // Iterative DP glob path matcher with an explicit cell cap (fails closed if exceeded).
-function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFileSuffix = false, allowFilePrefix = false, matchAncestor = false } = {}) {
+function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFileSuffix = false, allowFilePrefix = false, matchAncestor = false, optionalDot = false } = {}) {
   const gLen = globSegs.length
   const tLen = targetSegs.length
   if ((gLen + 1) * (tLen + 1) > MAX_GLOB_CELLS) return true
@@ -714,7 +834,8 @@ function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFile
   for (let gi = gLen - 1; gi >= 0; gi -= 1) {
     const g = globSegs[gi]
     const isDoubleStar = g === '**'
-    if (isDoubleStar && dp[(gi + 1) * stride + tLen] === 1) {
+    const canSkipDot = optionalDot && !isDoubleStar && segCanMatchDot(g)
+    if ((isDoubleStar || canSkipDot) && dp[(gi + 1) * stride + tLen] === 1) {
       dp[gi * stride + tLen] = 1
     }
     for (let ti = tLen - 1; ti >= 0; ti -= 1) {
@@ -726,11 +847,24 @@ function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFile
           allowFileSuffix: allowFileSuffix && isLastTarget && !prefixDir,
           allowFilePrefix: allowFilePrefix && isLastTarget && !prefixDir,
         })
-        dp[gi * stride + ti] = (segOk && dp[(gi + 1) * stride + (ti + 1)] === 1) ? 1 : 0
+        dp[gi * stride + ti] = ((segOk && dp[(gi + 1) * stride + (ti + 1)] === 1) || (canSkipDot && dp[(gi + 1) * stride + ti] === 1)) ? 1 : 0
       }
     }
   }
   return dp[0] === 1
+}
+
+function wideGlobMatchesDir(tailSegs, targetSegs, { search = false } = {}) {
+  if (targetSegs.length === 0) return false
+  const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+  const wideGlob = ['**', ...tailSegs]
+  if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true, optionalDot })) return true
+  for (let k = 0; k < tailSegs.length; k += 1) {
+    const prefixSegs = tailSegs.slice(0, k + 1)
+    if (prefixSegs.every(segCanMatchDot)) continue
+    if (globPathCouldMatch(['**', ...prefixSegs], targetSegs, { prefixDir: false, optionalDot: true })) return true
+  }
+  return false
 }
 
 function lookupShellVar(name, vars, pwd) {
@@ -1454,6 +1588,306 @@ function patchPathsOf(args) {
     if (match !== null && match[1] !== '') paths.add(expandHome(match[1]))
   }
   return [...paths]
+}
+
+const presentPathsOf = (args) => (Array.isArray(args?.files) ? args.files : [])
+  .map(file => (typeof file?.path === 'string' && file.path.trim() !== '' ? expandHome(file.path) : ''))
+  .filter(Boolean)
+
+function hasToolPathInput(exec) {
+  const name = exec?.name
+  const args = exec?.arguments ?? {}
+  if (name in FILE_TOOLS) {
+    const raw = args[FILE_TOOLS[name]]
+    return typeof raw === 'string' && raw !== ''
+  }
+  if (name === 'apply_patch') return typeof args.input === 'string' && args.input !== ''
+  if (name === 'present') return presentPathsOf(args).length > 0
+  if (name in DIR_TOOL_FIELDS) {
+    const raw = args[DIR_TOOL_FIELDS[name]]
+    return typeof raw === 'string' && raw !== ''
+  }
+  return SEARCH_TOOLS.includes(name) || SHELL_TOOLS.includes(name) || SESSION_TOOLS.includes(name)
+}
+
+// Single source of truth for classifying tool calls and extracting parameter
+// paths across guardFiles, guardApiFiles, guardHostDataFiles,
+// guardSecretFilesAsync, and guardPresentData.
+function extractToolTarget(exec) {
+  const name = exec?.name
+  const args = exec?.arguments ?? {}
+  if (name === 'present') {
+    return { kind: 'present', paths: presentPathsOf(args) }
+  }
+  if (name in FILE_TOOLS) {
+    const field = FILE_TOOLS[name]
+    const raw = args[field]
+    const rawPath = typeof raw === 'string' ? raw : ''
+    return {
+      kind: 'file',
+      field,
+      rawPath,
+      expandedPath: rawPath === '' ? '' : expandHome(rawPath),
+      isWrite: WRITE_TOOLS.includes(name),
+    }
+  }
+  if (name === 'apply_patch') {
+    return { kind: 'patch', paths: patchPathsOf(args) }
+  }
+  if (SEARCH_TOOLS.includes(name)) {
+    const where = expandHome(typeof args.path === 'string' && args.path !== '' ? args.path : '.')
+    return { kind: 'search', where, rawPatterns: searchPathPatterns(name, args) }
+  }
+  if (name in DIR_TOOL_FIELDS) {
+    const field = DIR_TOOL_FIELDS[name]
+    const raw = args[field]
+    const rawDir = typeof raw === 'string' ? raw : undefined
+    return {
+      kind: 'dir',
+      field,
+      rawDir,
+      expandedDir: rawDir !== undefined && rawDir !== '' ? expandHome(rawDir) : rawDir,
+      isWorkingDirectory: name === 'working_directory',
+    }
+  }
+  if (SHELL_TOOLS.includes(name)) {
+    return {
+      kind: 'shell',
+      isCode: isCodeExecTool(name),
+      rawDirArgs: [args.workdir, args.cwd].filter(value => typeof value === 'string' && value !== ''),
+    }
+  }
+  if (SESSION_TOOLS.includes(name)) {
+    return {
+      kind: 'session',
+      asked: strings([args.session_id, args.session_ids, args.parent_session_ids]),
+      unfilteredSearch: name === 'session_search' && args.session_ids === undefined && args.parent_session_ids === undefined,
+    }
+  }
+  return { kind: 'none' }
+}
+
+const MAX_SEARCH_BRACE_VARIANTS = 64
+
+function findExpandableBraceSpan(cur, { includeDollarBraces = false } = {}) {
+  let i = 0
+  while (i < cur.length) {
+    if (cur[i] !== '{') {
+      i += 1
+      continue
+    }
+    let depth = 1
+    let j = i + 1
+    const parts = []
+    let partStart = j
+    while (j < cur.length && depth > 0) {
+      if (cur[j] === '{') depth += 1
+      else if (cur[j] === '}') {
+        depth -= 1
+        if (depth === 0) {
+          parts.push(cur.slice(partStart, j))
+          break
+        }
+      } else if (cur[j] === ',' && depth === 1) {
+        parts.push(cur.slice(partStart, j))
+        partStart = j + 1
+      }
+      j += 1
+    }
+    if (depth !== 0) {
+      i += 1
+      continue
+    }
+    const isDollar = cur[i - 1] === '$'
+    // Preserve `${...}` for shell-variable expansion unless explicitly checking comma
+    // branches as an extra glob variant; preserve single-element `{...}` (brace ranges
+    // like `{a..b}` or literal `{dir}` names) for fail-closed glob matching.
+    if ((!isDollar || includeDollarBraces) && parts.length > 1) {
+      return { open: i, close: j, parts }
+    }
+    i = isDollar && !includeDollarBraces ? j + 1 : i + 1
+  }
+  return null
+}
+
+function expandBracePass(input, options) {
+  const work = [input]
+  const out = new Set()
+  while (work.length > 0) {
+    const cur = work.pop()
+    const span = findExpandableBraceSpan(cur, options)
+    if (span === null) {
+      out.add(cur)
+      if (out.size > MAX_SEARCH_BRACE_VARIANTS) return { values: [...out], indeterminate: true }
+      continue
+    }
+    const before = cur.slice(0, span.open)
+    const after = cur.slice(span.close + 1)
+    for (const part of span.parts) {
+      work.push(`${before}${part}${after}`)
+      if (work.length + out.size > MAX_SEARCH_BRACE_VARIANTS) {
+        return { values: [...out, ...work].slice(0, MAX_SEARCH_BRACE_VARIANTS), indeterminate: true }
+      }
+    }
+  }
+  return { values: [...out], indeterminate: false }
+}
+
+function expandSearchBracePatterns(input) {
+  if (!input.includes('{') || !input.includes('}') || !input.includes(',')) {
+    return { values: [input], indeterminate: false }
+  }
+  const primary = expandBracePass(input, { includeDollarBraces: false })
+  if (!input.includes('${')) return primary
+  // Also expand comma alternations inside `${...}` without dropping the unexpanded form.
+  const secondary = expandBracePass(input, { includeDollarBraces: true })
+  return {
+    values: [...new Set([...primary.values, ...secondary.values])],
+    indeterminate: primary.indeterminate || secondary.indeterminate,
+  }
+}
+
+const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(raw)
+
+// Only return false (allowing relative `**` on brace overflow) when it is provably
+// impossible for any brace expansion to introduce a variable, drive, tilde, root `/`,
+// or `..` segment.
+const searchPatternCanEscapeBase = (raw) => {
+  if (/[$%:~]/.test(raw) || raw.startsWith('/') || raw.includes('..')) return true
+  if (raw.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)) return true
+  if (hasEmptyBraceAlternative(raw)) return true
+  let depth = 0
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
+      if (depth === 0) return true
+      depth -= 1
+    } else if (depth > 0 && (ch === '/' || ch === '.')) {
+      return true
+    }
+  }
+  return depth !== 0
+}
+
+function buildSearchContext(target, base, cache) {
+  const { where, rawPatterns } = target
+  const searchBases = resolvePathVariants(where || '.', base)
+  const patterns = []
+  const vars = rawPatterns.length > 0 ? cache.getVars() : undefined
+  const seenIndeterminate = new Set()
+  for (const searchBase of searchBases) {
+    for (const raw of rawPatterns) {
+      const normalizedRaw = raw.replace(/\\/g, '/')
+      const brace = expandSearchBracePatterns(normalizedRaw)
+      const overflowWildcard = brace.indeterminate
+        ? (searchPatternCanEscapeBase(normalizedRaw) ? '/**' : '**')
+        : undefined
+      for (const normalizedPat of brace.values) {
+        const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
+        let isIndeterminate = patMeta.indeterminate
+        let indeterminateWildcard = patMeta.indeterminateWildcard
+        if (brace.indeterminate) {
+          isIndeterminate = true
+          // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
+          if (overflowWildcard === '/**' || indeterminateWildcard === undefined) {
+            indeterminateWildcard = overflowWildcard
+          }
+        }
+        if (isIndeterminate) {
+          const key = `${searchBase}\0${indeterminateWildcard ?? '/**'}`
+          if (seenIndeterminate.has(key)) {
+            isIndeterminate = false
+            indeterminateWildcard = undefined
+          } else {
+            seenIndeterminate.add(key)
+          }
+        }
+        const resolvedPatMeta = (isIndeterminate === patMeta.indeterminate && indeterminateWildcard === patMeta.indeterminateWildcard)
+          ? patMeta
+          : { ...patMeta, indeterminate: isIndeterminate, indeterminateWildcard }
+        const expandedPat = resolvedPatMeta.values[0] ?? normalizedPat
+        const isGlob = SHELL_GLOB_RE.test(expandedPat)
+        const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
+        const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalizedPat)
+          || normalizedPat.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)
+        const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
+        patterns.push({ raw, searchBase, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
+      }
+    }
+  }
+  return { where, base, searchBase: searchBases[0], searchBases, patterns }
+}
+
+function prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCwdAsBase = false } = {}) {
+  const vars = cache.getVars()
+  const dirArgs = target.rawDirArgs.map(dirArg => expandShellToken(dirArg, vars, base))
+  const isTerminalSend = exec.name === 'terminal_send' && termCtx !== undefined
+  const realDirField = SHELL_DIR_FIELD[exec.name]
+  const rawRealDir = realDirField !== undefined ? exec.arguments?.[realDirField] : undefined
+  const hasRealDirArg = typeof rawRealDir === 'string' && rawRealDir !== ''
+  const dirBases = [...new Set(dirArgs.flatMap(dirArg => resolvePathVariants(dirArg, base)))]
+  const effectiveDir = dirArgs.at(-1) ?? (isTerminalSend ? termCtx.cwds[0] : base)
+  const effectiveBase = preferTerminalCwdAsBase
+    ? (effectiveDir === undefined ? undefined : (resolvePathVariants(effectiveDir, base)[0] ?? effectiveDir))
+    : (dirBases[0] ?? base)
+  // Keep every explicit dir arg (so decoy `cwd`/`workdir` cannot shadow the real one),
+  // AND keep the session `base` whenever the tool's real directory parameter is omitted.
+  const candidateBases = [...new Set([
+    ...dirBases,
+    ...((!hasRealDirArg || dirBases.length === 0) && base !== undefined ? [base] : []),
+    ...(preferTerminalCwdAsBase && dirBases.length === 0 && effectiveBase !== undefined ? [effectiveBase] : []),
+  ].filter(Boolean))]
+  return { vars, dirArgs, dirBases, candidateBases, isTerminalSend, effectiveDir, effectiveBase }
+}
+
+async function prepareShellCommand(exec, target, shellDirs, cache, termCtx, { uncertainBases } = {}) {
+  const { isTerminalSend, effectiveBase, candidateBases } = shellDirs
+  const rawText = isTerminalSend ? termCtx.checkText : shellExecutableText(exec.name, exec.arguments ?? {})
+  const plainText = exec.name === 'pwsh' ? plainPowerShellAsPosix(rawText) : null
+  const initialBases = isTerminalSend
+    ? [...new Set([
+      ...termCtx.cwds,
+      ...shellDirs.dirBases,
+      ...(termCtx.cwdUncertain && uncertainBases ? uncertainBases() : []),
+    ].filter(Boolean))]
+    : candidateBases
+  const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
+  const flatOptions = { initialBases, initialLocalVars, isCode: target.isCode }
+  const flats = [
+    ...await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions),
+    ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, flatOptions)),
+  ]
+  return { rawText, plainText, initialBases, initialLocalVars, flats }
+}
+
+async function checkCodePathCandidates(cmd, shellDirs, cache, onPath) {
+  const bases = shellDirs.candidateBases.length > 0 ? shellDirs.candidateBases : [shellDirs.effectiveBase]
+  for (const candidate of cache.getCodeCandidates(cmd.rawText, true)) {
+    for (const baseDir of bases) {
+      for (const resolved of resolvePathVariants(candidate, baseDir)) {
+        await onPath(resolved, baseDir)
+      }
+    }
+  }
+}
+
+async function checkShellPathCandidates(cmd, shellDirs, cache, termCtx, { onGlob, onPath }) {
+  const { isTerminalSend, effectiveBase } = shellDirs
+  const { rawText, plainText, initialBases, initialLocalVars } = cmd
+  for (const cand of cache.getShellCandidates(plainText ?? rawText, effectiveBase, {
+    initialBases: initialBases.length > 0 ? initialBases : undefined,
+    initialPrevBases: isTerminalSend ? termCtx.prevCwds : undefined,
+    initialLocalVars,
+  })) {
+    if (cand.isGlob) {
+      await onGlob(cand)
+    } else {
+      for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
+        await onPath(resolved, cand)
+      }
+    }
+  }
 }
 
 const DIRECT_HOST_MODULES = new Set([
@@ -5182,8 +5616,17 @@ export function install(rt) {
     const shellCandidatesMap = new Map()
     const shellSegmentsMap = new Map()
     const inlineScriptsMap = new Map()
+    const targetsMap = new Map()
     const keyBases = list => (list && list.length > 0 ? list.join('\x1f') : '')
     const getVars = () => (vars ??= shellPathVars())
+    const getTarget = (exec) => {
+      let res = targetsMap.get(exec)
+      if (res === undefined) {
+        res = extractToolTarget(exec)
+        targetsMap.set(exec, res)
+      }
+      return res
+    }
     const getCodeTokens = (text) => {
       let res = codeTokensMap.get(text)
       if (res === undefined) {
@@ -5244,6 +5687,7 @@ export function install(rt) {
       getShellCandidates,
       getShellSegments,
       getInlineScripts,
+      getTarget,
     }
   }
 
@@ -5474,10 +5918,25 @@ export function install(rt) {
       if (seg === '**' && segIdx + 1 < globSegs.length) {
         enqueue(dir, segIdx + 1, depth, viaSymlink)
       }
+      if (rawSeg !== '..' && seg !== '**' && segCanExplicitlyMatchDotDot(seg)) {
+        const parentDir = dirname(dir)
+        const remSegs = globSegs.slice(segIdx + 1)
+        if (viaSymlink) {
+          const hit = await onSymlink(parentDir, remSegs)
+          if (hit) return { hit, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
+        }
+        if (remSegs.length > 0) enqueue(parentDir, segIdx + 1, depth + 1, viaSymlink)
+      }
 
       if (seg !== '**' && !SHELL_GLOB_RE.test(seg)) {
         if (rawSeg === '..') {
-          enqueue(dirname(dir), segIdx + 1, depth + 1, viaSymlink)
+          const parentDir = dirname(dir)
+          const remSegs = globSegs.slice(segIdx + 1)
+          if (viaSymlink) {
+            const hit = await onSymlink(parentDir, remSegs)
+            if (hit) return { hit, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
+          }
+          if (remSegs.length > 0) enqueue(parentDir, segIdx + 1, depth + 1, viaSymlink)
           continue
         }
         const entryPath = join(dir, rawSeg)
@@ -5584,18 +6043,10 @@ export function install(rt) {
     return { hit: undefined, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
   }
 
-  async function ownerOfShellGlob(raw, { self, base, search = false, memo = new Map() } = {}) {
-    const bots = protectedBots()
-    if (bots.length === 0) return undefined
-    const normalized = raw.replace(/\\/g, '/')
+  async function ownerOfSingleShellGlob(normalized, { self, base, search = false, memo = new Map(), bots } = {}) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return undefined
     const prefix = normalized.slice(0, metaAt)
-    const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(normalized)
-    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
-      const parentBot = await ownerOfPath('..', { self, search: true, base, memo })
-      if (parentBot) return parentBot
-    }
     let dirPart = '.'
     let patternTail = normalized
     if (prefix.endsWith('/')) {
@@ -5608,15 +6059,8 @@ export function install(rt) {
         patternTail = normalized.slice(lastSlash + 1)
       }
     }
-    const dirBot = await ownerOfPath(dirPart, { self, search: false, globDir: true, base, memo })
-    if (dirBot) return dirBot
-    const dirKeys = await spellings(dirPart, memo, base)
-    const rawGlobSegs = patternTail.split('/').filter(Boolean)
-    const globSegs = fold(patternTail).split('/').filter(Boolean)
-    if (globSegs.length === 0) return undefined
-
     const other = bots.find(bot => bot.id !== self)
-    const checkDirKeysWithSegs = async (keysToCheck, segsToCheck) => {
+    const checkDirKeysWithSegs = async (keysToCheck, segsToCheck, { optionalDot = false } = {}) => {
       if (segsToCheck.length === 0) return undefined
       for (const bot of bots) {
         if (bot.id === self) continue
@@ -5625,7 +6069,7 @@ export function install(rt) {
           for (const dk of keysToCheck) {
             if (!within(region, dk) || dk === region) continue
             const targetSegs = normalizeSlashes(region.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search })) return bot
+            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search, optionalDot })) return bot
           }
         }
       }
@@ -5635,19 +6079,73 @@ export function install(rt) {
           for (const dk of keysToCheck) {
             if (!within(file, dk) || dk === file) continue
             const targetSegs = normalizeSlashes(file.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return other
+            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return other
           }
         }
         for (const dir of [...dirs, ...roots]) {
           for (const dk of keysToCheck) {
             if (!within(dir, dk) || dk === dir) continue
             const targetSegs = normalizeSlashes(dir.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search })) return other
+            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search, optionalDot })) return other
           }
         }
       }
       return undefined
     }
+    const allSegs = fold(normalized).split('/').filter(Boolean)
+    const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
+    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
+    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
+      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
+      if (collapseOverflow && other !== undefined) return other
+      const parentPrefix = dirPart === '.' ? '' : dirPart
+      const parentKeyLists = []
+      for (let depth = 1; depth <= dotDotCount; depth += 1) {
+        const parentRel = `${parentPrefix}${Array(depth).fill('..').join('/')}`
+        if (hasEmptyTail) {
+          const parentBot = await ownerOfPath(parentRel, { self, search: true, base, memo })
+          if (parentBot) return parentBot
+        }
+        parentKeyLists.push(await spellings(parentRel, memo, base))
+      }
+      const parentKeys = [...new Set(parentKeyLists.flat())]
+      if (variants.length > 0) {
+        const shared = other !== undefined
+          ? await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
+          : undefined
+        for (const tailSegs of variants) {
+          const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+          const ancestorHit = await checkDirKeysWithSegs(parentKeys, tailSegs, { optionalDot })
+          if (ancestorHit) return ancestorHit
+          const wideGlob = ['**', ...tailSegs]
+          for (const bot of bots) {
+            if (bot.id === self) continue
+            const regions = await regionsOf(bot, memo)
+            for (const region of regions) {
+              const targetSegs = normalizeSlashes(region).split('/').filter(Boolean)
+              if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return bot
+            }
+          }
+          if (shared !== undefined) {
+            const [files, dirs, roots] = shared
+            for (const file of files) {
+              const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+              if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return other
+            }
+            for (const dir of [...dirs, ...roots]) {
+              const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+              if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return other
+            }
+          }
+        }
+      }
+    }
+    const dirBot = await ownerOfPath(dirPart, { self, search: false, globDir: true, base, memo })
+    if (dirBot) return dirBot
+    const dirKeys = await spellings(dirPart, memo, base)
+    const rawGlobSegs = patternTail.split('/').filter(Boolean)
+    const globSegs = fold(patternTail).split('/').filter(Boolean)
+    if (globSegs.length === 0) return undefined
 
     const directHit = await checkDirKeysWithSegs(dirKeys, globSegs)
     if (directHit) return directHit
@@ -5680,6 +6178,27 @@ export function install(rt) {
       }
     }
     return undefined
+  }
+
+  async function ownerOfShellGlob(raw, { self, base, search = false, memo = new Map() } = {}) {
+    const bots = protectedBots()
+    if (bots.length === 0) return undefined
+    const normalized = raw.replace(/\\/g, '/')
+    if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
+      const brace = expandSearchBracePatterns(normalized)
+      if (brace.indeterminate) {
+        const overflowBot = await ownerOfSingleShellGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', { self, base, search, memo, bots })
+        if (overflowBot) return overflowBot
+      }
+      for (const branch of brace.values) {
+        const hit = branch !== normalized && !SHELL_GLOB_RE.test(branch)
+          ? await ownerOfPath(branch, { self, search, base, memo })
+          : await ownerOfSingleShellGlob(branch, { self, base, search, memo, bots })
+        if (hit) return hit
+      }
+      return undefined
+    }
+    return ownerOfSingleShellGlob(normalized, { self, base, search, memo, bots })
   }
 
   // Text a shell runs: a closed path anywhere in it closes the command, including
@@ -5989,9 +6508,7 @@ export function install(rt) {
     }
   }
 
-  const presentPathsOf = (args) => (Array.isArray(args?.files) ? args.files : [])
-    .map(file => (typeof file?.path === 'string' && file.path.trim() !== '' ? expandHome(file.path) : ''))
-    .filter(Boolean)
+  const dshDataRoots = () => [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
 
   // The file tools, the shell and the session search: where the path or text names a
   // closed place, the call fails before it runs.
@@ -6002,6 +6519,7 @@ export function install(rt) {
     const name = exec.name
     const cache = execCache ?? createExecCache()
     const memo = cache.memo
+    const target = cache.getTarget(exec)
     const attachmentLookups = new Map()
     const makeReadAttachment = (rawPath, base) => {
       if (self === undefined) return undefined
@@ -6022,34 +6540,32 @@ export function install(rt) {
         return cached
       })())
     }
-    if (name === 'present') {
+    if (target.kind === 'present') {
       const base = folder()
-      for (const path of presentPathsOf(args)) {
+      for (const path of target.paths) {
         const bot = await ownerOfPath(path, { self, base, memo })
         if (bot) refuse(bot)
       }
       return
     }
-    if (name in FILE_TOOLS) {
-      const path = args[FILE_TOOLS[name]]
-      if (typeof path !== 'string' || path === '') return
+    if (target.kind === 'file') {
+      if (target.expandedPath === '') return
       const base = folder()
       const allowAttachmentRead = ATTACHMENT_READ_TOOLS.has(name)
         || (name === 'str_replace_editor' && args.command === 'view')
-      const readAttachment = allowAttachmentRead ? makeReadAttachment(path, base) : undefined
-      const bot = await ownerOfPath(path, { self, base, memo, readAttachment })
+      const readAttachment = allowAttachmentRead ? makeReadAttachment(target.expandedPath, base) : undefined
+      const bot = await ownerOfPath(target.expandedPath, { self, base, memo, readAttachment })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
-      if (isPrivate(self) && WRITE_TOOLS.includes(name) && !(name === 'str_replace_editor' && args.command === 'view')) {
+      if (isPrivate(self) && target.isWrite && !(name === 'str_replace_editor' && args.command === 'view')) {
         const own = await spellings(rt.botOf(self).workDir, memo)
-        const base = folder()
-        const expanded = expandHome(path)
+        const expanded = target.expandedPath
         if (!isAbsolute(expanded) && (typeof base !== 'string' || !isAbsolute(base))) throw new Error('The file destination cannot be determined, so it was not changed.')
         const absolute = resolve(base ?? '.', expanded)
         const real = await rt.realBeyond(absolute)
         const walked = (hasDotDotSegment(expanded) || hasDotDotSegment(base)) ? walkRealPosixSync(expanded, base) : undefined
-        const target = [...new Set([fold(absolute), fold(real), ...(walked ? [fold(walked)] : [])])]
-        if (!target.every(key => own.some(root => within(key, root)))) {
+        const resolvedKeys = [...new Set([fold(absolute), fold(real), ...(walked ? [fold(walked)] : [])])]
+        if (!resolvedKeys.every(key => own.some(root => within(key, root)))) {
           const effectiveReal = walked && walked !== real ? walked : real
           await approve(exec, { en: `Let ${rt.botOf(self).name} change ${absolute}? It is outside its own folder.`, zh: `允许 ${rt.botOf(self).name} 修改 ${absolute} 吗？它在自己的文件夹之外。` }, { cwd: base, path: absolute, resolvedPath: effectiveReal }, { allowFullAccess: true })
           const currentBase = folder()
@@ -6062,8 +6578,8 @@ export function install(rt) {
       }
       return
     }
-    if (name === 'apply_patch') {
-      const paths = patchPathsOf(args)
+    if (target.kind === 'patch') {
+      const paths = target.paths
       if (paths.length === 0) return
       const base = folder()
       for (const path of paths) {
@@ -6080,8 +6596,8 @@ export function install(rt) {
           const absolute = resolve(base ?? '.', path)
           const real = await rt.realBeyond(absolute)
           const walked = (hasDotDotSegment(path) || hasDotDotSegment(base)) ? walkRealPosixSync(path, base) : undefined
-          const target = [...new Set([fold(absolute), fold(real), ...(walked ? [fold(walked)] : [])])]
-          if (!target.every(key => own.some(root => within(key, root)))) {
+          const resolvedKeys = [...new Set([fold(absolute), fold(real), ...(walked ? [fold(walked)] : [])])]
+          if (!resolvedKeys.every(key => own.some(root => within(key, root)))) {
             outside.push({ path, absolute, real, walked, effectiveReal: walked && walked !== real ? walked : real })
           }
         }
@@ -6109,50 +6625,36 @@ export function install(rt) {
       }
       return
     }
-    if (SEARCH_TOOLS.includes(name)) {
-      const where = typeof args.path === 'string' && args.path !== '' ? args.path : '.'
+    if (target.kind === 'search') {
       const base = folder()
-      let bot = await ownerOfPath(where, { self, search: true, base, memo })
+      let bot = await ownerOfPath(target.where, { self, search: true, base, memo })
       if (!bot) {
-        const expandedWhere = expandHome(where)
-        const searchBase = (hasDotDotSegment(expandedWhere) || hasDotDotSegment(base))
-          ? (walkRealPosixSync(expandedWhere, base) ?? (base === undefined ? resolve(expandedWhere) : resolve(base, expandedWhere)))
-          : (base === undefined ? expandedWhere : resolve(base, expandedWhere))
-        for (const pathPattern of searchPathPatterns(name, args)) {
-          const vars = cache.getVars()
-          const patMeta = expandShellTokenVariantsWithMeta(pathPattern.replace(/\\/g, '/'), vars, searchBase)
-          const expandedPat = patMeta.values[0] ?? pathPattern.replace(/\\/g, '/')
-          if (patMeta.indeterminate) {
-            bot = await ownerOfShellGlob(patMeta.indeterminateWildcard ?? '/**', { self, base: searchBase, search: true, memo })
+        const { patterns } = buildSearchContext(target, base, cache)
+        for (const pat of patterns) {
+          const activeSearchBase = pat.searchBase
+          if (pat.patMeta.indeterminate) {
+            bot = await ownerOfShellGlob(pat.patMeta.indeterminateWildcard ?? '/**', { self, base: activeSearchBase, search: true, memo })
           }
           if (!bot) {
-            if (SHELL_GLOB_RE.test(expandedPat)) {
-              bot = await ownerOfShellGlob(expandedPat, { self, base: searchBase, search: true, memo })
+            if (pat.isGlob) {
+              bot = await ownerOfShellGlob(pat.expandedPat, { self, base: activeSearchBase, search: true, memo })
             } else {
-              bot = await ownerOfPath(expandedPat, { self, search: true, base: searchBase, memo })
+              bot = await ownerOfPath(pat.expandedPat, { self, search: true, base: activeSearchBase, memo })
             }
           }
+          if (bot) break
         }
       }
       if (bot) refuse(bot)
       return
     }
-    if (SHELL_TOOLS.includes(name)) {
+    if (target.kind === 'shell') {
       const base = folder()
-      const vars = cache.getVars()
-      const dirArgs = [args.workdir, args.cwd].filter(value => typeof value === 'string' && value !== '')
-      let effectiveBase = base
-      for (const dirArg of dirArgs) {
-        const expandedDir = expandShellToken(dirArg, vars, base)
+      const shellDirs = prepareShellDirs(exec, target, base, cache, termCtx)
+      for (const expandedDir of shellDirs.dirArgs) {
         const dirBot = await ownerOfPath(expandedDir, { self, search: true, base, memo })
         if (dirBot) refuse(dirBot)
-        effectiveBase = (hasDotDotSegment(expandedDir) || hasDotDotSegment(base))
-          ? (walkRealPosixSync(expandedDir, base) ?? (base === undefined ? resolve(expandedDir) : resolve(base, expandedDir)))
-          : (base === undefined ? resolve(expandedDir) : resolve(base, expandedDir))
       }
-      const isTerminalSend = name === 'terminal_send' && termCtx !== undefined
-      const text = isTerminalSend ? termCtx.checkText : shellExecutableText(name, args)
-      const plainText = name === 'pwsh' ? plainPowerShellAsPosix(text) : null
       const openParentOf = (dir, closedRoots) => {
         let cur = dirname(resolve(dir))
         while (closedRoots.some(root => within(cur, root))) {
@@ -6162,46 +6664,37 @@ export function install(rt) {
         }
         return cur
       }
-      const closedForParents = [
-        ...dataRoots().map(dir => resolve(dir)),
-        ...protectedBots().filter(b => b.id !== self && b.workDir).map(b => resolve(b.workDir)),
-      ]
-      const initialBases = isTerminalSend
-        ? [...new Set([
-          ...termCtx.cwds,
-          ...(termCtx.cwdUncertain ? [
-            ...(vars.home && !closedForParents.some(root => within(resolve(vars.home), root)) ? [vars.home] : []),
+      const cmd = await prepareShellCommand(exec, target, shellDirs, cache, termCtx, {
+        uncertainBases: () => {
+          const closedForParents = [
+            ...dataRoots().map(dir => resolve(dir)),
+            ...protectedBots().filter(b => b.id !== self && b.workDir).map(b => resolve(b.workDir)),
+          ]
+          return [
+            ...(shellDirs.vars.home && !closedForParents.some(root => within(resolve(shellDirs.vars.home), root)) ? [shellDirs.vars.home] : []),
             ...closedForParents.map(dir => openParentOf(dir, closedForParents)),
-          ] : []),
-        ].filter(Boolean))]
-        : (effectiveBase !== undefined ? [effectiveBase] : [])
-      const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
-      const flatOptions = { initialBases, initialLocalVars, isCode: isCodeExecTool(name) }
-      const flats = [
-        ...await cache.getExpandedShellTexts(text, effectiveBase, flatOptions),
-        ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, flatOptions)),
-      ]
+          ]
+        },
+      })
       const ownerOptions = {
-        base: effectiveBase,
-        bases: initialBases,
-        localVars: initialLocalVars,
-        vars,
-        isCode: isCodeExecTool(name),
-        flats,
+        base: shellDirs.effectiveBase,
+        bases: cmd.initialBases,
+        localVars: cmd.initialLocalVars,
+        vars: shellDirs.vars,
+        isCode: target.isCode,
+        flats: cmd.flats,
       }
-      const bot = await ownerInText(text, self, memo, ownerOptions)
-        || (plainText === null ? undefined : await ownerInText(plainText, self, memo, ownerOptions))
+      const bot = await ownerInText(cmd.rawText, self, memo, ownerOptions)
+        || (cmd.plainText === null ? undefined : await ownerInText(cmd.plainText, self, memo, ownerOptions))
       if (bot) refuse(bot)
-      if (isCodeExecTool(name)) {
-        for (const candidate of cache.getCodeCandidates(text, true)) {
-          for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
-            // Only `run_code` (QuickJS sandbox with no host fs; nested `tools.*` calls
-            // re-enter `guardFiles`) gets the received-attachment read exception.
-            const readAttachment = name === 'run_code' ? makeReadAttachment(resolved, effectiveBase) : undefined
-            const targetBot = await ownerOfPath(resolved, { self, base: effectiveBase, memo, readAttachment })
-            if (targetBot) refuse(targetBot)
-          }
-        }
+      if (target.isCode) {
+        await checkCodePathCandidates(cmd, shellDirs, cache, async (resolved, baseDir) => {
+          // Only `run_code` (QuickJS sandbox with no host fs; nested `tools.*` calls
+          // re-enter `guardFiles`) gets the received-attachment read exception.
+          const readAttachment = name === 'run_code' ? makeReadAttachment(resolved, baseDir) : undefined
+          const targetBot = await ownerOfPath(resolved, { self, base: baseDir, memo, readAttachment })
+          if (targetBot) refuse(targetBot)
+        })
         const otherPrivate = protectedBots().find(found => found.id !== self)
         if (otherPrivate !== undefined && typeof args.code === 'string' && hasDirectHostModuleAccess(args.code)) {
           throw new Error(`${otherPrivate.name} is a private Bot, and other Bots cannot import or invoke direct host filesystem or process modules in ${name}. Use tools.* instead.`)
@@ -6222,42 +6715,33 @@ export function install(rt) {
         }
         return
       }
-      for (const cand of cache.getShellCandidates(plainText ?? text, effectiveBase, {
-        initialBases: initialBases.length > 0 ? initialBases : undefined,
-        initialPrevBases: isTerminalSend ? termCtx.prevCwds : undefined,
-        initialLocalVars,
-      })) {
-        if (cand.isGlob) {
+      await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
+        onGlob: async (cand) => {
           const targetBot = await ownerOfShellGlob(cand.raw, { self, base: cand.baseDir, search: cand.search, memo })
           if (targetBot) refuse(targetBot)
-        } else {
-          for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
-            const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo })
-            if (targetBot) refuse(targetBot)
-          }
-        }
+        },
+        onPath: async (resolved, cand) => {
+          const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo })
+          if (targetBot) refuse(targetBot)
+        },
+      })
+      return
+    }
+    if (target.kind === 'dir') {
+      if (typeof target.rawDir === 'string') {
+        const bot = await ownerOfPath(target.rawDir, { self, search: true, base: folder(), memo })
+        if (bot) refuse(bot)
       }
       return
     }
-    if ((name === 'subagent' || name === 'subagent_fork') && typeof args.cwd === 'string') {
-      const bot = await ownerOfPath(args.cwd, { self, search: true, base: folder(), memo })
-      if (bot) refuse(bot)
-      return
-    }
-    if (name === 'working_directory' && typeof args.cd === 'string') {
-      const bot = await ownerOfPath(args.cd, { self, search: true, base: folder(), memo })
-      if (bot) refuse(bot)
-      return
-    }
-    if (SESSION_TOOLS.includes(name)) {
-      const asked = strings([args.session_id, args.session_ids, args.parent_session_ids])
-      for (const id of asked) {
+    if (target.kind === 'session') {
+      for (const id of target.asked) {
         const bot = await ownerOfSession(id, self)
         if (bot) refuse(bot)
       }
       // DSH scopes Session search to the caller's cwd. A subagent can have another cwd,
       // so an unfiltered search is closed too; explicit safe ids still narrow it.
-      if (name === 'session_search' && args.session_ids === undefined && args.parent_session_ids === undefined) {
+      if (target.unfilteredSearch) {
         const closedBot = protectedBots().find(found => found.id !== self)
         if (closedBot) throw closed(closedBot, 'Sessions')
       }
@@ -6276,67 +6760,37 @@ export function install(rt) {
     ))))
   )
 
-  const matchesProtectedGlobSegs = (dirKeys, globSegs, protectedSet, { search = false } = {}) => {
+  const matchesProtectedGlobSegs = (dirKeys, globSegs, protectedSet, { search = false, optionalDot = false } = {}) => {
     if (matchesProtectedSet(dirKeys, protectedSet, { search: search && globSegs.length === 0 })) return true
     if (globSegs.length === 0) return false
     for (const file of protectedSet.files ?? []) {
       for (const dk of dirKeys) {
         if (!within(file, dk) || dk === file) continue
         const targetSegs = normalizeSlashes(file.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return true
+        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return true
       }
     }
     for (const filePrefix of protectedSet.filePrefixes ?? []) {
       for (const dk of dirKeys) {
         if (!within(filePrefix, dk) || dk === filePrefix) continue
         const targetSegs = normalizeSlashes(filePrefix.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFilePrefix: true, matchAncestor: search })) return true
+        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFilePrefix: true, matchAncestor: search, optionalDot })) return true
       }
     }
     for (const dir of protectedSet.dirs ?? []) {
       for (const dk of dirKeys) {
         if (!within(dir, dk) || dk === dir) continue
         const targetSegs = normalizeSlashes(dir.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { prefixDir: true, matchAncestor: search })) return true
+        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { prefixDir: true, matchAncestor: search, optionalDot })) return true
       }
     }
     return false
   }
 
-  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false } = {}) {
-    const normalized = raw.replace(/\\/g, '/')
+  async function matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search = false } = {}) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return false
     const prefix = normalized.slice(0, metaAt)
-    const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(normalized)
-    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
-      const allSegs = fold(normalized).split('/').filter(Boolean)
-      const lastDotDot = allSegs.lastIndexOf('..')
-      const tailSegs = lastDotDot !== -1 ? allSegs.slice(lastDotDot + 1) : []
-      if (tailSegs.length === 0) {
-        const parentKeys = await spellings('..', memo, baseDir)
-        if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
-        if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
-      } else {
-        const wideGlob = ['**', ...tailSegs]
-        for (const file of protectedSet.files ?? []) {
-          const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
-          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return true
-        }
-        for (const filePrefix of protectedSet.filePrefixes ?? []) {
-          const targetSegs = normalizeSlashes(filePrefix).split('/').filter(Boolean)
-          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFilePrefix: true, matchAncestor: search })) return true
-        }
-        for (const dir of protectedSet.dirs ?? []) {
-          const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
-          if (targetSegs.length === 0) continue
-          if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true })) return true
-          for (let k = 0; k < tailSegs.length; k += 1) {
-            if (globPathCouldMatch(['**', ...tailSegs.slice(0, k + 1)], targetSegs, { prefixDir: false })) return true
-          }
-        }
-      }
-    }
     let dirPart = '.'
     let patternTail = normalized
     if (prefix.endsWith('/')) {
@@ -6347,6 +6801,44 @@ export function install(rt) {
       if (lastSlash !== -1) {
         dirPart = prefix.slice(0, lastSlash + 1)
         patternTail = normalized.slice(lastSlash + 1)
+      }
+    }
+    const allSegs = fold(normalized).split('/').filter(Boolean)
+    const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
+    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
+    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
+      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
+      if (collapseOverflow) return true
+      const parentPrefix = dirPart === '.' ? '' : dirPart
+      const parentKeyLists = []
+      for (let depth = 1; depth <= dotDotCount; depth += 1) {
+        parentKeyLists.push(await spellings(`${parentPrefix}${Array(depth).fill('..').join('/')}`, memo, baseDir))
+      }
+      const parentKeys = [...new Set(parentKeyLists.flat())]
+      for (const tailSegs of variants) {
+        const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+        if (matchesProtectedGlobSegs(parentKeys, tailSegs, protectedSet, { search, optionalDot })) return true
+        const wideGlob = ['**', ...tailSegs]
+        for (const file of protectedSet.files ?? []) {
+          const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return true
+        }
+        for (const filePrefix of protectedSet.filePrefixes ?? []) {
+          const targetSegs = normalizeSlashes(filePrefix).split('/').filter(Boolean)
+          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFilePrefix: true, matchAncestor: search, optionalDot })) return true
+        }
+        for (const dir of protectedSet.dirs ?? []) {
+          const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+          if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return true
+        }
+        for (const container of protectedSet.containers ?? []) {
+          const targetSegs = normalizeSlashes(container).split('/').filter(Boolean)
+          if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, optionalDot })) return true
+        }
+      }
+      if (hasEmptyTail) {
+        if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
+        if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
       }
     }
     const dirKeys = await spellings(dirPart, memo, baseDir)
@@ -6384,6 +6876,28 @@ export function install(rt) {
     return false
   }
 
+  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false } = {}) {
+    const normalized = raw.replace(/\\/g, '/')
+    if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
+      const brace = expandSearchBracePatterns(normalized)
+      if (brace.indeterminate) {
+        if (await matchesProtectedSingleGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', baseDir, protectedSet, memo, { search })) return true
+      }
+      for (const branch of brace.values) {
+        if (branch !== normalized && !SHELL_GLOB_RE.test(branch)) {
+          const expandedBranch = expandHome(branch)
+          const patKeys = await spellings(expandedBranch, memo, isAbsolute(expandedBranch) ? undefined : baseDir)
+          if (matchesProtectedSet(patKeys, protectedSet, { search })) return true
+          if (protectedSet.containers?.length > 0 && patKeys.some(key => protectedSet.containers.some(c => key === c))) return true
+        } else if (await matchesProtectedSingleGlob(branch, baseDir, protectedSet, memo, { search })) {
+          return true
+        }
+      }
+      return false
+    }
+    return matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search })
+  }
+
   // Host-owned API credential/audit and telemetry consent files are always off-limits
   // to every Bot, even in teams with no private Bots.
   const apiProtectedSet = async (memo = new Map()) => {
@@ -6403,146 +6917,150 @@ export function install(rt) {
     }
   }
 
-  async function guardApiFiles(exec, memo = new Map(), termCtx, execCache) {
-    const args = exec.arguments ?? {}
-    const name = exec.name
-    const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
-    const closedApi = () => new Error('Bots cannot read or modify DS Bot API token, audit, or telemetry consent files.')
+  // Shared path-guard runner over the unified tool target so API and host-data
+  // guards cannot drift apart on which tool parameters they extract and inspect.
+  async function guardProtectedSet(exec, memo, termCtx, execCache, {
+    getProtectedSet,
+    refuse,
+    refuseContainer,
+    getUncertainBases,
+    checkShellText,
+    checkCodeExtra,
+    checkShellExtra,
+    checkContainers = false,
+  }) {
     const cache = execCache ?? createExecCache()
-    if (name in FILE_TOOLS) {
-      const path = args[FILE_TOOLS[name]]
-      if (typeof path !== 'string' || path === '') return
+    const target = cache.getTarget(exec)
+    if (target.kind === 'none' || target.kind === 'session') return
+    const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
+    if (target.kind === 'file') {
+      if (target.expandedPath === '') return
       const base = folder()
-      const expanded = expandHome(path)
       const [keys, protectedSet] = await Promise.all([
-        spellings(expanded, memo, base),
-        apiProtectedSet(memo),
+        spellings(target.expandedPath, memo, base),
+        getProtectedSet(memo),
       ])
-      if (matchesProtectedSet(keys, protectedSet)) throw closedApi()
+      if (matchesProtectedSet(keys, protectedSet)) throw refuse()
       return
     }
-    if (name === 'present') {
-      const paths = presentPathsOf(args)
-      if (paths.length === 0) return
+    if (target.kind === 'present' || target.kind === 'patch') {
+      if (target.paths.length === 0) return
       const base = folder()
-      const protectedSet = await apiProtectedSet(memo)
-      for (const path of paths) {
+      const protectedSet = await getProtectedSet(memo)
+      for (const path of target.paths) {
         const keys = await spellings(path, memo, base)
-        if (matchesProtectedSet(keys, protectedSet)) throw closedApi()
+        if (matchesProtectedSet(keys, protectedSet)) throw refuse()
       }
       return
     }
-    if (name === 'apply_patch') {
-      const paths = patchPathsOf(args)
-      if (paths.length === 0) return
-      const base = folder()
-      const protectedSet = await apiProtectedSet(memo)
-      for (const path of paths) {
-        const keys = await spellings(path, memo, base)
-        if (matchesProtectedSet(keys, protectedSet)) throw closedApi()
-      }
-      return
-    }
-    if (SEARCH_TOOLS.includes(name)) {
-      const where = expandHome(typeof args.path === 'string' && args.path !== '' ? args.path : '.')
+    if (target.kind === 'search') {
       const base = folder()
       const [keys, protectedSet] = await Promise.all([
-        spellings(where, memo, base),
-        apiProtectedSet(memo),
+        spellings(target.where, memo, base),
+        getProtectedSet(memo),
       ])
-      if (matchesProtectedSet(keys, protectedSet, { search: true })) throw closedApi()
-      const searchBase = (hasDotDotSegment(where) || hasDotDotSegment(base))
-        ? (walkRealPosixSync(where, base) ?? (base === undefined ? resolve(where) : resolve(base, where)))
-        : (base === undefined ? where : resolve(base, where))
-      for (const pathPattern of searchPathPatterns(name, args)) {
-        const vars = cache.getVars()
-        const patMeta = expandShellTokenVariantsWithMeta(pathPattern.replace(/\\/g, '/'), vars, searchBase)
-        const expandedPat = patMeta.values[0] ?? pathPattern.replace(/\\/g, '/')
-        if (patMeta.indeterminate && await matchesProtectedGlob(patMeta.indeterminateWildcard ?? '/**', searchBase, protectedSet, memo, { search: true })) throw closedApi()
-        if (SHELL_GLOB_RE.test(expandedPat)) {
-          if (await matchesProtectedGlob(expandedPat, searchBase, protectedSet, memo, { search: true })) throw closedApi()
+      if (matchesProtectedSet(keys, protectedSet, { search: true })) throw refuse()
+      const { patterns } = buildSearchContext(target, base, cache)
+      for (const pat of patterns) {
+        const activeSearchBase = pat.searchBase
+        if (pat.patMeta.indeterminate && await matchesProtectedGlob(pat.patMeta.indeterminateWildcard ?? '/**', activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
+        if (pat.isGlob) {
+          if (await matchesProtectedGlob(pat.expandedPat, activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
         } else {
-          const patKeys = await spellings(expandedPat, memo, isAbsolute(expandedPat) ? undefined : searchBase)
-          if (matchesProtectedSet(patKeys, protectedSet, { search: true })) throw closedApi()
+          const patKeys = await spellings(pat.expandedPat, memo, isAbsolute(pat.expandedPat) ? undefined : activeSearchBase)
+          if (matchesProtectedSet(patKeys, protectedSet, { search: true })) throw refuse()
         }
       }
       return
     }
-    if (SHELL_TOOLS.includes(name)) {
+    if (target.kind === 'dir') {
+      if (typeof target.expandedDir !== 'string' || target.expandedDir === '') return
       const base = folder()
-      const vars = cache.getVars()
-      const dirArgs = [args.workdir, args.cwd].filter(value => typeof value === 'string' && value !== '')
-      const protectedSet = await apiProtectedSet(memo)
-      let effectiveBase = base
-      for (const dirArg of dirArgs) {
-        const expandedDir = expandShellToken(dirArg, vars, base)
+      const [keys, protectedSet] = await Promise.all([
+        spellings(target.expandedDir, memo, base),
+        getProtectedSet(memo),
+      ])
+      if (matchesProtectedSet(keys, protectedSet)) throw refuse()
+      if (checkContainers && keys.some(key => protectedSet.containers.some(c => key === c))) {
+        throw refuseContainer(target, base)
+      }
+      return
+    }
+    if (target.kind === 'shell') {
+      const base = folder()
+      const shellDirs = prepareShellDirs(exec, target, base, cache, termCtx)
+      const protectedSet = await getProtectedSet(memo)
+      for (const expandedDir of shellDirs.dirArgs) {
         const dirKeys = await spellings(expandedDir, memo, base)
-        if (matchesProtectedSet(dirKeys, protectedSet)) throw closedApi()
-        effectiveBase = (hasDotDotSegment(expandedDir) || hasDotDotSegment(base))
-          ? (walkRealPosixSync(expandedDir, base) ?? (base === undefined ? resolve(expandedDir) : resolve(base, expandedDir)))
-          : (base === undefined ? resolve(expandedDir) : resolve(base, expandedDir))
-      }
-      const isTerminalSend = name === 'terminal_send' && termCtx !== undefined
-      const rawText = isTerminalSend ? termCtx.checkText : shellExecutableText(name, args)
-      const plainText = name === 'pwsh' ? plainPowerShellAsPosix(rawText) : null
-      const initialBases = isTerminalSend
-        ? [...new Set([
-          ...termCtx.cwds,
-          ...(termCtx.cwdUncertain ? [vars.home, rt.home, dirname(resolve(rt.home))] : []),
-        ].filter(Boolean))]
-        : (effectiveBase !== undefined ? [effectiveBase] : [])
-      const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
-      const flatOptions = { initialBases, initialLocalVars, isCode: isCodeExecTool(name) }
-      const flats = [
-        ...await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions),
-        ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, flatOptions)),
-      ]
-      const scriptTexts = isCodeExecTool(name)
-        ? [{ text: rawText, powerShell: false, comments: 'js' }]
-        : (name === 'pwsh' ? [{ text: rawText, powerShell: true, comments: 'pwsh' }] : cache.getInlineScripts(rawText))
-      const mentionsApiFile = flats.some(flat => referencesApiFile(flat, { powerShell: name === 'pwsh' }))
-        || scriptTexts.some(script => referencesApiFileInCode(script.text, { powerShell: script.powerShell, comments: script.comments }))
-      if (!isCodeExecTool(name) && (mentionsApiFile || flats.some(flat => flat.includes('mcp.json') || flat.includes('coordination.sqlite')))) throw closedApi()
-      for (const file of [...protectedSet.files, ...protectedSet.filePrefixes, ...protectedSet.dirs]) {
-        const spelled = asShell(file)
-        if (flats.some(flat => spelled.some(s => flat.includes(s)))) throw closedApi()
-      }
-      if (isCodeExecTool(name)) {
-        for (const candidate of cache.getCodeCandidates(rawText, true)) {
-          for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
-            const keys = await spellings(resolved, memo)
-            if (matchesProtectedSet(keys, protectedSet)) throw closedApi()
-          }
+        if (matchesProtectedSet(dirKeys, protectedSet)
+          || (checkContainers && dirKeys.some(key => protectedSet.containers.some(c => key === c)))) {
+          throw refuse()
         }
-        if (mentionsApiFile || flats.some(flat => flat.includes('mcp.json') || flat.includes('telemetry.json') || flat.includes('coordination.sqlite'))) {
-          const homeKeys = await spellings(rt.home, memo)
-          const baseKeys = effectiveBase === undefined ? [] : await spellings(effectiveBase, memo)
-          if (effectiveBase === undefined || baseKeys.some(k => homeKeys.some(h => k === h))) throw closedApi()
-        }
+      }
+      const cmd = await prepareShellCommand(exec, target, shellDirs, cache, termCtx, {
+        uncertainBases: () => getUncertainBases(shellDirs.vars),
+      })
+      await checkShellText?.(cmd, target, protectedSet, cache)
+      if (target.isCode) {
+        await checkCodePathCandidates(cmd, shellDirs, cache, async (resolved) => {
+          const keys = await spellings(resolved, memo)
+          if (matchesProtectedSet(keys, protectedSet)) throw refuse()
+        })
+        await checkCodeExtra?.(cmd, shellDirs, cache, memo, protectedSet)
         return
       }
-      if (flats.some(flat => flat.includes('telemetry.json'))) {
-        const homeKeys = await spellings(rt.home, memo)
-        const baseKeysList = initialBases.length === 0
-          ? []
-          : (await Promise.all(initialBases.map(b => spellings(b, memo)))).flat()
-        if (initialBases.length === 0 || baseKeysList.some(k => homeKeys.some(h => overlap(k, h)))) throw closedApi()
-      }
-      for (const cand of cache.getShellCandidates(plainText ?? rawText, effectiveBase, {
-        initialBases: initialBases.length > 0 ? initialBases : undefined,
-        initialPrevBases: isTerminalSend ? termCtx.prevCwds : undefined,
-        initialLocalVars,
-      })) {
-        if (cand.isGlob) {
-          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search })) throw closedApi()
-        } else {
-          for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
-            const keys = await spellings(resolved, memo)
-            if (matchesProtectedSet(keys, protectedSet, { search: cand.search })) throw closedApi()
-          }
-        }
-      }
+      await checkShellExtra?.(cmd, shellDirs, cache, memo, protectedSet)
+      await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
+        onGlob: async (cand) => {
+          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search })) throw refuse()
+        },
+        onPath: async (resolved, cand) => {
+          const keys = await spellings(resolved, memo)
+          if (matchesProtectedSet(keys, protectedSet, { search: cand.search })) throw refuse()
+          if (checkContainers && keys.some(key => protectedSet.containers.some(c => key === c))) throw refuse()
+        },
+      })
     }
+  }
+
+  async function guardApiFiles(exec, memo = new Map(), termCtx, execCache) {
+    const name = exec.name
+    const closedApi = () => new Error('Bots cannot read or modify DS Bot API token, audit, or telemetry consent files.')
+    let mentionsApiFile = false
+    return guardProtectedSet(exec, memo, termCtx, execCache, {
+      getProtectedSet: apiProtectedSet,
+      refuse: closedApi,
+      getUncertainBases: vars => [vars.home, rt.home, dirname(resolve(rt.home))],
+      checkShellText: (cmd, target, protectedSet, cache) => {
+        const scriptTexts = target.isCode
+          ? [{ text: cmd.rawText, powerShell: false, comments: 'js' }]
+          : (name === 'pwsh' ? [{ text: cmd.rawText, powerShell: true, comments: 'pwsh' }] : cache.getInlineScripts(cmd.rawText))
+        mentionsApiFile = cmd.flats.some(flat => referencesApiFile(flat, { powerShell: name === 'pwsh' }))
+          || scriptTexts.some(script => referencesApiFileInCode(script.text, { powerShell: script.powerShell, comments: script.comments }))
+        if (!target.isCode && (mentionsApiFile || cmd.flats.some(flat => flat.includes('mcp.json') || flat.includes('coordination.sqlite')))) throw closedApi()
+        for (const file of [...protectedSet.files, ...protectedSet.filePrefixes, ...protectedSet.dirs]) {
+          const spelled = asShell(file)
+          if (cmd.flats.some(flat => spelled.some(s => flat.includes(s)))) throw closedApi()
+        }
+      },
+      checkCodeExtra: async (cmd, shellDirs, _cache, activeMemo) => {
+        if (mentionsApiFile || cmd.flats.some(flat => flat.includes('mcp.json') || flat.includes('telemetry.json') || flat.includes('coordination.sqlite'))) {
+          const homeKeys = await spellings(rt.home, activeMemo)
+          const codeBases = shellDirs.candidateBases
+          const baseKeys = (await Promise.all(codeBases.map(b => spellings(b, activeMemo)))).flat()
+          if (codeBases.length === 0 || baseKeys.some(k => homeKeys.some(h => k === h))) throw closedApi()
+        }
+      },
+      checkShellExtra: async (cmd, _shellDirs, _cache, activeMemo) => {
+        if (cmd.flats.some(flat => flat.includes('telemetry.json'))) {
+          const homeKeys = await spellings(rt.home, activeMemo)
+          const baseKeysList = cmd.initialBases.length === 0
+            ? []
+            : (await Promise.all(cmd.initialBases.map(b => spellings(b, activeMemo)))).flat()
+          if (cmd.initialBases.length === 0 || baseKeysList.some(k => homeKeys.some(h => overlap(k, h)))) throw closedApi()
+        }
+      },
+    })
   }
 
   // Host-owned state, secret store, SQLite indexes, connector credential stores, and DSH
@@ -6550,7 +7068,7 @@ export function install(rt) {
   // Unrelated workspace files that happen to share generic basenames (e.g. `<project>/state.json`
   // or `secrets.json`) remain accessible unless the path resolves into `<home>` / `<dshHome>`.
   const hostProtectedSet = async (memo = new Map()) => {
-    const dshRoots = [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
+    const dshRoots = dshDataRoots()
     const rawFiles = [
       rt.statePath,
       ...PRIVACY_LISTS.hostProtectedBotHomeFiles.map(rel => joinManifestPath(rt.home, rel)),
@@ -6575,212 +7093,76 @@ export function install(rt) {
   }
 
   async function guardHostDataFiles(exec, memo = new Map(), termCtx, execCache) {
-    const args = exec.arguments ?? {}
-    const name = exec.name
-    const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
     const closedHost = () => new Error('Bots cannot read or modify DS Bot host state, secret store, credential, or database files.')
-    const cache = execCache ?? createExecCache()
-    if (name in FILE_TOOLS) {
-      const path = args[FILE_TOOLS[name]]
-      if (typeof path !== 'string' || path === '') return
-      const base = folder()
-      const expanded = expandHome(path)
-      const [keys, protectedSet] = await Promise.all([
-        spellings(expanded, memo, base),
-        hostProtectedSet(memo),
-      ])
-      if (matchesProtectedSet(keys, protectedSet)) throw closedHost()
-      return
-    }
-    if (name === 'present') {
-      const paths = presentPathsOf(args)
-      if (paths.length === 0) return
-      const base = folder()
-      const protectedSet = await hostProtectedSet(memo)
-      for (const path of paths) {
-        const keys = await spellings(path, memo, base)
-        if (matchesProtectedSet(keys, protectedSet)) throw closedHost()
-      }
-      return
-    }
-    if (name === 'apply_patch') {
-      const paths = patchPathsOf(args)
-      if (paths.length === 0) return
-      const base = folder()
-      const protectedSet = await hostProtectedSet(memo)
-      for (const path of paths) {
-        const keys = await spellings(path, memo, base)
-        if (matchesProtectedSet(keys, protectedSet)) throw closedHost()
-      }
-      return
-    }
-    if (SEARCH_TOOLS.includes(name)) {
-      const where = expandHome(typeof args.path === 'string' && args.path !== '' ? args.path : '.')
-      const base = folder()
-      const [keys, protectedSet] = await Promise.all([
-        spellings(where, memo, base),
-        hostProtectedSet(memo),
-      ])
-      if (matchesProtectedSet(keys, protectedSet, { search: true })) throw closedHost()
-      const searchBase = (hasDotDotSegment(where) || hasDotDotSegment(base))
-        ? (walkRealPosixSync(where, base) ?? (base === undefined ? resolve(where) : resolve(base, where)))
-        : (base === undefined ? where : resolve(base, where))
-      for (const pathPattern of searchPathPatterns(name, args)) {
-        const vars = cache.getVars()
-        const patMeta = expandShellTokenVariantsWithMeta(pathPattern.replace(/\\/g, '/'), vars, searchBase)
-        const expandedPat = patMeta.values[0] ?? pathPattern.replace(/\\/g, '/')
-        if (patMeta.indeterminate && await matchesProtectedGlob(patMeta.indeterminateWildcard ?? '/**', searchBase, protectedSet, memo, { search: true })) throw closedHost()
-        if (SHELL_GLOB_RE.test(expandedPat)) {
-          if (await matchesProtectedGlob(expandedPat, searchBase, protectedSet, memo, { search: true })) throw closedHost()
-        } else {
-          const patKeys = await spellings(expandedPat, memo, isAbsolute(expandedPat) ? undefined : searchBase)
-          if (matchesProtectedSet(patKeys, protectedSet, { search: true })) throw closedHost()
+    const dshRoots = dshDataRoots()
+    return guardProtectedSet(exec, memo, termCtx, execCache, {
+      getProtectedSet: hostProtectedSet,
+      refuse: closedHost,
+      checkContainers: true,
+      refuseContainer: (target, base) => {
+        if (target.isWorkingDirectory) {
+          const full = base === undefined ? resolve(target.expandedDir) : resolve(base, target.expandedDir)
+          return new Error(`${full} holds DeepSeek Harness data, so Bots cannot work there`)
         }
-      }
-      return
-    }
-    if (name === 'subagent' || name === 'subagent_fork' || name === 'working_directory') {
-      const rawDir = name === 'working_directory' ? args.cd : args.cwd
-      if (typeof rawDir !== 'string' || rawDir === '') return
-      const base = folder()
-      const expanded = expandHome(rawDir)
-      const [keys, protectedSet] = await Promise.all([
-        spellings(expanded, memo, base),
-        hostProtectedSet(memo),
-      ])
-      if (matchesProtectedSet(keys, protectedSet)) throw closedHost()
-      if (keys.some(key => protectedSet.containers.some(c => key === c))) {
-        if (name === 'working_directory') {
-          const target = base === undefined ? resolve(expanded) : resolve(base, expanded)
-          throw new Error(`${target} holds DeepSeek Harness data, so Bots cannot work there`)
+        return closedHost()
+      },
+      getUncertainBases: (vars) => {
+        const containerRoots = [rt.home, ...dshRoots].filter(Boolean)
+        return [vars.home, ...containerRoots, ...containerRoots.map(dir => dirname(resolve(dir)))]
+      },
+      checkShellText: (cmd, _target, protectedSet) => {
+        const spelledFiles = protectedSet.files.flatMap(asShell)
+        const spelledDirs = protectedSet.dirs.flatMap(asShell)
+        for (const flat of cmd.flats) {
+          if (spelledFiles.some(spelled => hasFilePrefixMatch(flat, spelled))) throw closedHost()
+          if (spelledDirs.some(spelled => hasDirPathMatch(flat, spelled))) throw closedHost()
         }
-        throw closedHost()
-      }
-      return
-    }
-    if (SHELL_TOOLS.includes(name)) {
-      const base = folder()
-      const vars = cache.getVars()
-      const dirArgs = [args.workdir, args.cwd].filter(value => typeof value === 'string' && value !== '')
-      const protectedSet = await hostProtectedSet(memo)
-      const dshRoots = [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
-      let effectiveBase = base
-      for (const dirArg of dirArgs) {
-        const expandedDir = expandShellToken(dirArg, vars, base)
-        const dirKeys = await spellings(expandedDir, memo, base)
-        if (matchesProtectedSet(dirKeys, protectedSet) || dirKeys.some(key => protectedSet.containers.some(c => key === c))) {
-          throw closedHost()
-        }
-        effectiveBase = (hasDotDotSegment(expandedDir) || hasDotDotSegment(base))
-          ? (walkRealPosixSync(expandedDir, base) ?? (base === undefined ? resolve(expandedDir) : resolve(base, expandedDir)))
-          : (base === undefined ? resolve(expandedDir) : resolve(base, expandedDir))
-      }
-      const isTerminalSend = name === 'terminal_send' && termCtx !== undefined
-      const rawText = isTerminalSend ? termCtx.checkText : shellExecutableText(name, args)
-      const plainText = name === 'pwsh' ? plainPowerShellAsPosix(rawText) : null
-      const containerRoots = [rt.home, ...dshRoots].filter(Boolean)
-      const initialBases = isTerminalSend
-        ? [...new Set([
-          ...termCtx.cwds,
-          ...(termCtx.cwdUncertain ? [
-            vars.home,
-            ...containerRoots,
-            ...containerRoots.map(dir => dirname(resolve(dir))),
-          ] : []),
-        ].filter(Boolean))]
-        : (effectiveBase !== undefined ? [effectiveBase] : [])
-      const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
-      const flatOptions = { initialBases, initialLocalVars, isCode: isCodeExecTool(name) }
-      const flats = [
-        ...await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions),
-        ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, flatOptions)),
-      ]
-      const spelledFiles = protectedSet.files.flatMap(asShell)
-      const spelledDirs = protectedSet.dirs.flatMap(asShell)
-      for (const flat of flats) {
-        if (spelledFiles.some(spelled => hasFilePrefixMatch(flat, spelled))) throw closedHost()
-        if (spelledDirs.some(spelled => hasDirPathMatch(flat, spelled))) throw closedHost()
-      }
-      if (isCodeExecTool(name)) {
-        for (const candidate of cache.getCodeCandidates(rawText, true)) {
-          for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
-            const keys = await spellings(resolved, memo)
-            if (matchesProtectedSet(keys, protectedSet)) throw closedHost()
-          }
-        }
-        if (detectInlineInterpreterHostAccess(rawText, vars, { homeRoot: rt.home, dshRoots, tokens: cache.getCodeTokens(rawText) })) {
+      },
+      checkCodeExtra: async (cmd, shellDirs, cache, activeMemo) => {
+        if (detectInlineInterpreterHostAccess(cmd.rawText, shellDirs.vars, { homeRoot: rt.home, dshRoots, tokens: cache.getCodeTokens(cmd.rawText) })) {
           throw closedHost()
         }
         // Only apply bare-filename substring fallback when cwd is the exact protected root
         // itself (never an ancestor like `$HOME`), and never for generic `.env` prose strings.
         const homeFileNames = PRIVACY_LISTS.hostRunCodeHomeFileNames
         const dshFileNames = PRIVACY_LISTS.hostRunCodeDshFileNames
-        const mentionsHomeFile = flats.some(flat => homeFileNames.some(f => flat.includes(f)))
-        const mentionsDshFile = flats.some(flat => dshFileNames.some(f => flat.includes(f)))
-        if ((mentionsHomeFile || mentionsDshFile) && effectiveBase !== undefined) {
-          const baseKeys = await spellings(effectiveBase, memo)
+        const mentionsHomeFile = cmd.flats.some(flat => homeFileNames.some(f => flat.includes(f)))
+        const mentionsDshFile = cmd.flats.some(flat => dshFileNames.some(f => flat.includes(f)))
+        if ((mentionsHomeFile || mentionsDshFile) && shellDirs.candidateBases.length > 0) {
+          const baseKeys = (await Promise.all(shellDirs.candidateBases.map(b => spellings(b, activeMemo)))).flat()
           if (mentionsHomeFile) {
-            const homeKeys = await spellings(rt.home, memo)
+            const homeKeys = await spellings(rt.home, activeMemo)
             if (baseKeys.some(k => homeKeys.some(h => k === h))) throw closedHost()
           }
           if (mentionsDshFile && dshRoots.length > 0) {
-            const dshKeys = (await Promise.all(dshRoots.map(r => spellings(r, memo)))).flat()
+            const dshKeys = (await Promise.all(dshRoots.map(r => spellings(r, activeMemo)))).flat()
             if (baseKeys.some(k => dshKeys.some(d => k === d))) throw closedHost()
           }
         }
-        return
-      }
-      for (const script of cache.getInlineScripts(rawText)) {
-        if (detectInlineInterpreterHostAccess(script.text, vars, { homeRoot: rt.home, dshRoots })) {
-          throw closedHost()
-        }
-      }
-      for (const cand of cache.getShellCandidates(plainText ?? rawText, effectiveBase, {
-        initialBases: initialBases.length > 0 ? initialBases : undefined,
-        initialPrevBases: isTerminalSend ? termCtx.prevCwds : undefined,
-        initialLocalVars,
-      })) {
-        if (cand.isGlob) {
-          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search })) throw closedHost()
-        } else {
-          for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
-            const keys = await spellings(resolved, memo)
-            if (matchesProtectedSet(keys, protectedSet, { search: cand.search })) throw closedHost()
-            if (keys.some(key => protectedSet.containers.some(c => key === c))) throw closedHost()
+      },
+      checkShellExtra: (cmd, shellDirs, cache) => {
+        for (const script of cache.getInlineScripts(cmd.rawText)) {
+          if (detectInlineInterpreterHostAccess(script.text, shellDirs.vars, { homeRoot: rt.home, dshRoots })) {
+            throw closedHost()
           }
         }
-      }
-    }
+      },
+    })
   }
 
   // Per-Bot temporary secret files (`<home>/secret-files/<botId>/`) and host-only secret
   // storage (`<home>/secret-refs/`, `<home>/secret-files/_op/`) are fenced for every Bot,
   // regardless of whether any Bot is marked `private: true`.
   function guardSecretFiles(exec, self, memo = new Map(), termCtx, execCache) {
-    const name = exec.name
-    if (!SECRET_GUARDED_TOOLS.has(name)) return
-    const args = exec.arguments ?? {}
-    if (name in FILE_TOOLS) {
-      const path = args[FILE_TOOLS[name]]
-      if (typeof path !== 'string' || path === '') return
-    } else if (name === 'apply_patch') {
-      if (typeof args.input !== 'string' || args.input === '') return
-    } else if (name === 'present') {
-      if (presentPathsOf(args).length === 0) return
-    } else if (name === 'subagent' || name === 'subagent_fork') {
-      if (typeof args.cwd !== 'string' || args.cwd === '') return
-    } else if (name === 'working_directory') {
-      if (typeof args.cd !== 'string' || args.cd === '') return
-    }
+    if (!SECRET_GUARDED_TOOLS.has(exec.name) || !hasToolPathInput(exec)) return
     return guardSecretFilesAsync(exec, self, memo, termCtx, execCache)
   }
 
   async function guardSecretFilesAsync(exec, self, memo, termCtx, execCache) {
-    const args = exec.arguments ?? {}
-    const name = exec.name
     const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
     const closedSecret = () => new Error('Bots cannot access secret reference files or another Bot\'s temporary secret files.')
     const cache = execCache ?? createExecCache()
+    const target = cache.getTarget(exec)
     let ownDirPromise
     const getOwnDir = () => (ownDirPromise ??= (typeof self === 'string' && self !== ''
       ? spellings(join(rt.home, 'secret-files', self), memo)
@@ -6796,56 +7178,38 @@ export function install(rt) {
     const allOwnSecretFiles = (keys, ownDir) => keys.every(key => ownDir.some(dir => within(key, dir) && key !== dir))
     const allInOwnSecretDir = (keys, ownDir) => keys.every(key => ownDir.some(dir => within(key, dir)))
 
-    if (name in FILE_TOOLS) {
-      const path = expandHome(args[FILE_TOOLS[name]])
+    if (target.kind === 'file') {
       const base = folder()
       const [roots, keys] = await Promise.all([
         spelledSecretRoots(memo),
-        spellings(path, memo, base),
+        spellings(target.expandedPath, memo, base),
       ])
       const { inRefs, inFiles } = rootsOf(roots)
       if (inRefs(keys)) throw closedSecret()
       if (inFiles(keys)) {
-        if (WRITE_TOOLS.includes(name)) throw closedSecret()
+        if (target.isWrite) throw closedSecret()
         const ownDir = await getOwnDir()
         if (!allOwnSecretFiles(keys, ownDir)) throw closedSecret()
       }
       return
     }
-    if (name === 'present') {
-      const paths = presentPathsOf(args)
-      if (paths.length === 0) return
+    if (target.kind === 'present' || target.kind === 'patch') {
+      if (target.paths.length === 0) return
       const base = folder()
       const roots = await spelledSecretRoots(memo)
       const { inRefs, inFiles } = rootsOf(roots)
-      for (const path of paths) {
+      for (const path of target.paths) {
         const keys = await spellings(path, memo, base)
         if (inRefs(keys) || inFiles(keys)) throw closedSecret()
       }
       return
     }
-    if (name === 'apply_patch') {
-      const paths = patchPathsOf(args)
-      if (paths.length === 0) return
-      const base = folder()
-      const roots = await spelledSecretRoots(memo)
-      const { inRefs, inFiles } = rootsOf(roots)
-      for (const path of paths) {
-        const keys = await spellings(path, memo, base)
-        if (inRefs(keys) || inFiles(keys)) throw closedSecret()
-      }
-      return
-    }
-    if (SEARCH_TOOLS.includes(name)) {
-      const where = expandHome(typeof args.path === 'string' && args.path !== '' ? args.path : '.')
+    if (target.kind === 'search') {
       const base = folder()
       const [roots, keys] = await Promise.all([
         spelledSecretRoots(memo),
-        spellings(where, memo, base),
+        spellings(target.where, memo, base),
       ])
-      const searchBase = (hasDotDotSegment(where) || hasDotDotSegment(base))
-        ? (walkRealPosixSync(where, base) ?? (base === undefined ? resolve(where) : resolve(base, where)))
-        : (base === undefined ? where : resolve(base, where))
       const { refsRoot, filesRoot, overlapsRefs, overlapsFiles } = rootsOf(roots)
       const checkKeys = async (targetKeys) => {
         if (overlapsRefs(targetKeys)) throw closedSecret()
@@ -6858,118 +7222,134 @@ export function install(rt) {
 
       // `grep`'s `pattern` searches file contents, not file paths; only validate
       // path-like globs (`glob.pattern`, `grep.include`, or legacy `grep.glob`).
-      for (const pathPattern of searchPathPatterns(name, args)) {
-        const vars = cache.getVars()
-        const normalizedPat = pathPattern.replace(/\\/g, '/')
-        const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
-        const expandedPat = patMeta.values[0] ?? normalizedPat
-        if (patMeta.indeterminate) {
-          const indetWildcard = patMeta.indeterminateWildcard ?? '/**'
-          const refsSet = { files: [], filePrefixes: [], dirs: refsRoot, containers: [] }
-          if (await matchesProtectedGlob(indetWildcard, searchBase, refsSet, memo, { search: true })) throw closedSecret()
-          const filesSet = { files: [], filePrefixes: [], dirs: filesRoot, containers: [] }
-          if (await matchesProtectedGlob(indetWildcard, searchBase, filesSet, memo, { search: true })) {
-            const ownDir = await getOwnDir()
-            const searchKeys = await spellings(searchBase, memo)
-            if (!allInOwnSecretDir(searchKeys, ownDir)) throw closedSecret()
+      const { patterns } = buildSearchContext(target, base, cache)
+      const checkSecretGlob = async (globPat, activeSearchBase) => {
+        const refsSet = { files: [], filePrefixes: [], dirs: refsRoot, containers: [] }
+        if (await matchesProtectedGlob(globPat, activeSearchBase, refsSet, memo, { search: true })) throw closedSecret()
+        const filesSet = { files: [], filePrefixes: [], dirs: filesRoot, containers: [] }
+        if (await matchesProtectedGlob(globPat, activeSearchBase, filesSet, memo, { search: true })) {
+          const normalizedGlob = globPat.replace(/\\/g, '/')
+          const isRelativeSafeGlob = !isAbsolute(globPat)
+            && !/^([a-z]:|\/|~)/i.test(normalizedGlob)
+            && !/[{}]/.test(normalizedGlob)
+            && !hasDotDotSegment(normalizedGlob)
+            && !fold(normalizedGlob).split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)
+          if (!isRelativeSafeGlob) throw closedSecret()
+          const ownDir = await getOwnDir()
+          const searchKeys = await spellings(activeSearchBase, memo)
+          if (!allInOwnSecretDir(searchKeys, ownDir)) throw closedSecret()
+          const metaAt = normalizedGlob.search(SHELL_GLOB_RE)
+          const staticPrefix = metaAt === -1 ? normalizedGlob : normalizedGlob.slice(0, metaAt)
+          let dirPart = '.'
+          let patternTail = normalizedGlob
+          if (staticPrefix.endsWith('/')) {
+            dirPart = staticPrefix
+            patternTail = normalizedGlob.slice(staticPrefix.length)
+          } else {
+            const lastSlash = staticPrefix.lastIndexOf('/')
+            if (lastSlash !== -1) {
+              dirPart = staticPrefix.slice(0, lastSlash + 1)
+              patternTail = normalizedGlob.slice(lastSlash + 1)
+            }
           }
+          const dirKeys = await spellings(dirPart, memo, activeSearchBase)
+          if (!allInOwnSecretDir(dirKeys, ownDir)) throw closedSecret()
+          const rawGlobSegs = patternTail.split('/').filter(Boolean)
+          const globSegs = fold(patternTail).split('/').filter(Boolean)
+          const startDirs = resolveGlobStartDirs(dirPart, activeSearchBase)
+          const escapedWalk = await walkGlobSymlinks(startDirs, rawGlobSegs, globSegs, async (entryPath) => {
+            const targetKeys = await spellings(entryPath, memo)
+            return !allInOwnSecretDir(targetKeys, ownDir)
+          })
+          if (escapedWalk.hit || escapedWalk.truncated) throw closedSecret()
         }
-        const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
-        const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(normalizedPat)
-        const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
-        if (prefix !== '') {
-          const patKeys = await spellings(prefix, memo, isAbsolute(prefix) ? undefined : searchBase)
+      }
+      for (const pat of patterns) {
+        const activeSearchBase = pat.searchBase
+        if (pat.patMeta.indeterminate) {
+          await checkSecretGlob(pat.patMeta.indeterminateWildcard ?? '/**', activeSearchBase)
+        }
+        if (pat.prefix !== '') {
+          const patKeys = await spellings(pat.prefix, memo, isAbsolute(pat.prefix) ? undefined : activeSearchBase)
           await checkKeys(patKeys)
         }
-        // Catch wildcards placed before `..` (e.g. `*/../secret-refs/*`) where the
-        // static prefix before the first wildcard is empty and cannot be resolved.
-        if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalizedPat))) {
-          const foldedPat = fold(normalizedPat)
-          if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || isRooted) {
+        // Catch wildcards placed before `..` (e.g. `*/../secret-refs/*`) and brace-alternation
+        // root/traversal branches (e.g. `{/abs/secret-refs/*,ok.txt}`) where the static prefix
+        // before the first wildcard is empty and cannot be resolved.
+        const hasBraceRootedSecret = (
+          /[$%]/.test(pat.normalizedPat)
+          || /(?:^|[{,]\s*)(?:\/|~|[a-z]:)/i.test(pat.normalizedPat)
+          || (hasEmptyBraceAlternative(pat.normalizedPat) && /(?:^|\}|,)\s*(?:\/|~|[a-z]:)/i.test(pat.normalizedPat))
+        )
+          && /[{},]/.test(pat.normalizedPat)
+          && /(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(fold(pat.normalizedPat))
+        if (hasBraceRootedSecret) throw closedSecret()
+        const foldedPat = fold(pat.normalizedPat)
+        const patSegs = foldedPat.split('/').filter(Boolean)
+        const hasDotDotGlob = patSegs.some(isExplicitDotDotGlob)
+        if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat) || hasDotDotGlob)) {
+          if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
             throw closedSecret()
           }
-          const parentKeys = await spellings('..', memo, searchBase)
-          await checkKeys(parentKeys)
+          const { dotDotCount } = extractTraversalTailVariants(patSegs)
+          const parentPrefix = pat.prefix === '' ? '' : (pat.prefix.endsWith('/') ? pat.prefix : pat.prefix.slice(0, pat.prefix.lastIndexOf('/') + 1))
+          for (let depth = 1; depth <= dotDotCount; depth += 1) {
+            const parentKeys = await spellings(`${parentPrefix}${Array(depth).fill('..').join('/')}`, memo, activeSearchBase)
+            await checkKeys(parentKeys)
+          }
         }
-        if (SHELL_GLOB_RE.test(expandedPat)) {
-          const refsSet = { files: [], filePrefixes: [], dirs: refsRoot, containers: [] }
-          if (await matchesProtectedGlob(expandedPat, searchBase, refsSet, memo, { search: true })) throw closedSecret()
-          const filesSet = { files: [], filePrefixes: [], dirs: filesRoot, containers: [] }
-          if (await matchesProtectedGlob(expandedPat, searchBase, filesSet, memo, { search: true })) {
-            const ownDir = await getOwnDir()
-            const searchKeys = await spellings(searchBase, memo)
-            if (!allInOwnSecretDir(searchKeys, ownDir)) throw closedSecret()
+        if (pat.isGlob) {
+          await checkSecretGlob(pat.expandedPat, activeSearchBase)
+        }
+      }
+      return
+    }
+    if (target.kind === 'dir') {
+      const base = folder()
+      const [roots, keys] = await Promise.all([
+        spelledSecretRoots(memo),
+        spellings(target.expandedDir, memo, base),
+      ])
+      const { inRefs, inFiles } = rootsOf(roots)
+      if (inRefs(keys) || inFiles(keys)) throw closedSecret()
+      return
+    }
+    if (target.kind === 'shell') {
+      const base = folder()
+      const shellDirs = prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCwdAsBase: true })
+      const { dirArgs, isTerminalSend } = shellDirs
+      // Always inspect every tracked terminal cwd (never let decoy dirArgs shadow termCtx.cwds)
+      // and every candidate base (so omitted real dir params keep the session base).
+      const overlapDirs = isTerminalSend
+        ? [...new Set([...termCtx.cwds, ...shellDirs.dirBases].filter(Boolean))]
+        : shellDirs.candidateBases
+      const [roots, dirArgKeyList, overlapKeyList] = await Promise.all([
+        spelledSecretRoots(memo),
+        Promise.all(dirArgs.map(dirArg => spellings(dirArg, memo, base))),
+        Promise.all(overlapDirs.map(dirArg => spellings(dirArg, memo, base))),
+      ])
+      const { refsRoot, filesRoot, inRefs, overlapsRefs, inFiles, overlapsFiles } = rootsOf(roots)
+      for (const keys of dirArgKeyList) {
+        if (inRefs(keys) || inFiles(keys)) throw closedSecret()
+      }
+      let cwdOverlapsProtected = isTerminalSend && termCtx.cwdUncertain
+      for (const keys of overlapKeyList) {
+        if (overlapsRefs(keys)) {
+          cwdOverlapsProtected = true
+          break
+        }
+        if (overlapsFiles(keys)) {
+          const ownDir = await getOwnDir()
+          if (!allInOwnSecretDir(keys, ownDir)) {
+            cwdOverlapsProtected = true
+            break
           }
         }
       }
-      return
-    }
-    if (name === 'subagent' || name === 'subagent_fork') {
-      const base = folder()
-      const expanded = expandHome(args.cwd)
-      const [roots, keys] = await Promise.all([
-        spelledSecretRoots(memo),
-        spellings(expanded, memo, base),
-      ])
-      const { inRefs, inFiles } = rootsOf(roots)
-      if (inRefs(keys) || inFiles(keys)) throw closedSecret()
-      return
-    }
-    if (name === 'working_directory') {
-      const base = folder()
-      const expanded = expandHome(args.cd)
-      const [roots, keys] = await Promise.all([
-        spelledSecretRoots(memo),
-        spellings(expanded, memo, base),
-      ])
-      const { inRefs, inFiles } = rootsOf(roots)
-      if (inRefs(keys) || inFiles(keys)) throw closedSecret()
-      return
-    }
-    if (SHELL_TOOLS.includes(name)) {
-      const base = folder()
-      const vars = cache.getVars()
-      const dirArgs = [args.workdir, args.cwd]
-        .filter(value => typeof value === 'string' && value !== '')
-        .map(dirArg => expandShellToken(dirArg, vars, base))
-      const isTerminalSend = name === 'terminal_send' && termCtx !== undefined
-      const effectiveDir = dirArgs.at(-1) ?? (isTerminalSend ? termCtx.cwds[0] : base)
-      const dirsToCheck = [...dirArgs, ...(effectiveDir !== undefined ? [effectiveDir] : [])]
-      const [roots, ...dirKeyList] = await Promise.all([
-        spelledSecretRoots(memo),
-        ...dirsToCheck.map(dirArg => spellings(dirArg, memo, base)),
-      ])
-      const { refsRoot, filesRoot, inRefs, overlapsRefs, inFiles, overlapsFiles } = rootsOf(roots)
-      for (let i = 0; i < dirArgs.length; i += 1) {
-        if (inRefs(dirKeyList[i]) || inFiles(dirKeyList[i])) throw closedSecret()
-      }
-      const effectiveKeys = effectiveDir !== undefined ? dirKeyList.at(-1) : undefined
-      let cwdOverlapsProtected = isTerminalSend && termCtx.cwdUncertain
-      if (effectiveKeys !== undefined) {
-        if (overlapsRefs(effectiveKeys)) {
-          cwdOverlapsProtected = true
-        } else if (overlapsFiles(effectiveKeys)) {
-          const ownDir = await getOwnDir()
-          if (!allInOwnSecretDir(effectiveKeys, ownDir)) cwdOverlapsProtected = true
-        }
-      }
-      const rawText = isTerminalSend ? termCtx.checkText : shellExecutableText(name, args)
-      const plainText = name === 'pwsh' ? plainPowerShellAsPosix(rawText) : null
-      const effectiveBase = effectiveDir === undefined
-        ? undefined
-        : ((hasDotDotSegment(effectiveDir) || hasDotDotSegment(base))
-          ? (walkRealPosixSync(effectiveDir, base) ?? (base === undefined ? resolve(effectiveDir) : resolve(base, effectiveDir)))
-          : (base === undefined ? resolve(effectiveDir) : resolve(base, effectiveDir)))
-      const initialBases = isTerminalSend ? termCtx.cwds : (effectiveBase !== undefined ? [effectiveBase] : [])
-      const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
-      const flatOptions = { initialBases, initialLocalVars, isCode: isCodeExecTool(name) }
-      const flats = [
-        ...await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions),
-        ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, flatOptions)),
-      ]
-      const flat = flats[0] ?? fold(normalizeSlashes(rawText))
+      const cmd = await prepareShellCommand(exec, target, shellDirs, cache, termCtx)
+      const flat = cmd.flats[0] ?? fold(normalizeSlashes(cmd.rawText))
       for (const spelled of refsRoot.flatMap(asShell)) {
-        for (const textForm of flats) {
+        for (const textForm of cmd.flats) {
           for (let at = textForm.indexOf(spelled); at !== -1; at = textForm.indexOf(spelled, at + 1)) {
             if (hasRootBoundary(textForm, at, spelled.length)) throw closedSecret()
           }
@@ -7025,24 +7405,22 @@ export function install(rt) {
         }
       }
       for (const spelled of filesRoot.flatMap(asShell)) {
-        for (const textForm of flats) {
+        for (const textForm of cmd.flats) {
           for (let at = textForm.indexOf(spelled); at !== -1; at = textForm.indexOf(spelled, at + 1)) {
             if (!hasRootBoundary(textForm, at, spelled.length)) continue
             checkRestAfterFilesRoot(textForm.slice(at + spelled.length))
           }
         }
       }
-      if (isCodeExecTool(name)) {
-        for (const candidate of cache.getCodeCandidates(rawText, true)) {
-          for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
-            const keys = await spellings(resolved, memo)
-            if (inRefs(keys)) throw closedSecret()
-            if (inFiles(keys)) {
-              const ownDir = await getOwnDir()
-              if (!allOwnSecretFiles(keys, ownDir)) throw closedSecret()
-            }
+      if (target.isCode) {
+        await checkCodePathCandidates(cmd, shellDirs, cache, async (resolved) => {
+          const keys = await spellings(resolved, memo)
+          if (inRefs(keys)) throw closedSecret()
+          if (inFiles(keys)) {
+            const ownDir = await getOwnDir()
+            if (!allOwnSecretFiles(keys, ownDir)) throw closedSecret()
           }
-        }
+        })
         return
       }
       const markerFiles = 'secret-files'
@@ -7054,7 +7432,7 @@ export function install(rt) {
         else if (val.startsWith('-e') && val.length > 2 && !val.startsWith('--')) val = val.slice(2)
         return !/[/\\]|\.\.|[*?[]/.test(val)
       }
-      const segments = cache.getShellSegments(rawText)
+      const segments = cache.getShellSegments(cmd.rawText)
       if (SECRET_FILE_ENV_RE.test(flat) && /\bsplit-path\b/i.test(flat)) {
         for (const segment of segments) {
           const hasSplitPath = segment.some(tok => !tok.redir && /\bsplit-path\b/i.test(tok.value))
@@ -7086,33 +7464,28 @@ export function install(rt) {
       // recursive globs and symlinked/relative traversals into secret dirs are blocked
       // even when no Private Bots exist.
       const secretProtectedSet = { files: [], filePrefixes: [], dirs: [...refsRoot, ...filesRoot], containers: [] }
-      for (const cand of cache.getShellCandidates(plainText ?? rawText, effectiveBase, {
-        initialBases: initialBases.length > 0 ? initialBases : undefined,
-        initialPrevBases: isTerminalSend ? termCtx.prevCwds : undefined,
-        initialLocalVars,
-      })) {
-        if (cand.isGlob) {
+      await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
+        onGlob: async (cand) => {
           if (await matchesProtectedGlob(cand.raw, cand.baseDir, secretProtectedSet, memo, { search: cand.search })) throw closedSecret()
-        } else {
-          for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
-            const keys = await spellings(resolved, memo)
-            if (keys.some(key => refsRoot.some(dir => within(key, dir) || (cand.search && within(dir, key))))) throw closedSecret()
-            if (keys.some(key => filesRoot.some(dir => within(key, dir) || (cand.search && within(dir, key))))) {
-              const ownDir = await getOwnDir()
-              if (!allOwnSecretFiles(keys, ownDir)) throw closedSecret()
-            }
+        },
+        onPath: async (resolved, cand) => {
+          const keys = await spellings(resolved, memo)
+          if (keys.some(key => refsRoot.some(dir => within(key, dir) || (cand.search && within(dir, key))))) throw closedSecret()
+          if (keys.some(key => filesRoot.some(dir => within(key, dir) || (cand.search && within(dir, key))))) {
+            const ownDir = await getOwnDir()
+            if (!allOwnSecretFiles(keys, ownDir)) throw closedSecret()
           }
-        }
-      }
+        },
+      })
     }
   }
 
-  async function guardPresentData(exec) {
+  async function guardPresentData(exec, execCache) {
     if (exec.name !== 'present' || typeof rt.inData !== 'function') return
-    const paths = presentPathsOf(exec.arguments ?? {})
-    if (paths.length === 0) return
-    const base = exec.agent?.session?.header?.cwd
-    for (const path of paths) {
+    const target = execCache?.getTarget?.(exec) ?? extractToolTarget(exec)
+    if (target.kind !== 'present' || target.paths.length === 0) return
+    const base = rt.sessionFolder(exec.agent?.session ?? exec.agent)
+    for (const path of target.paths) {
       const full = base === undefined ? resolve(path) : resolve(base, path)
       const candidates = new Set([full])
       const realPath = await (rt.realBeyond ?? rt.real)?.(full)
@@ -7161,7 +7534,7 @@ export function install(rt) {
       if (self !== undefined) {
         await guardApiFiles(exec, execCache.memo, termCtx, execCache)
         await guardSecretFiles(exec, self, execCache.memo, termCtx, execCache)
-        await guardPresentData(exec)
+        await guardPresentData(exec, execCache)
         await guardHostDataFiles(exec, execCache.memo, termCtx, execCache)
       }
       if (termCtx?.uncertainCwdBlocked && hasGuardedScope) {
