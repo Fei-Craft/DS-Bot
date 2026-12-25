@@ -1847,7 +1847,18 @@ export function install(rt) {
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   const expectsReply = info => info.role === 'request'
   const isHiddenBotWorkTurn = (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info)
-  const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
+  // Archived group member parts stay eligible for late replies after a part switch,
+  // excluding settled group background tasks (absent from `room.segments[botId]`) and
+  // members that have already left the room.
+  const isGroupMemberSession = (id) => {
+    if (rt.groupOwners.has(id)) return true
+    const past = rt.pastOwners?.get?.(id)
+    if (past?.botId === undefined || past?.roomId === undefined) return false
+    const room = rt.roomOf?.(past.roomId)
+    return room?.segments?.[past.botId]?.some(seg => seg?.sessionId === id) === true
+      && Array.isArray(room?.members) && room.members.includes(past.botId)
+  }
+  const speaksInGroup = (id, info) => isGroupMemberSession(id) && !(info !== undefined && expectsReply(info))
 
   const showSteps = (id, entry, upTo, lastParts) => {
     const info = entry.info
@@ -2942,7 +2953,8 @@ export function install(rt) {
       } else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
       return
     }
-    if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd) {
+    const archivedGroupTurn = live.get(id)?.turn !== undefined && isGroupMemberSession(id)
+    if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd && !archivedGroupTurn) {
       if (live.delete(id)) setActivity(id, undefined)
       return
     }
@@ -3830,7 +3842,7 @@ export function install(rt) {
           && promisesWork(lastText) && !rt.callsRoomMember?.(id, info, lastText)
         const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
-        const held = rt.groupOwners.has(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
+        const held = isGroupMemberSession(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
         entry.retrying = retry
         if (retry) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)
@@ -4042,6 +4054,13 @@ export function install(rt) {
             roomWaiters.delete(info.exchangeId)
             rt.finishLateRoomExchange?.(info.exchangeId)
             rt.clearGroupPresented?.(id)
+            rt.warn(
+              'ds-bot: late room turn discarded without posting (session=%s exchange=%s room=%s reason=%s)',
+              id,
+              info.exchangeId ?? '',
+              info.roomId ?? '',
+              stopped ? 'stopped' : (reason?.reason?.kind ?? 'aborted'),
+            )
           }
           if (claimedRoomSources.length > 0 && (failure !== undefined || reason?.kind === 'aborted')) {
             settleUncommittedClaimedRoom(claimedRoomSources, { fail: failure !== undefined })
@@ -4092,6 +4111,14 @@ export function install(rt) {
           } else {
             rt.clearGroupPresented?.(id)
             settleUncommittedClaimedRoom(claimedRoomSources)
+            if (!(info?.handoff === true && info.resume !== true) && reason?.reason?.kind !== 'disposed') {
+              rt.warn(
+                'ds-bot: group turn aborted without posting (session=%s exchange=%s reason=%s)',
+                id,
+                info?.exchangeId ?? '',
+                reason?.reason?.kind ?? 'aborted',
+              )
+            }
             if (reason?.reason?.kind !== 'disposed' && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
               void rt.abortRoomClarification?.(id, info).catch(error => rt.warn('ds-bot: settling aborted group clarification failed: %s', error))
             }
