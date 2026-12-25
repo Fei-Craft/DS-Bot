@@ -158,6 +158,15 @@ async function launchBrowserOrSkip(t) {
   try {
     return await playwright.chromium.launch({ headless: true })
   } catch (err) {
+    if (/not found|doesn't exist|not installed/i.test(err.message)) {
+      try {
+        return await playwright.chromium.launch({ headless: true, channel: 'chrome' })
+      } catch (chromeErr) {
+        if (requireBrowser) throw chromeErr
+        t.skip(`Chromium binary unavailable: ${chromeErr.message}`)
+        return null
+      }
+    }
     if (requireBrowser) throw err
     t.skip(`Chromium binary unavailable: ${err.message}`)
     return null
@@ -269,7 +278,11 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
               window.__pendingRecords = null
               window.__pendingHasMore = false
               const cursor = records.length ? records[records.length - 1].event.seq : -1
+              window.__lastSeq = cursor
               const frame = { type: 'snapshot', header: { id }, records, cursor, hasMore }
+              controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+            }
+            window.__pushFrame = (frame) => {
               controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
             }
           },
@@ -459,6 +472,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0,
         ).length
         const earlier = flow?.querySelector(':scope > .bt-earlier')
+        const topSpacer = flow?.querySelector(':scope > [data-bt-vspacer="top"]')
+        const bottomSpacer = flow?.querySelector(':scope > [data-bt-vspacer="bottom"]')
         const pill = document.querySelector('.bt-pill')
         const searchBtn = document.querySelector('.bt-head-search')
         const composerRoot = document.querySelector('.dsb-composer-root')
@@ -477,6 +492,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           visibleTimeSeps,
           earlierHeight: earlier ? Math.round(earlier.getBoundingClientRect().height) : 0,
           earlierBubbleCount: earlier ? earlier.querySelectorAll('.bt-bubble').length : 0,
+          topSpacerH: topSpacer ? Math.round(topSpacer.getBoundingClientRect().height) : 0,
+          bottomSpacerH: bottomSpacer ? Math.round(bottomSpacer.getBoundingClientRect().height) : 0,
           earlierCalls: window.__earlierCalls,
           earlierTopText: earlierTop ? (earlierTop.textContent || '').trim() : '',
           runningTop: runningEl ? Math.round(runningEl.getBoundingClientRect().top - sRect.top) : null,
@@ -1010,6 +1027,221 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.ok(overlayFallback.top >= 0 && overlayFallback.bottom <= overlayFallback.vh && overlayFallback.left >= 0 && overlayFallback.right <= overlayFallback.vw,
         `overlay recovery Retry button must sit inside viewport: ${JSON.stringify(overlayFallback)}`)
       await page.setViewportSize({ width: 1000, height: 800 })
+    })
+
+    await t.test('unfollowed mid-stream commit with paused rAF syncs viewportMetrics immediately instead of turning blank', async () => {
+      const longRecords = buildTurnRecords({ olderTurns: 55, toolCount: 0, includeFinal: true })
+      await mount({
+        sessionId: 'bot-stale-viewport',
+        records: longRecords,
+      })
+      // Break follow and settle near the top so scrollTopSynced=true and activeMetrics.scrollTop is small.
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = 600
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      const settled = await page.evaluate(() => window.inspect())
+      assert.equal(settled.following, 'false')
+      assert.ok(settled.scrollHeight > settled.clientHeight + 4500, `expected tall transcript (sh=${settled.scrollHeight}, vh=${settled.clientHeight})`)
+
+      // Pause requestAnimationFrame to emulate a background/occluded Electron window where SSE
+      // event frames still flush synchronously while rAF callbacks wait.
+      const jumpTarget = Math.min(settled.scrollHeight - settled.clientHeight - 400, settled.scrollTop + 4800)
+      await page.evaluate((nextTop) => {
+        window.__origRAF = window.requestAnimationFrame
+        window.__origCAF = window.cancelAnimationFrame
+        window.__queuedRAFs = []
+        window.requestAnimationFrame = (cb) => {
+          window.__queuedRAFs.push(cb)
+          return window.__queuedRAFs.length
+        }
+        window.cancelAnimationFrame = () => {}
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = nextTop
+        s.dispatchEvent(new Event('scroll'))
+        const seq = (window.__lastSeq ?? 0) + 1
+        window.__lastSeq = seq
+        window.__pushFrame({
+          type: 'event',
+          event: {
+            seq,
+            time: Date.now(),
+            type: 'turn/start',
+            data: { turn: 999 },
+          },
+        })
+      }, jumpTarget)
+      await page.waitForTimeout(100)
+
+      const midStream = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        return {
+          scrollTop: s.scrollTop,
+          clientHeight: s.clientHeight,
+          topSpacerH: s.topSpacerH,
+          bottomSpacerH: s.bottomSpacerH,
+          mounted: s.bubbles.length,
+          visibleCount: visible.length,
+          following: s.following,
+        }
+      })
+
+      // Restore rAF cleanly before asserting so later subtests remain unaffected.
+      await page.evaluate(() => {
+        if (window.__origRAF) {
+          window.requestAnimationFrame = window.__origRAF
+          window.__origRAF = null
+        }
+        if (window.__origCAF) {
+          window.cancelAnimationFrame = window.__origCAF
+          window.__origCAF = null
+        }
+        window.__queuedRAFs = []
+      })
+
+      assert.ok(
+        midStream.visibleCount >= 1,
+        `unfollowed streaming commit must keep visible rows inside viewport even while rAF is paused (got ${JSON.stringify(midStream)})`,
+      )
+    })
+
+    await t.test('returning from hidden document resyncs stale unfollowed scrollTop even while rAF is paused', async () => {
+      const longRecords = buildTurnRecords({ olderTurns: 55, toolCount: 0, includeFinal: true })
+      await mount({
+        sessionId: 'bot-visibility-resync',
+        records: longRecords,
+      })
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = 400
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      const settled = await page.evaluate(() => window.inspect())
+      const jumpTarget = Math.min(settled.scrollHeight - settled.clientHeight - 400, settled.scrollTop + 4800)
+      await page.evaluate((nextTop) => {
+        window.__origRAF = window.requestAnimationFrame
+        window.__origCAF = window.cancelAnimationFrame
+        window.__queuedRAFs = []
+        window.requestAnimationFrame = (cb) => {
+          window.__queuedRAFs.push(cb)
+          return window.__queuedRAFs.length
+        }
+        window.cancelAnimationFrame = () => {}
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = nextTop
+        s.dispatchEvent(new Event('scroll'))
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, jumpTarget)
+      await page.waitForTimeout(100)
+
+      const afterVis = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        delete document.hidden
+        delete document.visibilityState
+        if (window.__origRAF) {
+          window.requestAnimationFrame = window.__origRAF
+          window.__origRAF = null
+        }
+        if (window.__origCAF) {
+          window.cancelAnimationFrame = window.__origCAF
+          window.__origCAF = null
+        }
+        window.__queuedRAFs = []
+        return {
+          scrollTop: s.scrollTop,
+          clientHeight: s.clientHeight,
+          topSpacerH: s.topSpacerH,
+          bottomSpacerH: s.bottomSpacerH,
+          visibleCount: visible.length,
+        }
+      })
+      assert.ok(
+        afterVis.visibleCount >= 1,
+        `visibilitychange back to visible must resync stale unfollowed viewport even while rAF is paused (got ${JSON.stringify(afterVis)})`,
+      )
+    })
+
+    await t.test('switching into a long unfollowed chat near the bottom keeps rows and newly sent messages visible', async () => {
+      const longChatB = buildTurnRecords({ olderTurns: 50, toolCount: 20, includeFinal: true })
+      await mount({
+        sessionId: 'bot-switch-b',
+        records: longChatB,
+      })
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight - 120)
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      // Switch to a second chat, then switch back into bot-switch-b so cached scrollTop near bottom restores.
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-switch-a',
+        records: buildTurnRecords({ olderTurns: 5, toolCount: 0, includeFinal: true }),
+      })
+      await page.waitForTimeout(80)
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-switch-b',
+        records: longChatB,
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.virtual && s.following === 'false')
+      }, { timeout: 10_000 })
+      await waitStableLayout()
+
+      // Simulate sending a new user message / starting a turn while still unfollowed near bottom.
+      await page.evaluate(() => {
+        const seq = (window.__lastSeq ?? 0) + 1
+        window.__lastSeq = seq
+        window.__pushFrame({
+          type: 'event',
+          event: {
+            seq,
+            time: Date.now(),
+            type: 'user/message',
+            data: { turn: 1001, source: { kind: 'user' }, content: [{ type: 'text', text: 'Follow-up after switch' }] },
+          },
+        })
+      })
+      await waitStableLayout()
+      const afterSwitch = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        return {
+          following: s.following,
+          scrollTop: s.scrollTop,
+          scrollHeight: s.scrollHeight,
+          clientHeight: s.clientHeight,
+          topSpacerH: s.topSpacerH,
+          bottomSpacerH: s.bottomSpacerH,
+          visibleCount: visible.length,
+        }
+      })
+      assert.ok(
+        afterSwitch.visibleCount >= 1,
+        `switching back near bottom and sending a message must render visible rows (got ${JSON.stringify(afterSwitch)})`,
+      )
     })
 
     assert.equal(errors.length, 0, `unexpected page errors: ${errors.map(e => e.message).join('; ')}`)
