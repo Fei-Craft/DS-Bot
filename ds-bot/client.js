@@ -71490,7 +71490,8 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
   const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === "function";
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === "function";
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === "function";
-  const hasSession = local && (canCheck || canUnlock || canLock);
+  const supportsSession = provider.supportsStatus === true && typeof actions.secretProviderStatus === "function" || provider.supportsUnlock === true && typeof actions.secretProviderUnlock === "function" || provider.supportsLock === true && typeof actions.secretProviderLock === "function";
+  const hasSession = local && supportsSession;
   const statusAllowsUnlock = status !== null && (status.canUnlock === true || status.canUnlock !== false && status.state !== "ready" && status.state !== "unlocked" && status.state !== "unavailable");
   const showUnlock = canUnlock && (provider.supportsStatus !== true || statusAllowsUnlock);
   const stateName2 = status && typeof status.state === "string" ? status.state : "";
@@ -71570,7 +71571,7 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
       )
     );
   }
-  if (!hasSession && fields.length === 0) {
+  if (!hasSession && fields.length === 0 && !supportsSession) {
     return (0, import_react47.createElement)(
       "div",
       { className: "bt-set-row bt-secret-provider-inline", "data-provider": provider.kind },
@@ -71681,7 +71682,7 @@ function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run: r
   return [
     (0, import_react47.createElement)(
       Section2,
-      { key: "shell", title: t("Shell") },
+      { key: "shell", title: t("Shell exposure") },
       (0, import_react47.createElement)(
         "div",
         { className: "bt-set-row" },

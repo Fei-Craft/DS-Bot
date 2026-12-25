@@ -1212,6 +1212,89 @@ test('applySecretProvidersPrefs enforces declared configFields even when driver.
   assert.equal(rt.state.prefs.secretProviders, undefined)
 })
 
+test('applySecretProvidersPrefs re-validates driver.validateConfig output against declared configFields', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  const { driver } = makeDriver('normvault', {
+    prefix: 'nv://',
+    configFields: [{ key: 'mode', label: 'Mode', type: 'enum', options: ['auto', 'local'] }],
+  })
+  let normalizedOutput = { mode: 'auto' }
+  driver.validateConfig = () => normalizedOutput
+  t.after(rt.secrets.registerProvider(driver))
+
+  for (const bad of [
+    { mode: 'auto', extraSecret: 'undeclared-value' },
+    { mode: 123 },
+    { mode: 'bogus' },
+  ]) {
+    normalizedOutput = bad
+    const res = await call('set-prefs', { secretProviders: { normvault: { mode: 'local' } } })
+    assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(bad)}`)
+    assert.equal(res.error.code, 'bot/invalid')
+    assert.equal(rt.state.prefs.secretProviders, undefined)
+  }
+
+  normalizedOutput = { mode: 'local' }
+  const ok = await call('set-prefs', { secretProviders: { normvault: { mode: 'auto' } } })
+  assert.equal(ok.ok, true, JSON.stringify(ok.error))
+  assert.deepEqual(rt.state.prefs.secretProviders.normvault, { mode: 'local' })
+})
+
+test('a slow lock finishing after a newer unlock converges fail-closed instead of re-locking behind the UI', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  let session = false
+  let clearCalls = 0
+  let lockGate = Promise.withResolvers()
+  let lockStarted = Promise.withResolvers()
+  const driver = {
+    kind: 'lockrace',
+    label: 'Lock race',
+    referencePrefix: 'lr://',
+    configFields: [],
+    isReference: value => typeof value === 'string' && value.startsWith('lr://'),
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `lr-value-${ref}`])),
+    unlock: async () => { session = true; return { providerId: 'lockrace', state: 'ready' } },
+    lock: () => {
+      const gate = lockGate
+      lockStarted.resolve()
+      return gate.promise.then(() => { session = false; return { providerId: 'lockrace', state: 'locked' } })
+    },
+    clearSession: () => { session = false; clearCalls += 1 },
+  }
+  t.after(rt.secrets.registerProvider(driver))
+
+  // Overlapped: lock is still running on the driver when unlock succeeds.
+  const firstGate = lockGate
+  const locking1 = call('secret-provider-lock', { providerId: 'lockrace' })
+  await lockStarted.promise
+  const unlock1 = await call('secret-provider-unlock', { providerId: 'lockrace', secret: 'good-secret' })
+  assert.equal(unlock1.ok, true)
+  assert.equal(session, true)
+  firstGate.resolve()
+  await locking1
+  assert.equal(session, false, 'a late lock landing after a newer unlock must leave the session locked/cleared')
+
+  // Aborted: caller gives up on lock (timeout/cancel) and unlocks; driver.lock ignores abort and settles late.
+  lockGate = Promise.withResolvers()
+  lockStarted = Promise.withResolvers()
+  const secondGate = lockGate
+  const controller = new AbortController()
+  const locking2 = rt.secrets.secretProviderLock({ providerId: 'lockrace' }, { trusted: true, signal: controller.signal })
+  await lockStarted.promise
+  controller.abort()
+  await assert.rejects(locking2, error => error.code === 'ABORT_ERR')
+  const unlock2 = await call('secret-provider-unlock', { providerId: 'lockrace', secret: 'good-secret' })
+  assert.equal(unlock2.ok, true)
+  assert.equal(session, true)
+  const clearBeforeLate = clearCalls
+  secondGate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session, false, 'late lock after aborted lock and successful unlock must clear the clobbered session')
+  assert.ok(clearCalls > clearBeforeLate, 'late lock convergence must clear the driver session')
+})
+
 test('withDriverTimeout aborts the driver AbortSignal immediately on timeout for readBatch, status, unlock and lock', async (t) => {
   let readSignal
   let readAbortEvents = 0

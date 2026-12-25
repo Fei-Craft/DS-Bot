@@ -682,7 +682,10 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
   const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === 'function'
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === 'function'
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === 'function'
-  const hasSession = local && (canCheck || canUnlock || canLock)
+  const supportsSession = (provider.supportsStatus === true && typeof actions.secretProviderStatus === 'function')
+    || (provider.supportsUnlock === true && typeof actions.secretProviderUnlock === 'function')
+    || (provider.supportsLock === true && typeof actions.secretProviderLock === 'function')
+  const hasSession = local && supportsSession
   const statusAllowsUnlock = status !== null
     && (status.canUnlock === true || (status.canUnlock !== false && status.state !== 'ready' && status.state !== 'unlocked' && status.state !== 'unavailable'))
   const showUnlock = canUnlock && (provider.supportsStatus !== true || statusAllowsUnlock)
@@ -750,8 +753,10 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canSave, onClick: save }, t('Save'))))
   }
 
-  // Zero-config, zero-session provider: one quiet native row.
-  if (!hasSession && fields.length === 0) {
+  // Zero-config, zero-session provider: one quiet native row. A session-capable
+  // provider on a remote window must not be labelled Ready just because its
+  // session controls are hidden here.
+  if (!hasSession && fields.length === 0 && !supportsSession) {
     return h('div', { className: 'bt-set-row bt-secret-provider-inline', 'data-provider': provider.kind },
       h('span', { className: 'bt-set-copy' }, titleNode),
       h('span', { className: 'bt-set-control' },
@@ -814,7 +819,7 @@ function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run, S
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: readOnly, onClick: refreshExternal }, h(RefreshIcon), t('Refresh external secrets'))
     : null
   return [
-    h(Section, { key: 'shell', title: t('Shell') },
+    h(Section, { key: 'shell', title: t('Shell exposure') },
       h('div', { className: 'bt-set-row' },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Shell exposure'))),
         h('span', { className: 'bt-set-control' },

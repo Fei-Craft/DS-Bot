@@ -368,6 +368,14 @@ test('canUnlock false or a non-local window keeps the unlock key field hidden', 
   tree = remote.render(remote.SecretsPage, { roster, actions: remoteActions, run: p => Promise.resolve(p), Section })
   assert.equal(remote.findAll(tree, n => n.type === 'button' && remote.textOf(n).trim() === 'Check status').length, 0)
   assert.equal(remote.findAll(tree, n => n.props?.['aria-label'] === 'Unlock key').length, 0)
+  assert.equal(remote.findAll(tree, n => n.props?.['data-tone'] === 'ready').length, 0, 'a session-capable provider must not show Ready on a non-local window')
+  assert.ok(!remote.textOf(tree).includes('Ready'), 'a session-capable provider must not show a Ready label on a non-local window')
+
+  // A genuinely session-less, zero-config provider still shows its quiet Ready row.
+  const plainProvider = provider('plainvault', { label: 'PlainVault', configFields: [] })
+  const plainRoster = { ...roster, secretStore: { ...roster.secretStore, providers: [plainProvider] } }
+  tree = remote.render(remote.SecretsPage, { roster: plainRoster, actions: remoteActions, run: p => Promise.resolve(p), Section })
+  assert.equal(remote.findAll(tree, n => n.props?.['data-tone'] === 'ready').length, 1)
 })
 
 test('disabling a provider removes its source option and marks old references unavailable', async () => {

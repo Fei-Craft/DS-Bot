@@ -1958,15 +1958,13 @@ export function install(rt) {
         delete next[kind]
         continue
       }
-      if (!isPlainConfigObject(cleaned)) {
-        throw new Error(`Secret provider "${kind}" configuration must be an object.`)
+      try {
+        // Driver normalization must stay inside the declared string-field schema so
+        // undeclared or non-JSON values never reach prefs or client roster state.
+        next[kind] = validateSecretProviderConfig(kind, providerRegistry.metadataOf(kind)?.configFields, cleaned)
+      } catch (error) {
+        throw new Error(error?.message ?? `Invalid normalized configuration for secret provider "${kind}".`)
       }
-      const safe = {}
-      for (const [key, value] of Object.entries(cleaned)) {
-        if (RESERVED_CONFIG_KEYS.has(key)) throw new Error('Invalid secret provider configuration key.')
-        if (value !== undefined) safe[key] = value
-      }
-      next[kind] = safe
     }
     return Object.keys(next).length === 0 ? undefined : next
   }
@@ -2126,11 +2124,21 @@ export function install(rt) {
     try { driver.clearSession?.() } catch { /* ignore */ }
     bumpSessionEpoch(providerId)
     invalidateExternal(providerId)
+    const unlocksAtStart = unlockSequence
+    // An unlock that started after this lock began (including while this lock's
+    // driver call hung or after it timed out) can be re-locked on the backend when
+    // the late lock lands. Fail closed so no hidden locked session survives.
+    const convergeOverlappedUnlock = () => {
+      if (providerRegistry.get(providerId) !== driver || unlockSequence === unlocksAtStart) return
+      clearProviderSessionAndCache(providerId, driver)
+    }
     try {
-      return await withDriverTimeout(
+      const view = await withDriverTimeout(
         driverSignal => driver.lock(config, { signal: driverSignal }),
-        { providerId, signal: options.signal },
+        { providerId, signal: options.signal, onLateResolve: convergeOverlappedUnlock },
       )
+      convergeOverlappedUnlock()
+      return view
     } finally {
       invalidateExternal(providerId)
     }
